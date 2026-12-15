@@ -900,7 +900,7 @@ test_tracked_claude_entries_inert_under_grok() {
   mkdir -p "$dir/bin"
   for script in fm-turnend-guard.sh fm-claude-stop-autoarm.sh fm-sessionstart-run.sh \
     fm-arm-pretool-check.sh fm-cd-pretool-check.sh fm-subagent-pretool-check.sh fm-host-mirror.sh \
-    fm-handoff-trigger.sh fm-pstack-verify-hook.sh; do
+    fm-handoff-trigger.sh fm-pstack-verify-hook.sh fm-failover.sh; do
     printf '#!/usr/bin/env bash\nprintf ran >> %q\n' "$dir/invoked" > "$dir/bin/$script"
     chmod +x "$dir/bin/$script"
   done
@@ -941,7 +941,7 @@ test_tracked_claude_entries_inert_under_grok() {
       || fail "tracked entry for $target ran under a legacy GROK_AGENT environment"
   done < <(jq -r '.hooks[][].hooks[].command' "$ROOT/.claude/settings.json")
 
-  [ "$guarded" -eq 16 ] || fail "expected 16 grok-guarded tracked entries, saw $guarded"
+  [ "$guarded" -eq 17 ] || fail "expected 17 grok-guarded tracked entries, saw $guarded"
   [ "$unguarded" -eq 1 ] || fail "expected 1 documented unguarded tracked entry, saw $unguarded"
   pass "tracked .claude/settings.json entries: $guarded inert under grok, the documented subagent exception still armed, all live under Claude"
 }
@@ -1545,7 +1545,7 @@ seed_claude_failure() {
   local dir=$1 outcome=${2:-failed-suppressed}
   : > "$dir/state/.claude-autoarm-failure-notified"
   printf 'epoch=3 owner_pid=999 outcome=%s updated_at=1\n' "$outcome" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
 }
 
 seed_claude_budget() {
@@ -1793,7 +1793,7 @@ test_hook_claude_mode_blocks_on_abandoned_autoarm_claim() {
   pid=$!
   record_autoarm_owner "$dir" "$pid"
   printf 'epoch=464 owner_pid=%s outcome=rewake updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
@@ -1821,7 +1821,7 @@ test_hook_claude_mode_blocks_on_pid_reused_arming_claim() {
   identity=$(fm_test_pid_identity "$$") || fail "could not compute a claim pid-identity"
   printf '%s\n' "$identity" > "$dir/state/.claude-autoarm.lock/pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   : > "$dir/state/.last-watcher-beat"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   kill "$pid" 2>/dev/null || true
@@ -1846,7 +1846,7 @@ test_hook_claude_mode_blocks_on_stuck_arming_claim() {
   identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
   printf '%s\n' "$identity" > "$dir/state/.claude-autoarm.lock/pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   touch -t 202001010000 "$dir/state/.last-watcher-beat"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   kill "$pid" 2>/dev/null || true
@@ -1870,7 +1870,7 @@ test_hook_claude_mode_allows_on_open_generation_claim() {
   identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n%s\n' "$pid" "$identity" \
     > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   : > "$dir/state/.last-watcher-beat"
   [ ! -e "$dir/state/.claude-autoarm.lock" ] || fail "this case must start with no owner lock at all"
   out=$(run_hook_claude "$dir" false); status=$?
@@ -1893,7 +1893,7 @@ test_hook_claude_mode_blocks_on_stuck_generation_claim() {
   identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n%s\n' "$pid" "$identity" \
     > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   touch -t 202001010000 "$dir/state/.last-watcher-beat"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   kill "$pid" 2>/dev/null || true
@@ -1917,7 +1917,7 @@ test_hook_claude_mode_terminal_fail_open_clears_abandoned_claim() {
   pid=$!
   record_autoarm_owner "$dir" "$pid"
   printf 'epoch=3 owner_pid=%s outcome=failed-suppressed updated_at=1\n' "$pid" > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
@@ -2101,7 +2101,7 @@ test_hook_claude_mode_frozen_epoch_without_verified_failure_spends_budget_and_ke
   dir=$(make_primary_dir "$TMP_ROOT/hook-claude-frozen-unverified")
   : > "$dir/state/task1.meta"
   printf 'epoch=7 owner_pid=999 outcome=clean updated_at=1\n' > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   for i in 1 2 3 4 5; do
     out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 run_hook_claude "$dir" false); status=$?
     expect_code 2 "$status" "frozen unverified stop $i must keep blocking"
@@ -2207,17 +2207,39 @@ assert_autoarm_commits_attended_alarm_on_exhausted_continuation() {
   install_integrated_autoarm "$dir"
   case "$variant" in
     arm|alarm-signal)
-      printf '#!/usr/bin/env bash\nsleep 1\nprintf '"'"'watcher: FAILED - persistent fixture failure\\n'"'"'\nexit 1\n' > "$dir/bin/fm-watch-arm.sh"
+      cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_HOME/arm-entered"
+waited=0
+while [ ! -e "$FM_HOME/guard-done" ] && [ "$waited" -lt 600 ]; do
+  sleep 0.05
+  waited=$((waited + 1))
+done
+printf 'watcher: FAILED - persistent fixture failure\n'
+exit 1
+SH
       ;;
     signal)
-      printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$dir/bin/fm-watch-arm.sh"
+      cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_HOME/arm-entered"
+exec sleep 60
+SH
       ;;
     lost-handback|lost-announced-handback)
       local marker=pending
       [ "$variant" = lost-handback ] || marker=announced
       rm -f "$dir/config/supervision-host-off"
       {
-        printf '#!/usr/bin/env bash\nsleep 1\n'
+        cat <<'SH'
+#!/usr/bin/env bash
+: > "$FM_HOME/arm-entered"
+waited=0
+while [ ! -e "$FM_HOME/guard-done" ] && [ "$waited" -lt 600 ]; do
+  sleep 0.05
+  waited=$((waited + 1))
+done
+SH
         printf "printf '%s:handling:fixture-generation\\\\n' > \"\$FM_HOME/state/.watcher-down\"\n" "$marker"
         cat <<'SH'
 printf 'signal: fixture.status\n'
@@ -2232,17 +2254,24 @@ SH
     # Deterministically TERM after the alarm commit, at budget-lock release.
     # The final-rewake contract requires exit 2 with the banner, not the quiet
     # exit used when some earlier invocation committed the episode's alarm.
+    # Scope by script basename (never by AUTOARM_COMMITTED_ALARM) so only the
+    # auto-arm hook self-TERMs and any missing/late flag regression still fails.
     cat >> "$dir/bin/fm-wake-lib.sh" <<'SH'
 fixture_alarm_present=0
 [ ! -e "$FM_HOME/state/.claude-autoarm-failure-alarmed" ] || fixture_alarm_present=1
 eval "$(declare -f fm_lock_release | sed '1s/fm_lock_release/fixture_lock_release/')"
 fm_lock_release() {
   fixture_lock_release "$@"
-  if [ "$fixture_alarm_present" -eq 0 ] \
-    && [ "$1" = "$FM_HOME/state/.turnend-claude-blocks.lock" ] \
-    && [ -e "$FM_HOME/state/.claude-autoarm-failure-alarmed" ]; then
-    kill -TERM "${BASHPID:-$$}"
-  fi
+  case "${0##*/}" in
+    fm-claude-stop-autoarm.sh)
+      if [ "$fixture_alarm_present" -eq 0 ] \
+        && [ "$1" = "$FM_HOME/state/.turnend-claude-blocks.lock" ] \
+        && [ -e "$FM_HOME/state/.claude-autoarm-failure-alarmed" ]; then
+        : > "$FM_HOME/state/.fixture-alarm-signaled"
+        kill -TERM "${BASHPID:-$$}"
+      fi
+      ;;
+  esac
 }
 SH
   fi
@@ -2259,10 +2288,10 @@ export CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=sess-claude-mode CLAUDE_PID=$$
 printf '%s\n' "$$" > "$FM_HOME/state/.lock"
 printf '%s\n' "$CLAUDE_CODE_SESSION_ID" > "$FM_HOME/state/.lock-session"
 # This test covers the attended-alarm episode, not the stop policy's rolling
-# six-per-hour continuation cap (tests/fm-stop-policy.test.sh owns that). Its
-# seven Stops would otherwise exhaust the cap before a slow machine commits the
-# alarm, deferring the seventh auto-arm for up to an hour.
-rm -f "$FM_HOME/state/.stop-hook.$CLAUDE_CODE_SESSION_ID.json"
+# continuation cap (tests/fm-stop-policy.test.sh owns that). The ledger is
+# cleared so these Stops do not spend that session's reservations.
+rm -f "$FM_HOME/state/.stop-hook.$CLAUDE_CODE_SESSION_ID.json" \
+  "$FM_HOME/guard-done" "$FM_HOME/arm-entered"
 transcript="$FM_HOME/stop-transcript.jsonl"
 printf '{"type":"assistant","message":{"content":"recovery turn %s"}}\n' "$i" >> "$transcript"
 payload=$(jq -nc --arg t "$transcript" \
@@ -2270,19 +2299,23 @@ payload=$(jq -nc --arg t "$transcript" \
 printf '%s\n' "$payload" \
   | FM_CLAUDE_AUTOARM_ATTEMPTS=1 "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/auto-$i.out" 2>&1 &
 auto_pid=$!
-# Fire the guard only once this generation's claim is observed open, so the
-# guard deterministically takes its step-aside observe branch instead of racing
-# the pre-claim ledger (the fixture still runs for ~1s).
+# Fire the guard only once this generation's claim is observed open and the
+# auto-arm has entered its arm/host body, so the guard deterministically takes
+# its step-aside observe branch while the arm holds on $FM_HOME/guard-done.
 waited=0
-while [ "$waited" -lt 100 ]; do
-  [ "$(sed -n '1s/^.*outcome=\([a-z][a-z-]*\) .*$/\1/p' "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null)" = arming ] && break
+while [ "$waited" -lt 200 ]; do
+  if [ "$(sed -n '1s/^.*outcome=\([a-z][a-z-]*\) .*$/\1/p' "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null)" = arming ] \
+    && [ -e "$FM_HOME/arm-entered" ]; then
+    break
+  fi
   sleep 0.05
   waited=$((waited + 1))
 done
-[ "$waited" -lt 100 ] || : > "$FM_HOME/noclaim-$i"
+[ "$waited" -lt 200 ] || : > "$FM_HOME/noclaim-$i"
 printf '%s\n' "$payload" \
   | CLAUDECODE=1 FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 bash "$FM_HOME/bin/fm-turnend-guard.sh" --claude > "$FM_HOME/guard-$i.out" 2>&1
 printf '%s' "$?" > "$FM_HOME/guard-$i.status"
+: > "$FM_HOME/guard-done"
 [ "$variant" != signal ] || kill -TERM "$auto_pid" 2>/dev/null || : > "$FM_HOME/nokill-$i"
 wait "$auto_pid"
 printf '%s' "$?" > "$FM_HOME/auto-$i.status"
@@ -2334,9 +2367,15 @@ SH
     *) assert_contains "$(cat "$dir/auto-1.out")" "auto-arm FAILED - the supervision host returned an actionable wake" "the first lost hand-back omitted its notice" ;;
   esac
   [ "$alarmed" -ge 2 ] || fail "the alarm cannot precede the consumed failure notice, it fired at stop $alarmed ($variant)"
-  for i in $(seq $((alarmed + 1)) 7); do
+  if [ "${FM_CLAUDE_TURNEND_BLOCK_BUDGET:-3}" -le 3 ]; then
+    [ "$alarmed" -lt 7 ] || fail "the alarm arrived too late at stop $alarmed to verify post-alarm suppression ($variant)"
+  fi
+  [ "$variant" != alarm-signal ] || assert_present "$dir/state/.fixture-alarm-signaled" "the alarm-signal fixture never injected its post-commit SIGTERM"
+  i=$((alarmed + 1))
+  while [ "$i" -le 7 ]; do
     expect_code 0 "$(cat "$dir/auto-$i.status")" "a post-alarm generation must stay suppressed, not rewake ($variant, stop $i)"
     assert_not_contains "$(cat "$dir/auto-$i.out")" 'FIRSTMATE SUPERVISION IS GENUINELY DOWN' "the attended alarm repeated after commit ($variant, stop $i)"
+    i=$((i + 1))
   done
   # Positive recovery clears the whole episode - notice, alarm, and budget - so
   # the next failure episode restarts its own attended budget. The recovery
@@ -2374,12 +2413,74 @@ test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption() {
   pass "fm-turnend-guard --claude: interruption reaches the attended alarm and preserves its final rewake after commit"
 }
 
+test_hook_claude_mode_observe_retries_brief_budget_lock_contention() {
+  local dir guard_status count epoch
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-observe-lock-retry")
+  : > "$dir/state/task1.meta"
+  : > "$dir/state/.claude-autoarm-failure-notified"
+  install_integrated_autoarm "$dir"
+  cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_HOME/arm-entered"
+exec sleep 30
+SH
+  chmod +x "$dir/bin/fm-watch-arm.sh"
+  # Simulate one transient BUDGET_LOCK collision on the first try_acquire call
+  # so the observe path must retry instead of silently dropping the charge.
+  cat >> "$dir/bin/fm-wake-lib.sh" <<'SH'
+eval "$(declare -f fm_lock_try_acquire | sed '1s/fm_lock_try_acquire/fixture_lock_try_acquire/')"
+fm_lock_try_acquire() {
+  if [ "$1" = "$FM_HOME/state/.turnend-claude-blocks.lock" ] \
+    && [ ! -e "$FM_HOME/state/.fixture-budget-lock-contended" ]; then
+    : > "$FM_HOME/state/.fixture-budget-lock-contended"
+    return 1
+  fi
+  fixture_lock_try_acquire "$@"
+}
+SH
+  cat > "$dir/observe-driver.sh" <<'SH'
+export CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=sess-claude-mode CLAUDE_PID=$$
+printf '%s\n' "$$" > "$FM_HOME/state/.lock"
+printf '%s\n' "$CLAUDE_CODE_SESSION_ID" > "$FM_HOME/state/.lock-session"
+payload=$(jq -nc '{session_id:"sess-claude-mode",stop_hook_active:false}')
+printf '%s\n' "$payload" \
+  | FM_CLAUDE_AUTOARM_ATTEMPTS=1 "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/auto.out" 2>&1 &
+auto_pid=$!
+waited=0
+while [ "$waited" -lt 200 ]; do
+  if [ "$(sed -n '1s/^.*outcome=\([a-z][a-z-]*\) .*$/\1/p' "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null)" = arming ] \
+    && [ -e "$FM_HOME/arm-entered" ]; then
+    break
+  fi
+  sleep 0.05
+  waited=$((waited + 1))
+done
+[ "$waited" -lt 200 ] || : > "$FM_HOME/noclaim"
+printf '%s\n' "$payload" \
+  | CLAUDECODE=1 FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 bash "$FM_HOME/bin/fm-turnend-guard.sh" --claude > "$FM_HOME/guard.out" 2>&1
+printf '%s' "$?" > "$FM_HOME/guard.status"
+kill -TERM "$auto_pid" 2>/dev/null || true
+wait "$auto_pid" 2>/dev/null || true
+SH
+  FM_HOME="$(cd "$dir" && pwd)" "$dir/fake-claude" "$dir/observe-driver.sh"
+  assert_absent "$dir/noclaim" "the auto-arm never opened its generation claim under lock-retry test"
+  guard_status=$(cat "$dir/guard.status")
+  expect_code 0 "$guard_status" "the guard must still step aside after retrying the budget lock"
+  assert_present "$dir/state/.fixture-budget-lock-contended" "the test never exercised budget-lock contention"
+  assert_present "$dir/state/.turnend-claude-blocks" "brief budget-lock contention dropped the observe-path budget charge"
+  count=$(sed -n '2s/^count=//p' "$dir/state/.turnend-claude-blocks" 2>/dev/null || true)
+  epoch=$(sed -n '3s/^epoch=//p' "$dir/state/.turnend-claude-blocks" 2>/dev/null || true)
+  [ "$count" = 1 ] || fail "expected count=1 after brief budget-lock contention, got $count"
+  [ "$epoch" = 1 ] || fail "expected epoch=1 after brief budget-lock contention, got $epoch"
+  pass "fm-turnend-guard --claude: observe-path budget accounting retries brief budget-lock contention"
+}
+
 test_hook_claude_mode_stale_rewake_epoch_blocks() {
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/hook-claude-stale-epoch")
   : > "$dir/state/task1.meta"
   printf 'epoch=3 owner_pid=999 outcome=rewake updated_at=1\n' > "$dir/state/.claude-autoarm-epoch"
-  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
+  fm_touch_epoch "$(( $(date +%s) - 3600 ))" "$dir/state/.claude-autoarm-epoch"
   out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
   expect_code 2 "$status" "--claude mode must not treat an ancient rewake epoch as this event's recovery"
   pass "fm-turnend-guard --claude: stale rewake epoch does not allow a blind stop"
@@ -2848,7 +2949,7 @@ test_codex_reblocks_open_checkpoint_after_its_own_block() {
   dir=$(make_primary_dir "$TMP_ROOT/codex-own-checkpoint-reblock")
   : > "$dir/state/task1.meta"
   now=$(date +%s)
-  jq -nc --argjson now "$now" '{times:[$now,$now,$now,$now,$now,$now],streak:0}' > "$dir/state/.stop-hook.s1.json"
+  jq -nc --argjson now "$now" --argjson n 12 '{times:[range($n)|$now],streak:0}' > "$dir/state/.stop-hook.s1.json"
   checkpoint=$(make_codex_checkpoint "$dir")
   run_codex_hook "$dir" "$(codex_payload s1 t1 true)" "$checkpoint"
   stop_codex_checkpoint "$dir"
@@ -3386,7 +3487,10 @@ test_secondmate_other_owner_keeps_protocol() {
   printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$dir/parent" > "$dir/.fm-secondmate-parent"
   : > "$dir/state/task1.meta"
   for mode in --managed-hold --grok-hold; do
-    bash -c 'sleep 60; :' fm-watch.sh "$mode" & owner=$!
+    bash -c '
+      trap "kill %1 2>/dev/null; wait; exit" TERM
+      sleep 60 & wait
+    ' fm-watch.sh "$mode" & owner=$!
     identity=$(bash -c '. "$1"; fm_pid_identity "$2"' _ "$dir/bin/fm-wake-lib.sh" "$owner") || fail "could not read the $mode watcher's identity"
     record_watcher_lock "$dir" "$owner" "$identity"
     touch "$dir/state/.last-watcher-beat"
@@ -3526,7 +3630,12 @@ SH
   # A healthy leftover --grok-hold watcher (left by a Grok-era launch or a
   # detached Stop-hook hold) holds this home's lock, and another home has
   # a watcher of its own: the production start must stop only this home's.
-  bash -c 'sleep 300; :' fm-watch.sh --grok-hold & fake_watcher=$!
+  # Stop and reap the sleeper when its watcher wrapper receives TERM, so it
+  # cannot outlive cleanup while holding the test runner output pipe open.
+  bash -c '
+    trap "kill %1 2>/dev/null; wait; exit" TERM
+    sleep 300 & wait
+  ' fm-watch.sh --grok-hold & fake_watcher=$!
   mkdir -p "$dir/state/.watch.lock" "$dir/other/state/.watch.lock"
   printf '%s\n' "$fake_watcher" > "$dir/state/.watch.lock/pid"
   printf '%s\n' "$dir" > "$dir/state/.watch.lock/fm-home"
@@ -3589,7 +3698,10 @@ SH
 
   # A failed binding proof behind a healthy leftover watcher must leave that
   # watcher running: the start proves the new binding before it stops it.
-  bash -c 'sleep 300; :' fm-watch.sh --grok-hold & fake_watcher=$!
+  bash -c '
+    trap "kill %1 2>/dev/null; wait; exit" TERM
+    sleep 300 & wait
+  ' fm-watch.sh --grok-hold & fake_watcher=$!
   mkdir -p "$dir/state/.watch.lock"
   printf '%s\n' "$fake_watcher" > "$dir/state/.watch.lock/pid"
   printf '%s\n' "$dir" > "$dir/state/.watch.lock/fm-home"
@@ -3695,6 +3807,7 @@ if [ "${FM_TEST_ONLY:-}" = stop-policy ]; then
   test_hook_claude_mode_autoarm_commits_attended_alarm_on_exhausted_continuation
   test_hook_claude_mode_autoarm_commits_attended_alarm_on_lost_handback
   test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption
+  test_hook_claude_mode_observe_retries_brief_budget_lock_contention
   test_codex_reblocks_open_checkpoint_after_its_own_block
   test_codex_holds_own_checkpoint_then_active_continuation_can_end
   test_hook_passive_parked_home_without_watcher_blocks
@@ -3796,6 +3909,7 @@ test_hook_claude_mode_concurrent_recovery_resets_are_idempotent
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_exhausted_continuation
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_lost_handback
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption
+test_hook_claude_mode_observe_retries_brief_budget_lock_contention
 test_hook_claude_mode_stale_rewake_epoch_blocks
 test_hook_claude_mode_budget_without_verified_failure_keeps_blocking
 test_hook_claude_mode_verified_failure_alarm_is_loud_and_once

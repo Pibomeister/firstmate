@@ -190,7 +190,7 @@
       ]
     },
     "fix_cycles": {
-      "description": "Plan 6.3: at most two fix/verify cycles. The third stops and the run returns an explicit blocked or replan result rather than looping (release scenario 18). 'allowed' cannot exceed two, so no configuration buys a third pass; only a human-authorized entry in 'extensions' does. 'merge-with-follow-ups' is the recommendation when only P3 findings remain, listed in 'follow_ups', and it may carry an approved verdict when every open finding is such a P3; 'design-decision' is the result when two consecutive cycles reopened the same finding theme (ruling `two-fix-cycles-then-stop`).",
+      "description": "Plan 6.3: at most two fix/verify cycles. The third stops and the run returns an explicit blocked or replan result rather than looping (release scenario 18). 'allowed' cannot exceed two, so no configuration buys a third pass; only a human-authorized entry in 'extensions' does. 'merge-with-follow-ups' is the recommendation when only P3 findings remain, listed in 'follow_ups'; at the cap `ak review decide` parks with `captain-hold` for a human to merge. It never approves on its own. 'design-decision' is the result when two consecutive cycles reopened the same finding theme (ruling `two-fix-cycles-then-stop`).",
       "type": "object",
       "additionalProperties": false,
       "required": ["allowed", "used"],
@@ -207,7 +207,7 @@
           "items": { "$ref": "common.schema.json#/$defs/artifact_ref" }
         },
         "extensions": {
-          "description": "One entry per cycle a human authorized after the cap decision. Each is reviewed as a delta and may approve; a cycle above 'allowed' with no entry here is refused. 'authorized_by' must be the reserved actor 'human'; the operator attests that, and the record does not prove it.",
+          "description": "One entry per cycle a human authorized after the cap decision. Each is reviewed as a delta, never a new full; a cycle above 'allowed' with no entry here is refused. At the cap, including after that extension round, `ak review decide` parks with `captain-hold` for a human. It never approves on its own. 'authorized_by' must be the reserved actor 'human'; the operator attests that, and the record does not prove it.",
           "type": "array",
           "items": {
             "type": "object",
@@ -349,7 +349,14 @@
         },
         "tier": {
           "description": "Activation tier from catalog.yaml's roles entries. A conditional lane that does not activate is 'skipped' with a reason, never silently missing.",
-          "enum": ["always-on", "standards-gate", "generic-conditional", "conditional", "stack-conditional"]
+          "enum": [
+            "always-on",
+            "standards-gate",
+            "generic-conditional",
+            "conditional",
+            "stack-conditional",
+            "single-reviewer"
+          ]
         },
         "state": { "enum": ["covered", "skipped", "unavailable"] },
         "reason": {
@@ -418,6 +425,10 @@
           },
           "then": { "required": ["paraphrase", "raw_output"] },
           "x-validator-rule": "review.comprehension-paraphrase-stored-by-hash"
+        },
+        {
+          "description": "When an indexed project sets review.comprehension to shadow, a covered comprehension lane is not required, its verdict is approve or no-opinion, cited findings from that lane are advisory, and those findings are absent from unresolved_blockers. Off and a missing project keep existing reviews valid. An unknown or non-string review.comprehension value is reported. (phase 1b, GS-004h)",
+          "x-validator-rule": "review.comprehension-shadow-findings-stay-fyi"
         }
       ]
     },

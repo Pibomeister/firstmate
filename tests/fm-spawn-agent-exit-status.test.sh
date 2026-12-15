@@ -9,6 +9,8 @@
 # pane received with the harness binary replaced by a probe that exits 0 or
 # kills itself with SIGTERM, and read back state/<id>.agent-exit. The oracle is
 # POSIX shell semantics: a command killed by SIGTERM reports status 128+15.
+# The same executed launch also proves the agent runs outside the process
+# group of the shell that launched it (bin/fm-agent-pgrp.sh).
 set -u
 
 # shellcheck source=tests/fixtures.sh
@@ -37,9 +39,12 @@ $1
 EOF
 }
 
-# The probe stands in for codex and ends the way <how> names.
-install_probe() {  # <fakebin> <clean|sigterm>
-  if [ "$2" = sigterm ]; then
+# The probe stands in for codex and ends the way <how> names; a pgrp probe
+# records its own process group in <file> and exits cleanly.
+install_probe() {  # <fakebin> <clean|sigterm|pgrp> [file]
+  if [ "$2" = pgrp ]; then
+    printf '#!/bin/sh\nps -o pgid= -p $$ | tr -d " " > %s\nexit 0\n' "'$3'" > "$1/codex"
+  elif [ "$2" = sigterm ]; then
     printf '#!/bin/sh\nkill -TERM $$\nsleep 5\n' > "$1/codex"
   else
     printf '#!/bin/sh\nexit 0\n' > "$1/codex"
@@ -97,6 +102,31 @@ test_launch_records_clean_and_signal_exit_with_the_incarnation() {
   pass "the launch records the agent's clean or SIGTERM exit status with its spawn_gen in both allowlist postures"
 }
 
+# This script runs without job control, so a command the launching shell runs
+# directly shares this script's process group; the agent must not.
+test_launch_runs_the_agent_outside_the_launching_group() {
+  local setting id rec out status own agent
+  own=$(ps -o pgid= -p $$ | tr -d ' ')
+  for setting in absent enabled; do
+    id="pgrp-$setting-a1"
+    rec=$(make_case "pgrp-$setting" "$id")
+    read_case "$rec"
+    [ "$setting" = absent ] || : > "$HOME_DIR/config/launch-env-allowlist"
+    : > "$LAUNCH_LOG"; : > "$PANE_LOG"
+    out=$(FM_FAKE_LAUNCH_LOG="$LAUNCH_LOG" FM_FAKE_PANE_LOG="$PANE_LOG" \
+      fm_test_run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR" --mode no-mistakes --yolo off)
+    status=$?
+    expect_code 0 "$status" "spawn with allowlist=$setting should succeed: $out"
+    install_probe "$FAKEBIN_DIR" pgrp "$CASE_DIR/agent.pgrp"
+    run_launch "$FAKEBIN_DIR" "$LAUNCH_LOG"
+    agent=$(cat "$CASE_DIR/agent.pgrp" 2>/dev/null)
+    [ -n "$agent" ] || fail "allowlist=$setting: the launched agent never ran"
+    [ "$agent" != "$own" ] \
+      || fail "allowlist=$setting: the launched agent shares the launching shell's process group $own"
+  done
+  pass "the launch runs the agent in a process group of its own in both allowlist postures"
+}
+
 test_fresh_spawn_clears_an_intentional_stop_marker() {
   local id=fresh-stop-a1 rec out status
   rec=$(make_case fresh-stop "$id")
@@ -131,7 +161,9 @@ case "${1:-}" in
       esac
     done
     payload=${1:-}
+    case "$payload" in C-u|Enter) rm -f "$D/relaunch-probe" ;; esac
     if [ "$literal" = 1 ]; then
+      printf '%s\n' "$payload" > "$D/relaunch-probe"
       case "$payload" in
         ". '"*"'")
           staged=${payload#". '"}
@@ -149,13 +181,31 @@ case "${1:-}" in
     for a in "$@"; do
       case "$a" in
         *cursor_y*) printf '1\n'; exit 0 ;;
+        *cursor_x*) printf '7\n'; exit 0 ;;
         *pane_pid*) printf '4242426\n'; exit 0 ;;
         *pane_current_command*) cat "$D/command"; printf '\n'; exit 0 ;;
         *pane_current_path*) cat "$D/cwd"; printf '\n'; exit 0 ;;
       esac
     done
     printf 'fakepane\n'; exit 0 ;;
-  capture-pane) printf '╭────╮\n│    │\n╰────╯\n'; exit 0 ;;
+  capture-pane)
+    if [ -f "$D/relaunch-probe" ]; then cat "$D/relaunch-probe"; exit 0; fi
+    end=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -E) end=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    case "$end" in
+      ''|*[!0-9]*) ;;
+      *)
+        printf '%s\n' '% '
+        exit 0
+        ;;
+    esac
+    printf '╭────╮\n│    │\n╰────╯\n'
+    exit 0 ;;
   list-windows) [ -f "$D/windows" ] && cat "$D/windows"; exit 0 ;;
 esac
 exit 0
@@ -165,10 +215,28 @@ SH
 #!/usr/bin/env bash
 case "$*" in
   '-p 4242426 -o comm=') printf -- '-zsh\n' ;;
+  '-ww -p 4242426 -o args=') printf -- '-zsh\n' ;;
+  '-p 4242426 -o pgid=') printf '4242426\n' ;;
+  '-p 4242426 -o stat=') printf 'Ss\n' ;;
+  '-p 4242426 -o tpgid=') printf '4242426\n' ;;
   *) exec /bin/ps "$@" ;;
 esac
 SH
   chmod +x "$fb/ps"
+  cat > "$fb/pgrep" <<'SH'
+#!/usr/bin/env bash
+case "$*" in '-g 4242426') printf '4242426\n' ;; *) exec /usr/bin/pgrep "$@" ;; esac
+SH
+  chmod +x "$fb/pgrep"
+  cat > "$fb/bashenv" <<'SH'
+kill() {
+  if [ "${1:-}" = -INT ] && [ "${2:-}" = 4242426 ]; then
+    [ -z "${FM_FAKE_DIR:-}" ] || rm -f "$FM_FAKE_DIR/relaunch-probe"
+    return 0
+  fi
+  builtin kill "$@"
+}
+SH
   printf '#!/usr/bin/env bash\nexit 0\n' > "$fb/sleep"
   chmod +x "$fb/sleep"
 }
@@ -199,7 +267,7 @@ test_exit_records_the_stop_and_relaunch_clears_it() {
     echo "effort=default"
   } > "$home/state/$id.meta"
   ctl() {
-    env PATH="$dir/fakebin:$PATH" FM_HOME="$home" FM_FAKE_DIR="$dir/fake" \
+    env PATH="$dir/fakebin:$PATH" BASH_ENV="$dir/fakebin/bashenv" FM_HOME="$home" FM_FAKE_DIR="$dir/fake" \
       HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' FM_SPAWN_NO_GUARD=1 \
       FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
       "$CONTROL" "$id" "$@" 2>&1
@@ -250,6 +318,7 @@ test_allowlist_absent_launch_records_exit_status_under_fish() {
 }
 
 test_launch_records_clean_and_signal_exit_with_the_incarnation
+test_launch_runs_the_agent_outside_the_launching_group
 test_fresh_spawn_clears_an_intentional_stop_marker
 test_exit_records_the_stop_and_relaunch_clears_it
 test_allowlist_absent_launch_records_exit_status_under_fish

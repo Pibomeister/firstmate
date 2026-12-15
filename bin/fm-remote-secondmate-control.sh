@@ -55,6 +55,11 @@
 # the default-off path. print_route echoes the carrier the endpoint actually
 # holds, including for an already-alive endpoint that was not relaunched, so the
 # parent records the identity the agent really received rather than an intent.
+#
+# Launch ends its route block with one more line, `launch=started` when this
+# call started a new agent or `launch=reused` when the endpoint already had a
+# live agent and nothing was launched. Both are exit 0, so that line is the
+# only way a caller can tell a launch from a reuse.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -293,6 +298,7 @@ EOF
     case "$current" in
       alive)
         print_route "$id"
+        printf 'launch=reused\n'
         return 0
         ;;
       dead)
@@ -329,6 +335,7 @@ EOF
   # local unix:// server endpoint.
   remote_endpoint_require "$id"
   print_route "$id"
+  printf 'launch=started\n'
 }
 
 # Restart the second-mate agent this host runs, by executing the ORDINARY local
@@ -471,18 +478,19 @@ cmd_observe() {
 }
 
 # Make <commit> readable in this home's own object store without moving any other
-# checkout. Ordered by cost: already present, then this host's Firstmate copy (a
-# read-only fetch of that one commit, which never advances that copy's HEAD), then
-# the home's own origin for that one commit. No pack transport beyond those two.
+# checkout. Ordered by cost: already present, then this host's Firstmate copy via
+# the shared import_local_commit helper (a read-only objects-only fetch of that
+# one commit that never advances that copy's HEAD or writes FETCH_HEAD), then the
+# home's own origin for that one commit. No pack transport beyond those two.
 import_home_commit() { # <home> <commit>
   local home=$1 commit=$2
+  ff_is_safe_commit_arg "$commit" || return 1
   if git -C "$home" cat-file -e "$commit^{commit}" 2>/dev/null; then return 0; fi
-  if git -C "$home" fetch --quiet --no-tags -- "$FM_ROOT" "$commit" 2>/dev/null \
-    && git -C "$home" cat-file -e "$commit^{commit}" 2>/dev/null; then
+  if import_local_commit "$home" "$FM_ROOT" "$commit" >/dev/null; then
     return 0
   fi
   if git -C "$home" remote get-url origin >/dev/null 2>&1 \
-    && git -C "$home" fetch --quiet --no-tags -- origin "$commit" 2>/dev/null \
+    && git -C "$home" fetch --quiet --no-tags --no-write-fetch-head --recurse-submodules=no --refmap= -- origin "$commit" 2>/dev/null \
     && git -C "$home" cat-file -e "$commit^{commit}" 2>/dev/null; then
     return 0
   fi

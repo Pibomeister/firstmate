@@ -372,6 +372,40 @@ wait_for_exit() {
   return 124
 }
 
+# Wait until <pid>'s watcher has completed a whole poll cycle, or exited first.
+# A fixed wait_live budget only proves the process is still ALIVE: fm-watch.sh
+# does bounded startup work (the recovery-marker snapshot, lock acquisition)
+# before its first stale scan, so on a loaded
+# machine a short fixed budget can reap a round before the cycle it asserts on
+# ever ran - and then every "no wake, no marker" assertion passes vacuously
+# while every "marker written" assertion fails spuriously.
+# The watcher names its current poll stage in state/.watcher-stage. Its last
+# stage, pane-staleness, holds through the terminal wait until the next poll
+# names its first stage, so this drops any record left by an earlier round,
+# waits until THIS watcher is in pane-staleness, then waits for a later poll to
+# leave it - and the pane scan the caller's assertions describe has returned.
+# The liveness beacon cannot mark a cycle: the watcher also refreshes it as
+# each pane record begins (docs/turnend-guard.md "Guard grace and the poll
+# cadence"), so its mtime can advance before that record is handled.
+# 0 if the watcher is still alive after a completed cycle, 1 if it exited.
+wait_poll_cycle() {  # <state> <pid> [limit-ticks]
+  local state=$1 pid=$2 limit=${3:-300} record stage seen=0 i=0
+  record="$state/.watcher-stage"
+  rm -f "$record"
+  while [ "$i" -lt "$limit" ]; do
+    kill -0 "$pid" 2>/dev/null || return 1
+    stage=$(cut -f3 "$record" 2>/dev/null) || stage=
+    if [ "$stage" = pane-staleness ]; then
+      seen=1
+    elif [ "$seen" -eq 1 ] && [ -n "$stage" ]; then
+      return 0
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 # Separate a launched watcher's startup from the run a caller times. Startup -
 # interpreter, sourced libraries, singleton-lock acquisition - slows with host
 # contention, so wait until the lock names <pid> or <pid> already exited, and

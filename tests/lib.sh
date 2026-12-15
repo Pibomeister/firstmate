@@ -70,6 +70,13 @@ export FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
 # under the marker. A case that verifies the refusal sets FM_TASK_ID itself.
 unset FM_TASK_ID
 
+# Clear the operational home a Firstmate session exports into every pane it
+# launches. bin/ scripts resolve FM_HOME ahead of the FM_ROOT_OVERRIDE a fixture
+# names, so an inherited value points a script at the operator's real config
+# and state instead of the fixture's (bin/fm-guard.sh read the real home's
+# config/x-mode.env this way). A case that needs a home sets FM_HOME itself.
+unset FM_HOME
+
 # Clear the tasks-axi env overrides. An operator shell exports TASKS_AXI_FILE
 # (and may export TASKS_AXI_BACKEND) at its real home's backlog, and tasks-axi
 # resolves that env AHEAD of the .tasks.toml a fixture copies, so a suite that
@@ -92,6 +99,43 @@ unset REX_SESSION REX_BLOCK
 # would otherwise resolve the operator's live terminal. A case that verifies
 # that discovery sets it itself.
 unset ORCA_TERMINAL_HANDLE
+
+# Scrub ambient harness and terminal-session variables inherited from an
+# operator's live agent or multiplexer session (matching the hermetic boundary
+# in tools/eval/measure_wake_drain.py and bin/fm-env-scrub.sh). Without this,
+# running a test directly from a live agent or multiplexer session leaks the
+# operator's harness identity, session IDs, and terminal handles into fixtures
+# (docs/learnings/overnight-learnings.md).
+#
+# Intentionally preserved:
+#   - TMUX_TMPDIR: fm_tmux_isolation_gate inspects it to protect live servers.
+#   - REX_BIN_DIR: real-server Rex smoke tests locate the CLI through it.
+#   - HERDR_LAB_HELPER and HERDR_TEST_*: test-harness controls for Herdr suites.
+#   - PI_CODEX_NATIVE_PACKAGE: operator package-path override for native Pi tests.
+#   - FM_TEST_*, FM_LIVE, FM_*_LIVE*, FM_*_E2E, FM_*_OVERRIDE, FM_ORCA_*,
+#     FM_BASH_COMPAT_*, and other test/runtime control variables.
+# Set FM_TEST_KEEP_AMBIENT_ENV=1 to opt out when explicitly testing ambient
+# inheritance.
+fm_test_scrub_ambient_env() {
+  local name
+  while IFS= read -r name; do
+    case "$name" in
+      TMUX_TMPDIR | REX_BIN_DIR | HERDR_LAB_HELPER | HERDR_TEST_* | PI_CODEX_NATIVE_PACKAGE) continue ;;
+      CLAUDE* | CODEX* | PI_* | HERDR_* | TMUX* | CMUX* | ZELLIJ* | PASEO_* | T3CODE_* | ORCA_* | REX_* | \
+        TERM_PROGRAM | \
+        CURSOR_AGENT | CURSOR_INVOKED_AS | GEMINI_CLI | GROK_AGENT | ATLASSIAN_AGENT_TYPE | ROVODEV_CLI | \
+        FM_TASK_INBOX | FM_PUBLIC_FOLLOWUP_PRIMARY_HOME | \
+        FM_SESSION_* | FM_LEASE_HOLDER_SESSION | \
+        FM_SUPERVISOR_TARGET | FM_SUPERVISOR_BACKEND | FM_PI_HARNESS | \
+        AK_LIFECYCLE_POLICY | AK_LIFECYCLE_SUPERVISOR | AK_LIFECYCLE_SUPERVISOR_DECLARATION)
+        unset -v -- "$name" 2>/dev/null || true
+        ;;
+    esac
+  done < <(compgen -e)
+}
+if [ "${FM_TEST_KEEP_AMBIENT_ENV:-0}" != 1 ]; then
+  fm_test_scrub_ambient_env
+fi
 
 # Write the tracked default backlog configuration into a fixture home. Never copy
 # "$ROOT/.tasks.toml": an operator's primary checkout keeps a gitignored override
@@ -954,6 +998,65 @@ fm_write_meta() {
   for kv in "$@"; do
     printf '%s\n' "$kv" >> "$file"
   done
+}
+
+# fm_test_review_file <home> <target> <head> [key=value | -key ...]: write the
+# exact-head non-author review file bin/fm-review-file-lib.sh reads before a
+# merge of <target> (a pull request URL or local:<task-id>) at <head>, and echo
+# its path. The defaults are an approving codex review of a task whose record
+# holds the lines FM_TEST_AUTHOR_META lists. --meta=<file> first takes the
+# author from that task record instead. key=value replaces or adds a key;
+# -key drops it.
+# shellcheck disable=SC2034 # The suites that source this file write it into task records.
+FM_TEST_AUTHOR_META=(harness=claude model=claude-test-author)
+fm_test_review_file() {
+  local home=$1 target=$2 head=$3 path kv key i found author_tool=claude author_model=claude-test-author
+  local author_seat=claude:default seat=codex:default tool=codex model=gpt-test-reviewer author
+  shift 3
+  path=$(FM_HOME="$home" bash -c '. "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" && fm_review_file_path "$2" "$3"' \
+    _ "$ROOT" "$target" "$head") || return 1
+  case "${1:-}" in
+    --meta=*)
+      author=$(bash -c '. "$1/bin/fm-review-file-lib.sh" && fm_review_file_author "$2" &&
+        printf "%s\n%s\n%s\n" "$FM_REVIEW_FILE_AUTHOR_TOOL" "$FM_REVIEW_FILE_AUTHOR_MODEL" "$FM_REVIEW_FILE_AUTHOR_SEAT"' \
+        _ "$ROOT" "${1#--meta=}") || return 1
+      author_tool=$(sed -n 1p <<< "$author")
+      [ -z "$(sed -n 2p <<< "$author")" ] || author_model=$(sed -n 2p <<< "$author")
+      author_seat=$(sed -n 3p <<< "$author")
+      [ "$author_seat" != "$seat" ] || seat=codex:reviewer
+      # A task record without a model needs a reviewer on another tool.
+      if [ "$author_tool" = "$tool" ]; then
+        tool=droid model=glm-test-reviewer seat=droid:default
+      fi
+      shift
+      ;;
+  esac
+  local -a lines=(format=fm-review-file-v1 "target=$target" "head=$head" "tool=$tool" "model=$model"
+    "seat=$seat" "author_tool=$author_tool" "author_model=$author_model" "author_seat=$author_seat" verdict=APPROVE)
+  for kv in "$@"; do
+    case "$kv" in
+      -*)
+        key=${kv#-}
+        for i in "${!lines[@]}"; do
+          [ "${lines[$i]%%=*}" != "$key" ] || unset 'lines[i]'
+        done
+        ;;
+      *)
+        key=${kv%%=*}
+        found=false
+        for i in "${!lines[@]}"; do
+          if [ "${lines[$i]%%=*}" = "$key" ]; then
+            lines[i]=$kv
+            found=true
+          fi
+        done
+        [ "$found" = true ] || lines+=("$kv")
+        ;;
+    esac
+  done
+  mkdir -p "${path%/*}" || return 1
+  printf '%s\n' "${lines[@]}" > "$path" || return 1
+  printf '%s\n' "$path"
 }
 
 # fm_write_secondmate_meta <file> <home> [window] [projects] [harness]: write the

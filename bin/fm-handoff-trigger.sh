@@ -6,17 +6,20 @@
 # auto-compact falls to the configured percentage (default 15), the session
 # receives ONE instruction, as hook additionalContext, once per context cycle.
 # Compaction-first: auto-compaction is the routine reset on the same harness, so
-# the instruction is normally a CAPTURE step - file every piece of open work that
-# lives only in the chat into its durable record, then let auto-compaction run;
-# it never asks for a successor and never gates a stop. A cycle ends in a
+# the instruction is normally a CAPTURE step - before any new work, file every
+# piece of open work that lives only in the chat into its durable record, file
+# anything new at once after that, then let auto-compaction run; it never asks
+# for a successor and never gates a stop. A cycle ends in a
 # planned FRESH START (a handoff written from the mission ledger with
 # bin/fm-ledger.sh handoff, to a live successor the session launches with
-# bin/fm-handoff-launch.sh; a second mate asks its parent to relaunch it) only
+# bin/fm-handoff-launch.sh; a second mate asks its parent to relaunch it with
+# bin/fm-handoff-relaunch.sh request) only
 # at the drift cap: once the transcript holds fresh-start-after compaction
 # boundaries, or when the first context reading after the latest compaction is
 # at or above fresh-start-context-tokens. fresh-start-after=0 restores a handoff
-# every cycle. A handoff for quota exhaustion or a harness switch is a
-# deliberate handoff the session or the captain starts on the same paths.
+# every cycle. A handoff for a failed compaction, quota exhaustion, or a harness
+# switch is a deliberate handoff the session or the captain starts on the same
+# paths.
 #
 # CONTEXT LEFT. Claude Code does not hand hooks its own "% until auto-compact"
 # figure, and the status line's context_window.remaining_percentage measures
@@ -111,11 +114,18 @@
 # session is still alive, so no external exit is required. When the launcher
 # records a failed launch for this session at or after this cycle's firing
 # (state/.handoff-launch-failed, owned by bin/fm-handoff-lib.sh), the whole
-# restart gate is released for the cycle: the session survived, keeps the lock,
-# and keeps supervising, so it is no longer handing off. A later launch in the
-# same cycle removes that record and the gate applies again. A second mate never launches its own
-# successor and is not gated: its trigger instruction has it append one
-# relaunch request to its parent channel and stop.
+# restart gate is released for the cycle once unacknowledged successor terminals
+# are cleaned up: the session survived, keeps the lock, and keeps supervising,
+# so it is no longer handing off. If failed-attempt cleanup recorded unclosed
+# successor handles in state/.handoff-cleanup-failed for this cycle and live
+# lock owner, Stop blocks once (respecting stop_hook_active and stop policy)
+# naming those handles, and clears automatically once Orca confirms them gone.
+# A later launch in the same cycle removes those records and the gate applies
+# again. A second mate never launches its own
+# successor: its trigger instruction has it run `bin/fm-handoff-relaunch.sh
+# request <handoff file>`, which owns the durable request to its parent, and
+# its stop is blocked until that script reports a request recorded at or after
+# this cycle's firing.
 # An ordinary stop is never gated.
 # A stop that already follows a block (stop_hook_active) is allowed, so the
 # gate blocks at most once per turn and never wedges the session. It cannot
@@ -227,6 +237,68 @@ marker_launch_failed() {
   . "$SCRIPT_DIR/fm-handoff-lib.sh"
   fm_handoff_launch_failed_since "$STATE" "$at"
 }
+# orca_handle_confirmed_gone: 0 only when Orca proves <handle> is absent or
+# closed (connected=false, writable=false). Any read error stays conservative.
+orca_handle_confirmed_gone() { # <handle>
+  local handle=$1 out='' rc=0
+  case "$handle" in
+    ''|-*|none|unknown|*[!A-Za-z0-9_.:%-]*) return 1 ;;
+  esac
+  command -v orca >/dev/null 2>&1 || return 1
+  if ! declare -F fm_run_timed >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-timeout-lib.sh
+    . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  fi
+  out=$(FM_ORCA_CLI_CACHE=0 fm_run_timed 2 orca terminal show --terminal "$handle" --json 2>/dev/null) || rc=$?
+  [ -n "$out" ] || return 1
+  if printf '%s' "$out" | jq -e '.ok == false and ((.error.code // "") == "terminal_handle_stale" or (.error.code // "") == "selector_not_found")' >/dev/null 2>&1; then
+    return 0
+  fi
+  [ "$rc" -eq 0 ] || return 1
+  printf '%s' "$out" | jq -e --arg h "$handle" '
+    .ok != false and ((.result.terminal // .terminal // .) |
+      type == "object" and .handle == $h and .connected == false and .writable == false)' >/dev/null 2>&1
+}
+# marker_cleanup_failed: true when a failed launch in this cycle left one or
+# more unacknowledged successor handles that could not be closed while this
+# session still holds state/.lock. Clears the sidecar once all handles are gone.
+CLEANUP_FAILED_HANDLES=
+marker_cleanup_failed() {
+  local record="$STATE/.handoff-cleanup-failed" at line current_line='' pid backend handles rest h remaining=''
+  local shape='^at=([0-9]+) pid=([0-9]+) nonce=(none|[a-f0-9]+) backend=(orca|tmux) handles=([A-Za-z0-9_.:%][A-Za-z0-9_.:%-]*(,[A-Za-z0-9_.:%][A-Za-z0-9_.:%-]*)*) reason=[A-Za-z0-9_.:-]+$'
+  CLEANUP_FAILED_HANDLES=
+  [ -f "$record" ] && [ ! -L "$record" ] || return 1
+  at=$(marker_epoch) || return 1
+  IFS= read -r line < "$record" || [ -n "$line" ] || return 1
+  [[ $line =~ $shape ]] || return 1
+  pid=${BASH_REMATCH[2]}
+  backend=${BASH_REMATCH[4]}
+  handles=${BASH_REMATCH[5]}
+  [ "$pid" != 0 ] && [ "$pid" = "$(cat "$STATE/.lock" 2>/dev/null)" ] || return 1
+  [ "${BASH_REMATCH[1]}" -ge "$at" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  rest=$handles
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      *,*) h=${rest%%,*}; rest=${rest#*,} ;;
+      *) h=$rest; rest= ;;
+    esac
+    [ -n "$h" ] || continue
+    if [ "$backend" = orca ] && orca_handle_confirmed_gone "$h"; then
+      continue
+    fi
+    remaining="${remaining:+$remaining,}$h"
+  done
+  if [ -z "$remaining" ]; then
+    if [ -f "$record" ] && [ ! -L "$record" ]; then
+      IFS= read -r current_line < "$record" || current_line=
+      [ "$current_line" != "$line" ] || rm -f "$record" 2>/dev/null || true
+    fi
+    return 1
+  fi
+  CLEANUP_FAILED_HANDLES=$remaining
+  return 0
+}
 if [ "$EVENT" = Stop ]; then
   # Shared quota/park policy also covers this parallel Stop writer.
   # shellcheck source=bin/fm-stop-policy-lib.sh
@@ -243,9 +315,20 @@ if [ "$EVENT" = Stop ]; then
       *) HANDOFF_MARKER=1 ;;
     esac
   fi
-  # A failed successor launch releases this cycle's whole restart gate: the
-  # surviving session keeps supervising, so it is not handing off any more.
-  [ -z "$HANDOFF_MARKER" ] || ! marker_launch_failed || exit 0
+  # A failed successor launch releases this cycle's whole restart gate once
+  # unacknowledged successor terminals are cleaned up: the surviving session
+  # keeps supervising, so it is not handing off any more. If cleanup failed to
+  # close a spawned successor terminal, block once naming the remaining handles.
+  if [ -n "$HANDOFF_MARKER" ] && marker_launch_failed; then
+    if ! marker_cleanup_failed; then
+      exit 0
+    fi
+    [ "$(printf '%s' "$PAYLOAD" | jq -r '.stop_hook_active // false' 2>/dev/null)" != true ] || exit 0
+    fm_stop_policy_allows_stop "$PAYLOAD" charge && exit 0
+    printf 'Firstmate restart gate: the failed successor launch could not close unacknowledged terminal handle(s): %s. Close them (for example: orca terminal close --terminal <handle>) before going idle so no orphaned successor stalls read-only against state/.lock, or retry bin/fm-handoff-launch.sh.\n' \
+      "$CLEANUP_FAILED_HANDLES" >&2
+    exit 2
+  fi
   [ -n "$HANDOFF_MARKER" ] ||
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-order.sh" handing-off 2>/dev/null || exit 0
   [ "$(printf '%s' "$PAYLOAD" | jq -r '.stop_hook_active // false' 2>/dev/null)" != true ] || exit 0
@@ -259,9 +342,16 @@ if [ "$EVENT" = Stop ]; then
     exit 2
   fi
   # Successor gate: only a fresh-start firing in this cycle owes a successor;
-  # a capture firing or a handoff recorded for stow does not, and a second
-  # mate asks its parent for a relaunch instead.
-  if [ -n "$HANDOFF_MARKER" ] && ! fm_root_is_secondmate_home "$FM_ROOT"; then
+  # a capture firing or a handoff recorded for stow does not. A second mate
+  # owes its parent a recorded relaunch request instead.
+  if [ -n "$HANDOFF_MARKER" ] && fm_root_is_secondmate_home "$FM_ROOT"; then
+    FIRED_AT=$(marker_epoch) || exit 0
+    if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-handoff-relaunch.sh" requested "$FIRED_AT" 2>/dev/null; then
+      fm_stop_policy_allows_stop "$PAYLOAD" charge && exit 0
+      printf '%s\n' 'Firstmate restart gate: this second mate fired a planned fresh start, but no relaunch request is recorded for it. Run bin/fm-handoff-relaunch.sh request <handoff document path>; it asks the parent once, on the parent channel, to relaunch this second mate. Then end this turn and wait.' >&2
+      exit 2
+    fi
+  elif [ -n "$HANDOFF_MARKER" ]; then
     LAUNCH="$STATE/.handoff-successor"
     # shellcheck source=bin/fm-session-lock-lib.sh
     . "$SCRIPT_DIR/fm-session-lock-lib.sh"
@@ -351,11 +441,11 @@ LEFT=$(fm_compact_left_percent "$TOKENS" "$COMPACT_AT")
 find "$STATE" -maxdepth 1 -name '.handoff-trigger.*' -type f -mtime +30 -exec rm -f {} + 2>/dev/null
 
 if [ "$MODE" = capture ]; then
-  MESSAGE="Firstmate context capture, from this home's tracked Claude hook: about ${LEFT}% of context is left before auto-compact (${TOKENS} of ${COMPACT_AT} tokens). Auto-compaction is this session's routine reset, so do not hand off or launch a successor unless the captain asks for a handoff, such as for a quota limit or a harness switch, and do not run /compact by hand. Before it lands, file every piece of open work that lives only in this chat into its durable record: every open ask, approved proposal, and captain order with no backlog item yet as its own item with bin/fm-ledger.sh intake, each item's note brought current, new captain goals in the dispatch log (bin/fm-dispatch-log.sh), and pending captain calls as holds (bin/fm-captain-hold.sh); route durable knowledge as the stow skill describes. After compaction the re-entry card lists open orders, decisions, overdue goals, and workers; drain the wake queue and run bin/fm-crew-state.sh before acting on any PR, worker, or decision fact the summary carries, because the summary can be stale. Compactions so far: ${BOUNDARIES}; a planned fresh start comes after ${FRESH_AFTER}. This instruction fires once per context cycle."
+  MESSAGE="Firstmate context capture, from this home's tracked Claude hook: about ${LEFT}% of context is left before auto-compact (${TOKENS} of ${COMPACT_AT} tokens). Auto-compaction is this session's routine reset, so do not hand off or launch a successor unless a compaction fails, for a quota limit or a harness switch, or when the captain asks for a handoff, and do not run /compact by hand. Capture first, before you start any new work: file every piece of open work that lives only in this chat into its durable record: every open ask, approved proposal, and captain order with no backlog item yet as its own item with bin/fm-ledger.sh intake, each item's note brought current, new captain goals in the dispatch log (bin/fm-dispatch-log.sh), and pending captain calls as holds (bin/fm-captain-hold.sh); route durable knowledge as the stow skill describes. After that, file anything new at once, so the ledger stays current until the compaction lands. After compaction the re-entry card lists open orders, decisions, overdue goals, and workers; drain the wake queue and run bin/fm-crew-state.sh before acting on any PR, worker, or decision fact the summary carries, because the summary can be stale. Compactions so far: ${BOUNDARIES}; a planned fresh start comes after ${FRESH_AFTER}. This instruction fires once per context cycle."
 else
   MESSAGE="Firstmate planned fresh start, from this home's tracked Claude hook: about ${LEFT}% of context is left before auto-compact (${TOKENS} of ${COMPACT_AT} tokens), and ${REASON}, so this cycle ends in a handoff to a fresh session instead of another compaction. Capture first, because the limit can land at any point: file every open ask, approved proposal, and captain order that has no backlog item yet as its own item with bin/fm-ledger.sh intake, bring each item's note current, and persist every decision and piece of durable knowledge this session holds (the stow skill covers this). Then write a new handoff with bin/fm-ledger.sh handoff --doc <new handoff file> --note-file <short note of what is in flight right now>: it adds that note to the ledger plan, never continues an earlier handoff, and records the document with bin/fm-order.sh handoff --doc. If bin/fm-ledger.sh cannot read the backlog, do not skip the handoff: write a new handoff document yourself with the in-flight note, the open work, and bin/fm-dispatch-log.sh open, record it with bin/fm-order.sh handoff --doc <that file>, and say in it that the ledger was unreadable. A fact that arrives after you record the document goes into its durable record, never an addendum file, because the successor reads only the hashed document and re-checks live records at pickup."
   if fm_root_is_secondmate_home "$FM_ROOT"; then
-    MESSAGE="$MESSAGE This is a second mate, so never launch your own successor: append to your parent channel that your handoff is written, name the handoff document, and ask the parent to relaunch you, once, then end this turn."
+    MESSAGE="$MESSAGE This is a second mate, so never launch your own successor: run bin/fm-handoff-relaunch.sh request <handoff file>, which asks your parent once, on the parent channel, to relaunch you from that document and keeps the request open there until the relaunch is done. A relaunch request written as ordinary status text is not that record. Then end this turn and wait."
   else
     MESSAGE="$MESSAGE Launch your successor with bin/fm-handoff-launch.sh <handoff file>. Run it with the Bash tool's run_in_background=true, because a foreground tool timeout cannot cover its setup plus the ten-minute protocol deadline, and collect the launcher's exit status and output before reporting readiness. It requires the successor to read the document, write its nonce-bound acknowledgement with bin/fm-handoff-ack.sh, and take the session lock before state/.handoff-successor clears this turn's gate. The successor confirms the handoff sha256 and stops on a mismatch. The lock transfers while this session is still alive, so do not wait for an external exit. The successor then runs bin/fm-session-start.sh. After verified transfer, end this turn and retire the predecessor session. If both attempts fail within ten minutes, the launcher emits handoff_failed; report that failure instead of claiming readiness. A failure with reason=unresolved is not final: a later handoff_ack with reason=lock_transferred for the same nonce means the transfer committed."
   fi

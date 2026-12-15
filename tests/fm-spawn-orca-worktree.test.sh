@@ -965,6 +965,172 @@ test_orca_droid_relaunch_stays_on_droid_through_fm_control() {
   pass "fm-control relaunches a closed or stop-unverifiable Orca Droid task on Droid in a new terminal with re-armed hooks"
 }
 
+# orca_droid_screen_case <name> <screen-mode>: a closed Orca Droid task whose
+# replacement terminal answers its --screen reads in <screen-mode>:
+#   delayed      - every read sleeps 8s before the first completes, then shows
+#                  the affirmative trust dialog until a trust Enter arrives and
+#                  Droid's idle frame once the prompt hook has run;
+#   unavailable  - a fast screen-unavailable stream holding the same dialog;
+#   hung         - a reader that never answers.
+# The `droid` stand-in runs its prompt hook only after a trust Enter: an empty
+# Enter sent once the readiness gate has started reading the screen.
+orca_droid_screen_case() {
+  local gen
+  orca_relaunch_case "$1"
+  echo 'harness=droid' >> "$HOME_DIR/state/$TASK.meta"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$HOME_DIR/state" "$TASK")
+  echo "busy_gen=$gen" >> "$HOME_DIR/state/$TASK.meta"
+  printf '%s\n' "$gen" > "$HOME_DIR/state/$TASK.droid-session-end"
+  orca_relaunch_show false operator_close
+  orca_droid_pane
+  printf '%s\n' "$2" > "$CASE_DIR/screen-mode"
+  node -e 'process.stdout.write(JSON.stringify({ ok: true, result: { terminal: { source: process.argv[1],
+  tail: ["Trust this folder?", "> 1. Trust this folder", "  2. Exit without trusting", "Enter to confirm · Esc to exit"] } } }));' \
+    screen > "$CASE_DIR/trust-screen.json"
+  node -e 'const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+t.result.terminal.source = "screen-unavailable"; process.stdout.write(JSON.stringify(t));' \
+    "$CASE_DIR/trust-screen.json" > "$CASE_DIR/trust-unavailable.json"
+  cat > "$FB/droid" <<'SH'
+#!/usr/bin/env bash
+pwd -P > "$FM_TEST_ORCA_DIR/droid-cwd"
+prev=
+for a in "$@"; do
+  [ "$prev" != --settings ] || settings=$a
+  prev=$a
+done
+i=0
+while [ ! -e "$FM_TEST_ORCA_DIR/trust-entered" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+[ -e "$FM_TEST_ORCA_DIR/trust-entered" ] || exec sleep 120
+jq -r '.hooks.UserPromptSubmit[0].hooks[0].command' "$settings" > "$FM_TEST_ORCA_DIR/submit-hook"
+printf '{"hook_event_name":"UserPromptSubmit","prompt":"brief"}' | bash "$FM_TEST_ORCA_DIR/submit-hook"
+touch "$FM_TEST_ORCA_DIR/hook-done"
+exec sleep 120
+SH
+  chmod +x "$FB/droid"
+  mv "$FB/orca" "$FB/orca-pane"
+  cat > "$FB/orca" <<'SH'
+#!/usr/bin/env bash
+DIR=$FM_TEST_ORCA_DIR
+case "$*" in
+  "terminal read --terminal term-new --screen"*)
+    touch "$DIR/screen-read-started"
+    case "$(cat "$DIR/screen-mode")" in
+      unavailable)
+        cat "$DIR/trust-unavailable.json"
+        exit 0
+        ;;
+      hung)
+        printf '%s\n' "$$" >> "$DIR/screen-hung.pids"
+        exec sleep 600
+        ;;
+    esac
+    if [ ! -e "$DIR/screen-delayed-done" ]; then
+      printf '%s\n' "$$" >> "$DIR/screen-delayed.entries"
+      sleep 8
+      touch "$DIR/screen-delayed-done"
+      cat "$DIR/trust-screen.json"
+      exit 0
+    fi
+    if [ -e "$DIR/trust-entered" ]; then
+      i=0
+      while [ ! -e "$DIR/hook-done" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+      cat "$DIR/screen.json"
+      exit 0
+    fi
+    cat "$DIR/trust-screen.json"
+    exit 0
+    ;;
+esac
+# The launch Enter precedes the readiness gate's first screen read.
+if [ -e "$DIR/screen-read-started" ] && [ "$1 $2 $3 $4 $5" = "terminal send --terminal term-new --text" ] \
+  && [ -z "$6" ] && [ "$7" = --enter ]; then
+  printf 'Enter\n' >> "$DIR/trust-enter.log"
+  touch "$DIR/trust-entered"
+fi
+exec "$(dirname "$0")/orca-pane" "$@"
+SH
+  chmod +x "$FB/orca"
+}
+
+orca_droid_screen_relaunch() {  # [env assignments...] -> sets OUT, STATUS, ELAPSED
+  local start
+  start=$(date +%s)
+  STATUS=0
+  OUT=$(env -u FM_DROID_CAPTURE_TIMEOUT FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" HOME="$CASE_DIR/user-home" CLAUDE_CONFIG_DIR='' \
+    FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$CASE_DIR" FM_TEST_ORCA_NEW_TERMINAL=term-new \
+    FM_TEST_ORCA_BOOT_EPOCH=2000 FM_DROID_POLL_INTERVAL=0.1 FM_DROID_READY_POLLS=2 PATH="$FB:$PATH" "$@" \
+    "$ROOT/bin/fm-control.sh" "$TASK" relaunch --harness droid --note 'terminal closed' 2>&1) || STATUS=$?
+  ELAPSED=$(($(date +%s) - start))
+}
+
+orca_droid_screen_cleanup() {
+  local pid
+  cat "$CASE_DIR/pane.pid" "$CASE_DIR/screen-hung.pids" "$CASE_DIR/screen-delayed.entries" 2>/dev/null \
+    | while read -r pid; do
+      pkill -P "$pid" 2>/dev/null || true
+      kill "$pid" 2>/dev/null || true
+    done
+}
+
+orca_droid_trust_enters() {
+  [ -f "$CASE_DIR/trust-enter.log" ] || { echo 0; return 0; }
+  wc -l < "$CASE_DIR/trust-enter.log" | tr -d ' '
+}
+
+test_orca_droid_startup_waits_out_a_delayed_screen_snapshot() {
+  local gen new_gen status_text
+  orca_droid_screen_case droid-delayed-screen delayed
+  gen=$(orca_meta_field busy_gen)
+  orca_droid_screen_relaunch
+  orca_droid_screen_cleanup
+  status_text=$(cat "$HOME_DIR/state/$TASK.status" 2>/dev/null || true)
+  [ -s "$CASE_DIR/screen-delayed.entries" ] || fail "the default capture never entered the delayed screen read"$'\n'"$OUT"
+  expect_code 0 "$STATUS" "an Orca Droid start whose screen snapshot takes 8s must succeed under the default bound (trust keys: $(orca_droid_trust_enters))"$'\n'"$OUT"$'\n'"$status_text"
+  [ -e "$CASE_DIR/screen-delayed-done" ] || fail "the delayed screen read must complete under the default bound"
+  [ "$(orca_droid_trust_enters)" = 1 ] || fail "the delayed trust dialog must get exactly one trust Enter, got $(orca_droid_trust_enters)"
+  new_gen=$(orca_meta_field busy_gen)
+  [ -n "$new_gen" ] && [ "$new_gen" != "$gen" ] || fail "the replacement must arm a new busy generation, got '$new_gen'"
+  assert_contains "$(cat "$HOME_DIR/state/$TASK.busy-state")" "gen=$new_gen" \
+    "readiness must rest on the current generation's hook"
+  assert_contains "$(cat "$HOME_DIR/state/$TASK.busy-state")" 'state=busy source=droid-hook event=user-prompt-submit' \
+    "readiness must rest on the replacement's prompt hook"
+  pass "an Orca Droid start waits out an 8s screen snapshot, answers trust once, and confirms the current hook"
+}
+
+test_orca_droid_startup_sends_no_key_for_an_unavailable_screen() {
+  local status_text
+  orca_droid_screen_case droid-unavailable-screen unavailable
+  orca_droid_screen_relaunch
+  orca_droid_screen_cleanup
+  status_text=$(cat "$HOME_DIR/state/$TASK.status" 2>/dev/null || true)
+  expect_code 1 "$STATUS" "a screen-unavailable stream must not confirm an Orca Droid start"$'\n'"$OUT"
+  [ "$(orca_droid_trust_enters)" = 0 ] || fail "a screen-unavailable trust dialog must get no key, got $(orca_droid_trust_enters)"
+  assert_contains "$status_text" 'Droid viewport capture never succeeded' \
+    "the refusal must name the failed viewport capture"
+  pass "an Orca Droid start sends no trust key for a screen-unavailable stream showing the dialog"
+}
+
+test_orca_droid_startup_bounds_a_hung_screen_reader() {
+  local status_text pid survivors=
+  orca_droid_screen_case droid-hung-screen hung
+  orca_droid_screen_relaunch FM_DROID_CAPTURE_TIMEOUT=1
+  status_text=$(cat "$HOME_DIR/state/$TASK.status" 2>/dev/null || true)
+  while read -r pid; do
+    ! kill -0 "$pid" 2>/dev/null || survivors="$survivors $pid"
+  done < "$CASE_DIR/screen-hung.pids"
+  orca_droid_screen_cleanup
+  [ -z "$survivors" ] || fail "the timed-out screen readers$survivors must not survive the spawn"
+  [ -s "$CASE_DIR/screen-hung.pids" ] || fail "the capture never entered the hung screen read"$'\n'"$OUT"
+  expect_code 1 "$STATUS" "a hung Orca screen reader must fail the Droid start"$'\n'"$OUT"
+  [ "$ELAPSED" -lt 30 ] || fail "a 1s capture override must bound the hung reader, took ${ELAPSED}s"
+  [ "$(orca_droid_trust_enters)" = 0 ] || fail "a hung reader must lead to no trust key"
+  assert_contains "$status_text" 'Droid viewport capture never succeeded (last exit 124)' \
+    "the bounded failure must record the timeout"
+  pass "an explicit 1s capture override bounds a hung Orca screen reader with no trust key"
+}
+
 test_orca_relaunch_refuses_without_proof_of_a_stopped_agent() {
   local name agent='' standin
   standin=$(fm_agent_standin "$TMP_ROOT/relaunch-standin") || standin=
@@ -1916,6 +2082,9 @@ test_orca_droid_relaunch_connected_shell_without_marker
 test_orca_droid_relaunch_rebinds_only_after_stop_and_terminal_proof
 test_orca_droid_relaunch_stays_on_droid_through_fm_control
 test_orca_droid_aborted_rebind_keeps_its_stop_proof_for_a_retry
+test_orca_droid_startup_waits_out_a_delayed_screen_snapshot
+test_orca_droid_startup_sends_no_key_for_an_unavailable_screen
+test_orca_droid_startup_bounds_a_hung_screen_reader
 test_orca_launch_uses_controlled_tmux_environment
 test_orca_allowlist_without_source_warns
 test_orca_spawn_waits_for_a_slow_pane_before_a_later_failure

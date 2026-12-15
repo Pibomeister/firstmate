@@ -66,15 +66,19 @@ change (ruling `closure-requires-independent-verification`).
 
 ## Cycles
 
-At most two fix-and-verify cycles after the first pass. The third stops with an explicit
-blocked-or-replan decision, and anything still open is reported rather than looped (ruling
-`two-fix-cycles-then-stop`).
+The ledger, the evidence bar and the verdict are in
+[review convergence](convergence.md): `ak review scope` before
+the round, `ak review ledger add` for every line, and `ak review decide` for the verdict.
+
+At most two fix-and-verify cycles after the first pass, so three rounds per scope. The third stops
+with an explicit blocked-or-replan decision, and anything still open is reported rather than looped
+(ruling `two-fix-cycles-then-stop`).
 
 The decision takes one of four values in `fix_cycles.exhausted_action`:
 
 | Open at the cap | Decision |
 |---|---|
-| Only P3 findings | `merge-with-follow-ups`: recommend merge, each P3 listed in `fix_cycles.follow_ups`; the verdict may be `approved` |
+| Only filed rows: P2, P3, pre-existing, uncited convention or unreproduced findings | `merge-with-follow-ups`: recommend merge, each listed in `fix_cycles.follow_ups` with its follow-up reference; `decide` still parks it with `captain-hold` and a human decides the merge |
 | A finding theme the last two cycles both reopened | `design-decision`: name the theme and the design question behind it; no further patch is proposed |
 | Anything else | `blocked` or `replan` |
 
@@ -82,8 +86,10 @@ The theme is the cause the findings share, not their fingerprints: two cycles th
 different bound on the same input are one theme. A cycle a human authorizes after the decision is
 recorded in `fix_cycles.extensions` with `authorized_by: human` and when; the operator attests the
 human authorization, and the record does not prove it. The cycle is reviewed here, as a delta
-over the commits since the last reviewed head, and that delta may approve. It never opens a new full
-scope over the whole change, and a cycle past the cap with no extension entry is refused.
+over the commits since the last reviewed head. It never opens a new full scope over the whole
+change, and a cycle past the cap with no extension entry is refused. At the cap, including after
+that extension round, `ak review decide` parks with `captain-hold` for a human. It never approves
+on its own.
 
 ## Baseline reset
 
@@ -91,8 +97,9 @@ Where architecture, requirements, the comparison base or the affected surface ch
 affected approvals are invalidated and a new baseline is deliberately established. That is a new
 review scope with its own pass 1, not an unbounded third delta loop, and it is not the third cycle
 the cap forbids wearing a different name (ruling `delta-baseline-reset-not-third-loop`). The fix
-commits, a reached cap, a replan, and a rebase that leaves the patch and the requirements unchanged
-are not material changes: each continues as a delta.
+commits, a reached cap, and a replan or rebase that leaves the accepted requirements, the relevant
+architecture and the patch all unchanged are not material changes: each continues as a delta, and so
+does a same-finding replan that changes only the patch while none of the triggers above applies.
 
 The run records its comparison base, its reviewed head and the last head verified in the delta loop,
 so the three are never conflated (ruling `delta-baseline-reset-not-third-loop`). A verification

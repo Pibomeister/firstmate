@@ -374,10 +374,12 @@ test_lab_tmux_cleanup_spares_the_operator_server() {
 }
 
 test_lab_home_helper() {
-  local lab populated unlistable newline out rc
+  local lab populated linked before unlistable newline raw spelling named out rc
   # create on an absent path mints the marker and the stock layout.
   lab=$("$LABHOME" create "$TMP/lab-new"); rc=$?
   expect_code 0 "$rc" "lab-home: create must succeed on a fresh path"
+  [ "$lab" = "$TMP/lab-new" ] \
+    || fail "lab-home: create must print a canonical argument unchanged, got '$lab'"
   assert_present "$lab/.fm-lab-home" "lab-home: create must write the marker"
   for d in state data config projects; do
     [ -d "$lab/$d" ] || fail "lab-home: missing stock dir $d"
@@ -400,7 +402,110 @@ test_lab_home_helper() {
   out=$("$LABHOME" create "$newline" 2>&1); rc=$?
   [ "$rc" -ne 0 ] || fail "lab-home: create on a dir holding a newline-named entry must refuse"
   assert_absent "$newline/.fm-lab-home" "lab-home: newline-entry create must not write the marker"
-  pass "fm-lab-home: create mints marked stock homes only on fresh empty dirs; anything else is refused"
+  # create prints the canonical path, the only spelling the gate admits. A
+  # temp dir reached through a symlinked parent and a doubled slash (a macOS
+  # TMPDIR) is the caller spelling that the gate must keep refusing.
+  mkdir -p "$TMP/real-tmp"
+  ln -s "$TMP/real-tmp" "$TMP/tmp-alias"
+  raw="$TMP/tmp-alias//lab-recipe"
+  lab=$("$LABHOME" create "$raw"); rc=$?
+  expect_code 0 "$rc" "lab-home: create must succeed through a symlinked parent and a doubled slash"
+  [ "$lab" = "$TMP/real-tmp/lab-recipe" ] \
+    || fail "lab-home: create must print the canonical path, got '$lab'"
+  out=$(run_guard_lib_home "$NORMAL_CWD" "$lab" NO_MISTAKES_GATE=1); rc=$?
+  expect_code 0 "$rc" "lab-home: the gate must admit the path create printed"
+  assert_contains "$out" "lab home $lab" "lab-home: the permit should name the printed path"
+  for spelling in "$raw" "$TMP/tmp-alias/lab-recipe" "$TMP/real-tmp//lab-recipe"; do
+    out=$(run_guard_lib_home "$NORMAL_CWD" "$spelling" NO_MISTAKES_GATE=1); rc=$?
+    expect_code 3 "$rc" "lab-home: the gate must still refuse the noncanonical spelling $spelling"
+    assert_contains "$out" "$ENV_MSG" "lab-home: noncanonical-spelling refusal message"
+  done
+  # refuses a populated dir reached through a symlink, rather than reading the
+  # link as empty: nothing is printed, the target is untouched, the gate refuses it.
+  linked="$TMP/linked-populated"
+  mkdir -p "$linked/state" "$linked/config" "$linked/data" "$linked/projects"
+  echo x > "$linked/state/x.meta"
+  ln -s "$linked" "$TMP/populated-link"
+  before=$(find "$linked" -mindepth 1 -maxdepth 1 | sort)
+  out=$("$LABHOME" create "$TMP/populated-link" 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create through a symlink to a populated dir must refuse"
+  [ -z "$out" ] || fail "lab-home: a refused create must print no path, got '$out'"
+  [ "$(find "$linked" -mindepth 1 -maxdepth 1 | sort)" = "$before" ] \
+    || fail "lab-home: a refused create must leave the symlink target unchanged"
+  out=$(run_guard_lib_home "$NORMAL_CWD" "$linked" NO_MISTAKES_GATE=1); rc=$?
+  expect_code 3 "$rc" "lab-home: the gate must refuse a populated dir that create refused through a symlink"
+  # a symlink to a fresh empty dir is still a lab, printed as its target.
+  mkdir -p "$TMP/linked-empty"
+  ln -s "$TMP/linked-empty" "$TMP/empty-link"
+  lab=$("$LABHOME" create "$TMP/empty-link"); rc=$?
+  expect_code 0 "$rc" "lab-home: create must succeed through a symlink to an empty dir"
+  [ "$lab" = "$TMP/linked-empty" ] \
+    || fail "lab-home: create through a symlink must print the target's canonical path, got '$lab'"
+  out=$(run_guard_lib_home "$NORMAL_CWD" "$lab" NO_MISTAKES_GATE=1); rc=$?
+  expect_code 0 "$rc" "lab-home: the gate must admit the target that create marked through a symlink"
+  # refuses a newline-ending name whose sibling without the newline is a
+  # symlink to a populated home.
+  named="$TMP/renamed/home"$'\n'
+  mkdir -p "$TMP/renamed-populated/state" "$TMP/renamed-populated/config" \
+    "$TMP/renamed-populated/data" "$TMP/renamed-populated/projects" "$named"
+  echo x > "$TMP/renamed-populated/state/x.meta"
+  ln -s "$TMP/renamed-populated" "$TMP/renamed/home"
+  before=$(find "$TMP/renamed-populated" -mindepth 1 -maxdepth 1 | sort)
+  out=$("$LABHOME" create "$named" 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create must refuse a path that resolves to another directory"
+  [ -z "$out" ] || fail "lab-home: a refused create must print no path, got '$out'"
+  [ "$(find "$TMP/renamed-populated" -mindepth 1 -maxdepth 1 | sort)" = "$before" ] \
+    || fail "lab-home: a refused create must leave the directory it did not name unchanged"
+  assert_absent "$named/.fm-lab-home" "lab-home: a refused create must not mark the named directory"
+  out=$(run_guard_lib_home "$NORMAL_CWD" "$TMP/renamed-populated" NO_MISTAKES_GATE=1); rc=$?
+  expect_code 3 "$rc" "lab-home: the gate must refuse a populated dir that create did not mark"
+  # refuses when that sibling symlink points back at the newline-ending directory
+  # itself, which is populated: no marker may land inside it.
+  named="$TMP/same-dir/home"$'\n'
+  mkdir -p "$named/state" "$named/config" "$named/data" "$named/projects"
+  echo x > "$named/state/x.meta"
+  ln -s home$'\n' "$TMP/same-dir/home"
+  before=$(find "$named/" | sort)
+  out=$("$LABHOME" create "$named" 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create must refuse a newline-ending directory that a sibling symlink names"
+  [ -z "$out" ] || fail "lab-home: a refused create must print no path, got '$out'"
+  assert_absent "$named/.fm-lab-home" "lab-home: a refused create must not mark the populated directory"
+  [ "$(find "$named/" | sort)" = "$before" ] \
+    || fail "lab-home: a refused create must leave the populated directory unchanged"
+  # "-" names a directory called "-", never the previous working directory,
+  # leaves cwd clean, and refuses even if OLDPWD points to $PWD/-.
+  mkdir -p "$TMP/dash-cwd" "$TMP/dash-previous"
+  out=$(cd "$TMP/dash-cwd" && OLDPWD="$TMP/dash-previous" "$LABHOME" create - 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create - must refuse rather than mark the previous working directory"
+  [ -z "$out" ] || fail "lab-home: a refused create - must print no path, got '$out'"
+  [ -z "$(find "$TMP/dash-previous" -mindepth 1 -maxdepth 1)" ] \
+    || fail "lab-home: create - must leave the previous working directory empty"
+  [ -z "$(find "$TMP/dash-cwd" -mindepth 1 -maxdepth 1)" ] \
+    || fail "lab-home: create - must leave cwd clean without creating ./-"
+  out=$(cd "$TMP/dash-cwd" && OLDPWD="$TMP/dash-cwd/-" "$LABHOME" create - 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create - must refuse even when OLDPWD matches ./-"
+  [ -z "$out" ] || fail "lab-home: refused create - printed stdout: '$out'"
+  # Leading-dash option-like names (e.g. --version) must fail closed with empty stdout.
+  out=$(cd "$TMP/dash-cwd" && "$LABHOME" create --version 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create --version must refuse"
+  [ -z "$out" ] || fail "lab-home: create --version must not leak mkdir stdout, got '$out'"
+  [ -z "$(find "$TMP/dash-cwd" -mindepth 1 -maxdepth 1)" ] \
+    || fail "lab-home: create --version must not create any directory"
+  # Symlink to a newline-ending directory and embedded-newline paths are refused.
+  mkdir -p "$TMP/nl-target/empty"$'\n'
+  ln -s "$TMP/nl-target/empty"$'\n' "$TMP/nl-link"
+  out=$("$LABHOME" create "$TMP/nl-link" 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create must refuse a symlink whose target ends in a newline"
+  [ -z "$out" ] || fail "lab-home: refused symlink-to-newline printed stdout: '$out'"
+  out=$("$LABHOME" create "$TMP/embed"$'\n'"mid" 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] || fail "lab-home: create must refuse an embedded newline path"
+  [ -z "$out" ] || fail "lab-home: refused embedded-newline path printed stdout: '$out'"
+  [ ! -e "$TMP/embed"$'\n'"mid" ] || fail "lab-home: refused embedded-newline path left stray directory"
+  # Relative invocation under CDPATH=. must succeed cleanly without corrupting SCRIPT_DIR.
+  out=$(cd "$ROOT" && CDPATH=. bin/fm-lab-home.sh create "$TMP/cdpath-lab" 2>/dev/null); rc=$?
+  expect_code 0 "$rc" "lab-home: relative invocation under CDPATH=. failed"
+  [ "$out" = "$TMP/cdpath-lab" ] || fail "lab-home: relative invocation under CDPATH=. printed '$out'"
+  pass "fm-lab-home: create mints marked stock homes only on fresh empty dirs and prints the canonical path the gate admits; anything else is refused"
 }
 
 # --- fm-spawn ---------------------------------------------------------------

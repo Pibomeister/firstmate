@@ -7,17 +7,48 @@
 # a supervision-host home the supervision session's new and unprocessed
 # outcomes (BRANCH OUTCOMES), then assert liveness.
 #
+# Usage: fm-wake-drain.sh
+#        fm-wake-drain.sh --ack-through <sequence> --recovery-generation <token>
+# FM_WAKE_DRAIN_PRESENTATION_TIMEOUT bounds only the OPEN DECISIONS fold
+# (default 30s, positive whole seconds). That fold saves its progress every 64
+# lines and after each task, so each bounded attempt resumes where the last one
+# stopped. Past the bound it stops at its next checkpoint, or before its next
+# task once a fold past the bound made progress, so no retry repeats only
+# unchanged tasks; the drain still presents record divergence, branch outcomes
+# and liveness, then returns 124 naming phase status-open-decisions.
+# Every other presentation phase runs to completion without a bound, so a
+# large unpresented span finishes slowly rather than never.
+# Already completed sections keep their receipts; incomplete status output never
+# commits its presentation receipt. This command never acknowledges queue rows
+# without the explicit sequence/generation acknowledgement arguments.
+# Queue-lock waits retain their existing bound.
+#
 # Keep sequence-bound row consumption independent from generation-bound episode
 # retirement; docs/watcher-continuity.md owns the recovery contract.
-# Every scratch file this script mints (.main-eligible-rows.tmp.*,
+# Queue-mutation scratch files (.main-eligible-rows.tmp.*,
 # .wake-rows.consume.*, .wake-queue.retire.*, .wake-queue.ack.*,
-# .wake-queue.actor-view.*) is created and removed under the queue lock, so one
+# .wake-queue.actor-view.*) are created and removed under the queue lock, so one
 # found while taking that lock was left by a drain that died mid-write; each
 # locked drain rotates such leftovers away before doing anything else.
 # FM_STATUS_PRESENTATION_LOCK_TIMEOUT sets the positive whole-second wait for
 # presentation-path locks (default 10); queue mutation locks, acknowledgement
 # included, wait at most fm_wake_queue_lock_acquire's bound (bin/fm-wake-lib.sh)
 # and exit 1 with the state untouched past it.
+# Status-presentation scratch lives in one attempt-owned directory under state/,
+# named with the invoking process's pid.
+# On exit, including timeout, INT or TERM, the invoking process stops and reaps
+# its presentation worker before removing that directory; other readers' scratch
+# is left intact.
+# A later drain removes a directory whose owning pid is no longer alive, which
+# covers an owner killed before its exit trap could run, unless the worker pid
+# recorded there is still alive or, with none recorded, the directory is under
+# a minute old.
+# When the cancellable presentation runner cannot start, the drain prints a
+# WAKE DRAIN NOTE and presents without it rather than reporting a fold timeout.
+# When that directory cannot be created, the drain prints STATUS PRESENTATION
+# INCOMPLETE, still presents branch outcomes and liveness, and exits 1.
+# An invalid FM_WAKE_DRAIN_PRESENTATION_TIMEOUT falls back to 30 seconds with a
+# stderr note, so acknowledgement never fails on a bad presentation bound.
 set -u
 
 SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; CDPATH='' cd -- "${d:-/}" && pwd)"
@@ -54,9 +85,17 @@ PRESENTED_MAX=0
 ACK_FINGERPRINTS=
 ACK_NOTICE_FINGERPRINTS=
 PRESENTATION_LOCK_TIMEOUT=${FM_STATUS_PRESENTATION_LOCK_TIMEOUT:-10}
-BRANCH_OUTCOMES_RC=0
+DRAIN_PRESENTATION_TIMEOUT=${FM_WAKE_DRAIN_PRESENTATION_TIMEOUT:-30}
+_FM_STATUS_SCRATCH_DIR=
+DRAIN_PARENT_PID=
+fm_current_pid DRAIN_PARENT_PID || exit 1
 case "$PRESENTATION_LOCK_TIMEOUT" in ''|*[!0-9]*|0) PRESENTATION_LOCK_TIMEOUT=10 ;; esac
-
+case "$DRAIN_PRESENTATION_TIMEOUT" in
+  ''|0*|*[!0-9]*)
+    printf 'wake drain: FM_WAKE_DRAIN_PRESENTATION_TIMEOUT is not positive whole seconds; using 30\n' >&2
+    DRAIN_PRESENTATION_TIMEOUT=30
+    ;;
+esac
 # --- per-actor consume (docs/watcher-continuity.md "Per-actor acknowledgement") --
 # main (FM_SUPERVISION_ACTOR unset or "main", via fm-lease-lib.sh's fm_lease_actor
 # - the same actor identity fm-send.sh/fm-control.sh/fm-teardown.sh already use)
@@ -118,23 +157,30 @@ reclaim_stale_branch_grant_locked() {
 # cannot be written leaves the unusable rows queued and is reported like any
 # other unwritable repair.
 retire_unconsumable_rows_locked() {
-  local retired unusable queued kept removed
-  [ -f "$FM_WAKE_QUEUE" ] || return 0
+  local retired unusable awk_out removed
+  [ -f "$FM_WAKE_QUEUE" ] && [ -s "$FM_WAKE_QUEUE" ] || return 0
   if DRAIN_TMP=$(mktemp "$STATE/.wake-queue.retire.XXXXXX") \
     && chmod 0600 "$DRAIN_TMP" \
-    && unusable=$(awk -F '\t' -v keep="$DRAIN_TMP" '
-      NF >= 5 && $2 ~ /^[0-9]+$/ { print > keep; next }
-      { shown++; if (shown <= 20) printf "wake drain:   %s\n", $0 }
-      END { if (shown > 20) printf "wake drain:   ... %d further unusable row(s) not shown\n", shown - 20 }
+    && awk_out=$(FM_DRAIN_KEEP="$DRAIN_TMP" awk -F '\t' '
+      BEGIN { keep = ENVIRON["FM_DRAIN_KEEP"] }
+      NF >= 5 && $2 ~ /^[0-9]+$/ { print > keep; kept++; next }
+      { retired++; if (retired <= 20) buf = buf sprintf("wake drain:   %s\n", $0) }
+      END {
+        printf "%d\n", retired + 0
+        if (retired > 0) {
+          printf "%s", buf
+          if (retired > 20) printf "wake drain:   ... %d further unusable row(s) not shown\n", retired - 20
+        }
+      }
     ' "$FM_WAKE_QUEUE"); then
-    queued=$(awk 'END { print NR }' "$FM_WAKE_QUEUE")
-    kept=$(awk 'END { print NR }' "$DRAIN_TMP")
-    retired=$(( queued - kept ))
+    retired=${awk_out%%$'\n'*}
+    case "$retired" in ''|*[!0-9]*) retired=0 ;; esac
     if [ "$retired" -eq 0 ]; then
       rm -f -- "$DRAIN_TMP"
       DRAIN_TMP=
       return 0
     fi
+    unusable=${awk_out#*$'\n'}
     if ! removed=$(_fm_wake_ledger_removed_rows "$FM_WAKE_QUEUE" "$DRAIN_TMP"); then
       fm_wake_ledger_report_unwritten "$STATE" retired
     elif fm_wake_ledger_commit_removal_locked "$STATE" retired "$ACK_GENERATION" "$ACK_THROUGH" "$removed" "" \
@@ -277,7 +323,13 @@ esac
 # Persistent-watcher models still require the live identity-matched watcher.
 # Never let a guard hiccup change the drain's exit status.
 assert_watcher_liveness() {
-  "$SCRIPT_DIR/fm-guard.sh" || true
+  (
+    # shellcheck disable=SC2034 # Read by sourced bin/fm-guard.sh.
+    FM_GUARD_LIB_ONLY=1
+    # shellcheck source=/dev/null
+    . "$SCRIPT_DIR/fm-guard.sh"
+    fm_guard_main
+  ) || true
 }
 
 # Mark presentation-stage inactive terminal outcomes only after the handling
@@ -285,16 +337,23 @@ assert_watcher_liveness() {
 # The helper ignores non-presentation and legacy keys, so this is a narrow
 # receipt path rather than a second interpretation of general check wakes.
 inactive_outcome_fingerprints() { # <sequence> <key-prefix> [<rows-file>]
-  local cutoff=$1 prefix=$2 rows=${3:-} epoch seq kind key payload
-  while IFS=$(printf '\t') read -r epoch seq kind key payload; do
-    [ "$kind" = check ] || continue
-    case "$seq" in ''|*[!0-9]*) continue ;; esac
-    [ "$seq" -le "$cutoff" ] || continue
-    if [ -n "$rows" ] && ! grep -qxF "$seq" "$rows"; then continue; fi
-    case "$key" in
-      "$prefix"*) printf '%s\n' "${key#"$prefix"}" ;;
-    esac
-  done < "$FM_WAKE_QUEUE"
+  local cutoff=$1 prefix=$2 rows=${3:-}
+  [ -s "$FM_WAKE_QUEUE" ] || return 0
+  FM_DRAIN_PREFIX="$prefix" FM_DRAIN_ROWS="$rows" awk -F '\t' -v cutoff="$cutoff" '
+    BEGIN {
+      prefix = ENVIRON["FM_DRAIN_PREFIX"]
+      rows = ENVIRON["FM_DRAIN_ROWS"]
+      if (rows != "") {
+        while ((getline line < rows) > 0) allowed[line] = 1
+        close(rows)
+      }
+      plen = length(prefix)
+    }
+    $3 == "check" && $2 ~ /^[0-9]+$/ && ($2 + 0) <= (cutoff + 0) {
+      if (rows != "" && !($2 in allowed)) next
+      if (substr($4, 1, plen) == prefix) print substr($4, plen + 1)
+    }
+  ' "$FM_WAKE_QUEUE"
 }
 
 acknowledge_inactive_outcomes() { # <mode> <newline-separated-fingerprints>
@@ -385,55 +444,101 @@ print_status_outcome_backstop_section() {  # <task-and-endpoint-snapshot>
   fi
 
   STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED=
-  while IFS=$(printf '\t') read -r task endpoint ident; do
-    [ -n "$task" ] || continue
-    receipt=$(status_outcome_backstop_cursor_offset "$STATE/$task.status") || { rc=1; break; }
-    [ "$receipt" -lt "$endpoint" ] || continue
-    status_snapshot_latest_event "$STATE/$task.status" "$endpoint" "$ident" || continue
-    event=$FM_STATUS_SNAPSHOT_EVENT_LINE
-    event_endpoint=$FM_STATUS_SNAPSHOT_EVENT_ENDPOINT
-    [ "$receipt" -lt "$event_endpoint" ] || continue
-    status_is_captain_relevant "$event" || continue
-    verb=$(status_line_verb "$event")
-    case "$verb" in
-      needs-decision|blocked)
-        key=$(_fm_decision_key "$event") || key=
-        # Parseable decisions belong exclusively to the durable fold. That
-        # includes reserved-key transitions the fold rejects; resurfacing one
-        # here would let a foreign writer bypass the namespace guard. A line
-        # with malformed key syntax has no fold representation, so the
-        # captain-facing backstop remains its only safe presentation path.
-        [ -z "$key" ] || continue
-        ;;
-    esac
-    load_branch_outcome_index "$task"
-    if [ "$BRANCH_OUTCOME_INDEX_STATE" != ok ]; then
-      rc=2
-      break
+  if [ -z "${FM_STATUS_IDENTITY_READER:-}" ] && [ -z "${FM_STATUS_SIZE_READER:-}" ] \
+    && [ -z "${FM_STATUS_SPAN_READER:-}" ] && command -v perl >/dev/null 2>&1; then
+    local batch_events
+    if batch_events=$(status_snapshot_latest_events_batch "$STATE" "$snapshot"); then
+      while IFS=$'\t' read -r task ident event_endpoint event; do
+        [ -n "$task" ] || continue
+        status_is_captain_relevant "$event" || continue
+        status_line_verb "$event" verb
+        case "$verb" in
+          needs-decision|blocked)
+            key=$(_fm_decision_key "$event") || key=
+            [ -z "$key" ] || continue
+            ;;
+        esac
+        load_branch_outcome_index "$task"
+        if [ "$BRANCH_OUTCOME_INDEX_STATE" != ok ]; then
+          rc=2
+          break
+        fi
+        if [ -n "$BRANCH_OUTCOME_INDEX_ENDPOINT" ] \
+          && [ "$BRANCH_OUTCOME_INDEX_IDENT" = "$ident" ] \
+          && [ "$BRANCH_OUTCOME_INDEX_ENDPOINT" -ge "$event_endpoint" ]; then
+          continue
+        fi
+        line="$task $event"
+        fm_cap_line_var "$line" $((item_bytes - 1))
+        line=$FM_LINE_CAP_LINE
+        bytes=$(( ${#line} + 1 ))
+        if [ $((used + bytes)) -gt "$global_bytes" ]; then
+          omitted=$((omitted + 1))
+          continue
+        fi
+        output="$output$line
+"
+        STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED="$STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED$task$(printf '\t')$event_endpoint
+"
+        used=$((used + bytes))
+        shown=$((shown + 1))
+      done <<EOF
+$batch_events
+EOF
+    else
+      rc=1
     fi
-    if [ -n "$BRANCH_OUTCOME_INDEX_ENDPOINT" ] \
-      && [ "$BRANCH_OUTCOME_INDEX_IDENT" = "$ident" ] \
-      && [ "$BRANCH_OUTCOME_INDEX_ENDPOINT" -ge "$event_endpoint" ]; then
-      continue
-    fi
+  else
+    while IFS=$(printf '\t') read -r task endpoint ident; do
+      [ -n "$task" ] || continue
+      receipt=$(status_outcome_backstop_cursor_offset "$STATE/$task.status") || { rc=1; break; }
+      [ "$receipt" -lt "$endpoint" ] || continue
+      status_snapshot_latest_event "$STATE/$task.status" "$endpoint" "$ident" || continue
+      event=$FM_STATUS_SNAPSHOT_EVENT_LINE
+      event_endpoint=$FM_STATUS_SNAPSHOT_EVENT_ENDPOINT
+      [ "$receipt" -lt "$event_endpoint" ] || continue
+      status_is_captain_relevant "$event" || continue
+      verb=$(status_line_verb "$event")
+      case "$verb" in
+        needs-decision|blocked)
+          key=$(_fm_decision_key "$event") || key=
+          # Parseable decisions belong exclusively to the durable fold. That
+          # includes reserved-key transitions the fold rejects; resurfacing one
+          # here would let a foreign writer bypass the namespace guard. A line
+          # with malformed key syntax has no fold representation, so the
+          # captain-facing backstop remains its only safe presentation path.
+          [ -z "$key" ] || continue
+          ;;
+      esac
+      load_branch_outcome_index "$task"
+      if [ "$BRANCH_OUTCOME_INDEX_STATE" != ok ]; then
+        rc=2
+        break
+      fi
+      if [ -n "$BRANCH_OUTCOME_INDEX_ENDPOINT" ] \
+        && [ "$BRANCH_OUTCOME_INDEX_IDENT" = "$ident" ] \
+        && [ "$BRANCH_OUTCOME_INDEX_ENDPOINT" -ge "$event_endpoint" ]; then
+        continue
+      fi
 
-    line="$task $event"
-    fm_cap_line_var "$line" $((item_bytes - 1))
-    line=$FM_LINE_CAP_LINE
-    bytes=$(( ${#line} + 1 ))
-    if [ $((used + bytes)) -gt "$global_bytes" ]; then
-      omitted=$((omitted + 1))
-      continue
-    fi
-    output="$output$line
+      line="$task $event"
+      fm_cap_line_var "$line" $((item_bytes - 1))
+      line=$FM_LINE_CAP_LINE
+      bytes=$(( ${#line} + 1 ))
+      if [ $((used + bytes)) -gt "$global_bytes" ]; then
+        omitted=$((omitted + 1))
+        continue
+      fi
+      output="$output$line
 "
-    STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED="$STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED$task$(printf '\t')$event_endpoint
+      STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED="$STATUS_OUTCOME_BACKSTOP_ACKNOWLEDGED$task$(printf '\t')$event_endpoint
 "
-    used=$((used + bytes))
-    shown=$((shown + 1))
-  done <<EOF
+      used=$((used + bytes))
+      shown=$((shown + 1))
+    done <<EOF
 $snapshot
 EOF
+  fi
 
   if [ -e "$store" ] || [ -L "$store" ]; then fm_lock_release "$lock"; fi
   if [ "$rc" -eq 1 ]; then return 1; fi
@@ -457,7 +562,8 @@ EOF
 # when the fold later advances the cursor. Prints nothing when nothing is
 # unread, which is the common case.
 print_unread_status_section() {
-  local snapshot=${1:-} unread task line shown=0
+  local snapshot=${1:-} unread task line previous_task='' shown=0
+  STATUS_UNREAD_PRESENTED=
 
   if [ -n "$snapshot" ]; then
     unread=$(scan_unread_surface_snapshot "$STATE" "$snapshot") || return 1
@@ -474,6 +580,11 @@ print_unread_status_section() {
       printf 'UNREAD STATUS (new since last drain, not re-printed after this presentation):\n' || return 1
     fi
     printf '%s\n' "$line" || return 1
+    if [ "$task" != "$previous_task" ]; then
+      STATUS_UNREAD_PRESENTED="$STATUS_UNREAD_PRESENTED
+$task"
+      previous_task=$task
+    fi
     shown=$((shown + 1))
   done <<EOF
 $unread
@@ -499,13 +610,17 @@ EOF
 # common case.
 print_open_decisions_section() {
   local snapshot=${1:-} open task key verb note line item_bytes=220 global_bytes=4000
-  local output='' used=0 shown=0 omitted=0 bytes
+  local output='' used=0 shown=0 omitted=0 bytes fold_rc=0
+  # The one bounded presentation phase; fm-classify-lib.sh's fold reads this.
+  local _FM_OPEN_DECISIONS_DEADLINE=$((SECONDS + DRAIN_PRESENTATION_TIMEOUT))
 
   if [ -n "$snapshot" ]; then
-    open=$(scan_open_decisions_snapshot "$STATE" "$snapshot") || return 1
+    open=$(scan_open_decisions_snapshot "$STATE" "$snapshot") || fold_rc=$?
   else
-    open=$(scan_open_decisions_incremental "$STATE") || return 1
+    open=$(scan_open_decisions_incremental "$STATE") || fold_rc=$?
   fi
+  [ "$fold_rc" -ne 124 ] || return 124
+  [ "$fold_rc" -eq 0 ] || return 1
   [ -n "$open" ] || return 0
 
   while IFS=$(printf '\t') read -r task key verb note; do
@@ -567,6 +682,11 @@ EOF
 print_record_divergence_section() {
   local diverged task origin key title line shown=0 omitted=0 bound
   local output='' used=0 bytes item_bytes=220 global_bytes=2000
+
+  # Both records must belong to the same home and tasks-axi must exist; avoid
+  # spawning fm_run_timed + fm-captain-hold.sh when neither condition holds.
+  [ "$STATE" = "$FM_HOME/state" ] || return 0
+  command -v tasks-axi >/dev/null 2>&1 || return 0
 
   # Apply bin/fm-timeout-lib.sh's bound contract, defaulting a bad override.
   bound=${FM_DIVERGENCE_TIMEOUT:-20}
@@ -656,9 +776,9 @@ print_branch_outcomes_section() {
   local routine_lines='' routine_count=0 routine_shown=0
   local -a captain_tasks=() captain_lines=() captain_line_bytes=()
   [ "$ACTOR" = main ] || return 0
+  [ -s "$STATE/branch-outcomes.jsonl" ] || return 0
   config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
   fm_supervision_host_outcomes_drained "$config" || return 0
-  [ -s "$STATE/branch-outcomes.jsonl" ] || return 0
   ! fm_afk_contract_away_present "$STATE" || return 0
   if ! command -v jq >/dev/null 2>&1; then
     printf 'BRANCH OUTCOMES SKIPPED: jq is not installed, so the outcome store cannot be presented; nothing was marked read, and these outcomes are presented once jq is back.\n' >&2
@@ -787,24 +907,34 @@ cap_outcome_line() {  # <line> <max-bytes>
 }
 
 print_status_sections() {
-  local snapshot=${1:-} fully_presented=${2:-} acknowledged prepared
+  local snapshot=${1:-} fully_presented=${2:-} acknowledged prepared sections_rc=0
   if [ -z "$snapshot" ]; then snapshot=$(status_presentation_snapshot "$STATE") || return 1; fi
   [ -n "$snapshot" ] || return 0
-  acknowledged=$(status_acknowledge_presented_snapshot "$STATE" "$snapshot" "$fully_presented") || return 1
-  prepared=$(mktemp "$STATE/.status-presentation.prepared.XXXXXX") || return 1
-  if ! {
+  prepared=$(mktemp "$_FM_STATUS_SCRATCH_DIR/.status-presentation.prepared.XXXXXX") || return 1
+  {
     print_unread_status_section "$snapshot" \
       && print_status_outcome_backstop_section "$snapshot" \
       && print_open_decisions_section "$snapshot" \
       && print_record_divergence_section
-  } > "$prepared"; then
+  } > "$prepared" || sections_rc=$?
+  if [ "$sections_rc" -ne 0 ]; then
     rm -f -- "$prepared"
-    return 1
+    # 124 is the open-decisions fold reaching its bound; anything else failed.
+    [ "$sections_rc" -eq 124 ] || return 1
+    # Divergence keeps no receipt, so a fold that reached its bound does not
+    # withhold it.
+    print_record_divergence_section
+    return 124
   fi
+  # Reuse the unread scan instead of reading and classifying the span twice.
+  acknowledged=$(status_acknowledge_presented_snapshot "$STATE" "$snapshot" "$fully_presented
+$STATUS_UNREAD_PRESENTED") || { rm -f -- "$prepared"; return 1; }
   # Prepare every section before presentation, but do not commit its receipt
   # until the prepared bytes reach stdout. If the consumer closes or fails,
   # leave the receipt behind so the next drain can recover the presentation.
-  if ! command cat "$prepared"; then
+  # Bash 3.2 can exec-optimize `command cat` in the asynchronous timeout
+  # worker. Isolate that transfer so receipt publication still runs afterward.
+  if ! (command cat "$prepared"); then
     rm -f -- "$prepared"
     return 1
   fi
@@ -842,18 +972,108 @@ print_status_presentation() {  # [<deduped-raw-rows>]
       fully_presented=$(printf '%s\n' "$annotation_manifest" | awk -F '\t' '$2 == "direct" { sub(/\.status$/, "", $1); print $1 }') || rc=1
     fi
   fi
-  if [ "$rc" -eq 0 ] && [ -n "$snapshot" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=1; fi
+  if [ "$rc" -eq 0 ] && [ -n "$snapshot" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=$?; fi
   fm_lock_release "$lock"
+  return "$rc"
+}
+
+# Runs in its own cancellable subshell. No child variables are needed by queue
+# acknowledgement, which has its own separate locked path. A status failure
+# other than the fold bound stays silent in the exit status, as it always has.
+drain_presentation_worker() {  # [<deduped-raw-rows>]
+  local branch_rc=0 status_rc=0
+  # Record this worker's own pid (Bash 3.2 has no BASHPID) so a later drain's
+  # orphan sweep keeps the directory while this worker still runs. Scratch this
+  # worker cannot register in is treated as scratch that could not be created.
+  if [ -n "$_FM_STATUS_SCRATCH_DIR" ]; then
+    if [ -n "${BASHPID:-}" ]; then
+      printf '%s\n' "$BASHPID" > "$_FM_STATUS_SCRATCH_DIR/worker.pid" 2>/dev/null \
+        || _FM_STATUS_SCRATCH_DIR=
+    else
+      (exec /bin/sh -c 'echo "$PPID"') > "$_FM_STATUS_SCRATCH_DIR/worker.pid" 2>/dev/null \
+        || _FM_STATUS_SCRATCH_DIR=
+    fi
+  fi
+  if [ -n "$_FM_STATUS_SCRATCH_DIR" ]; then
+    print_status_presentation "${1:-}" || status_rc=$?
+  else
+    printf 'STATUS PRESENTATION INCOMPLETE: status scratch could not be created; retry unfinished presentation.\n'
+    branch_rc=1
+  fi
+  print_branch_outcomes_section || branch_rc=1
+  assert_watcher_liveness
+  [ "$status_rc" -ne 124 ] || return 124
+  return "$branch_rc"
+}
+
+# A drain killed before its exit trap ran leaves its attempt directory behind.
+# The directory name carries its owner's pid, and a live owner always has a
+# live pid, so only a directory whose owner is gone is removed. Directories
+# without an owner pid are never touched. A killed owner's worker can outlive
+# it until its watchdog stops it, so a directory whose recorded worker pid is
+# still live is kept too; a reused pid only delays removal to a later sweep.
+# A worker records its pid just after it starts, so a directory with no
+# recorded worker is removed only once it is older than a minute.
+sweep_orphan_presentation_scratch() {
+  local dir owner worker
+  for dir in "$STATE"/.wake-drain-presentation.*.*; do
+    [ -d "$dir" ] || continue
+    owner=${dir#"$STATE"/.wake-drain-presentation.}
+    owner=${owner%%.*}
+    case "$owner" in ''|*[!0-9]*) continue ;; esac
+    [ "$owner" != "$DRAIN_PARENT_PID" ] || continue
+    kill -0 "$owner" 2>/dev/null && continue
+    ps -p "$owner" >/dev/null 2>&1 && continue
+    worker=$(cat "$dir/worker.pid" 2>/dev/null || true)
+    case "$worker" in
+      ''|*[!0-9]*)
+        [ -n "$(find "$dir" -prune -mmin +1 2>/dev/null)" ] || continue
+        ;;
+      *)
+        kill -0 "$worker" 2>/dev/null && continue
+        ps -p "$worker" >/dev/null 2>&1 && continue
+        ;;
+    esac
+    rm -rf -- "$dir" 2>/dev/null || true
+  done
+}
+
+run_drain_presentation() {  # [<deduped-raw-rows>]
+  local rc=0
+  sweep_orphan_presentation_scratch
+  _FM_STATUS_SCRATCH_DIR=$(mktemp -d "$STATE/.wake-drain-presentation.$DRAIN_PARENT_PID.XXXXXX" 2>/dev/null) \
+    || _FM_STATUS_SCRATCH_DIR=
+  fm_run_cancellable_fn drain_presentation_worker "${1:-}" || rc=$?
+  if [ "$rc" -eq 125 ]; then
+    # The cancellable runner could not start, so the worker never ran. Present
+    # in a plain subshell so branch outcomes and liveness still run; an
+    # interrupt then waits for that subshell instead of reaping it.
+    printf 'WAKE DRAIN NOTE: pid=%s cancellable presentation runner could not start (no temporary file); presenting without it.\n' \
+      "$DRAIN_PARENT_PID" >&2
+    rc=0
+    ( drain_presentation_worker "${1:-}" ) || rc=$?
+  fi
+  if [ "$rc" -eq 124 ]; then
+    printf 'WAKE DRAIN INCOMPLETE: pid=%s phase=status-open-decisions exceeded %ss decision-fold bound; retry unfinished presentation.\n' \
+      "$DRAIN_PARENT_PID" "$DRAIN_PRESENTATION_TIMEOUT" >&2
+  fi
   return "$rc"
 }
 
 # shellcheck disable=SC2317,SC2329 # Invoked by trap handlers below.
 cleanup() {
-  local status=$?
+  local status=$? current_pid
+  trap '' INT TERM
   [ -z "$DRAIN_TMP" ] || rm -f -- "$DRAIN_TMP" 2>/dev/null || true
   [ -z "$DRAIN_VIEW_TMP" ] || rm -f -- "$DRAIN_VIEW_TMP" 2>/dev/null || true
   if [ "$DRAIN_LOCK_HELD" = true ]; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  fi
+  fm_current_pid current_pid || current_pid=
+  if [ "$current_pid" = "$DRAIN_PARENT_PID" ]; then
+    fm_cancel_bash_timeout
+    [ -z "$_FM_STATUS_SCRATCH_DIR" ] || rm -rf -- "$_FM_STATUS_SCRATCH_DIR"
+    _FM_STATUS_SCRATCH_DIR=
   fi
   exit "$status"
 }
@@ -934,19 +1154,33 @@ if [ -n "$ACK_THROUGH" ]; then
     # Delete a row only when its sequence is <= cutoff AND it is named in the
     # extension's eligible snapshot; every other row - including one whose
     # sequence is below cutoff but not in the snapshot - is kept untouched.
-    awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$ELIGIBLE_ROWS_FILE" '
-      BEGIN { while ((getline line < seqs) > 0) if (line ~ /^[0-9]+$/) keep[line] = 1 }
-      NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in keep) { print }
-    ' "$FM_WAKE_QUEUE" > "$DRAIN_TMP" || exit 1
+    ACK_REMOVED=$(FM_DRAIN_SEQS="$ELIGIBLE_ROWS_FILE" FM_DRAIN_OUT="$DRAIN_TMP" awk -F '\t' -v cutoff="$ACK_THROUGH" '
+      BEGIN {
+        seqs = ENVIRON["FM_DRAIN_SEQS"]
+        out = ENVIRON["FM_DRAIN_OUT"]
+        while ((getline line < seqs) > 0) if (line ~ /^[0-9]+$/) keep[line] = 1
+        close(seqs)
+      }
+      NF < 5 || $2 !~ /^[0-9]+$/ || ($2 + 0) > (cutoff + 0) || !($2 in keep) { print > out; next }
+      { removed++ }
+      END { print removed + 0 }
+    ' "$FM_WAKE_QUEUE") || exit 1
     fm_wake_commit_secondmate_stall_receipts_through "$ACK_THROUGH" "$ELIGIBLE_ROWS_FILE" || {
       echo "wake drain: secondmate stall receipt could not be recorded safely" >&2
       exit 1
     }
   else
-    awk -F '\t' -v cutoff="$ACK_THROUGH" -v seqs="$MAIN_ROWS_FILE" '
-      BEGIN { while ((getline line < seqs) > 0) owned[line]=1 }
-      NF < 5 || $2 !~ /^[0-9]+$/ || $2 > cutoff || !($2 in owned) { print }
-    ' "$FM_WAKE_QUEUE" > "$DRAIN_TMP" || exit 1
+    ACK_REMOVED=$(FM_DRAIN_SEQS="$MAIN_ROWS_FILE" FM_DRAIN_OUT="$DRAIN_TMP" awk -F '\t' -v cutoff="$ACK_THROUGH" '
+      BEGIN {
+        seqs = ENVIRON["FM_DRAIN_SEQS"]
+        out = ENVIRON["FM_DRAIN_OUT"]
+        while ((getline line < seqs) > 0) owned[line] = 1
+        close(seqs)
+      }
+      NF < 5 || $2 !~ /^[0-9]+$/ || ($2 + 0) > (cutoff + 0) || !($2 in owned) { print > out; next }
+      { removed++ }
+      END { print removed + 0 }
+    ' "$FM_WAKE_QUEUE") || exit 1
     fm_wake_commit_secondmate_stall_receipts_through "$ACK_THROUGH" "$MAIN_ROWS_FILE" || {
       echo "wake drain: secondmate stall receipt could not be recorded safely" >&2
       exit 1
@@ -960,7 +1194,6 @@ if [ -n "$ACK_THROUGH" ]; then
       HANDOFF_ACK=$HANDOFF_TOKEN
     fi
   fi
-  ACK_REMOVED=$(( $(awk 'END { print NR }' "$FM_WAKE_QUEUE") - $(awk 'END { print NR }' "$DRAIN_TMP") ))
   if [ ! -s "$DRAIN_TMP" ]; then
     fm_recovery_marker_ack "$RECOVERY_MARKER" "$ACK_GENERATION"
     RECOVERY_ACK_STATUS=$?
@@ -1042,13 +1275,12 @@ if [ ! -s "$FM_WAKE_QUEUE" ]; then
   esac
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
-  (print_status_presentation) || true
-  print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
   if [ "$RECOVERY_ACK_REQUIRED" = true ]; then
     printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "${RECOVERY_MARKER_TOKEN##*:}" >&2
   fi
-  assert_watcher_liveness
-  exit "$BRANCH_OUTCOMES_RC"
+  rc=0
+  run_drain_presentation || rc=$?
+  exit "$rc"
 fi
 
 if [ "$ACTOR" = main ]; then
@@ -1064,10 +1296,9 @@ if [ "$ACTOR" = main ]; then
     print_branch_held_notice
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     DRAIN_LOCK_HELD=false
-    (print_status_presentation) || true
-    print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
-    assert_watcher_liveness
-    exit "$BRANCH_OUTCOMES_RC"
+    rc=0
+    run_drain_presentation || rc=$?
+    exit "$rc"
   fi
 fi
 
@@ -1127,7 +1358,6 @@ DRAIN_LOCK_HELD=false
 printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
   "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2
 
-(print_status_presentation "$RAW_ROWS") || true
-print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
-assert_watcher_liveness
-exit "$BRANCH_OUTCOMES_RC"
+rc=0
+run_drain_presentation "$RAW_ROWS" || rc=$?
+exit "$rc"

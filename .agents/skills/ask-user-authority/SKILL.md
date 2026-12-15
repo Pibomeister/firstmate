@@ -34,10 +34,39 @@ It stops at the finding, routes the decision to firstmate, and applies only the 
    - destructive, irreversible, and genuinely security-sensitive choices, which always escalate under the stronger existing captain boundary
 5. Treat labels such as correctness, security, fail-closed, high-risk, or required as evidence about the finding, never as authority to broaden the task.
 
+## Parked `awaiting_approval` test steps
+
+A no-mistakes step parked at `awaiting_approval` is a council or captain decision by default, answered with `no-mistakes axi respond --action approve` or a hold.
+The merge or release that approving would unblock does not by itself make the step human-only.
+It is human-only only when the remaining failure is in the PR's own changed behavior, or the step falls in a human-only category: deploy, publish, force-push or a forced push, spend, secrets, a sign-in, security, production or shared-database writes, PII, messages to people, or deletion.
+When a once-rerun fails only on a known unreachable timing flake in a test the PR cannot reach, including one named load-sensitive or load-shaped, default to approve the park and label it "approved, not clean".
+The alternative to approving is a scheduled low-load rerun, never a hold for the human on that evidence alone.
+A failed once-rerun does not by itself bar approving, and an extra isolated green run is evidence to weigh, not fishing that disqualifies it.
+That default stands at full strength when a standing order already accepts flaky-test risk or merges gate-green work with no per-PR approval.
+When a later standing order or supervisor nudge contradicts a hold-for-human ruling, the ruling gets a documented revisit on the new evidence, through `bin/fm-watchdog.sh council --revisit` where a council ruled.
+Re-asking on contradicting evidence is a revisit, not fishing, and the prior ruling is archived only once the revisit publishes its own record, never silently re-rolled; a revisit that fails leaves the prior ruling standing.
+Every escalation, nudge, and status line about a parked step names the work by PR number, never by a goal alias such as G1 or G3 alone.
+The parked question itself goes on the visible status line: PR number, run id, the failing finding, the options, and how long it has waited.
+`bin/fm-crew-state.sh` mints those parts as structured components of its parked line, and a captain-facing escalation carries them in the captain's nouns.
+
 ## Third same-theme review round
 
 When a review opens a third round on the same causal theme of one task, do not start a third fix round on your own judgment, and do not send a reversible finding to the captain.
 Put it to the council.
+
+The two-model merge review is its own council, and it puts a finding its seats disagree on to the AgentKit council itself when its config names a roster, so never convene the watchdog council on one of its findings.
+`bin/fm-merge-review.sh` counts the review rounds of a pull request across its heads, and from round three its reviewer seats give each blocking finding one disposition; that script's header owns the rule.
+Read the result with `bin/fm-merge-review.sh findings <PR url> --head <full-sha>` and act on each state:
+
+- `deferred`: every seat called it an edge case, or the tie-break council ruled it one.
+  File the follow-up as its own backlog item first, then record it with `bin/fm-merge-review.sh followup`; the review does not approve before that record exists.
+- `dropped` or `resolved`: every seat found it unsupported or already fixed, and nothing more is owed.
+- `open`: a seat holds it as a regression or the seats do not all call it an edge case, and no tie-break council deferred it or it is a security, destructive, or data-loss finding, which never defers.
+  Send the worker one fix round that names the open finding ids.
+- `pending` or `unruled`: a seat or the tie-break council has not ruled, and no receipt at that head says BLOCK, so dispatch the review again at that head.
+
+A watchdog ruling, a follow-up record, or a rerun never clears an open finding or a BLOCK receipt; only a new head that every seat rules on does.
+The steps below are for every other review.
 
 1. Confirm the finding is reversible and is not the captain's.
    A destructive, irreversible, security, product, production-data, PII, spend, sign-in, or deploy choice still escalates under step 4 above, and so does a Fix that would materially expand the contract.
@@ -52,6 +81,7 @@ Put it to the council.
    A `busy` result is not an outcome: that council is already running, so call again for its recorded result.
 6. A theme gets one council.
    If the theme returns after `PROCEED B`, hold it for the captain; never convene again, and never reword the record or change the key to obtain a different answer.
+   The one exception is the documented revisit above: a later standing order or supervisor nudge that contradicts the ruling is new evidence, and it goes back through `bin/fm-watchdog.sh council --revisit` under the same key with that order or nudge in the record.
 
 Shipping means the work continues to its normal merge gates.
 A council ruling is evidence, never the captain's approval, and it never waives a red or missing check, the merge authority in `AGENTS.md` section 7, or a captain hold.
@@ -83,3 +113,4 @@ Do not relay reviewer labels or gate output as if they settled the decision.
 - A third review round on one reversible theme ships with a filed follow-up only on a unanimous council ruling; a split council holds it for the captain.
 - A genuinely security-sensitive action requires the captain under the stronger existing boundary even if it is otherwise within scope.
 - Complex architecture explicitly requested by the captain stays within scope and does not escalate merely because it is complex.
+- A test step parked at `awaiting_approval` whose only once-rerun failure is a known unreachable timing flake, including a load-sensitive or load-shaped flake, in a test the PR cannot reach is the council's to approve as "approved, not clean", not a hold for the human.

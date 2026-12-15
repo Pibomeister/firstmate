@@ -10,6 +10,8 @@
 #   verdict=<ok|stale|dead|unconfirmed|unknown> reason=<r> heartbeat_age=<secs|unknown>
 #   lock=<live|dead|mismatch|none|unknown> watcher_age=<secs|unknown>
 #   monitor=<enabled|disabled|uncovered|unreadable|missing> at=<epoch>
+# The watchdog is the periodic --write caller when config/watchdog
+# health-verdict=on (docs/watchdog.md).
 # <home> defaults to FM_HOME. reason is a comma-separated list of tokens.
 #
 # Inputs, and nothing else:
@@ -20,9 +22,10 @@
 #     unconfirmed (reported as lock=mismatch) or none;
 #   - the age of state/.last-watcher-beat, bounded by watcher-stale-secs in
 #     <home>/config/watchdog, read with the watchdog's own config reader
-#     (fm_wd_conf_int, bin/fm-watchdog-lib.sh); docs/watchdog.md owns the key
-#     and its default. The file is <home>'s own, so the bound matches the
-#     watchdog's only when <home> is the watchdog owner home;
+#     (fm_wd_conf_int, bin/fm-watchdog-lib.sh), with a fixed 900-second default
+#     for this polling-progress check. docs/watchdog.md owns the key's separate
+#     generated-heartbeat-age use. The file is <home>'s own, while the watchdog
+#     reads its owner home's configuration;
 #   - state/monitor-status (docs/watchdog.md "Layer check chain");
 #   - fm_watcher_supervision_verdict (bin/fm-wake-lib.sh): a healthy verdict
 #     while the beacon is older than FM_GUARD_GRACE (default 300) means a

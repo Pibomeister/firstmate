@@ -168,7 +168,12 @@ make_fake_fleet_sync_root() {
   mkdir -p "$fake_root/bin"
   cat > "$fake_root/bin/fm-fleet-sync.sh" <<'SH'
 #!/usr/bin/env bash
-[ -z "${FM_FAKE_FLEET_SYNC_STARTED_MARKER:-}" ] || : > "$FM_FAKE_FLEET_SYNC_STARTED_MARKER"
+if [ -n "${FM_FAKE_ORIGIN_LOOKUP_RECORD:-}" ] &&
+  [ "$(sort "$FM_FAKE_ORIGIN_LOOKUP_RECORD")" != $'repo-01\nrepo-02\nrepo-03' ]; then
+  : > "$FM_FAKE_ORIGIN_LOOKUP_RECORD.early-start"
+  printf '%s\n' 'fleet: STUCK: started before all three project origin lookups completed'
+  exit 1
+fi
 printf '%s\n' 'alpha: synced'
 printf '%s\n' 'beta: skipped: no origin remote'
 exec perl -e 'sleep 300'
@@ -201,11 +206,9 @@ add_no_origin_projects() {
 }
 
 run_bootstrap_timeout_case() {
-  local home=$1 fake_root=$2 fakebin=$3 override started_marker git_record wait_for_marker
+  local home=$1 fake_root=$2 fakebin=$3 override git_record
   override=__unset__
-  started_marker=${5:-}
-  git_record=${6:-}
-  wait_for_marker=${7:-0}
+  git_record=${5:-}
   [ "$#" -lt 4 ] || override=$4
   (
     # shellcheck disable=SC2317,SC2329 # Exported and invoked by the bootstrap subprocess.
@@ -220,15 +223,20 @@ run_bootstrap_timeout_case() {
     # shellcheck disable=SC2317,SC2329 # Exported and invoked by the bootstrap subprocess.
     git() {
       local tries
-      if [ "${FM_FAKE_GIT_WAIT_FOR_FLEET_START:-}" = 1 ] && [ -n "${FM_FAKE_FLEET_SYNC_STARTED_MARKER:-}" ]; then
-        tries=0
-        while [ "$tries" -lt 5 ] && [ ! -e "$FM_FAKE_FLEET_SYNC_STARTED_MARKER" ]; do
-          command sleep 0.01
-          tries=$((tries + 1))
-        done
-      fi
-      if [ -n "${FM_FAKE_GIT_SYNC_STARTED_RECORD:-}" ] && [ -n "${FM_FAKE_FLEET_SYNC_STARTED_MARKER:-}" ] && [ -e "$FM_FAKE_FLEET_SYNC_STARTED_MARKER" ]; then
-        printf '%s\n' "$*" >> "$FM_FAKE_GIT_SYNC_STARTED_RECORD"
+      # Observe origin lookups on project clones, the inputs to the timeout.
+      if [ -n "${FM_FAKE_ORIGIN_LOOKUP_RECORD:-}" ] &&
+        [ "$#" -eq 5 ] && [ "$1" = -C ] && [[ "$2" == "$FM_HOME/projects/"* ]] &&
+        [ "$3 $4 $5" = 'remote get-url origin' ]; then
+        if [ "$2" = "$FM_HOME/projects/repo-03" ]; then
+          tries=0
+          while [ "$tries" -lt 50 ] && [ ! -e "$FM_FAKE_ORIGIN_LOOKUP_RECORD.early-start" ]; do
+            command sleep 0.01
+            tries=$((tries + 1))
+          done
+        fi
+        command git "$@" || return "$?"
+        printf '%s\n' "${2##*/}" >> "$FM_FAKE_ORIGIN_LOOKUP_RECORD"
+        return
       fi
       command git "$@"
     }
@@ -236,16 +244,12 @@ run_bootstrap_timeout_case() {
     export -f git
     if [ "$override" = __unset__ ]; then
       PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$fake_root" \
-        FM_FAKE_FLEET_SYNC_STARTED_MARKER="$started_marker" \
-        FM_FAKE_GIT_SYNC_STARTED_RECORD="$git_record" \
-        FM_FAKE_GIT_WAIT_FOR_FLEET_START="$wait_for_marker" \
+        FM_FAKE_ORIGIN_LOOKUP_RECORD="$git_record" \
         FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh" 2>/dev/null
     else
       PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$fake_root" \
         FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT="$override" \
-        FM_FAKE_FLEET_SYNC_STARTED_MARKER="$started_marker" \
-        FM_FAKE_GIT_SYNC_STARTED_RECORD="$git_record" \
-        FM_FAKE_GIT_WAIT_FOR_FLEET_START="$wait_for_marker" \
+        FM_FAKE_ORIGIN_LOOKUP_RECORD="$git_record" \
         FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh" 2>/dev/null
     fi
   )
@@ -830,6 +834,23 @@ ROWS
   pass "bootstrap: JSON-emitting backends require jq (their genuine dep), never tmux"
 }
 
+test_bootstrap_requires_worktrunk_for_selected_allocator() {
+  local case_dir fakebin out backend
+  for backend in orca tmux; do
+    case_dir="$TMP_ROOT/worktrunk-$backend"
+    mkdir -p "$case_dir/home/config"
+    printf '%s\n' manual > "$case_dir/home/config/backlog-backend"
+    printf '%s\n' "$backend" > "$case_dir/home/config/backend"
+    printf '%s\n' worktrunk > "$case_dir/home/config/worktree-allocator"
+    fakebin=$(make_fake_toolchain "$case_dir")
+    fm_fake_exit0 "$fakebin" orca
+    out=$(PATH="$fakebin:$(fm_test_base_path_sans "$BASE_PATH" wt)" FM_HOME="$case_dir/home" \
+      FM_ROOT_OVERRIDE="$case_dir/home" "$ROOT/bin/fm-bootstrap.sh")
+    assert_contains "$out" "MISSING_MANUAL: worktrunk" "$backend can seed a Worktrunk secondmate home"
+  done
+  pass "bootstrap requires Worktrunk for secondmate seeding on tmux and Orca"
+}
+
 test_treehouse_lease_check_follows_resolved_backend() {
   local case_dir fakebin out
   # A treehouse that lacks durable --lease support is only a problem for a backend
@@ -930,20 +951,22 @@ test_fleet_sync_timeout_empty_override_uses_default() {
 }
 
 test_fleet_sync_timeout_is_computed_before_launch() {
-  local case_dir home fakebin fake_root out started_marker git_record
+  local case_dir home fakebin fake_root out git_record
   case_dir="$TMP_ROOT/fleet-timeout-launch-order"
   home="$case_dir/home"
-  started_marker="$case_dir/fleet-started"
-  git_record="$case_dir/git-after-start"
+  git_record="$case_dir/timeout-scan"
   mkdir -p "$home/config"
   printf '%s\n' manual > "$home/config/backlog-backend"
   add_origin_backed_projects "$home" 3
   fakebin=$(make_fake_toolchain "$case_dir")
   fake_root=$(make_fake_fleet_sync_root "$case_dir")
+  # Exercise home-drift Git probes as well as the scan in this run.
+  git init -q "$fake_root"
+  : > "$git_record"
 
-  out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin" __unset__ "$started_marker" "$git_record" 1)
+  out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin" __unset__ "$git_record")
 
-  [ ! -s "$git_record" ] || fail "fleet sync launched before timeout scan finished: $(tr '\n' ';' < "$git_record")"
+  assert_not_contains "$out" "fleet: STUCK: started before all three project origin lookups completed" "fleet sync must start after the timeout scan"
   assert_contains "$out" $'FLEET_SYNC: alpha: synced\nFLEET_SYNC: beta: skipped: no origin remote' "launch-order case should relay partial fleet-sync output before reporting its timeout"
   assert_timeout_report "$out" 20
   pass "bootstrap computes the timeout before launching fleet sync"
@@ -1328,11 +1351,50 @@ test_pr_health_monitor_arms_only_with_its_flag() {
       [ -f "$case_dir/home/state/pr-health.check.sh" ] && [ -f "$case_dir/home/state/pr-health.check-trust" ] \
         || fail "bootstrap did not register the PR health monitor: $(ls -A "$case_dir/home/state")"
     else
-      [ -z "$(ls -A "$case_dir/home/state")" ] \
-        || fail "bootstrap without the PR health flag left state: $(ls -A "$case_dir/home/state")"
+      [ ! -e "$case_dir/home/state/pr-health.check.sh" ] &&
+        [ ! -e "$case_dir/home/state/pr-health.check-trust" ] \
+        || fail "bootstrap registered PR health without the flag: $(ls -A "$case_dir/home/state")"
     fi
   done
   pass "bootstrap arms the PR health monitor only when config/pr-health-monitor exists"
+}
+
+# A session that takes the helm records the handoff its predecessor staged,
+# and the reset audit check is armed only while such a reset waits.
+test_reset_audit_is_armed_and_records_a_staged_handoff() {
+  local case_dir home fakebin out
+  case_dir="$TMP_ROOT/reset-audit"
+  home="$case_dir/home"
+  mkdir -p "$home/config" "$home/data" "$home/state"
+  fakebin=$(make_fake_toolchain "$case_dir")
+  add_real_jq "$fakebin"
+  handoffs() { find "$home/state/reset-audit-pending" -maxdepth 1 -name '*-handoff-*.json' 2>/dev/null | wc -l | tr -d ' '; }
+
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  assert_not_contains "$out" "reset audit" "bootstrap reported the reset audit in a home with no reset"
+  assert_absent "$home/state/reset-audit.check.sh" "bootstrap armed the reset audit in a home where nothing waits"
+  [ "$(handoffs)" = 0 ] || fail "bootstrap recorded a handoff nobody staged"
+
+  printf '{}\n' > "$home/state/reset-audit-staged.json"
+  PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_BOOTSTRAP_DETECT_ONLY=1 \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh" >/dev/null
+  assert_absent "$home/state/reset-audit.check.sh" "a detect-only bootstrap armed the reset audit"
+  assert_present "$home/state/reset-audit-staged.json" "a detect-only bootstrap recorded a handoff"
+
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  assert_not_contains "$out" "reset audit" "bootstrap reported the reset audit as unarmed"
+  [ -x "$home/state/reset-audit.check.sh" ] && [ -f "$home/state/reset-audit.check-trust" ] \
+    || fail "bootstrap did not register the reset audit check: $(ls -A "$home/state")"
+  assert_absent "$home/state/reset-audit-staged.json" "bootstrap left the staged handoff snapshot unclaimed"
+  [ "$(handoffs)" = 1 ] || fail "bootstrap recorded $(handoffs) handoff reset(s), expected 1"
+
+  PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh" >/dev/null
+  [ "$(handoffs)" = 1 ] || fail "a later bootstrap recorded a handoff nobody staged"
+  [ -x "$home/state/reset-audit.check.sh" ] || fail "a later bootstrap retired the check while the handoff still waits"
+  pass "bootstrap records a staged handoff exactly once and arms the reset audit only while one waits"
 }
 
 test_preferred_provider_validation() {
@@ -1592,6 +1654,7 @@ test_cmux_bundled_cli_satisfies_dependency
 test_unknown_backend_reports_invalid_configuration
 test_json_backends_require_jq_not_tmux
 test_treehouse_lease_check_follows_resolved_backend
+test_bootstrap_requires_worktrunk_for_selected_allocator
 test_fleet_sync_timeout_scales_with_origin_backed_project_count
 test_fleet_sync_timeout_floor_preserves_small_fleets
 test_fleet_sync_timeout_explicit_override_wins
@@ -1605,5 +1668,6 @@ test_network_phases_record_per_step_elapsed_times
 test_tasks_axi_verdict_handoff_is_consumed_once
 test_crew_dispatch_active_rules_are_verbose_bootstrap_info
 test_pr_health_monitor_arms_only_with_its_flag
+test_reset_audit_is_armed_and_records_a_staged_handoff
 test_preferred_provider_validation
 test_crew_dispatch_validation

@@ -389,6 +389,19 @@ adapter_result_is_terminal() {  # <adapter> <result-file>
   "$script" terminal "$2" >/dev/null 2>&1
 }
 
+# Whether a captured result reports that the adapter's own tool is missing: a
+# terminal round whose owner re-arms after the tool is restored.
+adapter_result_is_tool_missing() {  # <adapter> <result-file>
+  local script owner_state state
+  owner_state=0
+  fm_procevent_result_extension_load "$2" || owner_state=$?
+  [ "$owner_state" -eq 1 ] || return 1
+  script=$(adapter_script "$1")
+  [ -f "$script" ] && [ ! -L "$script" ] || return 1
+  state=$("$script" classify "$2" 2>/dev/null) || return 1
+  [ "$state" = tool-missing ]
+}
+
 # Ask the source's own adapter whether a captured result is a routine no-op that
 # needs no wake at all. This mirrors the terminal seam above exactly: exit 0 is
 # the only silence verdict, and everything else - including a missing adapter
@@ -627,7 +640,8 @@ cmd_register_task() {
       fi
     fi
     pending_adapter=$(fm_procevent_result_adapter "$pending" 2>/dev/null || true)
-    if [ -n "$pending_adapter" ] && adapter_result_is_terminal "$pending_adapter" "$pending"; then
+    if [ -n "$pending_adapter" ] && adapter_result_is_terminal "$pending_adapter" "$pending" \
+      && ! adapter_result_is_tool_missing "$pending_adapter" "$pending"; then
       fm_procevent_source_lock_release "$id"
       die "cannot re-arm terminal Lavish result $pending; stop and conclude the review"
     fi
@@ -853,6 +867,8 @@ publish_result() {  # <result-file>
       if [ "$adapter" = no-mistakes ]; then
         printf -v message 'No-mistakes advisory completion for task %s is captured at %s (source %s sequence %s). Read the capture and follow the completion-handling contract in your Definition of done. Check live run evidence before side effects. Source acknowledgement command: FM_HOME=%q %q handled %s %s.' \
           "$owner_task" "$result" "$id" "$seq" "$FM_HOME" "$SCRIPT_DIR/fm-procevent.sh" "$id" "$seq"
+      elif adapter_result_is_tool_missing "$adapter" "$result"; then
+        message="Lavish review result $id sequence $seq at $result reports that lavish-axi is missing, so the board's listener cannot run and the captain's review has not ended. Read it with bin/fm-procevent-lavish.sh read $result and report the missing lavish-axi to firstmate. Do not conclude the review. After lavish-axi is restored, re-arm the board, which acknowledges this round."
       elif adapter_result_is_terminal "$adapter" "$result"; then
         message="Lavish review result $id sequence $seq is terminal at $result. Read it with bin/fm-procevent-lavish.sh read $result, stop and conclude the review, and do not re-arm the board. The board stays yours until you acknowledge this round with bin/fm-procevent.sh handled $id $seq, which retires it."
       else

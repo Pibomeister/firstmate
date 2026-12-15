@@ -179,7 +179,7 @@ test_signal_catchup_without_running_watcher() {
 }
 
 test_stale_enqueue_before_suppressor() {
-  local dir state fakebin out drain_out capture_file window key pane_hash
+  local dir state fakebin out drain_out capture_file window key pane_hash watcher
   dir=$(make_case stale)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -200,7 +200,11 @@ test_stale_enqueue_before_suppressor() {
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
-  wait_for_exit "$!" 40 || fail "watcher did not exit for stale pane"
+  watcher=$!
+  # As in signal catch-up, time queue behavior after startup owns its lock.
+  # Keep the same runtime bound; interpreter/import contention is separate.
+  wait_for_watcher_lock "$watcher" "$state" || fail "watcher never started for stale pane"
+  wait_for_exit "$watcher" 40 || fail "watcher did not exit for stale pane"
   grep -Fx "stale: $window" "$out" >/dev/null || fail "watcher did not print stale wake"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" || fail "drain after stale wake failed"
   grep "$(printf '\tstale\t')" "$drain_out" | grep -F "$window" >/dev/null || fail "stale wake was not queued"
@@ -213,7 +217,7 @@ test_stale_enqueue_before_suppressor() {
 # the queue-safety invariant - enqueue the stale wake BEFORE advancing the .stale-*
 # suppressor - so a watcher killed between the two never swallows the surfaced finish.
 test_not_working_stale_enqueue_before_suppressor() {
-  local dir state fakebin out drain_out capture_file window key pane_hash
+  local dir state fakebin out drain_out capture_file window key pane_hash watcher
   dir=$(make_case stale-stopped)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -237,7 +241,9 @@ test_not_working_stale_enqueue_before_suppressor() {
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
-  wait_for_exit "$!" 40 || fail "watcher did not surface a not-provably-working stale"
+  watcher=$!
+  wait_for_watcher_lock "$watcher" "$state" || fail "watcher never started for a not-provably-working stale"
+  wait_for_exit "$watcher" 40 || fail "watcher did not surface a not-provably-working stale"
   grep -Fx "stale: $window" "$out" >/dev/null || fail "watcher did not print the immediate stale wake"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" || fail "drain after the immediate stale wake failed"
   grep "$(printf '\tstale\t')" "$drain_out" | grep -F "$window" >/dev/null || fail "immediate stale wake was not queued"
@@ -247,7 +253,7 @@ test_not_working_stale_enqueue_before_suppressor() {
 }
 
 test_check_output_is_queued() {
-  local dir state fakebin out drain_out check_file
+  local dir state fakebin out drain_out check_file watcher
   dir=$(make_case check)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -262,7 +268,9 @@ SH
   FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-register.sh" task >/dev/null \
     || fail "could not register queue custom check"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=0 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
-  wait_for_exit "$!" 40 || fail "watcher did not exit for check output"
+  watcher=$!
+  wait_for_watcher_lock "$watcher" "$state" || fail "watcher never started for check output"
+  wait_for_exit "$watcher" 40 || fail "watcher did not exit for check output"
   grep -F "check: $check_file: merged: https://example.test/pr/1" "$out" >/dev/null || fail "watcher did not print check wake"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" || fail "drain after check wake failed"
   grep "$(printf '\tcheck\t')" "$drain_out" | grep -F "$check_file" | grep -F 'merged: https://example.test/pr/1' >/dev/null || fail "check wake was not queued"
@@ -271,7 +279,7 @@ SH
 }
 
 test_multiline_check_output_wakes_as_one_line() {
-  local dir state fakebin out drain_out check_file
+  local dir state fakebin out drain_out check_file watcher
   dir=$(make_case check-multiline)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -286,7 +294,9 @@ SH
   FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-register.sh" task >/dev/null \
     || fail "could not register multi-line custom check"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=0 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
-  wait_for_exit "$!" 40 || fail "watcher did not exit for multi-line check output"
+  watcher=$!
+  wait_for_watcher_lock "$watcher" "$state" || fail "watcher never started for multi-line check output"
+  wait_for_exit "$watcher" 40 || fail "watcher did not exit for multi-line check output"
   # Wake consumers keep only lines carrying a wake prefix, so every check line
   # must ride the one prefixed line, matching the queued row's payload.
   [ "$(grep -c '' "$out")" -eq 1 ] || fail "multi-line check wake spanned more than one output line"
@@ -361,6 +371,59 @@ test_drain_presents_every_distinct_check_payload() {
   grep -F "$state/task.check.sh: first event" "$out" >/dev/null || fail "earlier check payload was not presented"
   [ "$(grep -cF "$state/task.check.sh: second event" "$out")" -eq 1 ] || fail "repeated identical check row was not collapsed"
   pass "drain presents every distinct payload from one check and collapses identical repeats"
+}
+
+test_drain_preserves_p0_alarm_before_later_stale() {
+  local dir state out reason win=test:fm-p0
+  dir=$(make_case p0-alarm-dedupe); state="$dir/state"; out="$dir/drain.out"
+  fm_write_meta "$state/p0.meta" "window=$win" "priority=0" "kind=ship"
+  printf 'blocked [at=1000]: need deployment key\n' > "$state/p0.status"
+  reason=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"; FM_WATCH_NOW=1600 p0_blocker_alarm "$2" p0; printf "%s\n" "$P0_BLOCKER_ALARMS"
+  ' _ "$ROOT/bin/fm-watch.sh" "$win") || fail "watcher alarm mint failed"
+  [ -n "$reason" ] || fail "watcher did not mint a P0 alarm"
+  append_wake "$state" stale "$win" "stale: $win (idle 240s, possible wedge, escalation 1)" || fail "later stale append failed"
+  append_wake "$state" stale "$win" "stale: $win (idle 480s, possible wedge, escalation 2)" || fail "latest stale append failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "P0 drain failed"
+  [ "$(grep -cF "$reason" "$out")" = 1 ] || fail "drain hid or repeated the once-only P0 alarm"
+  grep -F 'idle 480s, possible wedge, escalation 2' "$out" >/dev/null || fail "drain hid the latest ordinary stale"
+  grep -F 'idle 240s, possible wedge, escalation 1' "$out" >/dev/null && fail "ordinary stale rows stopped deduplicating"
+  pass "drain preserves P0 alarm text independently of later same-window stale rows"
+}
+
+test_drain_preserves_identical_p0_reopenings() {
+  local dir state out declaration key shape win=test:fm-p0
+  for shape in keyed keyless missing malformed future; do
+    dir=$(make_case "p0-reopen-$shape"); state="$dir/state"; out="$dir/drain.out"
+    key=k
+    case "$shape" in
+      keyed) declaration='blocked [key=k] [at=1000]: need key' ;;
+      keyless) declaration='blocked [at=1000]: need key'; key=default ;;
+      missing) declaration='blocked [key=k]: need key' ;;
+      malformed) declaration='blocked [key=k] [at=bad]: need key' ;;
+      future) declaration='blocked [key=k] [at=2000]: need key' ;;
+    esac
+    fm_write_meta "$state/p0.meta" "window=$win" "priority=0" "kind=ship"
+    PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" bash -c '
+      . "$1"
+      printf "%s\n" "$3" > "$STATE/p0.status"
+      FM_WATCH_NOW=1600 p0_blocker_alarm "$2" p0
+      FM_WATCH_NOW=1600 p0_blocker_alarm "$2" p0
+      printf "resolved [key=%s]: answered\n%s\n" "$4" "$3" >> "$STATE/p0.status"
+      FM_WATCH_NOW=1600 p0_blocker_alarm "$2" p0
+      FM_WATCH_NOW=1600 p0_blocker_alarm "$2" p0
+    ' _ "$WATCH" "$win" "$declaration" "$key" || fail "$shape blocker mint failed"
+    [ "$(awk -F '\t' '$3 == "stale" { n++ } END { print n+0 }' "$state/.wake-queue")" = 2 ] \
+      || fail "$shape openings did not queue exactly one alarm each"
+    [ "$(cut -f5- "$state/.wake-queue" | sort -u | wc -l | tr -d ' ')" = 1 ] \
+      || fail "$shape fixture did not produce identical alarm payloads"
+    FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" || fail "$shape drain failed"
+    [ "$(awk -F '\t' '$3 == "stale" && index($5, " (P0 blocker ") { n++ } END { print n+0 }' "$out")" = 2 ] \
+      || fail "$shape drain hid a separate blocker opening"
+    ack_drain_err "$state" "$dir/drain.err" || fail "$shape acknowledgement failed"
+    [ ! -s "$state/.wake-queue" ] || fail "$shape alarms remained after acknowledgement"
+  done
+  pass "drain presents identical P0 reopenings separately and acknowledges both"
 }
 
 # Run one watcher leg of the foreign-stall case at fake time <now>. Each leg
@@ -3779,6 +3842,11 @@ SH
   pass "watch liveness: an unreachable remote secondmate is probed, preserved, and never failed over"
 }
 
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit
+fi
+
 test_branch_grant_requires_lock_acquisition
 test_self_held_lock_reclaims_instead_of_deadlocking
 test_lock_wait_returns_when_its_directory_is_removed
@@ -3813,6 +3881,8 @@ test_multiline_check_output_wakes_as_one_line
 test_atomic_double_drain
 test_drain_dedupes_obvious_duplicates
 test_drain_presents_every_distinct_check_payload
+test_drain_preserves_p0_alarm_before_later_stale
+test_drain_preserves_identical_p0_reopenings
 test_drain_asserts_watcher_liveness
 test_structural_signal_enrichment_preserves_raw_rows
 test_enrichment_preserves_all_unread_lines_and_status_file_failures
