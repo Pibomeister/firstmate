@@ -726,13 +726,14 @@ case "$1 $2" in
       fail) exit 1 ;;
       short) echo '{"result":{"truncated":true,"terminals":[]}}'; exit ;;
     esac
-    echo '{"result":{"truncated":false,"totalCount":3,"terminals":[{"handle":"remote","connected":true,"executionHostId":"remote","ptyId":"gone"},{"handle":"closed","connected":false,"writable":false},{"handle":"ghost","connected":true,"executionHostId":"local","ptyId":"gone"}]}}'
+    echo '{"result":{"truncated":false,"totalCount":5,"terminals":[{"handle":"shell","connected":true,"executionHostId":"local","ptyId":"shell"},{"handle":"busy","connected":true,"executionHostId":"local","ptyId":"busy"},{"handle":"remote","connected":true,"executionHostId":"remote","ptyId":"gone"},{"handle":"closed","connected":false,"writable":false},{"handle":"ghost","connected":true,"executionHostId":"local","ptyId":"gone"}]}}'
     ;;
   'diagnostics memory')
-    echo '{"result":{"worktrees":[{"sessions":[{"sessionId":"gone","pid":2147483647}]}]}}'
+    echo '{"result":{"worktrees":[{"sessions":[{"sessionId":"shell","pid":180000001},{"sessionId":"busy","pid":180000002},{"sessionId":"gone","pid":2147483647}]}]}}'
     ;;
   'terminal show')
     case "$4" in
+      shell|busy) printf '{"result":{"terminal":{"handle":"%s","connected":true,"executionHostId":"local","ptyId":"%s"}}}\n' "$4" "$4" ;;
       remote) echo '{"result":{"terminal":{"handle":"remote","connected":true,"executionHostId":"remote","ptyId":"gone"}}}' ;;
       ghost) echo '{"result":{"terminal":{"handle":"ghost","connected":true,"executionHostId":"local","ptyId":"gone"}}}' ;;
       closed) echo '{"result":{"terminal":{"handle":"closed","connected":false,"writable":false}}}' ;;
@@ -741,17 +742,27 @@ case "$1 $2" in
     ;;
 esac
 SH
-  chmod +x "$fb/orca"
-  for term in remote ghost closed stale; do
+  cat > "$fb/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  '-axo pid=') /bin/ps "$@"; printf '180000001\n180000002\n' ;;
+  '-axo pid=,ppid=,comm=') printf '180000001 1 bash\n180000002 1 bash\n180000003 180000002 other\n' ;;
+  '-p 180000001 -o args='|'-p 180000002 -o args=') echo bash ;;
+  '-p 180000003 -o args=') echo other ;;
+  *) exec /bin/ps "$@" ;;
+esac
+SH
+  chmod +x "$fb/orca" "$fb/ps"
+  for term in remote ghost closed stale shell busy; do
     fm_write_meta "$home/state/$term.meta" "kind=ship" "backend=orca" "terminal=$term"
   done
   out=$(FM_TEST_LIST=short FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" contract "$home" live-workers)
-  [ "$out" = 1 ] || fail "incomplete list should retain only remote session, got $out"
+  [ "$out" = 2 ] || fail "incomplete list should retain remote and ambiguous sessions only, got $out"
   out=$(FM_TEST_LIST=full FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/orca-cache" PATH="$fb:$PATH" contract "$home" live-workers)
-  [ "$out" = 1 ] || fail "complete list should retain only remote session, got $out"
+  [ "$out" = 2 ] || fail "complete list should retain remote and ambiguous sessions only, got $out"
   : > "$home/reads"
   out=$(FM_TEST_LIST=fail FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" contract "$home" live-workers)
-  [ "$out" = 4 ] || fail "unavailable inventory must retain all four slots, got $out"
+  [ "$out" = 6 ] || fail "unavailable inventory must retain all six slots, got $out"
   [ "$(cat "$home/reads")" = list ] || fail "failed inventory was queried repeatedly"
   if contract "$home" live-workers --detail >/dev/null 2>&1; then fail "unexpected detail mode"; fi
 
@@ -763,6 +774,20 @@ SH
     cat > "$fb/$backend" <<'SH'
 #!/usr/bin/env bash
 [ "$FM_TEST_LIST" != fail ] || exit 1
+if [ "$FM_TEST_LIST" = reused ]; then
+  case "$1" in
+    list-sessions) echo seat ;;
+    workspace) echo '{"workspaces":[{"id":"seat","title":"different-task"}]}' ;;
+    list-panes) echo '{"panes":[{"surface_ids":["1"]}]}' ;;
+    terminal) echo '[{"id":"seat","name":"different-task","workspaceId":"1"}]' ;;
+    --session)
+      case "$4" in
+        list-panes) echo '[{"id":1,"tab_id":3,"is_plugin":false}]' ;;
+        list-tabs) echo '[{"tab_id":3,"name":"different-task"}]' ;;
+      esac ;;
+  esac
+  exit 0
+fi
 case "$1" in
   list-sessions) echo seat ;;
   workspace) echo '{"workspaces":[]}' ;;
@@ -773,6 +798,8 @@ SH
   done
   out=$(FM_TEST_LIST=full PATH="$fb:$PATH" contract "$home" live-workers)
   [ "$out" = 0 ] || fail "empty backend inventories retained $out missing workers"
+  out=$(FM_TEST_LIST=reused PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 0 ] || fail "reused IDs under foreign labels counted $out unrelated workers"
   out=$(FM_TEST_LIST=fail PATH="$fb:$PATH" contract "$home" live-workers)
   [ "$out" = 3 ] || fail "failed inventories must retain all three workers, got $out"
 

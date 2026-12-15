@@ -92,7 +92,9 @@ for (const key of process.argv.slice(1)) {
      pids=$(fm_backend_orca_session_pids "${sessions[@]}") &&
      table=$(LC_ALL=C ps -axo pid= 2>/dev/null); then
     while IFS= read -r pid; do
-      if fm_backend_orca_pid_absent "$pid" "$table"; then dead=$((dead + 1)); fi
+      case "$(fm_backend_orca_root_probe "$pid" "$table")" in
+        missing\ *|dead\ *) dead=$((dead + 1)) ;;
+      esac
     done <<< "$pids"
   fi
   printf '%s\n' "$dead"
@@ -1206,12 +1208,15 @@ fm_backend_orca_agent_state() {  # <terminal-id>
 # takes no lock and writes nothing, so supervision can call it on its poll
 # path; bin/fm-hung-ladder.sh reads the root for its CPU sensor.
 fm_backend_orca_agent_probe() {  # <terminal-id>
-  local terminal=${1:-} facts read connected kind host pty wtpath pid rc
+  local terminal=${1:-} facts read connected kind host pty
   [ -n "$terminal" ] || { printf 'unreadable -'; return 0; }
   facts=$(fm_backend_orca_terminal_facts "$terminal") || { printf 'unreadable -'; return 0; }
-  IFS=$'\x1f' read -r read connected kind host pty wtpath _ <<FACTS
-$facts
-FACTS
+  IFS=$'\x1f' read -r read connected kind host pty _ <<< "$facts"
+  if [ "${2:-}" = endpoint ]; then
+    case "$read:$connected" in
+      stale:*|ok:false) printf 'missing -'; return 0 ;;
+    esac
+  fi
   [ "$read" = ok ] && [ "$host" = local ] || { printf 'unreadable -'; return 0; }
   case "$connected" in
     false)
@@ -1221,9 +1226,14 @@ FACTS
     true) ;;
     *) printf 'unreadable -'; return 0 ;;
   esac
+  local pid
   pid=$(fm_backend_orca_session_pid "$pty") || { printf 'unreadable -'; return 0; }
-  rc=0
-  fm_backend_orca_pid_absent "$pid" || rc=$?
+  fm_backend_orca_root_probe "$pid"
+}
+
+fm_backend_orca_root_probe() {
+  local pid=$1 rc=0
+  fm_backend_orca_pid_absent "$@" || rc=$?
   case "$rc" in
     0) printf 'missing -'; return 0 ;;
     1) ;;

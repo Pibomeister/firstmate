@@ -1569,11 +1569,7 @@ if [ "$RETIRE" != 1 ] && { [ "$(fm_meta_get "$META" worktree_allocator)" = workt
   TEARDOWN_WORKTRUNK=1
 fi
 T_ORCA=
-if [ "$RETIRE" = 1 ]; then
-  BACKEND=$(fm_backend_of_meta "$META")
-  fm_backend_target_of_meta_into T "$META" "$BACKEND"
-  [ "$BACKEND" != orca ] || T_ORCA=$T
-elif [ "$TEARDOWN_WINDOWLESS" = 1 ]; then
+if [ "$TEARDOWN_WINDOWLESS" = 1 ] || { [ "$RETIRE" = 1 ] && [ "$TEARDOWN_WINDOWLESS_SHAPE" = 1 ]; }; then
   BACKEND=tmux
   T=
 else
@@ -4554,6 +4550,22 @@ if [ "$RETIRE" = 1 ]; then
     open) teardown_retire_refused "PR $RETIRE_PR_URL is still open" ;;
     *) teardown_retire_refused "PR $RETIRE_PR_URL returned unrecognized state '$RETIRE_PR_STATE'" ;;
   esac
+  if [ "$TEARDOWN_WINDOWLESS_SHAPE" != 1 ]; then
+    case "$(fm_backend_endpoint_liveness "$BACKEND" "$T" "fm-$ID")" in
+      dead) ;;
+      live) teardown_retire_refused "the recorded $BACKEND endpoint $T is live" ;;
+      *) teardown_retire_refused "cannot determine liveness of the recorded $BACKEND endpoint $T" ;;
+    esac
+  fi
+  RETIRE_INBOX="$STATE/$ID.inbox"
+  if [ -L "$RETIRE_INBOX" ] || { [ -e "$RETIRE_INBOX" ] &&
+     { [ ! -d "$RETIRE_INBOX" ] || [ ! -r "$RETIRE_INBOX" ] || [ ! -x "$RETIRE_INBOX" ]; }; }; then
+    teardown_retire_refused "cannot read the steering inbox $RETIRE_INBOX"
+  fi
+  for instruction in "$RETIRE_INBOX"/*.msg; do
+    [ -e "$instruction" ] || [ -L "$instruction" ] || continue
+    teardown_retire_refused "unacknowledged steering instruction $instruction"
+  done
 elif [ "$RELEASE" = 1 ]; then
   teardown_release_preflight
 elif [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$FORCE" != "--force" ]; then
@@ -5110,10 +5122,10 @@ if fm_board_dispatch_record_on; then
   fi
 fi
 teardown_retire_status "$STATE" "$ID" "$T" || exit 1
+if [ "$KIND" != secondmate ]; then
+  "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$STATE/lane-budget" "$STATE/$ID.meta" || exit 1
+fi
 if [ "$RETIRE" != 1 ]; then
-  if [ "$KIND" != secondmate ]; then
-    "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$STATE/lane-budget" "$STATE/$ID.meta" || exit 1
-  fi
   teardown_remove_artifacts "$STATE" -f "$STATE/$ID.turn-ended" "$STATE/$ID.turn-start" "$STATE/$ID.progress" \
     "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
     "$STATE/$ID.pi-ext.ts" "$STATE/$ID.omp-ext.ts" "$STATE/$ID.grok-turnend-token" \

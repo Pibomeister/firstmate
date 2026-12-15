@@ -1378,12 +1378,11 @@ fm_pr_read_state_for_url() {  # <url> [timeout-seconds]
       ;;
     forgejo)
       fm_pr_forgejo_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 1
-      case "$FM_PR_RECORD_STATE:$FM_PR_RECORD_MERGED" in
-        closed:true) printf 'merged\n' ;;
-        closed:false) printf 'closed\n' ;;
-        open:false) printf 'open\n' ;;
-        *) return 1 ;;
-      esac
+      if [ "$FM_PR_RECORD_MERGED" = true ]; then
+        printf 'merged\n'
+      else
+        printf '%s\n' "$FM_PR_RECORD_STATE"
+      fi
       ;;
     gerrit)
       fm_pr_gerrit_read_record "$FM_PR_HOST" "$FM_PR_NUMBER" || return 1

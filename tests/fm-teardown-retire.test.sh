@@ -32,10 +32,18 @@ make_retire_case() {  # <name> <task-id> <pr-url>
   printf 'dirty-edit\n' >> "$case_dir/wt/unpushed.txt"
   printf 'local-draft\n' > "$case_dir/wt/untracked-draft.txt"
 
-  # Fake tmux and treehouse that log any invocation so tests prove --retire
-  # never touches endpoints or worktrees.
   cat > "$case_dir/fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
+case "$1" in
+  list-windows)
+    case "${FM_TEST_ENDPOINT:-missing}" in
+      live) echo fm-task-merged ;;
+      unknown) exit 1 ;;
+    esac
+    exit 0 ;;
+  display-message) echo claude; exit 0 ;;
+  list-panes) exit 0 ;;
+esac
 printf 'tmux %s\n' "$*" >> "${FM_RETIRE_CALL_LOG:?}"
 exit 0
 SH
@@ -56,7 +64,7 @@ SH
     "spawn_gen=s1797000000.123.abc" \
     ${pr_url:+"pr=$pr_url"}
   printf 'done [at=1797000001]: PR %s checks green\n' "${pr_url:-none}" > "$case_dir/state/$id.status"
-  printf 'schema=fm-task-inbox.v1\nat=2026-12-15T10:00:00Z\n--\nsteer-1\n' > "$case_dir/state/$id.inbox/001.msg"
+  printf 'schema=fm-task-inbox.v1\nat=2026-12-15T10:00:00Z\n--\nsteer-1\n' > "$case_dir/state/$id.inbox/handled/001.msg"
   printf 'schema=fm-task-inbox.v1\nat=2026-12-15T09:50:00Z\n--\nsteer-0\n' > "$case_dir/state/$id.inbox/handled/000.msg"
 
   # Guard binary stub in an isolated root so fm-guard is a no-op.
@@ -116,7 +124,20 @@ test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched
   touch "$case_dir/state/$id.kiro-home/session" "$case_dir/state/$id.polytoken-sessions/history" "$case_dir/state/$id.claude-settings.json"
   cp "$case_dir/state/$id.meta" "$case_dir/meta.orig"
   cp "$case_dir/state/$id.status" "$case_dir/status.orig"
-  cp "$case_dir/state/$id.inbox/001.msg" "$case_dir/msg.orig"
+  cp "$case_dir/state/$id.inbox/handled/001.msg" "$case_dir/msg.orig"
+
+  mv "$case_dir/state/$id.inbox/handled/001.msg" "$case_dir/state/$id.inbox/001.msg"
+  if out=$(run_retire "$case_dir" "$id" --retire 2>&1); then fail "retired an unacknowledged instruction"; fi
+  assert_contains "$out" "unacknowledged steering instruction" "refusal must name pending steering: $out"
+  assert_contains "$out" "001.msg" "refusal omitted the instruction: $out"
+  cmp -s "$case_dir/msg.orig" "$case_dir/state/$id.inbox/001.msg" || fail "refusal changed pending steer"
+  mv "$case_dir/state/$id.inbox/001.msg" "$case_dir/state/$id.inbox/handled/"
+  if out=$(FM_TEST_ENDPOINT=live run_retire "$case_dir" "$id" --retire 2>&1); then fail "retired a live worker"; fi
+  assert_contains "$out" "endpoint fm-sess:fm-$id is live" "live endpoint refusal: $out"
+  if out=$(FM_TEST_ENDPOINT=unknown run_retire "$case_dir" "$id" --retire 2>&1); then fail "retired an unreadable endpoint"; fi
+  assert_contains "$out" "cannot determine liveness" "unreadable endpoint refusal: $out"
+  assert_absent "$case_dir/state/task-records" "refused retirement created an archive"
+  cmp -s "$case_dir/meta.orig" "$case_dir/state/$id.meta" || fail "refusal changed task metadata"
 
   out=$(run_retire "$case_dir" "$id" --retire 2>&1) || rc=$?
   expect_code 0 "$rc" "retire on merged PR should succeed: $out"
@@ -125,7 +146,7 @@ test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched
   # Record left the live set.
   assert_absent "$case_dir/state/$id.meta" "live meta must be removed after retire"
   assert_absent "$case_dir/state/$id.status" "live status must be removed after retire"
-  cmp -s "$case_dir/msg.orig" "$case_dir/state/$id.inbox/001.msg" || fail "worker lost pending steer"
+  cmp -s "$case_dir/msg.orig" "$case_dir/state/$id.inbox/handled/001.msg" || fail "retirement changed acknowledged steer"
   assert_present "$case_dir/state/$id.kiro-home/session" "worker lost Kiro session"
   assert_present "$case_dir/state/$id.polytoken-sessions/history" "worker lost Polytoken history"
   assert_present "$case_dir/state/$id.claude-settings.json" "worker lost settings"
@@ -136,7 +157,7 @@ test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched
   [ -n "$archive" ] || fail "no archive directory created under state/task-records"
   cmp -s "$case_dir/meta.orig" "$archive/$id.meta" || fail "archived meta does not match original"
   cmp -s "$case_dir/status.orig" "$archive/$id.status" || fail "archived status does not match original"
-  cmp -s "$case_dir/msg.orig" "$archive/$id.inbox/001.msg" || fail "archived inbox msg does not match original"
+  cmp -s "$case_dir/msg.orig" "$archive/$id.inbox/handled/001.msg" || fail "archived inbox msg does not match original"
 
   # Worktree, branch, uncommitted files, and endpoint are untouched.
   assert_present "$case_dir/wt/untracked-draft.txt" "untracked file was touched"
@@ -158,12 +179,31 @@ test_retire_archives_closed_unmerged_pr_without_deleting_unlanded_work() {
 
   # Non-forced --retire archives the task record while preserving branch, copy,
   # unpushed commit, and dirty files.
+  mkdir -p "$case_dir/logs/project"
+  printf 'harness=claude\n' >> "$case_dir/state/$id.meta"
+  "$ROOT/bin/fm-task-budget.sh" bind claude "$case_dir/wt" "$case_dir/logs" FM_BUDGET_LAUNCH_retire1 - >> "$case_dir/state/$id.meta" || fail "budget binding failed"
+  : > "$case_dir/state/lane-budget"
+  python3 - "$case_dir" <<'LOG'
+import datetime, json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+with (root / "logs/project/main.jsonl").open("w") as log:
+    for role, message in [
+        ("user", {"role": "user", "content": "FM_BUDGET_LAUNCH_retire1"}),
+        ("assistant", {"id": "reply", "usage": {"input_tokens": 3, "output_tokens": 2,
+                       "cache_creation_input_tokens": 1, "cache_read_input_tokens": 10}}),
+    ]:
+        print(json.dumps(dict(type=role, timestamp=now, sessionId="main", cwd=str((root / "wt").resolve()),
+                              isSidechain=False, message=message)), file=log)
+LOG
   cp "$case_dir/state/$id.meta" "$case_dir/meta.orig"
   rc=0
   out=$(run_retire "$case_dir" "$id" --retire 2>&1) || rc=$?
   expect_code 0 "$rc" "retire on closed PR should succeed without --force: $out"
   assert_contains "$out" "retire $id complete (PR $url closed; archived at " "missing closed PR retire line: $out"
 
+  grep -Fxq 'budget_folded_fresh=6' "$case_dir/state/lane-budget" || fail "retirement lost input, output or cache write"
+  grep -Fxq 'budget_folded_inclusive=16' "$case_dir/state/lane-budget" || fail "retirement lost cache reads"
   assert_absent "$case_dir/state/$id.meta" "live meta must leave the live set"
   archive=$(find "$case_dir/state/task-records" -mindepth 1 -maxdepth 1 -type d -name "$id.*" | head -1)
   [ -n "$archive" ] || fail "no archive created for closed PR"

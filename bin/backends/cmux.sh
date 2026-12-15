@@ -333,15 +333,22 @@ fm_backend_cmux_scoped_title() {  # <fm-task-label>
 # so this adopts the FIRST match `jq` returns, mirroring herdr's/zellij's own
 # duplicate-check posture.
 fm_backend_cmux_workspace_id_for_label() {  # <label>
-  local label=$1
-  fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null \
-    | jq -r --arg want "$label" '.workspaces[]? | select(.title == $want) | .id' 2>/dev/null | head -1
+  local label=$1 list
+  list=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null) || return 2
+  jq -er --arg want "$label" '
+    .workspaces |
+    if type != "array" or any(.[]; (.id|type) != "string" or (.title|type) != "string") then empty
+    else [.[] | select(.title == $want)] | .[0].id // "" end' <<< "$list" 2>/dev/null || return 2
 }
 
 fm_backend_cmux_surface_id_for_workspace() {  # <workspace_id>
-  local wsid=$1
-  fm_backend_cmux_cli list-panes --workspace "$wsid" --json --id-format uuids 2>/dev/null \
-    | jq -r '.panes[0] // {} | .selected_surface_id // (.surface_ids[0] // empty)' 2>/dev/null
+  local wsid=$1 panes
+  panes=$(fm_backend_cmux_cli list-panes --workspace "$wsid" --json --id-format uuids 2>/dev/null) || return 2
+  jq -er --arg id "${2:-}" '
+    .panes |
+    if type != "array" or any(.[]; (.surface_ids|type) != "array") then empty
+    elif $id != "" and any(.[]; .surface_ids | index($id)) then $id
+    else .[0].selected_surface_id // .[0].surface_ids[0] // "" end' <<< "$panes" 2>/dev/null || return 2
 }
 
 # fm_backend_cmux_create_task: create the task's workspace (one surface),
@@ -411,21 +418,25 @@ fm_backend_cmux_surface_exists() {  # <workspace_id> <surface_id>
 # header for the fresh-surface pitfall this avoids). When the caller knows
 # the owning firstmate task label, refresh stale workspace/surface ids by label.
 fm_backend_cmux_target_ready() {  # <target> [expected-label]
-  local expected_label=${2:-} expected_title title wsid sfid
-  fm_backend_cmux_parse_target "$1" || return 1
+  local expected_label=${2:-} expected_title list title wsid sfid
+  fm_backend_cmux_parse_target "$1" || return 2
   if [ -n "$expected_label" ]; then
-    expected_title=$(fm_backend_cmux_scoped_title "$expected_label")
-    title=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null | jq -r --arg id "$FM_BACKEND_CMUX_WORKSPACE" '.workspaces[]? | select(.id == $id) | .title' 2>/dev/null)
+    expected_title=$(fm_backend_cmux_scoped_title "$expected_label") || return 2
+    list=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null) || return 2
+    title=$(jq -er --arg id "$FM_BACKEND_CMUX_WORKSPACE" '
+      .workspaces |
+      if type != "array" or any(.[]; (.id|type) != "string" or (.title|type) != "string") then empty
+      else [.[] | select(.id == $id)] | .[0].title // "" end' <<< "$list" 2>/dev/null) || return 2
     if [ "$title" = "$expected_title" ]; then
-      fm_backend_cmux_surface_exists "$FM_BACKEND_CMUX_WORKSPACE" "$FM_BACKEND_CMUX_SURFACE" && return 0
       wsid=$FM_BACKEND_CMUX_WORKSPACE
+      sfid=$(fm_backend_cmux_surface_id_for_workspace "$wsid" "$FM_BACKEND_CMUX_SURFACE") || return 2
     elif [ -n "$title" ]; then
       return 1
     else
-      wsid=$(fm_backend_cmux_workspace_id_for_label "$expected_title")
+      wsid=$(fm_backend_cmux_workspace_id_for_label "$expected_title") || return 2
       [ -n "$wsid" ] || return 1
+      sfid=$(fm_backend_cmux_surface_id_for_workspace "$wsid") || return 2
     fi
-    sfid=$(fm_backend_cmux_surface_id_for_workspace "$wsid")
     [ -n "$sfid" ] || return 1
     FM_BACKEND_CMUX_WORKSPACE=$wsid
     FM_BACKEND_CMUX_SURFACE=$sfid
