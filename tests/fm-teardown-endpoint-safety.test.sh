@@ -1523,15 +1523,33 @@ test_orca_close_failure_refuses_even_under_force() {
   orca_free=$(fm_test_base_path_sans "$PATH" orca)
   ! PATH="$dir/fakebin:$orca_free" command -v orca >/dev/null 2>&1 \
     || fail "the orca-free search path still resolved orca"
-  # The Orca arm reports a close its missing CLI never attempted, and the step
-  # right after this close removes the Orca worktree through that same CLI, so
-  # a forced continue could only die there having removed nothing. --force
-  # therefore changes nothing at this site.
+  local LAVISH_AXI_STATE_DIR="$dir/lavish-state"
+  export LAVISH_AXI_STATE_DIR
   fm_write_meta "$dir/home/state/$id.meta" \
     "window=fm-$id" "endpoint_task_id=$id" "terminal=term-7" \
-    "worktree=$dir/nonexistent-worktree" "project=$dir/nonexistent-project" \
+    "worktree=$dir/worktree" "project=$dir/project" \
     "backend=orca" "orca_worktree_id=worktree-9::/orca/worktree-9" "kind=ship" "mode=no-mistakes"
 
+  # Force cannot discard the terminal record when the target is unverifiable.
+  if env -u TMUX -u TMUX_PANE \
+    FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_RUNTIME_LOG="$dir/runtime.log" \
+    PATH="$dir/fakebin:$orca_free" "$TEARDOWN" "$id" --force \
+    > "$dir/lookup.out" 2> "$dir/lookup.err"; then
+    fail "forced teardown succeeded without an Orca lookup"
+  fi
+  assert_grep "cannot resolve Orca worktree id" "$dir/lookup.err" \
+    "forced teardown did not refuse the missing Orca lookup"
+  assert_present "$dir/home/state/$id.meta" "lookup refusal lost the terminal record"
+
+  # A failed close command is best-effort. Lose the CLI after a valid lookup
+  # so teardown cannot even attempt the close and must retain the record.
+  cat > "$dir/fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+[[ $1 == worktree && $2 == show && $4 == id:worktree-9::/orca/worktree-9 ]] || exit 1
+mv "$0" "$0.offline" || exit 1
+printf '{"ok":true,"result":{"worktree":{"id":"worktree-9::/orca/worktree-9","path":"%s"}}}\n' "${FM_HOME%/home}/worktree"
+SH
+  chmod +x "$dir/fakebin/orca"
   set +e
   env -u TMUX -u TMUX_PANE \
     FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_RUNTIME_LOG="$dir/runtime.log" \
@@ -1541,19 +1559,13 @@ test_orca_close_failure_refuses_even_under_force() {
   set -e
   [ "$rc" -ne 0 ] || fail "a forced Orca cleanup continued past a close that never happened: $(cat "$dir/orca-forced.err")"
   assert_grep "could not be closed" "$dir/orca-forced.err" \
-    "the forced Orca run did not report the close it could not make"
+    "the forced Orca run did not report the close it could not make: $(cat "$dir/orca-forced.err")"
   assert_no_grep "--force authorizes continuing" "$dir/orca-forced.err" \
     "the forced Orca run announced a continue it cannot carry out"
   assert_no_grep "teardown $id complete" "$dir/orca-forced.out" \
     "the forced Orca run reported a completed cleanup"
   assert_present "$dir/home/state/$id.meta" \
     "the forced Orca refusal removed the only durable record naming the terminal"
-  # Unforced is not the interesting direction here: an Orca record whose CLI is
-  # gone never reaches this close without --force, because the worktree
-  # preflight above already refuses. --force is the only way in, and it still
-  # stops - unlike the generic site, where
-  # test_forced_teardown_continues_past_a_close_it_could_not_make proves the
-  # same operator authority does get through.
   set +e
   env -u TMUX -u TMUX_PANE \
     FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_RUNTIME_LOG="$dir/runtime.log" \

@@ -9,6 +9,8 @@ set -u
 . "$ROOT/bin/fm-busy-lib.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-backend-orca-tests)
+export LAVISH_AXI_STATE_DIR="$TMP_ROOT/lavish-state"
+mkdir -p "$LAVISH_AXI_STATE_DIR"
 # A claude spawn writes workspace trust into the launching user's own store,
 # and the script resolves it as ${CLAUDE_CONFIG_DIR:-${HOME:-}}, so the value
 # is pinned EMPTY beside the throwaway HOME: an inherited one would beat that
