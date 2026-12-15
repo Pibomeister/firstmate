@@ -181,13 +181,21 @@ _fm_latest_status_event() {
   printf '%s\n' "${scan##*$'\n'}"
 }
 
+_fm_is_unread_steer_key() {
+  case "$1" in
+    unread-steer-|unread-steer-*[!0-9]*) return 1 ;;
+    unread-steer-*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 _fm_status_is_unread_steer() {
   local verb key
   case "$1" in *'[key=unread-steer-'*) ;; *) return 1 ;; esac
   status_line_verb "$1" verb
   case "$verb" in blocked|"${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}") ;; *) return 1 ;; esac
   _fm_decision_key_into key "$1" || return 1
-  case "$key" in unread-steer-*) return 0 ;; *) return 1 ;; esac
+  _fm_is_unread_steer_key "$key"
 }
 
 # The last status event whose decision key is not <key>, read over the same
@@ -976,18 +984,15 @@ FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT='pending-reply- claim-refuted-'
 # 0 when <key> is not reserved, or is reserved and <note> speaks its vocabulary.
 _fm_decision_key_transition_allowed() {  # <key> <note>
   local key=$1 note=$2 prefix seq
-  case "$key" in
-    unread-steer-*)
-      seq=${key#unread-steer-}
-      case "$seq" in ''|*[!0-9]*) return 1 ;; esac
-      case "${3:-}" in
-        blocked) [[ "$note" = "unread steer $seq.msg: "?* ]] ;;
-        "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}") [ "$note" = "unread steer $seq.msg acknowledged" ] ;;
-        *) return 1 ;;
-      esac
-      return
-      ;;
-  esac
+  if _fm_is_unread_steer_key "$key"; then
+    seq=${key#unread-steer-}
+    case "${3:-}" in
+      blocked) [[ "$note" = "unread steer $seq.msg: "?* ]] ;;
+      "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}") [ "$note" = "unread steer $seq.msg acknowledged" ] ;;
+      *) return 1 ;;
+    esac
+    return
+  fi
   for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
     case "$key" in
       "$prefix"*)
@@ -1059,7 +1064,7 @@ _fm_decision_fold_line_into() {  # <out-var> <open-set> <status-line> <resolve-v
         done:ship|done:scout|failed:ship|failed:scout)
           local __fm_fl_retained='' __fm_fl_row
           while IFS= read -r __fm_fl_row; do
-            case "$__fm_fl_row" in unread-steer-*) __fm_fl_retained+="$__fm_fl_row"$'\n' ;; esac
+            _fm_is_unread_steer_key "${__fm_fl_row%%$'\t'*}" && __fm_fl_retained+="$__fm_fl_row"$'\n'
           done <<< "$__fm_fl_open"
           _fm_fold_line_result "$1" "$__fm_fl_retained"
           return 0
@@ -1193,12 +1198,13 @@ status_current_line() {  # <status-file> <kind>
   local open='' key verb note current=''
   status_open_decisions_into open "$1" "$2"
   while IFS=$'\t' read -r key verb note; do
+    if [ "${3:-}" = worker ] && _fm_is_unread_steer_key "$key"; then continue; fi
     case "$verb" in ?*) current="$verb [key=$key]: $note" ;; esac
   done <<EOF
 $open
 EOF
   [ -n "$current" ] || current=$(status_declared_wait_line "$1")
-  [ -n "$current" ] || current=$(last_status_line "$1")
+  [ -n "$current" ] || current=$(_fm_latest_status_event "$1" "${3:-}")
   printf '%s\n' "$current"
 }
 
@@ -1229,14 +1235,14 @@ fm_task_record_is_finished() {  # <meta-file>
     [ -f "$status" ] && [ ! -L "$status" ] || return 1
     rest=$(mktemp "${TMPDIR:-/tmp}/fm-finished.XXXXXX") || return 1
     tail -n +"$((10#$promoted + 1))" "$status" > "$rest" 2>/dev/null
-    line=$(status_current_line "$rest" ship)
+    line=$(status_current_line "$rest" ship worker)
     rm -f "$rest"
     verb=$(status_line_verb "$line")
     case "$verb" in done|failed) rc=0 ;; *) rc=1 ;; esac
     return "$rc"
   fi
   if [ -f "$status" ] && [ ! -L "$status" ]; then
-    line=$(status_current_line "$status" "")
+    line=$(status_current_line "$status" "" worker)
     verb=$(status_line_verb "$line")
     case "$verb" in
       done|failed) return 0 ;;
@@ -1272,7 +1278,8 @@ _fm_open_decisions_without() {  # <status-file> <prefix>...
   local f=$1 line prefix
   shift
   status_open_decisions "$f" | while IFS= read -r line || [ -n "$line" ]; do
-    for prefix in unread-steer- ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT} "$@"; do
+    _fm_is_unread_steer_key "${line%%$'\t'*}" && continue
+    for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT} "$@"; do
       case "$line" in "$prefix"*) continue 2 ;; esac
     done
     printf '%s\n' "$line"
@@ -1322,7 +1329,7 @@ EOF
 # worker's own next line, or its next busy turn, end the wait.
 status_worker_open_wait_verb() {  # <status-file>
   local f=$1 last verb key own
-  last=$(_fm_latest_status_event "$f" worker)
+  last=${2-$(_fm_latest_status_event "$f" worker)}
   [ -n "$last" ] || return 1
   status_line_verb "$last" verb
   case "$verb" in blocked|needs-decision) ;; *) return 1 ;; esac
@@ -1340,11 +1347,20 @@ status_worker_open_wait_verb() {  # <status-file>
 # that handled/ layout), which is an answer that arrived without a closing
 # resolved line.
 status_worker_wait_verb() {  # <status-file>
-  local f=$1 verb rec
-  verb=$(status_worker_open_wait_verb "$f") || return 1
+  local f=$1 verb rec last at mtime newest=''
+  last=$(_fm_latest_status_event "$f" worker)
+  verb=$(status_worker_open_wait_verb "$f" "$last") || return 1
   for rec in "${f%.status}.inbox/handled"/*.msg; do
-    [ "$rec" -nt "$f" ] && return 1
+    [ -f "$rec" ] || continue
+    if [ -z "$newest" ] || [ "$rec" -nt "$newest" ]; then newest=$rec; fi
   done
+  if [ -n "$newest" ]; then
+    if status_line_at_epoch "$last" at && mtime=$(_fm_status_file_mtime "$newest"); then
+      [ "$mtime" -gt "$at" ] && return 1
+    elif [ "$newest" -nt "$f" ]; then
+      return 1
+    fi
+  fi
   printf '%s' "$verb"
 }
 
@@ -1583,7 +1599,7 @@ _fm_open_decisions_cursor_path() {  # <status-file>
 # Version 4 was already spent on the bracketed-tag parser change above, and a
 # cursor persisted under that reading predates this one, so it must still be
 # discarded and rebuilt from byte 0 under the new reading.
-FM_OPEN_DECISIONS_FOLD_VERSION=11
+FM_OPEN_DECISIONS_FOLD_VERSION=12
 
 # Portable device:inode identity for the rotation/recreation check below.
 _fm_open_decisions_file_ident() {  # <file> -> strongest available identity
@@ -3076,7 +3092,11 @@ status_line_is_unread_surface() {  # <status-line>
   esac
   key=$(_fm_decision_key "$line") || return 1
   note=$(status_line_note "$line")
-  for prefix in unread-steer- ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
+  if _fm_is_unread_steer_key "$key"; then
+    _fm_decision_key_transition_allowed "$key" "$note" "$verb"
+    return
+  fi
+  for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
     case "$key" in
       "$prefix"*)
         _fm_decision_key_transition_allowed "$key" "$note" "$verb"

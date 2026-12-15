@@ -333,6 +333,23 @@ test_unread_steer_blocker_does_not_close_receipt_as_blocked() {
   pass "receipts: an unread-steer blocker never falsely closes a steer receipt as blocked"
 }
 
+test_named_steer_key_reports_a_worker_result() {
+  local state="$TMP_ROOT/named-key/state" rec corr=1234567890abcdef line
+  mkdir -p "$state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "corr=$corr check release")
+  fm_touch_epoch 1700000100 "$rec"
+  line="blocked [key=unread-steer-recovery] [at=$(date +%s)]: corr=$corr waiting for operator"
+  printf '%s\n' "$line" > "$state/t1.status"
+  inbox_lib "$state" fm_task_inbox_record_answered "$state" t1 "$rec" || fail "worker reply ignored during recovery"
+  bash -c '. "$1/bin/fm-pending-reply-lib.sh" && fm_pending_reply_line_resolves "$2" "$3"' _ "$ROOT" "$line" "$corr" ||
+    fail "worker reply ignored by pending request"
+  mv "$rec" "$state/t1.inbox/handled/"
+  receipts_sync "$state" || fail "worker receipt sync failed"
+  assert_equals blocked "$(jq -r 'select(.receipt == "result") | .outcome' "$state/t1.inbox/receipts.jsonl")" "worker blocker lost from receipt"
+  pass "a named worker blocker counts as a correlated reply and a result"
+}
+
+test_named_steer_key_reports_a_worker_result
 test_receipts_follow_a_message_to_its_outcome
 test_delivery_attempts_record_their_result_and_input_line
 test_strict_draft_guard_never_submits_an_unproven_input_line

@@ -327,7 +327,7 @@ _fm_task_inbox_receipt_line() {  # <status-line> <verb> [outcome]
 # cannot be read or a receipt cannot be written; the stage and offset then
 # still name what was written.
 _fm_task_inbox_receipt_advance() {  # <inbox-dir> <msg> <log> <stage> <offset>
-  local LC_ALL=C dir=$1 msg=$2 log=$3 data tail complete line verb kind _ti_key
+  local LC_ALL=C dir=$1 msg=$2 log=$3 data tail complete line verb kind
   _FM_TI_STAGE=$4
   _FM_TI_OFFSET=$5
   [ -f "$log" ] || return 0
@@ -342,9 +342,7 @@ _fm_task_inbox_receipt_advance() {  # <inbox-dir> <msg> <log> <stage> <offset>
       working) kind=progress ;;
       blocked)
         kind=result
-        if _fm_decision_key_into _ti_key "$line" '' 2>/dev/null; then
-          case "$_ti_key" in unread-steer-*) kind='' ;; esac
-        fi
+        _fm_status_is_unread_steer "$line" && kind=''
         ;;
       done|failed|needs-decision|paused) kind=result ;;
       *) kind='' ;;
@@ -1166,7 +1164,7 @@ fm_task_inbox_record_answered() {  # <state-dir> <task-id> <record-path>
   [ -n "$corr" ] || return 1
   enq=$(( $(date +%s) - $(fm_path_age "$3") ))
   awk -v c="corr=$corr" -v e="$enq" '
-    /^blocked \[key=unread-steer-/ { next }
+    /^blocked([[:space:]]+\[at=[0-9]+\])?:?[[:space:]]+\[key=unread-steer-[0-9]+\]/ { next }
     $0 ~ (c "([^A-Za-z0-9]|$)") && match($0, /\[at=[0-9]+\]/) {
       if (substr($0, RSTART + 4, RLENGTH - 5) + 0 >= e) found = 1
     }
@@ -1281,7 +1279,7 @@ fm_task_inbox_close_acked_blockers() {  # <state-dir> <task-id>
   [ -d "$dir/handled" ] || return 0
   statusf="$state/$task.status"
   [ -f "$statusf" ] && [ -r "$statusf" ] && [ ! -L "$statusf" ] || return 1
-  grep -Fq '[key=unread-steer-' "$statusf" || return 0
+  grep -Eq '\[key=unread-steer-[0-9]+\]' "$statusf" || return 0
   lock="$dir/.seq.lock"
   fm_task_inbox_lock_acquire "$lock" || return 1
   if ! _fm_wake_require_classify; then
@@ -1293,7 +1291,8 @@ fm_task_inbox_close_acked_blockers() {  # <state-dir> <task-id>
     return 1
   fi
   while IFS=$'\t' read -r key _; do
-    case "$key" in unread-steer-*) base="${key#unread-steer-}.msg" ;; *) continue ;; esac
+    _fm_is_unread_steer_key "$key" || continue
+    base="${key#unread-steer-}.msg"
     [ ! -f "$dir/$base" ] && [ -f "$dir/handled/$base" ] || continue
     append_rc=0
     fm_wake_status_append_self_announced "$state" "$statusf" \

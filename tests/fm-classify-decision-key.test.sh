@@ -717,3 +717,66 @@ test_unread_steer_preserves_worker_wait() {
 }
 
 test_unread_steer_preserves_worker_wait
+
+test_inbox_events_leave_completion_visible() {
+  local d kind terminal
+  for kind in ship scout promoted; do
+    for terminal in done failed; do
+      d=$(case_dir "finished-$kind-$terminal")
+      if [ "$kind" = promoted ]; then
+        printf 'kind=ship\npromoted_status_lines=1\n' > "$d/task.meta"
+      else
+        printf 'kind=%s\n' "$kind" > "$d/task.meta"
+      fi
+      printf 'working: started\nblocked [key=unread-steer-001]: unread steer 001.msg: check release\n%s: ended\n' "$terminal" > "$d/task.status"
+      fm_task_record_is_finished "$d/task.meta" || fail "open steer retained a finished $kind slot after $terminal"
+      assert_contains "$(status_open_decisions "$d/task.status")" 'unread-steer-001' "completion lost the unread steer"
+      printf 'resolved [key=unread-steer-001]: unread steer 001.msg acknowledged\n' >> "$d/task.status"
+      fm_task_record_is_finished "$d/task.meta" || fail "acknowledgement reclaimed a finished $kind slot"
+      printf 'working: resumed\n' >> "$d/task.status"
+      if fm_task_record_is_finished "$d/task.meta"; then fail "resumed $kind released its slot"; fi
+    done
+  done
+  pass "ship, promoted ship and scout completion survives open and acknowledged steers"
+}
+
+test_handled_steer_ends_only_wedge_deferral() {
+  local d f rec verb
+  for verb in blocked needs-decision; do
+    d=$(case_dir "handled-$verb")
+    f="$d/task.status"
+    mkdir -p "$d/task.inbox/handled"
+    rec="$d/task.inbox/handled/001.msg"
+    printf '%s [key=dependency] [at=1700000100]: waiting\nblocked [key=unread-steer-001] [at=1700000300]: unread steer 001.msg: check release\n' "$verb" > "$f"
+    : > "$rec"
+    fm_touch_epoch 1700000000 "$rec"
+    assert_equals "$verb" "$(status_worker_wait_verb "$f")" "older steer ended a newer worker wait"
+    fm_touch_epoch 1700000200 "$rec"
+    if status_worker_wait_verb "$f" >/dev/null; then fail "blocker append masked the handled answer"; fi
+    printf 'resolved [key=unread-steer-001] [at=1700000400]: unread steer 001.msg acknowledged\n' >> "$f"
+    if status_worker_wait_verb "$f" >/dev/null; then fail "acknowledgement revived wedge deferral"; fi
+    assert_equals "$verb" "$(status_worker_open_wait_verb "$f")" "handled steer closed the worker decision"
+  done
+  pass "a newer handled steer ends wedge deferral while the worker decision stays open"
+}
+
+test_worker_owns_nonnumeric_steer_keys() {
+  local d f key
+  d=$(case_dir named-steer)
+  f="$d/task.status"
+  printf 'kind=ship\n' > "$d/task.meta"
+  for key in unread-steer-recovery unread-steer-001x; do
+    printf 'done: previous work\nblocked [key=%s]: waiting for operator\n' "$key" > "$f"
+    assert_equals "$key" "$(status_own_open_decisions "$f" | cut -f1)" "worker key lost from own decisions"
+    assert_equals blocked "$(status_worker_open_wait_verb "$f")" "worker event hidden by prefix"
+    if fm_task_record_is_finished "$d/task.meta"; then fail "worker blocker hidden from capacity"; fi
+    printf 'done: ended\n' >> "$f"
+    assert_equals '' "$(status_open_decisions "$f")" "terminal retained ordinary worker key"
+    if status_line_is_unread_surface "resolved [key=$key]: answered"; then fail "worker resolution classified as reserved"; fi
+  done
+  pass "only fully numeric unread-steer keys belong to the inbox"
+}
+
+test_inbox_events_leave_completion_visible
+test_handled_steer_ends_only_wedge_deferral
+test_worker_owns_nonnumeric_steer_keys
