@@ -2188,3 +2188,156 @@ test_parked_gate_notice_survives_a_dead_agent_and_an_unwritable_inbox
 test_watcher_rings_a_paused_worker_when_its_run_parks
 test_watcher_wakes_firstmate_when_a_paused_run_parks_on_ask_user
 test_idle_steer_does_not_type_into_a_sticky_feedback_dialog
+
+# Helper to fold status decisions without altering the test shell's globals.
+inbox_open_decisions() {  # <fn> <status-file>
+  bash -c '. "$1/bin/fm-classify-lib.sh" && "$2" "$3"' _ "$ROOT" "$1" "$2"
+}
+
+test_default_rering_once_files_blocker_with_unread_text_and_closes_on_ack() {
+  local dir state rec1 rec2 rings action open before_lines after_lines
+  dir=$(setup_watch_case default-rering-blocker)
+  state="$dir/state"
+  : > "$dir/send.log"
+  rec1=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 \
+    $'rebase onto origin/main\nand fix shellcheck\n\nStanding captain holds in force:\n- hold 1-aaaa: merge nothing')
+  age_path "$rec1"
+  [ "$(unset FM_TASK_INBOX_RING_MAX; inbox_lib "$state" fm_task_inbox_ring_max)" = 1 ] \
+    || fail "default FM_TASK_INBOX_RING_MAX should be 1"
+
+  # First check past grace: re-ring once, no blocker, no wake.
+  ( unset FM_TASK_INBOX_RING_MAX
+    PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+      FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_TASK_INBOX_GRACE_SECS=60 \
+      bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 )
+  rings=$(grep -cF 'Firstmate instruction waiting' "$dir/send.log" || true)
+  [ "$rings" = 1 ] || fail "expected 1 re-ring past grace, got $rings"
+  [ ! -e "$state/t1.status" ] || fail "blocker was filed before post-rering grace elapsed: $(cat "$state/t1.status")"
+  [ ! -s "$state/.wake-queue" ] || fail "wake fired on the first re-ring"
+
+  # Within grace after the single re-ring: stays quiet so the worker can ack.
+  action=$(unset FM_TASK_INBOX_RING_MAX; FM_TASK_INBOX_GRACE_SECS=60 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
+  [ "$action" = quiet ] || fail "must stay quiet during grace after re-ring, got: $action"
+
+  # Past post-rering grace: no 2nd ring; files one blocker carrying unread text.
+  printf '001.msg\t1\t100\n' > "$state/t1.inbox/.ring-state"
+  ( unset FM_TASK_INBOX_RING_MAX
+    PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+      FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_TASK_INBOX_GRACE_SECS=60 \
+      bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 )
+  rings=$(grep -cF 'Firstmate instruction waiting' "$dir/send.log" || true)
+  [ "$rings" = 1 ] || fail "expected no second re-ring under default budget, got $rings"
+  [ -f "$state/t1.status" ] || fail "no blocker status file was written"
+  open=$(inbox_open_decisions status_open_decisions "$state/t1.status")
+  assert_contains "$open" $'unread-steer-001\tblocked\tunread steer 001.msg: rebase onto origin/main and fix shellcheck' \
+    "open blocker must carry unread steer text"
+  case "$open" in
+    *'Standing captain holds'*) fail "blocker should strip trailing standing-holds block: $open" ;;
+  esac
+  [ -z "$(inbox_open_decisions status_own_open_decisions "$state/t1.status")" ] \
+    || fail "unread-steer blocker leaked into status_own_open_decisions"
+  [ "$(grep -c 'unread-steer-001' "$state/t1.status")" = 1 ] \
+    || fail "blocker should be filed once"
+  [ "$(wc -l < "$state/.wake-queue" | tr -d ' ')" = 1 ] \
+    || fail "expected exactly 1 stale wake"
+
+  # Repeated checks and direct helper calls never file a second blocker.
+  ( unset FM_TASK_INBOX_RING_MAX
+    PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+      FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_TASK_INBOX_GRACE_SECS=60 \
+      bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 )
+  inbox_lib "$state" fm_task_inbox_file_blocker "$state" t1 "$rec1" || fail "idempotent file_blocker failed"
+  [ "$(grep -c 'unread-steer-001' "$state/t1.status")" = 1 ] \
+    || fail "blocker was filed more than once: $(cat "$state/t1.status")"
+
+  # A second unread steer gets its own re-ring once and its own blocker.
+  rec2=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "verify docs link")
+  age_path "$rec2"
+  ( unset FM_TASK_INBOX_RING_MAX
+    PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+      FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_TASK_INBOX_GRACE_SECS=60 \
+      bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 )
+  printf '002.msg\t1\t100\n' > "$state/t1.inbox/.ring-state"
+  ( unset FM_TASK_INBOX_RING_MAX
+    PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+      FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_TASK_INBOX_GRACE_SECS=60 \
+      bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 )
+  open=$(inbox_open_decisions status_open_decisions "$state/t1.status")
+  assert_contains "$open" 'unread-steer-001' "first blocker should stay open"
+  assert_contains "$open" $'unread-steer-002\tblocked\tunread steer 002.msg: verify docs link' \
+    "second blocker should carry second steer text"
+
+  # Acknowledging 001.msg closes only unread-steer-001.
+  mv "$rec1" "$state/t1.inbox/handled/"
+  ( unset FM_TASK_INBOX_RING_MAX
+    PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+      FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_TASK_INBOX_GRACE_SECS=60 \
+      bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 )
+  open=$(inbox_open_decisions status_open_decisions "$state/t1.status")
+  case "$open" in *unread-steer-001*) fail "acking 001.msg did not close unread-steer-001: $open" ;; esac
+  assert_contains "$open" 'unread-steer-002' "acking 001.msg closed unread-steer-002 too"
+
+  # Acknowledging 002.msg closes unread-steer-002 and drops .blocker-open.
+  mv "$rec2" "$state/t1.inbox/handled/"
+  ( unset FM_TASK_INBOX_RING_MAX
+    PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+      FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_TASK_INBOX_GRACE_SECS=60 \
+      bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 )
+  [ -z "$(inbox_open_decisions status_open_decisions "$state/t1.status")" ] \
+    || fail "acking 002.msg did not close unread-steer-002: $(inbox_open_decisions status_open_decisions "$state/t1.status")"
+  [ ! -e "$state/t1.inbox/.blocker-open" ] || fail ".blocker-open remained after all acks"
+  before_lines=$(wc -l < "$state/t1.status" | tr -d ' ')
+  ( unset FM_TASK_INBOX_RING_MAX
+    PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+      FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_TASK_INBOX_GRACE_SECS=60 \
+      bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 )
+  after_lines=$(wc -l < "$state/t1.status" | tr -d ' ')
+  [ "$before_lines" = "$after_lines" ] || fail "extra status lines written after blocker close"
+  pass "watcher: default budget re-rings once, files one blocker carrying unread text per steer, and closes on ack"
+}
+
+test_dead_pane_escalation_files_blocker_with_unread_text_and_closes_on_ack() {
+  local dir state rec
+  dir=$(setup_watch_case dead-blocker)
+  state="$dir/state"
+  : > "$dir/send.log"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "recover branch fm/x")
+  age_path "$rec"
+  PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+    FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_FAKE_TMUX_AGENT=zsh FM_TASK_INBOX_GRACE_SECS=60 \
+    bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1
+  [ ! -s "$dir/send.log" ] || fail "dead pane was rung"
+  assert_contains "$(inbox_open_decisions status_open_decisions "$state/t1.status")" \
+    $'unread-steer-001\tblocked\tunread steer 001.msg: recover branch fm/x' \
+    "dead pane escalation did not file blocker with unread text"
+  mv "$rec" "$state/t1.inbox/handled/"
+  PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+    FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_FAKE_TMUX_AGENT=zsh FM_TASK_INBOX_GRACE_SECS=60 \
+    bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1
+  [ -z "$(inbox_open_decisions status_open_decisions "$state/t1.status")" ] \
+    || fail "acking dead-pane steer did not close its blocker"
+  pass "watcher: dead-pane unread steer files one blocker with unread text and closes on ack"
+}
+
+test_unread_steer_blocker_refuses_symlink_status_without_dropping_wake() {
+  local dir state rec
+  dir=$(setup_watch_case symlink-status)
+  state="$dir/state"
+  : > "$dir/send.log"
+  printf 'outside\n' > "$dir/outside.status"
+  ln -s "$dir/outside.status" "$state/t1.status"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "must not follow symlink")
+  age_path "$rec"
+  printf '001.msg\t1\t100\n' > "$state/t1.inbox/.ring-state"
+  ( unset FM_TASK_INBOX_RING_MAX
+    PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
+      FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" FM_TASK_INBOX_GRACE_SECS=60 \
+      bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 )
+  [ "$(cat "$dir/outside.status")" = "outside" ] || fail "blocker followed symlinked status file"
+  grep -qF 'unread firstmate instruction' "$state/.wake-queue" || fail "symlink refusal dropped stale wake"
+  pass "watcher: unread-steer blocker refuses a symlinked status file without dropping the stale wake"
+}
+
+test_default_rering_once_files_blocker_with_unread_text_and_closes_on_ack
+test_dead_pane_escalation_files_blocker_with_unread_text_and_closes_on_ack
+test_unread_steer_blocker_refuses_symlink_status_without_dropping_wake

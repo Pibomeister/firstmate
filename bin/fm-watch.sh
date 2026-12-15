@@ -916,6 +916,8 @@ inbox_steer_escalate_unavailable() {  # <window> <task> <record>
     fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
     return 0
   fi
+  fm_task_inbox_file_blocker "$STATE" "$task" "$rec" \
+    || triage_log "steer-inbox blocker could not be filed: $task ${rec##*/}"
   stale_wake_append "$w" "$reason" || exit 1
   if ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
     echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
@@ -1073,6 +1075,8 @@ inbox_steer_check() {  # <window> <task>
     fm_run_timed "$WATCH_HELPER_BUDGET" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
       bash -c '. "$1/fm-classify-lib.sh" && . "$1/fm-task-inbox-lib.sh" && fm_task_inbox_receipts_sync "$2" "$3"' \
       _ "$SCRIPT_DIR" "$STATE" "$task" 2>/dev/null || true
+  [ ! -s "$STATE/$task.inbox/.blocker-open" ] ||
+    fm_task_inbox_close_acked_blockers "$STATE" "$task" || true
   if [ "$(fm_meta_get "$STATE/$task.meta" kind)" = secondmate ] &&
     [ "$(fm_meta_get "$STATE/$task.meta" harness)" = droid ]; then
     return 0
@@ -1201,6 +1205,8 @@ inbox_steer_check() {  # <window> <task>
         fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
         return 0
       fi
+      fm_task_inbox_file_blocker "$STATE" "$task" "$rec" \
+        || triage_log "steer-inbox blocker could not be filed: $task ${rec##*/}"
       stale_wake_append "$w" "$reason" || exit 1
       if ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
         echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2

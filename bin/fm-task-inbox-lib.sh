@@ -32,6 +32,9 @@
 #   <task>.inbox/.escalated    names of records already surfaced as stale,
 #                              one per line, so later polls suppress another
 #                              escalation for them and move to the next record
+#   <task>.inbox/.blocker-open names of escalated records whose unread-steer
+#                              blocker in <state>/<task>.status stays open
+#                              until the worker moves the record into handled/
 #   <task>.inbox/.age-escalated  names of secondmate records already reported
 #                              at the age ceiling; they stay on the ladder
 #   <task>.inbox/.retry-ring   name of a fire-and-forget record still owed its
@@ -80,7 +83,11 @@
 # FM_TASK_INBOX_GRACE_SECS is due one delivery attempt per grace period; an
 # attempt may ring or be skipped to protect another draft in a proven pending
 # composer; an unsubmitted copy of this doorbell is retried. After
-# FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it escalates. The
+# FM_TASK_INBOX_RING_MAX attempts and another grace period without an
+# acknowledgement it escalates and files one keyed blocker
+# (`blocked [key=unread-steer-<seq>]: unread steer <base>: <text>`) in
+# `<state>/<task>.status` carrying the unread steer text; that blocker closes
+# automatically once the worker moves the record into `handled/`. The
 # caller owns the busy and recovery-grade endpoint checks: due actions deferred
 # by the caller's delivery guard consume a separate durable consecutive-poll budget,
 # FM_TASK_INBOX_BUSY_MAX. At that bound the same escalation path surfaces a
@@ -139,10 +146,11 @@
 #
 # Tunables (env):
 #   FM_TASK_INBOX_GRACE_SECS   default 90; delivery-attempt grace and spacing
-#   FM_TASK_INBOX_RING_MAX     default 3; delivery attempts before escalation
+#   FM_TASK_INBOX_RING_MAX     default 1; re-ring delivery attempts before escalation
 #   FM_TASK_INBOX_BUSY_MAX     default 2; consecutive busy-deferred due polls before escalation
 #   FM_TASK_INBOX_RECOVER_AFTER  default 300; record age before automatic recovery
 #   FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS  default 300; unread secondmate instruction age before a stale wake with no further interrupt
+#   FM_TASK_INBOX_BLOCKER_TEXT_MAX  default 1000; maximum characters of unread steer text carried in a filed blocker line
 
 _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Both dependencies are canonical lint roots in their own right. Keep them as
@@ -155,11 +163,12 @@ _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 FM_TASK_INBOX_SCHEMA='fm-task-inbox.v1'
 FM_TASK_INBOX_GRACE_DEFAULT=90
-FM_TASK_INBOX_RING_MAX_DEFAULT=3
+FM_TASK_INBOX_RING_MAX_DEFAULT=1
 FM_TASK_INBOX_BUSY_MAX_DEFAULT=2
 FM_TASK_INBOX_LOCK_WAIT_DEFAULT=5
 FM_TASK_INBOX_RECOVER_AFTER_DEFAULT=300
 FM_TASK_INBOX_SECONDMATE_ESCALATE_DEFAULT=300
+FM_TASK_INBOX_BLOCKER_TEXT_MAX_DEFAULT=1000
 
 fm_task_inbox_grace_secs() {
   local g=${FM_TASK_INBOX_GRACE_SECS:-$FM_TASK_INBOX_GRACE_DEFAULT}
@@ -323,7 +332,7 @@ _fm_task_inbox_receipt_line() {  # <status-line> <verb> [outcome]
 # cannot be read or a receipt cannot be written; the stage and offset then
 # still name what was written.
 _fm_task_inbox_receipt_advance() {  # <inbox-dir> <msg> <log> <stage> <offset>
-  local LC_ALL=C dir=$1 msg=$2 log=$3 data tail complete line verb kind
+  local LC_ALL=C dir=$1 msg=$2 log=$3 data tail complete line verb kind _ti_key
   _FM_TI_STAGE=$4
   _FM_TI_OFFSET=$5
   [ -f "$log" ] || return 0
@@ -336,7 +345,13 @@ _fm_task_inbox_receipt_advance() {  # <inbox-dir> <msg> <log> <stage> <offset>
     status_line_verb "$line" verb
     case "$verb" in
       working) kind=progress ;;
-      done|failed|blocked|needs-decision|paused) kind=result ;;
+      blocked)
+        kind=result
+        if _fm_decision_key_into _ti_key "$line" '' 2>/dev/null; then
+          case "$_ti_key" in unread-steer-*) kind='' ;; esac
+        fi
+        ;;
+      done|failed|needs-decision|paused) kind=result ;;
       *) kind='' ;;
     esac
     if [ -n "$kind" ] && [ "$_FM_TI_STAGE" = picked_up ]; then
@@ -1067,14 +1082,14 @@ EOF
   fi
   case "$count" in ''|*[!0-9]*) count=0 ;; esac
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
+  now=$(date +%s)
+  if [ "$last" -gt 0 ] && [ "$((now - last))" -lt "$grace" ]; then
+    printf 'quiet'
+    return 0
+  fi
   max=$(fm_task_inbox_ring_max)
   if [ "$count" -ge "$max" ]; then
     printf 'escalate %s %s' "$oldest" "$count"
-    return 0
-  fi
-  now=$(date +%s)
-  if [ "$((now - last))" -lt "$grace" ]; then
-    printf 'quiet'
     return 0
   fi
   printf 'ring %s' "$oldest"
@@ -1187,4 +1202,146 @@ fm_task_inbox_record_age_escalated() {  # <state-dir> <task-id> <record-path>
     [ -d "$dir" ] || return 0
     return 1
   fi
+}
+
+# Decision key for an unread steering-inbox record's blocker: unread-steer-<seq>.
+fm_task_inbox_blocker_key() {  # <record-path-or-basename>
+  local base=${1##*/}
+  fm_task_inbox_seq_of "$base" >/dev/null || return 1
+  printf 'unread-steer-%s' "${base%.msg}"
+}
+
+# Single-line printable unread steer text for a blocker, stripped of any
+# trailing standing-holds block when steer text precedes it and bounded by
+# FM_TASK_INBOX_BLOCKER_TEXT_MAX.
+fm_task_inbox_blocker_text() {  # <record-path>
+  local body stripped text max
+  max=${FM_TASK_INBOX_BLOCKER_TEXT_MAX:-$FM_TASK_INBOX_BLOCKER_TEXT_MAX_DEFAULT}
+  case "$max" in ''|*[!0-9]*|0) max=$FM_TASK_INBOX_BLOCKER_TEXT_MAX_DEFAULT ;; esac
+  if ! body=$(fm_task_inbox_body "$1" 2>/dev/null && printf .); then
+    printf '%s' '(unread steer text unavailable)'
+    return 0
+  fi
+  body=${body%.}
+  case "$body" in
+    *$'\n\n'"$FM_TASK_INBOX_HOLDS_HEAD"*)
+      stripped=${body%$'\n\n'"$FM_TASK_INBOX_HOLDS_HEAD"*}
+      [ -z "${stripped//[[:space:]]/}" ] || body=$stripped
+      ;;
+  esac
+  text=$(printf '%s' "$body" \
+    | LC_ALL=C tr '\n\r\t' '   ' \
+    | LC_ALL=C tr -d '\000-\037\177' \
+    | LC_ALL=C sed 's/  */ /g; s/^ //; s/ $//')
+  [ -n "$text" ] || text='(empty steer)'
+  # shellcheck source=bin/fm-line-cap-lib.sh
+  command -v fm_cap_line_var >/dev/null 2>&1 \
+    || . "$_FM_TASK_INBOX_LIB_DIR/fm-line-cap-lib.sh"
+  fm_cap_line_var "$text" "$max"
+  printf '%s' "$FM_LINE_CAP_LINE"
+}
+
+# File one keyed blocker in <state-dir>/<task-id>.status carrying the unread
+# steer's text. Idempotent per record: an already-filed record or a record
+# concurrently acknowledged into handled/ is a no-op.
+fm_task_inbox_file_blocker() {  # <state-dir> <task-id> <record-path>
+  local state=$1 task=$2 rec=$3 dir base key statusf lock open_file open_set text line append_rc=0 status=0
+  [ -f "$rec" ] || return 0
+  base=${rec##*/}
+  key=$(fm_task_inbox_blocker_key "$base") || return 1
+  dir=$(fm_task_inbox_dir "$state" "$task")
+  [ -d "$dir" ] || return 0
+  statusf="$state/$task.status"
+  [ ! -L "$statusf" ] || return 1
+  lock="$dir/.seq.lock"
+  fm_task_inbox_lock_acquire "$lock" || return 1
+  open_file="$dir/.blocker-open"
+  if [ ! -f "$rec" ]; then
+    fm_lock_release "$lock"
+    return 0
+  fi
+  if grep -Fqx -- "$base" "$open_file" 2>/dev/null; then
+    fm_lock_release "$lock"
+    return 0
+  fi
+  if ! _fm_wake_require_classify; then
+    fm_lock_release "$lock"
+    return 1
+  fi
+  open_set=$(status_open_decisions "$statusf" 2>/dev/null || true)
+  if _fm_open_set_has "$open_set" "$key"; then
+    { printf '%s\n' "$base" >> "$open_file"; } 2>/dev/null || status=1
+    fm_lock_release "$lock"
+    return "$status"
+  fi
+  text=$(fm_task_inbox_blocker_text "$rec")
+  line="blocked [key=$key]: unread steer $base: $text"
+  if [ ! -e "$statusf" ]; then
+    if ! { : >> "$statusf"; } 2>/dev/null; then
+      fm_lock_release "$lock"
+      return 1
+    fi
+  fi
+  fm_wake_status_append_self_announced "$state" "$statusf" "$line" || append_rc=$?
+  if [ "$append_rc" -eq 2 ]; then
+    fm_lock_release "$lock"
+    return 1
+  fi
+  { printf '%s\n' "$base" >> "$open_file"; } 2>/dev/null || status=1
+  fm_lock_release "$lock"
+  return "$status"
+}
+
+# Close every open unread-steer blocker whose record the worker has moved into
+# handled/. Records still pending stay open; records gone from both places are
+# dropped from tracking without falsely claiming acknowledgement.
+fm_task_inbox_close_acked_blockers() {  # <state-dir> <task-id>
+  local state=$1 task=$2 dir open_file lock statusf open_set base key remaining='' seen='' append_rc rc=0
+  dir=$(fm_task_inbox_dir "$state" "$task")
+  open_file="$dir/.blocker-open"
+  [ -s "$open_file" ] || return 0
+  lock="$dir/.seq.lock"
+  fm_task_inbox_lock_acquire "$lock" || return 1
+  if [ ! -s "$open_file" ]; then
+    fm_lock_release "$lock"
+    return 0
+  fi
+  if ! _fm_wake_require_classify; then
+    fm_lock_release "$lock"
+    return 1
+  fi
+  statusf="$state/$task.status"
+  open_set=$(status_open_decisions "$statusf" 2>/dev/null || true)
+  while IFS= read -r base || [ -n "$base" ]; do
+    case "$base" in *.msg) ;; *) continue ;; esac
+    case $'\n'"$seen"$'\n' in *$'\n'"$base"$'\n'*) continue ;; esac
+    seen+="$base"$'\n'
+    if [ -f "$dir/handled/$base" ]; then
+      key=$(fm_task_inbox_blocker_key "$base") || continue
+      if _fm_open_set_has "$open_set" "$key"; then
+        if [ -L "$statusf" ]; then
+          remaining+="$base"$'\n'
+          rc=1
+          continue
+        fi
+        append_rc=0
+        fm_wake_status_append_self_announced "$state" "$statusf" \
+          "resolved [key=$key]: unread steer $base acknowledged" || append_rc=$?
+        if [ "$append_rc" -eq 2 ]; then
+          remaining+="$base"$'\n'
+          rc=1
+          continue
+        fi
+      fi
+    elif [ -f "$dir/$base" ]; then
+      remaining+="$base"$'\n'
+    fi
+  done < "$open_file"
+  if [ -n "$remaining" ]; then
+    { printf '%s' "$remaining" > "$open_file.tmp" && mv -f "$open_file.tmp" "$open_file"; } 2>/dev/null || rc=1
+  else
+    rm -f "$open_file" 2>/dev/null || rc=1
+  fi
+  fm_lock_release "$lock"
+  return "$rc"
 }

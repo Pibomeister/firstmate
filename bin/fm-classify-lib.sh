@@ -1214,7 +1214,9 @@ fm_task_record_is_finished() {  # <meta-file>
 # pending-reply escalation or a refuted-claim blocker), a
 # `remote-reply-continuity-` key is the parent's own blocker about a broken
 # remote reply mirror
-# (bin/fm-procevent-remote-reply.sh), and a `captain-hold-` key relays a child
+# (bin/fm-procevent-remote-reply.sh), an `unread-steer-` key is the supervisor's
+# blocker for an unacknowledged steering-inbox record (bin/fm-task-inbox-lib.sh),
+# a `captain-hold-` key relays a child
 # decision a secondmate escalated to the captain (bin/fm-captain-hold.sh) while
 # it keeps working, and a `human-step-` key is a human-only step the task
 # reports while it keeps working (bin/fm-brief.sh rule 11), so the task is
@@ -1222,7 +1224,7 @@ fm_task_record_is_finished() {  # <meta-file>
 # recovery and a fire-and-forget retry ring consult this set and leave a task
 # alone while it is non-empty.
 status_own_open_decisions() {  # <status-file>
-  _fm_open_decisions_without "$1" remote-reply-continuity- captain-hold- human-step-
+  _fm_open_decisions_without "$1" remote-reply-continuity- unread-steer- captain-hold- human-step-
 }
 
 # status_open_decisions without the reserved-namespace keys and the given key
@@ -1271,7 +1273,7 @@ EOF
 # 0, printing `blocked` or `needs-decision`, when the task's newest status event
 # is a line of that verb that the worker wrote and that is still open: its key
 # must still hold that verb in status_open_decisions after excluding reserved
-# namespaces, remote-reply-continuity-, and captain-hold-. Unlike
+# namespaces, remote-reply-continuity-, unread-steer-, and captain-hold-. Unlike
 # status_own_open_decisions, this includes a worker's `human-step-` key, so an
 # idle worker whose last line reports one is bounded like any blocker.
 # Only the newest event is read, so any later line ends it - a
@@ -1286,7 +1288,7 @@ status_worker_open_wait_verb() {  # <status-file>
   status_line_verb "$last" verb
   case "$verb" in blocked|needs-decision) ;; *) return 1 ;; esac
   key=$(_fm_decision_key "$last") || return 1
-  own=$(_fm_open_decisions_without "$f" remote-reply-continuity- captain-hold-)
+  own=$(_fm_open_decisions_without "$f" remote-reply-continuity- unread-steer- captain-hold-)
   case "$own" in
     "$key"$'\t'"$verb"$'\t'*|*$'\n'"$key"$'\t'"$verb"$'\t'*) ;;
     *) return 1 ;;

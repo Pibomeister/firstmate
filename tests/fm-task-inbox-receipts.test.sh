@@ -310,6 +310,29 @@ test_catchup_does_not_replay_a_written_pickup() {
   pass "receipts: a pickup already in receipts.jsonl is not written again"
 }
 
+test_unread_steer_blocker_does_not_close_receipt_as_blocked() {
+  local dir state rec name
+  dir="$TMP_ROOT/unread-blocker-receipt"
+  state="$dir/state"
+  mkdir -p "$state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "rebase onto main")
+  name=${rec##*/}
+  inbox_lib "$state" fm_task_inbox_file_blocker "$state" t1 "$rec" \
+    || fail "filing unread-steer blocker failed"
+  mv "$rec" "$state/t1.inbox/handled/"
+  inbox_lib "$state" fm_task_inbox_close_acked_blockers "$state" t1 \
+    || fail "closing acknowledged unread-steer blocker failed"
+  printf 'working [at=1790000200]: rebasing now\ndone [at=1790000250]: rebased cleanly\n' >> "$state/t1.status"
+  receipts_sync "$state" || fail "receipt sync after unread-steer blocker failed"
+  assert_equals "$(printf '%s\n' \
+    "[\"$name\",\"accepted\",null,null,null,null]" \
+    "[\"$name\",\"picked_up\",null,null,null,null]" \
+    "[\"$name\",\"started\",\"working\",null,\" rebasing now\",1790000200]" \
+    "[\"$name\",\"result\",\"done\",\"done\",\" rebased cleanly\",1790000250]")" \
+    "$(receipt_rows "$state")" "receipts must ignore firstmate's unread-steer blocker line"
+  pass "receipts: an unread-steer blocker never falsely closes a steer receipt as blocked"
+}
+
 test_receipts_follow_a_message_to_its_outcome
 test_delivery_attempts_record_their_result_and_input_line
 test_strict_draft_guard_never_submits_an_unproven_input_line
@@ -319,3 +342,4 @@ test_watcher_poll_writes_live_status
 test_watcher_poll_writes_pickup_and_result_receipts
 test_receipt_catchup_is_bounded_and_releases_the_inbox_lock
 test_catchup_does_not_replay_a_written_pickup
+test_unread_steer_blocker_does_not_close_receipt_as_blocked

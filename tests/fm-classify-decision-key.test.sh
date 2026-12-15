@@ -648,3 +648,26 @@ test_human_step_key_is_not_an_own_decision_but_still_bounds_the_wait() {
 }
 
 test_human_step_key_is_not_an_own_decision_but_still_bounds_the_wait
+
+# An unread-steer blocker is filed by firstmate about an unacknowledged
+# steering-inbox record (bin/fm-task-inbox-lib.sh), not by the worker waiting
+# on a supervisor answer. It stays in status_open_decisions until closed, while
+# status_own_open_decisions and status_worker_open_wait_verb ignore it.
+test_unread_steer_key_is_not_an_own_decision_or_worker_wait() {
+  local dir f
+  dir=$(case_dir unread-steer-own)
+  f="$dir/task.status"
+  printf 'working: started\nblocked [at=1] [key=unread-steer-001]: unread steer 001.msg: rebase onto main\n' > "$f"
+  assert_equals unread-steer-001 "$(status_open_decisions "$f" | cut -f1)" \
+    "an unread-steer blocker must appear in status_open_decisions"
+  [ -z "$(status_own_open_decisions "$f")" ] \
+    || fail "an unread-steer blocker counted as the task's own open decision: '$(status_own_open_decisions "$f")'"
+  [ -z "$(status_worker_open_wait_verb "$f" || true)" ] \
+    || fail "an unread-steer blocker counted as the worker's own wait verb: '$(status_worker_open_wait_verb "$f")'"
+  printf 'resolved [at=2] [key=unread-steer-001]: unread steer 001.msg acknowledged\n' >> "$f"
+  [ -z "$(status_open_decisions "$f")" ] \
+    || fail "acknowledging the unread-steer blocker did not close it: '$(status_open_decisions "$f")'"
+  pass "an unread-steer blocker stays in open decisions until closed and never counts as a worker-raised decision or wait"
+}
+
+test_unread_steer_key_is_not_an_own_decision_or_worker_wait
