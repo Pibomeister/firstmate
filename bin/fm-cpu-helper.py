@@ -943,7 +943,7 @@ def _build_tasks_list(manifest: dict) -> list:
         pr_head = m.get("pr_head", "")
         pr_source = "meta"
         if not pr:
-            pr = _status_done_pr_url(status_log_capture) or _first_pr_url(status_log_capture)
+            pr = _first_pr_url(status_log_capture)
             pr_source = "status_event"
         if not pr:
             pr_source = "absent"

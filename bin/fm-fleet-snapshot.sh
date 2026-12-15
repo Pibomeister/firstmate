@@ -1371,7 +1371,14 @@ snapshot_stale_endpoint_state() {
 }
 
 snapshot_check_stale_task() {
-  local bucket=$1 id=$2 backend=$3 target=$4 kind decisions meta="$SNAPSHOT_TASK_DIR/$2.meta" rc=0 state
+  local bucket=$1 id=$2 backend=$3 target=$4 kind decisions meta="$SNAPSHOT_TASK_DIR/$2.meta" rc=0 state sock
+  if [ "$backend" = tmux ]; then
+    fm_meta_get_into sock "$meta" tmux_socket
+    if [ -n "$sock" ]; then
+      fm_backend_source tmux || return 0
+      [ "$(fm_backend_tmux_canonical_socket "$sock")" = "$(fm_backend_tmux_addressed_socket)" ] || return 0
+    fi
+  fi
   if [ "$bucket" = probe ]; then
     if [ "$backend" = tmux ] && [ -n "$SNAPSHOT_TMUX_PANES_FILE" ]; then
       fm_tmux_preload_target_exists "$target" "$SNAPSHOT_TMUX_PANES_FILE" || rc=$?
@@ -1419,34 +1426,30 @@ snapshot_prescreen_stale_metas() {
 }
 
 snapshot_filter_stale_metas() {
-  local meta id status_file captured kept=0 changed
+  local meta id status_file captured kept=0
   local -a retained=()
   for meta in ${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"}; do
     snapshot_meta_id_into id "$meta"
-    status_file="$STATE/$id.status"
-    captured="$SNAPSHOT_TASK_DIR/$id.status"
-    [ ! -L "$status_file" ] && { [ ! -e "$status_file" ] || [ -f "$status_file" ]; } || return 1
-    changed=0
-    if [ -e "$status_file" ] || [ -e "$captured" ]; then
-      cmp -s "$status_file" "$captured" || changed=1
-    fi
-    if [ "$changed" -eq 0 ] && [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ] &&
+    if [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ] &&
         [ ! -L "$STATE/$id.meta" ] && cmp -s "$meta" "$STATE/$id.meta"; then
-      SNAPSHOT_SKIPPED_STALE_IDS[SNAPSHOT_SKIPPED_STALE_COUNT]=$id
-      SNAPSHOT_SKIPPED_STALE_COUNT=$((SNAPSHOT_SKIPPED_STALE_COUNT + 1))
-    else
-      if [ "$changed" -eq 1 ]; then
-        rm -f -- "$captured" || return 1
-        if snapshot_task_generation_is_current "$meta" "$id"; then
-          snapshot_capture_optional "$status_file" "$captured" || return 1
-          if ! snapshot_task_generation_is_current "$meta" "$id"; then
-            rm -f -- "$captured" || return 1
-          fi
+      status_file="$STATE/$id.status"
+      captured="$SNAPSHOT_TASK_DIR/$id.status"
+      [ ! -L "$status_file" ] && { [ ! -e "$status_file" ] || [ -f "$status_file" ]; } || return 1
+      if { [ ! -e "$status_file" ] && [ ! -e "$captured" ]; } || cmp -s "$status_file" "$captured"; then
+        SNAPSHOT_SKIPPED_STALE_IDS[SNAPSHOT_SKIPPED_STALE_COUNT]=$id
+        SNAPSHOT_SKIPPED_STALE_COUNT=$((SNAPSHOT_SKIPPED_STALE_COUNT + 1))
+        continue
+      fi
+      rm -f -- "$captured" || return 1
+      if snapshot_task_generation_is_current "$meta" "$id"; then
+        snapshot_capture_optional "$status_file" "$captured" || return 1
+        if ! snapshot_task_generation_is_current "$meta" "$id"; then
+          rm -f -- "$captured" || return 1
         fi
       fi
-      retained[kept]=$meta
-      kept=$((kept + 1))
     fi
+    retained[kept]=$meta
+    kept=$((kept + 1))
   done
   SNAPSHOT_TASK_METAS=(${retained[@]+"${retained[@]}"})
   SNAPSHOT_TASK_META_COUNT=$kept
@@ -1547,8 +1550,7 @@ task_row_json() {  # <captured-meta>
   fm_meta_get_into pr_head "$meta" pr_head
   pr_source=meta
   if [ -z "$pr" ]; then
-    status_latest_done_pr_into pr_from_status "$status_log" || return 1
-    [ -n "$pr_from_status" ] || pr_from_status=$(first_pr_url_in_file "$status_log" || true)
+    pr_from_status=$(first_pr_url_in_file "$status_log" || true)
     pr=$pr_from_status
     pr_source=status_event
   fi

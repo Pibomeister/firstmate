@@ -967,10 +967,14 @@ fm_task_state_word() {  # <status-file>
 # status line, or "-". Other status lines never supply it: a working: or
 # paused: line may name someone else's PR.
 fm_task_pr_url() {  # <meta> <status-file>
-  local meta=$1 status=$2 pr
+  local meta=$1 status=$2 pr line verb ready=
   pr=$(fm_meta_get "$meta" pr)
   if [ -z "$pr" ] && [ -f "$status" ]; then
-    status_latest_done_pr_into pr "$status"
+    while IFS= read -r line || [ -n "$line" ]; do
+      status_line_verb "$line" verb
+      [ "$verb" = "done" ] && ready=$line
+    done < "$status"
+    [ -z "$ready" ] || pr=$(printf '%s\n' "$ready" | grep -oE 'https://[^[:space:]]+/pull/[0-9]+' | tail -n 1 || true)
   fi
   [ -n "$pr" ] && printf '%s' "$pr" || printf '-'
 }
@@ -2139,12 +2143,8 @@ print_startup_task_observations() {
         }
       }
       if ($pr eq "" && $last_done ne "") {
-        if ($last_done =~ m{:\s*(?:\[key=[^\]]+\]\s*)?PR (https?://\S+)}) {
-          $pr = $1;
-        } else {
-          my @urls = ($last_done =~ m{(https?://\S+/pull/[0-9]+)}g);
-          $pr = $urls[-1] if @urls;
-        }
+        my @urls = ($last_done =~ m{(https://\S+/pull/[0-9]+)}g);
+        $pr = $urls[-1] if @urls;
       }
       $pr = "-" if $pr eq "";
       my $epoch = "";

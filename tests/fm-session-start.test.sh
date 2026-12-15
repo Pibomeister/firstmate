@@ -1909,15 +1909,11 @@ EOF
   printf 'window=fm-sess:live\nkind=ship\n' > "$home/state/task-busy.meta"
   printf 'working: rebasing after https://github.com/o/r/pull/131 landed\npaused: waiting on upstream https://github.com/o/r/pull/99\n' \
     > "$home/state/task-busy.status"
-  printf 'kind=ship\nspawn_gen=s1000000000.1.1\n' > "$home/state/task-review.meta"
-  printf 'done: PR https://gerrit.example/c/project/+/42 published for review\n' > "$home/state/task-review.status"
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
   assert_contains "$out" "task-ready project=- state=working pr=https://github.com/o/r/pull/7 age=" \
     "the PR URL was not taken from the task's own ready line"
-  assert_contains "$out" "task-review project=- state=done pr=https://gerrit.example/c/project/+/42 age=" \
-    "startup condensed a published review handoff"
   assert_contains "$out" "task-busy project=- state=paused pr=- age=" \
     "a task with no pr= and no ready line did not render pr=-"
   assert_not_contains "$out" "pr=https://github.com/o/r/pull/131" \
