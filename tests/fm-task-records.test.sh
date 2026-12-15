@@ -106,9 +106,25 @@ test_usage() {
   pass "usage refusals and help"
 }
 
+test_keep_print_path_outputs_published_entry() {
+  local st=$TMP_ROOT/print-path/state out rc=0
+  mkdir -p "$st"
+  seed_task "$st" task-p
+  out=$(FM_STATE_OVERRIDE="$st" "$SCRIPT" keep task-p --print-path) || rc=$?
+  expect_code 0 "$rc" "keep --print-path"
+  [ -d "$out" ] || fail "printed archive path does not exist: $out"
+  cmp -s "$st/task-p.meta" "$out/task-p.meta" || fail "meta not copied at printed path"
+  assert_present "$st/task-p.meta" "keep --print-path removed live meta"
+  rc=0
+  FM_STATE_OVERRIDE="$st" "$SCRIPT" keep task-p --bogus >/dev/null 2>&1 || rc=$?
+  expect_code 2 "$rc" "unknown keep flag must exit 2"
+  pass "keep --print-path prints the published archive path and refuses unknown flags"
+}
+
 fm_test_run \
   test_keep_copies_records_and_leaves_live_ones \
   test_reused_id_gets_a_fresh_entry_and_empty_task_none \
   test_symlinks_are_not_followed \
   test_retention_prunes_only_old_entries \
-  test_usage
+  test_usage \
+  test_keep_print_path_outputs_published_entry

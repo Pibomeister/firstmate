@@ -2711,7 +2711,7 @@ if [ "$RELAUNCH" -ne 1 ]; then
   fm_lease_forbid_branch "new-task spawn (fm-spawn)" --away-relocated
 fi
 spawn_refuse_if_away_spend_cap() {
-  local cap live
+  local cap detail counted='' live='' unreadable='' dead='' finished='' tok note='' omitted=0
   [ "$RELAUNCH" -ne 1 ] || return 0
   [ "$KIND" != secondmate ] || return 0
   [ "$PRIORITY_SET" -eq 0 ] || return 0
@@ -2722,15 +2722,35 @@ spawn_refuse_if_away_spend_cap() {
   case "$cap" in
   '' | *[!0-9]* | 0) return 0 ;;
   esac
-  live=$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers 2>/dev/null || true)
-  case "$live" in
-  '' | *[!0-9]*)
+  detail=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers --detail 2>/dev/null || true)
+  for tok in $detail; do
+    case "$tok" in
+      counted=*) counted=${tok#counted=} ;;
+      live=*) live=${tok#live=} ;;
+      unreadable=*) unreadable=${tok#unreadable=} ;;
+      dead=*) dead=${tok#dead=} ;;
+      finished=*) finished=${tok#finished=} ;;
+    esac
+  done
+  case "$counted:$live:$unreadable:$dead:$finished" in
+  *[!0-9:]* | :* | *: | *::*)
     echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and this home's live ordinary task count could not be read; task $ID stays queued (spend cap: bin/fm-afk-contract.sh)" >&2
     exit 1
     ;;
   esac
-  if [ "$live" -ge "$cap" ]; then
-    echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and $live ordinary task(s) are live in this home; task $ID stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)" >&2
+  if [ "$counted" -ge "$cap" ]; then
+    if [ "$unreadable" -gt 0 ]; then
+      note="$unreadable with unreadable endpoint liveness counted fail-safe"
+    fi
+    omitted=$((dead + finished))
+    if [ "$dead" -gt 0 ] && [ "$finished" -gt 0 ]; then
+      note="${note:+$note; }$omitted record(s) left out: $dead with dead or missing endpoints, $finished finished"
+    elif [ "$dead" -gt 0 ]; then
+      note="${note:+$note; }$dead record(s) with dead or missing endpoints left out"
+    elif [ "$finished" -gt 0 ]; then
+      note="${note:+$note; }$finished finished record(s) left out"
+    fi
+    echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and $counted ordinary task(s) are live in this home${note:+ ($note)}; task $ID stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)" >&2
     exit 1
   fi
 }

@@ -712,6 +712,124 @@ test_scout_report_and_promotion_decide_the_worker_slot() {
   pass "a scout report releases a scout's slot; a promoted ship ignores its scout-era done line and report"
 }
 
+test_endpoint_liveness_decides_orca_and_tmux_worker_slots() {
+  local home fb out detail
+  home=$(make_home spend-endpoint-orca)
+  fb="$home/fakebin"
+  mkdir -p "$fb" "$home/orca-cache"
+  cat > "$fb/orca" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-} ${2:-}" = "terminal list" ]; then
+  if [ "${FM_TEST_ORCA_LIST_FAIL:-0}" = 1 ]; then
+    echo 'error: orca unreachable' >&2
+    exit 1
+  fi
+  printf '%s\n' '{"ok":true,"result":{"truncated":false,"totalCount":2,"terminals":[{"handle":"term-live","connected":true,"writable":true},{"handle":"term-disconnected","connected":false,"writable":false}]}}'
+  exit 0
+fi
+term='' prev=''
+for a in "$@"; do
+  [ "$prev" != --terminal ] || term=$a
+  prev=$a
+done
+case "$term" in
+  term-live)
+    printf '{"ok":true,"result":{"terminal":{"handle":"term-live","connected":true,"writable":true,"executionHostId":"local","ptyId":"p1","worktreePath":"/tmp/w1"}}}\n'
+    ;;
+  term-disconnected)
+    printf '{"ok":true,"result":{"terminal":{"handle":"term-disconnected","connected":false,"writable":false,"executionHostId":"local","ptyId":"","worktreePath":"/tmp/w2","exitCause":{"kind":"exited"}}}}\n'
+    ;;
+  term-stale)
+    printf '{"ok":false,"error":{"code":"terminal_handle_stale","message":"stale"}}\n'
+    ;;
+  term-err)
+    echo 'error: orca daemon error' >&2
+    exit 1
+    ;;
+esac
+SH
+  chmod +x "$fb/orca"
+
+  fm_write_meta "$home/state/o-live.meta" "window=fm-o-live" "kind=ship" "backend=orca" "terminal=term-live"
+  fm_write_meta "$home/state/o-disc.meta" "window=fm-o-disc" "kind=ship" "backend=orca" "terminal=term-disconnected"
+  fm_write_meta "$home/state/o-stale.meta" "window=fm-o-stale" "kind=ship" "backend=orca" "terminal=term-stale"
+  fm_write_meta "$home/state/o-err.meta" "window=fm-o-err" "kind=ship" "backend=orca" "terminal=term-err"
+
+  # Cache off (per-terminal show): live + err count, disconnected + stale excluded.
+  out=$(FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 2 ] || fail "expected 2 counted Orca workers (1 live + 1 unreadable), got '$out'"
+  detail=$(FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" contract "$home" live-workers --detail)
+  [ "$detail" = "counted=2 live=1 unreadable=1 dead=2 finished=0" ] \
+    || fail "unexpected Orca show detail: '$detail'"
+
+  # Cache on (single complete terminal list): remove o-err so all 3 are in/omitted from list.
+  rm -f "$home/state/o-err.meta"
+  detail=$(FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/orca-cache" PATH="$fb:$PATH" contract "$home" live-workers --detail)
+  [ "$detail" = "counted=1 live=1 unreadable=0 dead=2 finished=0" ] \
+    || fail "unexpected Orca cached-list detail: '$detail'"
+
+  # Cached terminal list failure counts all 3 fail-safe as unreadable.
+  rm -rf "$home/orca-cache"
+  mkdir -p "$home/orca-cache"
+  detail=$(FM_TEST_ORCA_LIST_FAIL=1 FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/orca-cache" PATH="$fb:$PATH" contract "$home" live-workers --detail)
+  [ "$detail" = "counted=3 live=0 unreadable=3 dead=0 finished=0" ] \
+    || fail "unreadable Orca list must count all records fail-safe: '$detail'"
+
+  # Tmux: live agent counts, shell-only (dead) and absent (missing) excluded,
+  # unreadable backend error counts fail-safe.
+  home=$(make_home spend-endpoint-tmux)
+  fb="$home/fakebin"
+  mkdir -p "$fb"
+  cat > "$fb/tmux" <<'SH'
+#!/usr/bin/env bash
+cmd=${1:-}
+shift || true
+target='' prev=''
+for a in "$@"; do
+  [ "$prev" != -t ] || target=$a
+  prev=$a
+done
+case "$cmd:$target" in
+  list-windows:fm-s)
+    printf 'fm-live\nfm-shell\n'
+    exit 0
+    ;;
+  list-windows:fm-err)
+    echo 'error: tmux transient failure' >&2
+    exit 1
+    ;;
+  list-panes:fm-s:fm-live)
+    printf 'claude\n'
+    exit 0
+    ;;
+  list-panes:fm-s:fm-shell)
+    printf 'bash\n'
+    exit 0
+    ;;
+  display-message:fm-s:fm-live)
+    printf 'claude\n'
+    exit 0
+    ;;
+  display-message:fm-s:fm-shell)
+    printf 'bash\n'
+    exit 0
+    ;;
+esac
+exit 1
+SH
+  chmod +x "$fb/tmux"
+
+  fm_write_meta "$home/state/live.meta" "window=fm-s:fm-live" "kind=ship"
+  fm_write_meta "$home/state/shell.meta" "window=fm-s:fm-shell" "kind=ship"
+  fm_write_meta "$home/state/gone.meta" "window=fm-s:fm-gone" "kind=ship"
+  fm_write_meta "$home/state/err.meta" "window=fm-err:fm-err" "kind=ship"
+
+  detail=$(PATH="$fb:$PATH" contract "$home" live-workers --detail)
+  [ "$detail" = "counted=2 live=1 unreadable=1 dead=2 finished=0" ] \
+    || fail "unexpected tmux detail: '$detail'"
+  pass "live-workers counts proven live endpoints, excludes proven dead/missing endpoints, and counts unreadable backends fail-safe across Orca and tmux"
+}
+
 test_enter_records_carried_items_and_plain_entry_has_none() {
   local home out carried
   home=$(make_home carried)
@@ -794,6 +912,7 @@ test_enter_writes_a_v2_record_in_one_step_and_announces_hold_for_return
 test_entry_without_spend_records_the_live_worker_count_never_below_the_floor
 test_finished_records_release_their_worker_slot
 test_scout_report_and_promotion_decide_the_worker_slot
+test_endpoint_liveness_decides_orca_and_tmux_worker_slots
 test_retired_two_step_entry_is_refused_by_name
 test_enter_removes_a_legacy_proposal_without_promoting_it
 test_same_turn_entry_pre_authorizes_nothing_on_the_never_set

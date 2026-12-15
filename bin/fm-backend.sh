@@ -1766,6 +1766,43 @@ fm_backend_agent_alive() {  # <backend> <target>
   esac
 }
 
+# fm_backend_endpoint_liveness: read-only three-state endpoint liveness for
+# concurrency-cap accounting:
+#   live    - the backend proved the recorded endpoint is live.
+#   dead    - the backend proved the recorded endpoint is dead or missing.
+#   unknown - liveness could not be read (backend error, unreadable/ambiguous
+#             state, missing CLI, or an adapter that cannot distinguish absence
+#             from a read error).
+# Callers that enforce a concurrency cap count `live` and `unknown` (fail-safe)
+# and exclude only `dead`. Never starts a server or modifies runtime state.
+fm_backend_endpoint_liveness() {  # <backend> <target> [expected-label]
+  local backend=${1:-} target=${2:-} expected_label=${3:-}
+  [ -n "$backend" ] && [ -n "$target" ] || { printf 'unknown'; return 0; }
+  fm_backend_source "$backend" >/dev/null 2>&1 || { printf 'unknown'; return 0; }
+  case "$backend" in
+    orca)
+      fm_backend_orca_endpoint_liveness "$target"
+      ;;
+    tmux|herdr|rex|t3code|tern|hc)
+      case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null)" in
+        alive) printf 'live' ;;
+        dead|missing) printf 'dead' ;;
+        *) printf 'unknown' ;;
+      esac
+      ;;
+    zellij|cmux|paseo)
+      if fm_backend_target_exists "$backend" "$target" "$expected_label" >/dev/null 2>&1; then
+        printf 'live'
+      else
+        printf 'unknown'
+      fi
+      ;;
+    *)
+      printf 'unknown'
+      ;;
+  esac
+}
+
 # --- native event push (backend-extensible) ---------------------------------
 #
 # The watcher's event-wait splice (bin/fm-watch.sh) is backend-agnostic: it asks

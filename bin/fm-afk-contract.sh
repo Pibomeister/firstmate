@@ -126,10 +126,11 @@
 #   fm-afk-contract.sh field <name> [--path <record>]
 #   fm-afk-contract.sh words [--path <record>]
 #   fm-afk-contract.sh validate [--path <record>]  exit 0 when the record is readable and complete
-#   fm-afk-contract.sh live-workers
+#   fm-afk-contract.sh live-workers [--detail]
 #     Print the ordinary worker count this home holds right now (SPEND CAP
 #     below). Reads no record, so it answers before an entry as well as during
-#     one.
+#     one. With --detail, print the breakdown
+#     `counted=<n> live=<n> unreadable=<n> dead=<n> finished=<n>`.
 #   fm-afk-contract.sh archive              move the record aside; print its path
 #   fm-afk-contract.sh archived <entered_epoch>   print that archived record's path
 #
@@ -155,13 +156,16 @@
 # bin/fm-spawn.sh owns admission against this cap, including its priority
 # exception; the cap is not an absolute bound on concurrent workers.
 # An ordinary worker record for this counting rule is
-# every state/*.meta whose kind is not secondmate and that is not finished
+# every state/*.meta whose kind is not secondmate, that is not finished
 # (fm_task_record_is_finished in bin/fm-classify-lib.sh owns that predicate:
 # a done or failed status outcome, a recorded PR handoff, or a written scout
-# report releases the slot), counted by
-# fm_afk_contract_live_ordinary_workers and exposed as `live-workers`, which is
-# the one implementation both the entry default and that refusal read, so the
-# two can never count differently.
+# report releases the slot), and whose recorded endpoint is not proven dead or
+# missing by its backend (bin/fm-backend.sh's fm_backend_endpoint_liveness:
+# `live` counts, `dead` is left out, and `unknown` still counts fail-safe so
+# an unreadable backend never raises the real worker count above the cap),
+# counted by fm_afk_contract_live_ordinary_workers and exposed as
+# `live-workers`, which is the one implementation both the entry default and
+# that refusal read, so the two can never count differently.
 # Without --spend, entry records the count standing at that moment, so away mode
 # never narrows work already under way; it never records less than
 # FM_AFK_CONTRACT_SPEND_DEFAULT, so an idle home still enters with the ordinary
@@ -218,21 +222,59 @@ fm_afk_contract_entry_allowed() {
   return 1
 }
 
-# The ordinary worker records this home holds right now (the header's SPEND
+# Lazily reach backend endpoint liveness. bin/fm-backend.sh is a canonical lint
+# root in its own right, so keep this an analysis boundary like
+# fm_afk_contract_lock_helpers below.
+fm_afk_contract_backend_helpers() {
+  command -v fm_backend_endpoint_liveness >/dev/null 2>&1 && return 0
+  # shellcheck source=/dev/null
+  . "$FM_AFK_CONTRACT_DIR/fm-backend.sh"
+}
+
+# The ordinary worker breakdown this home holds right now (the header's SPEND
 # CAP): every state/*.meta whose kind is not secondmate, because a secondmate is
-# a persistent home rather than spend, and that is not finished
-# (fm_task_record_is_finished), because a finished record holds no slot. This
-# is the one implementation of that count, read by the entry default here and
-# by bin/fm-spawn.sh's refusal.
-fm_afk_contract_live_ordinary_workers() {  # [state-dir]
-  local state=${1:-$FM_AFK_CONTRACT_STATE} meta live=0
+# a persistent home rather than spend, split into finished
+# (fm_task_record_is_finished), proven dead/missing endpoint, proven live
+# endpoint, and unreadable/unknown endpoint liveness (counted fail-safe so a
+# broken backend never raises the real number of workers above the cap).
+fm_afk_contract_live_ordinary_workers_detail() {  # [state-dir]
+  local state=${1:-$FM_AFK_CONTRACT_STATE} meta live=0 unreadable=0 dead=0 finished=0
+  local backend target id liveness counted
   for meta in "$state"/*.meta; do
     [ -f "$meta" ] || continue
     [ "$(grep '^kind=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2-)" != secondmate ] || continue
-    fm_task_record_is_finished "$meta" && continue
-    live=$((live + 1))
+    if fm_task_record_is_finished "$meta"; then
+      finished=$((finished + 1))
+      continue
+    fi
+    if ! fm_afk_contract_backend_helpers; then
+      unreadable=$((unreadable + 1))
+      continue
+    fi
+    backend=$(fm_backend_of_meta "$meta")
+    target=$(fm_backend_target_of_meta "$meta")
+    id=$(basename "$meta" .meta)
+    liveness=$(fm_backend_endpoint_liveness "$backend" "$target" "fm-$id")
+    case "$liveness" in
+      live) live=$((live + 1)) ;;
+      dead) dead=$((dead + 1)) ;;
+      *) unreadable=$((unreadable + 1)) ;;
+    esac
   done
-  printf '%s\n' "$live"
+  counted=$((live + unreadable))
+  printf 'counted=%s live=%s unreadable=%s dead=%s finished=%s\n' \
+    "$counted" "$live" "$unreadable" "$dead" "$finished"
+}
+
+# The ordinary worker count this home holds right now (counted = live +
+# unreadable fail-safe). This is the one implementation read by the entry
+# default here and by bin/fm-spawn.sh's refusal.
+fm_afk_contract_live_ordinary_workers() {  # [state-dir]
+  local detail counted
+  detail=$(fm_afk_contract_live_ordinary_workers_detail "${1:-$FM_AFK_CONTRACT_STATE}") || return 1
+  counted=${detail%% *}
+  counted=${counted#counted=}
+  printf '%s\n' "$counted"
 }
 
 # The cap to record when the captain gave no --spend: the count standing at
@@ -864,8 +906,13 @@ fm_afk_contract_main() {
       path=$(fm_afk_contract_select_path "$@") || { fm_afk_contract_usage >&2; return 2; }
       fm_afk_contract_validate "$path" ;;
     live-workers)
-      [ "$#" -eq 0 ] || { fm_afk_contract_usage >&2; return 2; }
-      fm_afk_contract_live_ordinary_workers ;;
+      if [ "$#" -eq 0 ]; then
+        fm_afk_contract_live_ordinary_workers
+      elif [ "$#" -eq 1 ] && [ "$1" = --detail ]; then
+        fm_afk_contract_live_ordinary_workers_detail
+      else
+        fm_afk_contract_usage >&2; return 2
+      fi ;;
     clauses|flags|refused|grants)
       fm_afk_contract_log "'$cmd' was retired with the clause and merge-grant apparatus: the record is the captain's words (read them with 'words' or 'readback')"
       return 2 ;;

@@ -37,6 +37,74 @@ fm_backend_orca_terminal_exists() { # <terminal-id>
   fm_orca_terminal_exists "$1"
 }
 
+# fm_backend_orca_endpoint_liveness: read-only three-state liveness for one
+# recorded Orca terminal handle (live|dead|unknown; vocabulary owned by
+# bin/fm-backend.sh's fm_backend_endpoint_liveness).
+# When the shared Orca CLI cache is enabled, one cached `orca terminal list`
+# answers for the whole home: a handle absent from a complete (`truncated:false`
+# and not short of totalCount) list, or listed with both connected=false and
+# writable=false, is `dead`; a handle present otherwise is `live`; a failed or
+# unreadable list is `unknown` without hammering `terminal show` per task.
+# When the list is truncated or the cache is disabled, falls back to
+# `fm_backend_orca_terminal_facts`: a stale handle (`terminal_handle_stale`) or
+# a disconnected/unwritable terminal is `dead`, a connected terminal is `live`,
+# and any other read failure is `unknown`.
+fm_backend_orca_endpoint_liveness() {  # <terminal-id>
+  local target=${1:-} out rc=0 facts read connected
+  [ -n "$target" ] || { printf 'unknown'; return 0; }
+  command -v orca >/dev/null 2>&1 || { printf 'unknown'; return 0; }
+  command -v node >/dev/null 2>&1 || { printf 'unknown'; return 0; }
+  if fm_orca_cli_cache_enabled; then
+    out=$(fm_orca_cli terminal list --json --limit 5000 2>/dev/null) || { printf 'unknown'; return 0; }
+    [ -n "$out" ] || { printf 'unknown'; return 0; }
+    # shellcheck disable=SC2016
+    printf '%s' "$out" | FM_ORCA_WANT=$target node -e '
+const fs = require("fs");
+let data;
+try { data = JSON.parse(fs.readFileSync(0, "utf8")); }
+catch (err) { process.exit(2); }
+if (!data || data.ok === false) process.exit(2);
+const result = data.result || {};
+const terms = result.terminals;
+if (!Array.isArray(terms)) process.exit(2);
+if (result.truncated === true) process.exit(3);
+if (result.truncated !== false) process.exit(2);
+const rawTotal = result.totalCount != null ? result.totalCount : result.total_count;
+if (rawTotal != null) {
+  const nTotal = Number(rawTotal);
+  if (!Number.isFinite(nTotal)) process.exit(2);
+  if (nTotal > terms.length) process.exit(3);
+}
+const want = process.env.FM_ORCA_WANT;
+for (let i = 0; i < terms.length; i++) {
+  const t = terms[i] || {};
+  if (t.handle === want || t.id === want) {
+    if (t.connected === false && t.writable === false) process.exit(1);
+    if (t.connected === false) process.exit(2);
+    process.exit(0);
+  }
+}
+process.exit(1);
+' || rc=$?
+    case "$rc" in
+      0) printf 'live'; return 0 ;;
+      1) printf 'dead'; return 0 ;;
+      3) ;;
+      *) printf 'unknown'; return 0 ;;
+    esac
+  fi
+  facts=$(fm_backend_orca_terminal_facts "$target") || { printf 'unknown'; return 0; }
+  IFS=$'\x1f' read -r read connected _ <<FACTS
+$facts
+FACTS
+  case "$read:$connected" in
+    stale:*) printf 'dead' ;;
+    ok:false) printf 'dead' ;;
+    ok:true) printf 'live' ;;
+    *) printf 'unknown' ;;
+  esac
+}
+
 fm_backend_orca_runtime_check() {
   fm_backend_orca_tool_check || return 1
   local out

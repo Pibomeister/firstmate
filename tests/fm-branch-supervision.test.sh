@@ -1743,6 +1743,70 @@ WRAPPER
   pass "the away spend cap is rechecked under the task-set lock so concurrent spawns cannot both publish"
 }
 
+test_away_spend_cap_excludes_dead_endpoints_and_reports_truthfully() {
+  local home root fb out status
+  home="$TMP_ROOT/away-live-cap-home"
+  root="$TMP_ROOT/away-live-cap-root"
+  fb="$TMP_ROOT/away-live-cap-bin"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$root/bin" "$fb"
+  git init -q -b main "$root"
+  git -C "$root" commit -q --allow-empty -m init
+  cat > "$fb/orca" <<'SH'
+#!/usr/bin/env bash
+term='' prev=''
+for a in "$@"; do
+  [ "$prev" != --terminal ] || term=$a
+  prev=$a
+done
+case "$term" in
+  term-live-*)
+    printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":true,"writable":true,"executionHostId":"local","ptyId":"p1","worktreePath":"/tmp/wt"}}}\n' "$term"
+    ;;
+  term-dead-*)
+    printf '{"ok":false,"error":{"code":"terminal_handle_stale","message":"stale"}}\n'
+    ;;
+  term-err-*)
+    echo 'error: orca unreachable' >&2
+    exit 1
+    ;;
+esac
+SH
+  chmod +x "$fb/orca"
+
+  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 2 >/dev/null || fail "away entry failed"
+
+  # 1 live Orca worker + 3 dead Orca records under cap of 2 -> must NOT hit cap.
+  fm_write_meta "$home/state/live-1.meta" "window=fm-live-1" "kind=ship" "backend=orca" "terminal=term-live-1"
+  fm_write_meta "$home/state/dead-1.meta" "window=fm-dead-1" "kind=ship" "backend=orca" "terminal=term-dead-1"
+  fm_write_meta "$home/state/dead-2.meta" "window=fm-dead-2" "kind=ship" "backend=orca" "terminal=term-dead-2"
+  fm_write_meta "$home/state/dead-3.meta" "window=fm-dead-3" "kind=ship" "backend=orca" "terminal=term-dead-3"
+
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1) || true
+  assert_not_contains "$out" "caps concurrent workers" \
+    "dead Orca endpoints must not fill the away spend cap: $out"
+
+  # 2 live + 3 dead under cap of 2 -> refuses truthfully with live count and left-out count.
+  fm_write_meta "$home/state/live-2.meta" "window=fm-live-2" "kind=ship" "backend=orca" "terminal=term-live-2"
+  status=0
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1) || status=$?
+  [ "$status" -eq 1 ] || fail "two live workers at cap 2 exited $status, not 1: $out"
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live in this home (3 record(s) with dead or missing endpoints left out)" \
+    "refusal text must report live count and dead/missing left-out count: $out"
+
+  # Replace live-2 with unreadable endpoint -> still refuses fail-safe and states it truthfully.
+  rm -f "$home/state/live-2.meta"
+  fm_write_meta "$home/state/err-1.meta" "window=fm-err-1" "kind=ship" "backend=orca" "terminal=term-err-1"
+  status=0
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1) || status=$?
+  [ "$status" -eq 1 ] || fail "live + unreadable at cap 2 exited $status, not 1: $out"
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live in this home (1 with unreadable endpoint liveness counted fail-safe; 3 record(s) with dead or missing endpoints left out)" \
+    "refusal text must report fail-safe unreadable count and dead/missing left-out count: $out"
+  pass "the away spend cap excludes proven dead/missing endpoints, counts unreadable ones fail-safe, and reports both truthfully"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -1786,4 +1850,5 @@ test_branch_cannot_force_teardown_or_directly_relaunch
 test_away_record_relocates_main_owned_actions_to_the_branch
 test_away_branch_spawn_requires_queued_dispatchable_work
 test_away_spend_cap_is_rechecked_under_the_task_set_lock
+test_away_spend_cap_excludes_dead_endpoints_and_reports_truthfully
 test_quiet_record_never_caps_a_present_captains_spawn
