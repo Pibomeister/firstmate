@@ -30,7 +30,8 @@ named acceptance criterion with its required runtime evidence.
 - A content-addressed recipe id and hash, its permitted setup, build, launch, readiness, drive and
   cleanup steps, and the environment identity they may run in.
 - The exact commands and probes permitted for each criterion, plus its project-declared surface and
-  evidence kinds.
+  evidence kinds. For a refusal or detection criterion, permission to build a labelled disposable
+  copy of the head with the named code path broken and run the same check there.
 - A runner seat record naming this seat, the implementer seat and the isolation attestation. Missing
   or excluded lineage makes the seat `unavailable` rather than eligible by assertion.
 
@@ -42,6 +43,9 @@ named acceptance criterion with its required runtime evidence.
   digest.
 - The verifier seat id, implementer seat id and either the runner attestation or the explicit
   `host-unattested` state.
+- For a refusal or detection criterion whose pass rests on a test or static check: the control
+  receipt under the same ticket check id, and the labelled broken copy it ran against with the code
+  path broken there.
 - For a check that cannot execute: the criterion, evidence kind and missing declared facility. An
   unavailable facility is a non-pass outcome, never inferred evidence.
 
@@ -68,6 +72,13 @@ named acceptance criterion with its required runtime evidence.
 7. **Never deletes inside a compound command.** A delete or container removal runs as its own
    command on a literal path under its scratch folder, or the container starts with
    `docker run --rm`; an unattended host stops on the prompt a compound delete raises.
+8. **Never carries into every later turn what the check does not need.** Its whole context is resent
+   each turn. It batches independent commands into one call and runs a criterion's probes as one
+   script. Long output goes to a log under its scratch folder, the receipt digests that complete log,
+   and the seat reads back the exit status, the summary and count lines, every failure line and
+   every line that ties the check to its criterion. It reads a schema `$def` or a named section, not
+   a whole file, unless its judgment needs the whole file or log. Every check still runs fresh and
+   complete, and no check, receipt or quoted evidence line is dropped.
 
 ## What it returns
 

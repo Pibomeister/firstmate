@@ -181,11 +181,20 @@ orca_list_json() {
   fm_run_timed 20 orca terminal list --json --limit 5000 2>/dev/null
 }
 
-orca_pick_terminal() {  # <captain-json> -> handle\\tlastOutputAt\\tdraft
+orca_pick_terminal() {  # <captain-json> -> handle\\tlastOutputAt\\tdraft; 2 = enumeration incomplete
   local cap=$1 handle title list
   handle=$(fm_nudge_json_get "$cap" '.handle // ""' '') || true
   title=$(fm_nudge_json_get "$cap" '.title // ""' '') || true
   list=$(orca_list_json) || { printf '\n'; return 1; }
+  # A truncated list cannot prove the captain pane absent: refuse visibly
+  # (return 2) instead of falling through to a pane-missing conclusion.
+  if printf '%s' "$list" | jq -e '
+      def terms: (.result.terminals // .result.items // .terminals // .items // []);
+      ((.result.truncated // .truncated // false) == true)
+      or (((.result.totalCount // .result.total_count // .totalCount // 0) | tonumber) > (terms | length))
+    ' >/dev/null 2>&1; then
+    printf '\n'; return 2
+  fi
   printf '%s' "$list" | jq -r --arg h "$handle" --arg t "$title" '
     def terms:
       (.result.terminals // .result.items // .terminals // .items // [])
@@ -239,6 +248,27 @@ herdr_resolve_pane() {  # <captain-json> -> pane_id
     | map(select((.title // .name // "") | test($t)))
     | .[0].pane_id // empty
   ' 2>/dev/null
+}
+
+# The live captain terminal a firstmate home recorded at its last session start
+# (bin/fm-order.sh claim-handle writes <fm_home>/state/captain-handle). Prints
+# "<session>\t<pane>" for a herdr handle, or returns 1. The handle counts only
+# while the session that recorded it still holds the home: state/.lock names a
+# live pid and the handle is not older than that lock.
+herdr_live_handle() {  # <fm_home>
+  local home=$1 f backend target lock_pid
+  [ -n "$home" ] || return 1
+  home=$(fm_nudge_expand_path "$home")
+  f=$home/state/captain-handle
+  [ -r "$f" ] || return 1
+  lock_pid=$(sed -n '1p' "$home/state/.lock" 2>/dev/null | tr -cd '0-9')
+  [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null || return 1
+  [ ! "$home/state/.lock" -nt "$f" ] || return 1
+  backend=$(sed -n 's/^backend=//p' "$f" | head -n 1)
+  target=$(sed -n 's/^target=//p' "$f" | head -n 1)
+  [ "$backend" = herdr ] || return 1
+  case "$target" in *:*:*) ;; *) return 1 ;; esac
+  printf '%s\t%s\n' "${target%%:*}" "${target#*:}"
 }
 
 herdr_screen_change_epoch() {  # <captain-id> <screen> -> epoch the screen last changed
@@ -307,7 +337,9 @@ send_fixed_prompt() {  # <prompt-kind> <backend> <target> [session] [lane-table]
   fm_nudge_send_allowed_text "$text" || die "refusing to send anything but a fixed prompt"
   target_is_live_owner "$target" || return 1
   if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_NUDGE_SEND_LOG:-}" ]; then
-    printf '%s\t%s\t%s\n' "$backend" "$target" "$text" >> "$FM_NUDGE_SEND_LOG"
+    { printf '%s\t%s\t%s' "$backend" "$target" "$text"
+      [ -z "$session" ] || printf '\t%s' "$session"
+      printf '\n'; } >> "$FM_NUDGE_SEND_LOG"
     return 0
   fi
   case "$backend" in
@@ -341,7 +373,9 @@ send_enter_only() {  # <backend> <target> [session]
   local backend=$1 target=$2 session=${3:-}
   target_is_live_owner "$target" || return 1
   if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_NUDGE_SEND_LOG:-}" ]; then
-    printf '%s\t%s\t%s\n' "$backend" "$target" "<Enter>" >> "$FM_NUDGE_SEND_LOG"
+    { printf '%s\t%s\t%s' "$backend" "$target" "<Enter>"
+      [ -z "$session" ] || printf '\t%s' "$session"
+      printf '\n'; } >> "$FM_NUDGE_SEND_LOG"
     return 0
   fi
   case "$backend" in
@@ -519,8 +553,8 @@ observe_fixture() {  # <captain-json> [after-send-read-index] -> observation fie
   OBS_COMMIT=$(fm_nudge_json_get "$cap" '.fixture.commit // ""' '') || true
 }
 
-observe_live() {  # <captain-json>
-  local cap=$1 backend handle last pane session fmhome row
+observe_live() {  # <captain-json> [force]; 2 = enumeration incomplete (OBS_INCOMPLETE=1)
+  local cap=$1 force=${2:-0} backend handle last pane session fmhome row read_ok pinned rc=0
   backend=$(fm_nudge_json_get "$cap" '.backend' '') || true
   fmhome=$(fm_nudge_json_get "$cap" '.fm_home // ""' '') || true
   OBS_SCREEN=''
@@ -531,9 +565,15 @@ observe_live() {  # <captain-json>
   OBS_COMPOSER=''
   OBS_HB=''
   OBS_COMMIT=''
+  OBS_INCOMPLETE=''
   case "$backend" in
     orca)
-      row=$(orca_pick_terminal "$cap") || { OBS_TARGET=''; return 1; }
+      row=$(orca_pick_terminal "$cap") || rc=$?
+      if [ "$rc" -ne 0 ]; then
+        OBS_TARGET=''
+        [ "$rc" -eq 2 ] && OBS_INCOMPLETE=1
+        return "$rc"
+      fi
       handle=${row%%$'\t'*}
       [ -n "$handle" ] || return 1
       OBS_TARGET=$handle
@@ -543,10 +583,33 @@ observe_live() {  # <captain-json>
       OBS_DRAFT=$(orca_draft "$handle") || OBS_DRAFT=''
       ;;
     herdr)
-      pane=$(herdr_resolve_pane "$cap") || return 1
+      pane=$(herdr_resolve_pane "$cap") || pane=''
+      pinned=$(fm_nudge_json_get "$cap" '.pane // .handle // ""' '') || pinned=''
       session=$(fm_nudge_json_get "$cap" '.session // ""' '') || true
+      read_ok=0
+      if [ -n "$pane" ] && OBS_SCREEN=$(herdr_read_screen "$pane" "$session"); then
+        read_ok=1
+      else
+        OBS_SCREEN=''
+      fi
+      # A pinned pane goes stale when herdr restarts or the captain moves. When
+      # an explicit pin cannot be read, follow the live captain terminal the
+      # named home recorded at its last session start instead of failing every
+      # pass. A title selector never falls back, whether it matched nothing or
+      # matched a pane whose read failed, and neither does a pane the operator
+      # forced for a one-shot test-nudge pass: its read failure must report
+      # skip_read_failed. Falling back would observe a different terminal
+      # than the one named and conceal that failure behind success elsewhere.
+      if [ "$read_ok" = 0 ] && { [ "$force" != 1 ] || [ -z "$FORCE_PANE" ]; } \
+        && [ -n "$pinned" ] && row=$(herdr_live_handle "$fmhome") \
+        && [ "$row" != "$session"$'\t'"$pane" ]; then
+        session=${row%%$'\t'*}
+        pane=${row#*$'\t'}
+        OBS_SCREEN=$(herdr_read_screen "$pane" "$session") || OBS_SCREEN=''
+      fi
+      [ -n "$pane" ] || return 1
       OBS_TARGET=$pane
-      OBS_SCREEN=$(herdr_read_screen "$pane" "$session") || OBS_SCREEN=''
+      OBS_SESSION=$session
       # Herdr has no lastOutputAt; a cron-written heartbeat.json is not
       # captain activity. Track when the visible screen last changed.
       if [ -n "$OBS_SCREEN" ]; then
@@ -671,7 +734,7 @@ process_captain() {  # <captain-json> [force]
     [ "$cool_left" -lt 0 ] && cool_left=0
   fi
 
-  OBS_SCREEN=''; OBS_LAST_AT=''; OBS_TARGET=''; OBS_DRAFT=''
+  OBS_SCREEN=''; OBS_LAST_AT=''; OBS_TARGET=''; OBS_DRAFT=''; OBS_SESSION=''
   OBS_DIALOG=''; OBS_COMPOSER=''; OBS_HB=''; OBS_COMMIT=''
   # An Orca captain with a home is whoever holds that home's lock now, never
   # the configured handle or title: a successor often leaves the old pane open.
@@ -691,8 +754,12 @@ process_captain() {  # <captain-json> [force]
   if [ "$backend" = fixture ]; then
     observe_fixture "$cap"
   else
-    if ! observe_live "$cap"; then
-      decision=$(jq -nc '{event:"skip_pane_missing",severity:"medium",reason:"captain pane not found",should_send:false}')
+    if ! observe_live "$cap" "$force"; then
+      if [ -n "${OBS_INCOMPLETE:-}" ]; then
+        decision=$(jq -nc '{event:"skip_enumeration_incomplete",severity:"medium",reason:"terminal list truncated; captain pane presence unknown, not missing",should_send:false}')
+      else
+        decision=$(jq -nc '{event:"skip_pane_missing",severity:"medium",reason:"captain pane not found",should_send:false}')
+      fi
       emit_event "$id" "$owner" "$decision" 0 'none'
       return 0
     fi
@@ -723,7 +790,8 @@ process_captain() {  # <captain-json> [force]
     extra=$(jq -nc --arg t "${OBS_TARGET:-}" --arg b "$backend" '{target:$t, backend:$b}')
     decision=$(jq -nc '{event:"nudge",severity:"info",reason:"submitted own fixed prompt left unsent in composer (Enter only)",should_send:true}')
     if cfg_mode_is_act; then
-      session=$(fm_nudge_json_get "$cap" '.session // ""' '') || true
+      session=${OBS_SESSION:-}
+      [ -n "$session" ] || session=$(fm_nudge_json_get "$cap" '.session // ""' '') || true
       if send_enter_only "$backend" "${OBS_TARGET:-$id}" "$session"; then
         # The pre-send view is this pass's reading, not the state's stored
         # fingerprint: a settle that never sees past it leaves the send
@@ -843,7 +911,8 @@ process_captain() {  # <captain-json> [force]
   prompt=$(fm_nudge_json_get "$decision" '.prompt // ""' '') || true
   if fm_nudge_json_bool "$decision" '.should_send'; then
     if cfg_mode_is_act; then
-      session=$(fm_nudge_json_get "$cap" '.session // ""' '') || true
+      session=${OBS_SESSION:-}
+      [ -n "$session" ] || session=$(fm_nudge_json_get "$cap" '.session // ""' '') || true
       if send_fixed_prompt "${prompt:-continue}" "$backend" "${OBS_TARGET:-$id}" "$session" "$lane_table"; then
         send_ok=1
         would_send=1
@@ -902,8 +971,10 @@ process_captain() {  # <captain-json> [force]
   fi
 
   if [ "$force" != 1 ]; then
+    session=${OBS_SESSION:-}
+    [ -n "$session" ] || session=$(fm_nudge_json_get "$cap" '.session // ""' '') || true
     merge_ready_pass "$id" "$owner" "$fmhome" "$mr_th" "$dialog" "$composer" "$backend" \
-      "${OBS_TARGET:-$id}" "$(fm_nudge_json_get "$cap" '.session // ""' '' || true)" "$idle" "$send_ok" "$cap"
+      "${OBS_TARGET:-$id}" "$session" "$idle" "$send_ok" "$cap"
   fi
 }
 

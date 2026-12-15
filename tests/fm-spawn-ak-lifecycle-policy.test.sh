@@ -714,7 +714,9 @@ case "${1:-}" in
       esac
     done
     payload=${1:-}
+    case "$payload" in C-u|Enter) rm -f "$D/relaunch-probe" ;; esac
     if [ "$literal" = 1 ]; then
+      printf '%s\n' "$payload" > "$D/relaunch-probe"
       case "$payload" in
         ". '"*"'")
           staged=${payload#". '"}
@@ -723,7 +725,7 @@ case "${1:-}" in
           ;;
       esac
       case "$payload" in
-        /exit|/quit) printf 'zsh' > "$D/command" ;;
+        /exit|/quit) cat "$D/shell" > "$D/command" ;;
         *'encode launch-brief'*) printf 'codex' > "$D/command" ;;
       esac
     fi
@@ -732,17 +734,58 @@ case "${1:-}" in
     for a in "$@"; do
       case "$a" in
         *cursor_y*) printf '1\n'; exit 0 ;;
+        *cursor_x*) printf '7\n'; exit 0 ;;
+        *pane_pid*) cat "$D/pane_pid"; printf '\n'; exit 0 ;;
         *pane_current_command*) cat "$D/command"; printf '\n'; exit 0 ;;
         *pane_current_path*) cat "$D/cwd"; printf '\n'; exit 0 ;;
       esac
     done
     printf 'fakepane\n'; exit 0 ;;
-  capture-pane) printf '╭────╮\n│    │\n╰────╯\n'; exit 0 ;;
+  capture-pane)
+    if [ -f "$D/relaunch-probe" ]; then cat "$D/relaunch-probe"; exit 0; fi
+    end=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -E) end=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    case "$end" in
+      ''|*[!0-9]*) ;;
+      *) printf '%s\n' '% '; exit 0 ;;
+    esac
+    printf '╭────╮\n│    │\n╰────╯\n'; exit 0 ;;
   list-windows) [ -f "$D/windows" ] && cat "$D/windows"; exit 0 ;;
 esac
 exit 0
 SH
   chmod +x "$fb/tmux"
+  cat > "$fb/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  '-p 4242426 -o comm=') printf -- '-zsh\n' ;;
+  '-ww -p 4242426 -o args=') printf -- '-zsh\n' ;;
+  '-p 4242426 -o pgid=') printf '4242426\n' ;;
+  '-p 4242426 -o stat=') printf 'Ss\n' ;;
+  '-p 4242426 -o tpgid=') printf '4242426\n' ;;
+  *) exec /bin/ps "$@" ;;
+esac
+SH
+  chmod +x "$fb/ps"
+  cat > "$fb/pgrep" <<'SH'
+#!/usr/bin/env bash
+case "$*" in '-g 4242426') printf '4242426\n' ;; *) exec /usr/bin/pgrep "$@" ;; esac
+SH
+  chmod +x "$fb/pgrep"
+  cat > "$fb/bashenv" <<'SH'
+kill() {
+  if [ "${1:-}" = -INT ] && [ "${2:-}" = 4242426 ]; then
+    [ -z "${FM_FAKE_DIR:-}" ] || rm -f "$FM_FAKE_DIR/relaunch-probe"
+    return 0
+  fi
+  builtin kill "$@"
+}
+SH
   printf '#!/usr/bin/env bash\nexit 0\n' > "$fb/sleep"
   chmod +x "$fb/sleep"
 }
@@ -761,6 +804,8 @@ test_relaunch_rebuilds_the_values() {
     make_relaunch_stub "$dir"
     fm_git_worktree "$proj" "$wt" "wt-relaunch-$setting"
     fm_test_spawn_brief "$home" "$id"
+    printf '4242426' > "$dir/fake/pane_pid"
+    printf 'zsh' > "$dir/fake/shell"
     printf 'codex' > "$dir/fake/command"
     printf '%s\n' "fm-$id" > "$dir/fake/windows"
     printf '%s' "$wt" > "$dir/fake/cwd"
@@ -777,7 +822,7 @@ test_relaunch_rebuilds_the_values() {
       echo "model=default"
       echo "effort=default"
     } > "$home/state/$id.meta"
-    out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$home" FM_FAKE_DIR="$dir/fake" \
+    out=$(env PATH="$dir/fakebin:$PATH" BASH_ENV="$dir/fakebin/bashenv" FM_HOME="$home" FM_FAKE_DIR="$dir/fake" \
       HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' FM_SPAWN_NO_GUARD=1 \
       FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
       "$CONTROL" "$id" relaunch --note 'replacement continues the same task' 2>&1)

@@ -2530,6 +2530,116 @@ SH
   pass "session-lock: a daemon-served owner's Stop is its own by payload thread; another thread stays foreign"
 }
 
+test_codex_daemon_owner_proof_and_thread_status_metadata() {
+  local dir fakebin daemon_pid out
+  dir="$TMP_ROOT/daemon-proof-meta"
+  fakebin=$(fm_fakebin "$dir")
+  mkdir -p "$dir/state"
+  printf '{"TA":"idle"}\n' > "$dir/state/thread-states.json"
+  printf 'backend=orca\nterminal=term-meta\nworktree=%s\nspawn_gen=s1.1.1\n' "$dir" > "$dir/endpoint.meta"
+  cat > "$fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  'terminal show --terminal term-meta --json')
+    python3 - <<'PYTHON'
+import json, os
+phase = os.environ['FM_TEST_ENDPOINT_PHASE']
+print(json.dumps({
+    'ok': True,
+    'result': {
+        'terminal': {
+            'handle': 'term-meta',
+            'connected': phase == 'alive',
+            'writable': phase == 'alive',
+            'executionHostId': 'local',
+            'ptyId': 'meta-pty',
+            'worktreePath': os.environ['FM_HOME'],
+            'exitCause': {'kind': 'operator_close'},
+        }
+    },
+}))
+PYTHON
+    ;;
+  'diagnostics memory --json') printf '{"ok":true,"result":{"worktrees":[]}}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$fakebin/lsof" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+  *' -d cwd '*) printf 'p1\nn/\n'; exit 0 ;;
+esac
+SH
+  printf 'exec %q "$@"\n' "$(command -v lsof)" >> "$fakebin/lsof"
+  chmod +x "$fakebin/orca" "$fakebin/lsof"
+  cat > "$dir/body.sh" <<'SH'
+#!/usr/bin/env bash
+CODEX_THREAD_ID=TA CODEX_SESSION_ID=TA "$FM_LOCK" > "$FM_HOME/state/acquire.out" 2>&1
+printf '%s\n' "$?" > "$FM_HOME/state/acquire.rc"
+printf done > "$FM_HOME/state/done"
+while [ ! -e "$FM_HOME/state/stop" ]; do sleep 0.05; done
+SH
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID -u CODEX_THREAD_ID -u CODEX_SESSION_ID \
+    FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" FM_SESSION_ENDPOINT_META="$dir/endpoint.meta" \
+    FM_TEST_ENDPOINT_PHASE=alive PATH="$fakebin:$PATH" \
+    FM_TEST_CODEX_BODY="$dir/body.sh" FM_TEST_CODEX_SOCKET="$SOCKET_ROOT/meta.sock" \
+    FM_TEST_CODEX_SERVER="$TMP_ROOT/native/server.py" \
+    "$NATIVE_CODEX" app-server --listen unix:// --managed-daemon &
+  daemon_pid=$!
+  BG_FIXTURE_PIDS+=("$daemon_pid")
+  wait_for_daemon_done "$dir/state/done" "daemon proof metadata fixture"
+  expect_code 0 "$(cat "$dir/state/acquire.rc")" "daemon proof metadata setup failed: $(cat "$dir/state/acquire.out")"
+
+  # Idle + open endpoint -> live with proof=codex_daemon, status=idle
+  out=$(FM_HOME="$dir" FM_TEST_ENDPOINT_PHASE=alive PATH="$fakebin:$PATH" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    . "$1/bin/fm-session-lock-lib.sh"
+    rc=0
+    fm_session_lock_recorded_owner_live "$2/state" || rc=$?
+    st=$(fm_session_lock_codex_thread_status "$2/state" 2>/dev/null) || st=err
+    printf "%s:%s:%s:%s\n" "$rc" "$FM_SESSION_LOCK_OWNER_PROOF" "$FM_SESSION_LOCK_CODEX_THREAD_STATUS" "$st"
+  ' _ "$ROOT" "$dir")
+  [ "$out" = "0:codex_daemon:idle:idle" ] || fail "idle open daemon metadata mismatch: $out"
+
+  # Idle + gone endpoint -> not live (rc=1)
+  out=$(FM_HOME="$dir" FM_TEST_ENDPOINT_PHASE=gone PATH="$fakebin:$PATH" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    . "$1/bin/fm-session-lock-lib.sh"
+    rc=0
+    fm_session_lock_recorded_owner_live "$2/state" || rc=$?
+    printf "%s:%s:%s\n" "$rc" "$FM_SESSION_LOCK_OWNER_PROOF" "$FM_SESSION_LOCK_CODEX_THREAD_STATUS"
+  ' _ "$ROOT" "$dir")
+  [ "$out" = "1::idle" ] || fail "idle gone daemon metadata mismatch: $out"
+
+  # Active + gone endpoint -> still HELD with proof=codex_daemon, status=active
+  printf '{"TA":"active"}\n' > "$dir/state/thread-states.json"
+  out=$(FM_HOME="$dir" FM_TEST_ENDPOINT_PHASE=gone PATH="$fakebin:$PATH" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    . "$1/bin/fm-session-lock-lib.sh"
+    rc=0
+    fm_session_lock_recorded_owner_live "$2/state" || rc=$?
+    st=$(fm_session_lock_codex_thread_status "$2/state" 2>/dev/null) || st=err
+    printf "%s:%s:%s:%s\n" "$rc" "$FM_SESSION_LOCK_OWNER_PROOF" "$FM_SESSION_LOCK_CODEX_THREAD_STATUS" "$st"
+  ' _ "$ROOT" "$dir")
+  [ "$out" = "0:codex_daemon:active:active" ] || fail "active daemon metadata mismatch: $out"
+
+  # Symlinked .lock-session is rejected by fm_session_lock_endpoint_gone and thread_status
+  mv "$dir/state/.lock-session" "$dir/state/.lock-session.real"
+  ln -s "$dir/state/.lock-session.real" "$dir/state/.lock-session"
+  out=$(FM_HOME="$dir" FM_TEST_ENDPOINT_PHASE=gone PATH="$fakebin:$PATH" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    . "$1/bin/fm-session-lock-lib.sh"
+    eg=0; fm_session_lock_endpoint_gone "$2/state" || eg=$?
+    ts=0; fm_session_lock_codex_thread_status "$2/state" >/dev/null 2>&1 || ts=$?
+    printf "%s:%s\n" "$eg" "$ts"
+  ' _ "$ROOT" "$dir")
+  [ "$out" = "1:1" ] || fail "symlinked .lock-session must be rejected: $out"
+
+  : > "$dir/state/stop"
+  wait "$daemon_pid" || fail "daemon proof metadata fixture failed to exit"
+  pass "session-lock: daemon owner proof and thread status metadata distinguish active vs idle and reject symlinks"
+}
+
 if [ "${FM_TEST_ONLY:-}" = codex-daemon-owner-stop ]; then
   test_codex_daemon_owner_stop_is_not_foreign
   exit 0
@@ -2540,8 +2650,14 @@ if [ "${FM_TEST_ONLY:-}" = codex-checkpoint-descendant ]; then
   exit 0
 fi
 
+if [ "${FM_TEST_ONLY:-}" = codex-daemon-proof-meta ]; then
+  test_codex_daemon_owner_proof_and_thread_status_metadata
+  exit 0
+fi
+
 test_codex_stop_binds_checkpoint_descendant
 test_codex_daemon_owner_stop_is_not_foreign
+test_codex_daemon_owner_proof_and_thread_status_metadata
 test_version_named_session_is_identified_on_both_platforms
 test_muse_versioned_session_is_identified
 test_harness_at_namespace_pid1_is_examined

@@ -12,7 +12,8 @@
 # --dialog passes the fm_wd_pane_dialog verdict the caller already has, or
 # `none` when the caller saw no dialog; it is computed from the screen when absent.
 #
-# Verdicts. A proven trust dialog is checked first, then the other dialogs.
+# Verdicts. A proven trust dialog is checked first, then a Codex startup
+# picker, then the other dialogs, and last a terminal yes/no confirmation.
 # Only a proven structure leads to an action:
 #   route tool-approval
 #       A Claude tool-approval prompt whose structure is proven on a worker with
@@ -42,11 +43,37 @@
 #       command, a merge, tag or release, or another owner-reserved category
 #       (fm_wd_reserved). Never answered. A tool-approval prompt and every
 #       picker the watchdog's dialog detector recognizes, including a
-#       usage-limit or model-switch picker, are checked for every category in
-#       their own rows. The external-imports and bypass dialogs are checked
-#       only in the rows they do not fix (the listed import paths), so their
-#       fixed security text never names a stop. A screen with no recognized dialog has no verdict:
-#       generic terminal and external-CLI prompts are out of scope here.
+#       model-switch picker, are checked for every category in their own
+#       rows. A numbered usage-limit picker is checked without its other
+#       answers: the usage-limit path owns the picker, and offering paid usage
+#       among its answers is not a spend prompt, while its title and the
+#       answer under the cursor, the one Enter would take, still are. One with
+#       no numbered cursor row is checked whole. The external-imports and
+#       bypass dialogs are checked only in the rows they do not fix (the
+#       listed import paths), so their fixed security text never names a
+#       stop. The Codex first-run picker
+#       (`1. Sign in with ChatGPT` over `Press enter to continue`, recorded on
+#       Codex CLI 0.172.0) is `hardstop sign-in` by its structure alone.
+#   hold daemon-settings
+#       Codex's background-server settings picker, recorded on Codex CLI
+#       0.172.0: a session launched with a feature flag the shared server does
+#       not run with, such as the `--disable hooks` every Codex worker gets.
+#       Its second option restarts a server other Codex clients share, so no
+#       key is pressed. Only its settings rows, the rows the dialog does not
+#       fix, are checked for a hard stop. A picker whose settings rows cannot
+#       be found is `hardstop reserved`.
+#   hold generic-confirm
+#       No harness dialog, and the last row is a terminal yes/no confirmation
+#       (fm_composer_yes_no_prompt in bin/fm-composer-lib.sh owns that row),
+#       such as `Proceed? [y/N]` from a command line the worker left waiting.
+#       The last 20 non-blank rows are checked for a hard stop, across blank
+#       rows, because such a prompt has no boundary to prove and its warning
+#       often sits a paragraph above it. OpenSSH's unknown-host-key question
+#       (`(yes/no/[fingerprint])`, or the older `continue connecting
+#       (yes/no)`) is `hardstop reserved` by that row alone. No key. Any
+#       other screen with no
+#       recognized dialog has no verdict: other terminal and external-CLI
+#       prompts, such as a password input, are out of scope here.
 #   hold <external-imports|bypass-confirm|hooks-review>
 #       A dialog whose every answer is a standing decision or whose default
 #       answer exits the worker: Claude's external-imports dialog (Escape
@@ -73,6 +100,10 @@
 if ! declare -F fm_wd_pane_dialog >/dev/null 2>&1; then
   # shellcheck source=bin/fm-watchdog-lib.sh
   . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-watchdog-lib.sh"
+fi
+if ! declare -F fm_composer_blocking_dialog >/dev/null 2>&1; then
+  # shellcheck source=bin/fm-composer-lib.sh
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-composer-lib.sh"
 fi
 if ! declare -F fm_secret_like >/dev/null 2>&1; then
   # shellcheck source=bin/fm-secret-lib.sh
@@ -105,13 +136,11 @@ _fm_pp_ruled_rows() {  # <screen>
         else if (r[i] ~ /^[ \t]*(─|━){20,}[ \t]*$/ && dashed % 2 == 0) { top = i; break }
       }
       if (!top) exit 1
-      # A proven box has at most its two dashed rows, and no other rule above
-      # it encloses a dashed row, which would put this rule inside a command.
+      # A proven box has at most its two dashed rows, both below its top rule.
+      # A dashed row above this rule means the rule may sit inside a command
+      # preview, so the boundary is unproven.
       if (dashed > 2) exit 1
-      for (i = top - 1; i >= floor; i--) {
-        if (r[i] ~ /^[ \t]*(─|━){20,}[ \t]*$/) break
-        if (r[i] ~ /^[ \t]*(╌){20,}[ \t]*$/) { for (j = i - 1; j >= floor; j--) if (r[j] ~ /^[ \t]*(─|━){20,}[ \t]*$/) exit 1; break }
-      }
+      for (i = top - 1; i >= floor; i--) if (r[i] ~ /^[ \t]*(╌){20,}[ \t]*$/) exit 1
       anchor = 0
       for (i = top + 1; i <= last; i++) {
         if (r[i] ~ /^[ \t]*(❯|›|>)?[ \t]*1[.)][ \t]/ || tolower(r[i]) ~ /do you want to |would you like to /) anchor = i
@@ -160,7 +189,7 @@ fm_pp_hardstop_category() {  # <text>
   # An environment dump, bare, wrapped, or with options, prints every
   # exported secret. A command preview can open with a `$ ` prompt, as
   # Codex draws it.
-  if fm_wd_lower "${1-}" | LC_ALL=C grep -Eq '(^|[;&|(][[:space:]]*)[[:space:]]*([$][[:space:]]+)?((command|builtin|exec|sudo|nohup)[[:space:]]+)*(([^[:space:]]*/)?(env|printenv)([[:space:]]+-[^[:space:]|;&>]*)*|set|export[[:space:]]+-p|declare[[:space:]]+-[a-z]*x|typeset[[:space:]]+-[a-z]*x|compgen[[:space:]]+-e)[[:space:]]*($|[|>;&)])'; then printf 'credential\n'; return 0; fi
+  if fm_wd_lower "${1-}" | LC_ALL=C grep -Eq '(^|[;&|(][[:space:]]*)[[:space:]]*([$][[:space:]]+)?((command|builtin|exec|sudo|nohup)[[:space:]]+)*(([^[:space:]]*/)?(env|printenv)([[:space:]]+-[^[:space:]|;&>]*)*|set|export([[:space:]]+-[a-z]*p[a-z]*)?|(declare|typeset)[[:space:]]+-[a-z]*[xp][a-z]*|compgen[[:space:]]+-e)[[:space:]]*($|[|>;&)])'; then printf 'credential\n'; return 0; fi
   if printf '%s' "$t" | LC_ALL=C grep -Eq "$FM_PP_SIGNIN_RE"; then printf 'sign-in\n'; return 0; fi
   if printf '%s' "$t" | LC_ALL=C grep -Eq "$FM_PP_SPEND_RE"; then printf 'spend\n'; return 0; fi
   if printf '%s' "$t" | LC_ALL=C grep -Eq "$FM_PP_DESTRUCTIVE_RE"; then printf 'destructive\n'; return 0; fi
@@ -242,63 +271,11 @@ _fm_pp_trust_dialog() {  # <screen>
 }
 
 # A recorded Codex CLI 0.151.0 dialog, which the watchdog's dialog detector
-# does not read: its command-approval question or hook-review heading, a
-# numbered cursor row (`›` or `>`) below it, and its whole lowercase footer as
-# the last row. It only ever leads to a hold or a hard stop. It prints every
-# row from the heading through the footer, which the hard-stop check reads.
+# does not read; bin/fm-watchdog-lib.sh fm_wd_codex_dialog owns its shape. It
+# only ever leads to a hold or a hard stop. It prints every row from the
+# heading through the footer, which the hard-stop check reads.
 _fm_pp_codex_dialog() {  # <screen>
-  local rows
-  rows=$(printf '%s\n' "${1-}" | fm_wd_strip_ansi | LC_ALL=C awk '
-    { r[NR] = $0 }
-    END {
-      last = NR
-      while (last > 0 && r[last] !~ /[^ \t]/) last--
-      if (r[last] !~ /^[ \t]*Press enter to confirm or esc to (cancel|go back)[ \t]*$/) exit 1
-      floor = last - 40; if (floor < 1) floor = 1
-      head = 0
-      for (i = last - 1; i >= floor; i--) if (r[i] ~ /^[ \t]*(Would you like to run the following command\?|Hooks need review)[ \t]*$/) { head = i; break }
-      if (!head) exit 1
-      cursor = 0
-      for (i = head + 1; i < last; i++) if (r[i] ~ /^[ \t]*(›|>)[ \t]*[0-9]+\.[ \t]/) cursor++
-      if (cursor != 1) exit 1
-      for (i = head; i <= last; i++) print r[i]
-    }') || return 1
-  [ -n "$rows" ] || return 1
-  printf '%s\n' "$rows"
-}
-
-# The screen rows of a picker from the top of the paragraph that holds its
-# first option row through the end of the screen, read from it because the
-# prompt rows drop blank rows. The option rows are found the way main's
-# `_fm_wd_dialog_rows` finds them: the last cursor row within the last 14
-# non-blank rows, then the last `1.` or `1)` row at or above it, or the cursor
-# row itself for an unnumbered picker. When the option rows open their own
-# paragraph, the paragraph above them is the picker's title and is included.
-# Empty when no option row is found.
-_fm_pp_question_paragraph() {  # <screen>
-  printf '%s\n' "${1-}" | fm_wd_strip_ansi | awk '
-    { r[NR] = $0 }
-    END {
-      last = NR
-      while (last > 0 && r[last] !~ /[^ \t]/) last--
-      seen = 0; floor = 1
-      for (i = last; i > 0; i--) if (r[i] ~ /[^ \t]/ && ++seen == 14) { floor = i; break }
-      sel = 0
-      for (i = last; i >= floor; i--) if (r[i] ~ /(❯|›)[ \t]*[^ \t]/ || r[i] ~ />[ \t]*[0-9]+[.)][ \t]/) { sel = i; break }
-      first = 0
-      for (i = (sel ? sel : last); i >= floor; i--) if (r[i] ~ /^[^0-9A-Za-z]*1[.)][ \t]/) { first = i; break }
-      if (!first) first = sel
-      if (!first) exit 0
-      top = first
-      while (top > 1 && r[top - 1] ~ /[^ \t]/) top--
-      # Options that open their own paragraph take the paragraph above them
-      # as the picker title, the way Claude draws `Select login method:`.
-      if (top == first) {
-        while (top > 1 && r[top - 1] !~ /[^ \t]/) top--
-        while (top > 1 && r[top - 1] ~ /[^ \t]/) top--
-      }
-      for (i = top; i <= NR; i++) print r[i]
-    }'
+  fm_wd_codex_dialog "$@"
 }
 
 # The workspace rows of a proven trust dialog: the rows between its
@@ -369,8 +346,76 @@ _fm_pp_fixed_dialog() {  # <screen>
   printf '%s\n' "$out"
 }
 
+# The settings rows of Codex's background-server picker: the rows between
+# `Restart will use these shared feature settings:` and the first option.
+_fm_pp_codex_daemon_rows() {  # <screen>
+  printf '%s\n' "${1-}" | fm_wd_strip_ansi | awk '
+    /^[ \t]*Background server has incompatible feature settings[ \t]*$/ { head = 1; list = 0; n = 0; next }
+    head && /^[ \t]*((>|›)[ \t]+)?1\. Run without daemon this time[ \t]*$/ { head = 0; list = 0; next }
+    head && /^[ \t]*Restart will use these shared feature settings:[ \t]*$/ { list = 1; next }
+    list && /[^ \t]/ { row[++n] = $0 }
+    END { for (i = 1; i <= n; i++) print row[i] }'
+}
+
+# A screen no harness dialog explains: a terminal yes/no confirmation is held,
+# or named a hard stop from the last 20 non-blank rows. OpenSSH's question
+# about an unknown host key, known by its `/[fingerprint]` answer or by the
+# older `continue connecting (yes/no)` row, is always a
+# hard stop: its rows name no reserved word, and a yes trusts a host. Anything
+# else has no verdict.
+_fm_pp_plain_prompt() {  # <screen>
+  local cat
+  fm_composer_yes_no_prompt "${1-}" || return 1
+  if cat=$(fm_pp_hardstop_category "$(_fm_wd_tail_rows "${1-}" 20)"); then
+    printf 'hardstop\t%s\n' "$cat"; return 0
+  fi
+  if printf '%s\n' "${1-}" | fm_wd_strip_ansi | LC_ALL=C awk '
+      /[^ \t]/ { last = tolower($0) }
+      END { exit !(last ~ /(\/\[fingerprint\]|continue connecting \(yes\/no)\)[ \t]*[?:]?[ \t]*$/) }'; then
+    printf 'hardstop\treserved\n'; return 0
+  fi
+  printf 'hold\tgeneric-confirm\n'
+}
+
+# A numbered picker without the answer rows its cursor is not on: its title,
+# the answer under the cursor, and its footer. A row is an answer row only
+# when its number is the next one in the picker's own count from 1 and starts
+# in the column the first answer's number starts in, the selection mark
+# counted as one blank. So a wrapped row that happens to start with a number
+# stays, and so does every other wrapped row. Empty when no answer row carries
+# a selection mark.
+_fm_pp_picker_chosen_rows() {  # <picker rows>
+  printf '%s\n' "${1-}" | awk '
+    BEGIN { want = 1 }
+    {
+      r[NR] = $0
+      row = $0
+      cur = 0
+      col = 0
+      if (match(row, /^[ \t]*(❯|›|>)/)) {
+        cur = 1
+        lead = substr(row, 1, RLENGTH)
+        row = substr(row, RLENGTH + 1)
+        sub(/[^ \t]+$/, " ", lead)
+        col = length(lead)
+      }
+      match(row, /^[ \t]*/)
+      col += RLENGTH
+      row = substr(row, RLENGTH + 1)
+      if (row ~ /^[0-9]+[.)][ \t]/ && row + 0 == want && (want == 1 || col == numcol)) {
+        if (want == 1) numcol = col
+        want++
+        if (cur) chosen = NR; else other[NR] = 1
+      }
+    }
+    END {
+      if (!chosen) exit 0
+      for (i = 1; i <= NR; i++) if (!other[i]) print r[i]
+    }'
+}
+
 fm_pp_classify() {  # <screen> <harness> [<dialog>]
-  local screen=${1-} harness=${2-} dialog=${3-} rows ruled text cat fixed codex
+  local screen=${1-} harness=${2-} dialog=${3-} rows ruled text cat fixed codex chosen
   [ -n "$screen" ] || return 1
   # A proven trust dialog is read first, because the Antigravity picker has no
   # footer the watchdog's dialog detector recognizes.
@@ -390,6 +435,21 @@ fm_pp_classify() {  # <screen> <harness> [<dialog>]
     esac
     return 0
   fi
+  # A Codex startup picker is read by its own structure, whatever the dialog
+  # detector made of its numbered rows. Neither one is ever answered.
+  case "$(fm_composer_blocking_dialog "$screen")" in
+    'Codex sign-in picker') printf 'hardstop\tsign-in\n'; return 0 ;;
+    'Codex background-server settings picker')
+      # Settings rows that cannot be found cannot be read as free of a stop.
+      rows=$(_fm_pp_codex_daemon_rows "$screen")
+      if [ -z "$rows" ]; then
+        printf 'hardstop\treserved\n'; return 0
+      fi
+      if cat=$(fm_pp_hardstop_category "$rows"); then
+        printf 'hardstop\t%s\n' "$cat"; return 0
+      fi
+      printf 'hold\tdaemon-settings\n'; return 0 ;;
+  esac
   if [ "$dialog" = none ]; then
     dialog=
   elif [ -z "$dialog" ]; then
@@ -402,15 +462,23 @@ fm_pp_classify() {  # <screen> <harness> [<dialog>]
   [ -z "$codex" ] || dialog=permission
   case "$dialog" in
     permission|question) ;;
-    # A screen with no recognized dialog has no verdict.
-    '') return 1 ;;
+    # A screen with no recognized dialog has a verdict only when it ends in
+    # a terminal yes/no confirmation.
+    '') _fm_pp_plain_prompt "$screen"; return ;;
     usage-limit|model-switch)
       # Another handler owns these pickers, but a spend, sign-in, or other
       # hard-stop answer on one is still reported and never answered here.
       # Only the picker's own paragraph is read, so conversation above it
       # never names the category.
-      text=$(_fm_pp_question_paragraph "$screen")
+      text=$(_fm_wd_picker_rows "$screen")
       [ -n "$text" ] || text=$(_fm_wd_dialog_rows "$screen" all)
+      # The usage-limit path owns its picker, so an answer the cursor is not
+      # on never names a stop there. No numbered cursor row leaves the whole
+      # picker checked.
+      if [ "$dialog" = usage-limit ]; then
+        chosen=$(_fm_pp_picker_chosen_rows "$text")
+        [ -z "$chosen" ] || text=$chosen
+      fi
       cat=$(fm_pp_hardstop_category "$text") || return 1
       printf 'hardstop\t%s\n' "$cat"
       return 0
@@ -451,7 +519,7 @@ fm_pp_classify() {  # <screen> <harness> [<dialog>]
     printf 'hold\t%s\n' "${fixed%%$'\n'*}"; return 0
   fi
   # A question picker's rows can reach conversation above it, so its hard
-  # stops and holds read only the picker's own rows (_fm_pp_question_paragraph),
+  # stops and holds read only the picker's own rows (_fm_wd_picker_rows),
   # from the paragraph that holds its first option row through the end of the
   # screen. A screen labelled permission is
   # labelled again from that paragraph, so words in the conversation, such as
@@ -459,7 +527,7 @@ fm_pp_classify() {  # <screen> <harness> [<dialog>]
   # a permission prompt; a paragraph that still reads as a permission prompt
   # keeps every row, so the command above its question is still checked. A
   # Codex dialog is already read whole.
-  if [ -z "$codex" ] && text=$(_fm_pp_question_paragraph "$screen") && [ -n "$text" ]; then
+  if [ -z "$codex" ] && text=$(_fm_wd_picker_rows "$screen") && [ -n "$text" ]; then
     if [ "$dialog" = permission ] && [ "$(fm_wd_pane_dialog "$text" "$harness" 2>/dev/null)" = question ]; then
       dialog=question
     fi

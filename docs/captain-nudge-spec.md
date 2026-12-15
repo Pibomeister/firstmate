@@ -41,6 +41,7 @@ Readers must ignore unknown keys.
 | `blocker` | `medium` | Modal/picker/permission visible, composer unknown, pane send failed (including a captain lock that moved between read and send), or composer unproven |
 | `captain_unknown` | `medium` | An Orca captain's `fm_home` lock is not held by a live endpoint; nothing read or typed |
 | `skip_pane_missing` | `medium` | Configured terminal or pane not found |
+| `skip_enumeration_incomplete` | `medium` | Orca terminal list reports truncation or a total greater than the returned count; pane presence is unknown and nothing is typed |
 | `skip_read_failed` | `medium` | Pane read failed |
 | `nudge_no_progress` | `high` | Two consecutive nudges with no output/commit/heartbeat advance; nudging this captain stops until progress resumes |
 | `stall_escalate` | `medium` | Second wake of a stall: typed (or would type) the relaunch-or-replace prompt |

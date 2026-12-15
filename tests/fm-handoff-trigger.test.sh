@@ -631,23 +631,132 @@ test_handoff_gates_the_stop_until_a_recorded_successor_is_alive() {
   pass "a firing rejects stale, dead, request-only and unacknowledged live successor records"
 }
 
-test_secondmate_handoff_escalates_to_its_parent() {
-  local rc out launch
-  reset_lab
-  launch="$PRIMARY/state/.handoff-successor"
-  rm -rf "$PRIMARY/data/orders" "$PRIMARY/state/.order-handoff" "$launch"
+# secondmate_lab <parent-home>: make the lab home a second mate of <parent-home>.
+secondmate_lab() {
+  rm -rf "$1" "$PRIMARY/data/orders" "$PRIMARY/state/.order-handoff" "$PRIMARY/state/.handoff-successor" \
+    "$PRIMARY/state/.handoff-relaunch-request"
+  mkdir -p "$1/state" "$PRIMARY/data"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$1" > "$PRIMARY/.fm-secondmate-parent"
   printf 'sm-test\n' > "$PRIMARY/.fm-secondmate-home"
+}
+
+secondmate_lab_end() {
+  rm -rf "$1" "$PRIMARY/data/orders" "$PRIMARY/state/.order-handoff" "$PRIMARY/state/.handoff-relaunch-request" \
+    "$PRIMARY/.fm-secondmate-home" "$PRIMARY/.fm-secondmate-parent"
+}
+
+# relaunch_request <home> <args...>: run the relaunch-request owner in <home>.
+relaunch_request() {
+  local home=$1
+  shift
+  env -u FM_ROOT_OVERRIDE -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$home" \
+    bash "$ROOT/bin/fm-handoff-relaunch.sh" "$@"
+}
+
+# open_relaunch_request <parent-status-file>: the open handoff-relaunch
+# decision the parent's fold reports for that second mate, if any.
+open_relaunch_request() {
+  bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2" secondmate' _ "$ROOT" "$1" \
+    | grep "^handoff-relaunch$(printf '\t')" || true
+}
+
+test_secondmate_handoff_escalates_to_its_parent() {
+  local rc out parent status doc err
+  reset_lab
+  parent="$TMP_ROOT/sm-parent"
+  status="$parent/state/sm-test.status"
+  doc="$PRIMARY/data/handoff-sm.md"
+  err="$TMP_ROOT/sm-stop.err"
+  secondmate_lab "$parent"
+  printf '# Handoff\n' > "$doc"
   printf 'compact-at-tokens=100000\nfresh-start-after=0\n' > "$PRIMARY/config/handoff-trigger"
   transcript "$TMP_ROOT/t-sm" 90000
   out=$(run_hook "$PRIMARY" s-sm "$TMP_ROOT/t-sm")
   expect_fire "$out" PostToolUse "second-mate firing"
-  printf '%s' "$out" | jq -e '.hookSpecificOutput.additionalContext | contains("never launch your own successor") and contains("parent channel") and (contains("bin/fm-handoff-launch.sh") | not)' >/dev/null \
-    || fail "a second mate's instruction must escalate to its parent and not self-launch: $out"
+  printf '%s' "$out" | jq -e '.hookSpecificOutput.additionalContext | contains("never launch your own successor") and contains("parent channel") and contains("bin/fm-handoff-relaunch.sh request") and (contains("bin/fm-handoff-launch.sh") | not)' >/dev/null \
+    || fail "a second mate's instruction must name the relaunch request command and not self-launch: $out"
+
+  # The incident shape: the mate asks in ordinary status text and stops. That
+  # text opens nothing for the parent, so the stop is blocked until the request
+  # is recorded.
+  printf 'working [at=1]: handoff written to %s; please relaunch me once\n' "$doc" >> "$status"
+  [ -z "$(open_relaunch_request "$status")" ] || fail "ordinary status text must not open a relaunch request"
+  rc=0
+  run_hook "$PRIMARY" s-sm "$TMP_ROOT/t-sm" Stop >/dev/null 2>"$err" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a second mate's fresh-start stop must be blocked until its relaunch request is recorded (rc=$rc)"
+  assert_contains "$(cat "$err")" 'bin/fm-handoff-relaunch.sh request' "the blocked stop names the request command"
+  rc=0
+  run_hook "$PRIMARY" s-sm "$TMP_ROOT/t-sm" Stop '. + {stop_hook_active: true}' >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "the second-mate gate must block at most once per turn (rc=$rc)"
+  printf 'at=1 handoff=%s sha256=0\n' "$doc" > "$PRIMARY/state/.handoff-relaunch-request"
   rc=0
   run_hook "$PRIMARY" s-sm "$TMP_ROOT/t-sm" Stop >/dev/null 2>&1 || rc=$?
-  [ "$rc" -eq 0 ] || fail "a second mate's stop with no launch record must not be gated (rc=$rc)"
-  rm -f "$launch" "$PRIMARY/.fm-secondmate-home"
-  pass "a second mate's handoff escalates to its parent once and its stop is never successor-gated (133, 116)"
+  [ "$rc" -eq 2 ] || fail "a request recorded before this firing must not clear the gate (rc=$rc)"
+
+  relaunch_request "$PRIMARY" request "$doc" >/dev/null || fail "the relaunch request must succeed"
+  relaunch_request "$PRIMARY" request "$doc" >/dev/null || fail "a repeated relaunch request must succeed"
+  assert_equals 1 "$(grep -c '^blocked \[key=handoff-relaunch\]' "$status")" "a repeated request must not duplicate the parent's record"
+  out=$(open_relaunch_request "$status")
+  assert_contains "$out" "handoff=$doc sha256=" "the open request names the handoff document and its digest"
+  assert_contains "$out" 'second mate sm-test' "the open request names the second mate"
+  rc=0
+  run_hook "$PRIMARY" s-sm "$TMP_ROOT/t-sm" Stop >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "a recorded relaunch request must release the second mate's stop (rc=$rc)"
+
+  # A later unrelated report, including a correlated reply, leaves it open.
+  printf 'done [at=2]: corr=abc reply delivered\n' >> "$status"
+  [ -n "$(open_relaunch_request "$status")" ] || fail "a later done line must not close the relaunch request"
+
+  # Only a completed relaunch closes it, and a later cycle can ask again.
+  relaunch_request "$parent" close sm-test 'test relaunch' || fail "closing the request must succeed"
+  [ -z "$(open_relaunch_request "$status")" ] || fail "a completed relaunch must close the request"
+  assert_equals 1 "$(grep -c '^resolved \[key=handoff-relaunch\]' "$status")" "one resolved line closes the request"
+  relaunch_request "$parent" close sm-test 'test relaunch' || fail "closing with nothing open must succeed"
+  assert_equals 1 "$(grep -c '^resolved \[key=handoff-relaunch\]' "$status")" "closing with nothing open must append nothing"
+  relaunch_request "$PRIMARY" request "$doc" >/dev/null || fail "a request after a completed relaunch must succeed"
+  [ -n "$(open_relaunch_request "$status")" ] || fail "a request after a completed relaunch must open again"
+  rm -f "$doc"
+  secondmate_lab_end "$parent"
+  pass "a second mate's fresh start is gated on one durable relaunch request that stays open with its parent until the relaunch is done (133, 116)"
+}
+
+test_secondmate_relaunch_request_refusals() {
+  local rc out parent status doc
+  reset_lab
+  parent="$TMP_ROOT/sm-parent-refuse"
+  status="$parent/state/sm-test.status"
+  doc="$PRIMARY/data/handoff-sm-refuse.md"
+  secondmate_lab "$parent"
+  printf '# Handoff\n' > "$doc"
+
+  FM_HOME="$PRIMARY" "$ROOT/bin/fm-order.sh" send --from test "order the handoff omits" >/dev/null \
+    || fail "fixture order must be sent"
+  rc=0
+  out=$(relaunch_request "$PRIMARY" request "$doc" 2>&1) || rc=$?
+  [ "$rc" -eq 4 ] || fail "a handoff that omits an open order must be refused with exit 4 (rc=$rc): $out"
+  [ ! -e "$status" ] || fail "a refused request must not reach the parent"
+  [ ! -e "$PRIMARY/state/.handoff-relaunch-request" ] || fail "a refused request must not be recorded"
+  FM_HOME="$PRIMARY" "$ROOT/bin/fm-order.sh" handoff --doc "$doc" >/dev/null || fail "handoff --doc must succeed"
+
+  mv "$PRIMARY/.fm-secondmate-parent" "$TMP_ROOT/sm-parent-binding"
+  rc=0
+  out=$(relaunch_request "$PRIMARY" request "$doc" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || fail "a request that cannot reach the parent must fail (rc=$rc): $out"
+  assert_contains "$out" 'the parent has not been asked' "an unreachable parent is reported"
+  [ ! -e "$PRIMARY/state/.handoff-relaunch-request" ] || fail "an undelivered request must not be recorded as made"
+  mv "$TMP_ROOT/sm-parent-binding" "$PRIMARY/.fm-secondmate-parent"
+
+  relaunch_request "$PRIMARY" request "$doc" >/dev/null || fail "a covered handoff must be requestable"
+  [ -n "$(open_relaunch_request "$status")" ] || fail "the covered request must open with the parent"
+
+  rm -f "$PRIMARY/.fm-secondmate-home"
+  rc=0
+  out=$(relaunch_request "$PRIMARY" request "$doc" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || fail "a primary home must be refused (rc=$rc): $out"
+  assert_contains "$out" 'bin/fm-handoff-launch.sh' "a primary is pointed at its own launcher"
+  rm -f "$doc"
+  secondmate_lab_end "$parent"
+  pass "a relaunch request is refused for an uncovered handoff, an unreachable parent, and a primary home"
 }
 
 # marker_mode <session> <boundaries>: the mode= word of that cycle's marker.
@@ -687,6 +796,11 @@ test_capture_is_the_default_before_the_drift_cap() {
         and contains("do not hand off") and contains("Compactions so far: 0")
         and contains("planned fresh start comes after 4")' >/dev/null \
     || fail "the capture instruction must name the durable records, the re-entry card, the re-check, and the drift cap: $out"
+  printf '%s' "$out" | jq -e '.hookSpecificOutput.additionalContext
+      | contains("Capture first, before you start any new work")
+        and contains("file anything new at once")
+        and contains("unless a compaction fails")' >/dev/null \
+    || fail "the capture instruction must put the capture before new work and name the failed-compaction fallback: $out"
   assert_equals 0 "$(stop_rc s-capture "$t")" "a capture firing never gates the stop"
   expect_silent "$(run_hook "$PRIMARY" s-capture "$t")" "the capture fires once per cycle"
   boundary "$t"
@@ -822,7 +936,7 @@ test_a_failed_fresh_start_launch_releases_the_stop() {
   rm -rf "$PRIMARY/data/orders" "$PRIMARY/state/.order-handoff" "$PRIMARY/state/.handoff-successor" "$record"
   printf 'compact-at-tokens=100000\nfresh-start-after=0\n' > "$PRIMARY/config/handoff-trigger"
   transcript "$t" 90000
-  sleep 60 &
+  sleep 3600 &
   holder=$!
   printf '%s\n' "$holder" > "$PRIMARY/state/.lock"
   FM_HOME="$PRIMARY" "$ROOT/bin/fm-order.sh" send --from test "order during a failed launch" >/dev/null \
@@ -887,6 +1001,97 @@ EOF
   pass "a failed fresh-start launch releases the cycle's Stop gate and falls back to auto-compaction"
 }
 
+test_failed_launch_with_uncleaned_successor_guards_stop() {
+  local t="$TMP_ROOT/t-cleanup-failed" fail_rec="$PRIMARY/state/.handoff-launch-failed"
+  local clean_rec="$PRIMARY/state/.handoff-cleanup-failed" fakebin="$TMP_ROOT/cleanup-orca-bin"
+  local holder at
+  reset_lab
+  rm -rf "$PRIMARY/data/orders" "$PRIMARY/state/.order-handoff" "$PRIMARY/state/.handoff-successor" \
+    "$fail_rec" "$clean_rec" "$fakebin"
+  mkdir -p "$fakebin"
+  cat > "$fakebin/orca" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if [ "$1 $2" = 'terminal show' ]; then
+  h=$4
+  if [ -e "${FM_CLEANUP_TEST_DIR}/gone-$h" ]; then
+    printf '{"ok":false,"error":{"code":"terminal_handle_stale"}}\n'
+    exit 1
+  fi
+  if [ -e "${FM_CLEANUP_TEST_DIR}/closed-$h" ]; then
+    jq -n --arg h "$h" '{ok:true,result:{terminal:{handle:$h,connected:false,writable:false}}}'
+    exit 0
+  fi
+  jq -n --arg h "$h" '{ok:true,result:{terminal:{handle:$h,connected:true,writable:true}}}'
+  exit 0
+fi
+exit 91
+EOF
+  chmod +x "$fakebin/orca"
+  printf 'compact-at-tokens=100000\nfresh-start-after=0\n' > "$PRIMARY/config/handoff-trigger"
+  transcript "$t" 90000
+  sleep 3600 >/dev/null 2>&1 &
+  holder=$!
+  CLEANUP_HOLDER_PID=$holder
+  trap '[ -z "${CLEANUP_HOLDER_PID:-}" ] || kill "$CLEANUP_HOLDER_PID" 2>/dev/null || true; fm_test_cleanup' EXIT
+  printf '%s\n' "$holder" > "$PRIMARY/state/.lock"
+  expect_mode "$(run_hook "$PRIMARY" s-cf "$t")" handoff "the firing plans a fresh start"
+  at=$(sed -n '1s/^\([0-9][0-9]*\) .*/\1/p' "$PRIMARY/state/.handoff-trigger.s-cf.0")
+  printf 'at=%s pid=%s nonce=%s attempt=2 reason=deadline\n' "$at" "$holder" "$(printf '%032d' 0)" > "$fail_rec"
+
+  # Valid uncleaned-handle record blocks Stop once and names the uncleaned handles.
+  printf 'at=%s pid=%s nonce=%s backend=orca handles=term_orphan_1,term_orphan_2 reason=close_failed\n' \
+    "$at" "$holder" "$(printf '%032d' 0)" > "$clean_rec"
+  assert_equals 2 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "an uncleaned failed successor handle blocks Stop before the primary idles"
+  assert_contains "$(cat "$TMP_ROOT/stop-rc.err")" "term_orphan_1,term_orphan_2" \
+    "the Stop block names the uncleaned handles"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t" '. + {stop_hook_active: true}')" \
+    "stop_hook_active=true still allows the Stop so the session never wedges"
+
+  # Stale, foreign-PID, malformed, and symlinked cleanup-failed records are ignored.
+  printf 'at=%s pid=%s nonce=none backend=orca handles=term_orphan_1 reason=close_failed\n' "$((at - 1))" "$holder" > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "a cleanup-failed record older than this firing is ignored"
+  printf 'at=%s pid=%s nonce=none backend=orca handles=term_orphan_1 reason=close_failed\n' "$at" "$((holder + 1))" > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "a cleanup-failed record for another PID is ignored"
+  printf 'malformed line\n' > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "a malformed cleanup-failed record is ignored"
+  printf 'at=%s pid=%s nonce=none backend=orca handles=--force reason=close_failed\n' "$at" "$holder" > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "a leading-hyphen handle in cleanup-failed is ignored"
+  printf 'at=%s pid=%s nonce=none backend=orca handles=,,, reason=close_failed\n' "$at" "$holder" > "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "empty comma-separated handles in cleanup-failed are ignored"
+  ln -sf "$TMP_ROOT/absent" "$clean_rec.link"
+  rm -f "$clean_rec"
+  mv "$clean_rec.link" "$clean_rec"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "a symlinked cleanup-failed record is ignored"
+  rm -f "$clean_rec"
+
+  # Partial cleanup still blocks on the remaining handle; full confirmation clears the sidecar and releases Stop.
+  printf 'at=%s pid=%s nonce=none backend=orca handles=term_orphan_1,term_orphan_2 reason=close_failed\n' "$at" "$holder" > "$clean_rec"
+  touch "$TMP_ROOT/gone-term_orphan_1"
+  assert_equals 2 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "Stop stays blocked while term_orphan_2 is still live"
+  assert_contains "$(cat "$TMP_ROOT/stop-rc.err")" "term_orphan_2" "Stop names only the remaining live handle"
+  assert_not_contains "$(cat "$TMP_ROOT/stop-rc.err")" "term_orphan_1" "already-gone handle is omitted from the block"
+  touch "$TMP_ROOT/closed-term_orphan_2"
+  assert_equals 0 "$(HOOK_ENV="PATH=$fakebin:$PATH" FM_CLEANUP_TEST_DIR="$TMP_ROOT" stop_rc s-cf "$t")" \
+    "Stop releases once Orca confirms all uncleaned handles gone"
+  [ ! -e "$clean_rec" ] || fail "confirmed cleanup must remove state/.handoff-cleanup-failed"
+
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  CLEANUP_HOLDER_PID=
+  trap fm_test_cleanup EXIT
+  rm -rf "$PRIMARY/state/.lock" "$PRIMARY/state/compact-point" "$fail_rec" "$clean_rec" "$fakebin" \
+    "$TMP_ROOT/gone-term_orphan_1" "$TMP_ROOT/closed-term_orphan_2"
+  pass "failed launch with uncleaned successor handles guards Stop until confirmed closed"
+}
+
 # lib_reset <session>: the reset the watchdog's context reader names for it.
 lib_reset() {
   bash -c '. "$1/bin/fm-context-reading-lib.sh"; fm_context_reset_for_session "$2" "$3"' _ "$ROOT" "$PRIMARY" "$1"
@@ -945,6 +1150,7 @@ EOF
 test_live_guard_config_and_api_failure
 test_handoff_gates_the_stop_until_a_recorded_successor_is_alive
 test_secondmate_handoff_escalates_to_its_parent
+test_secondmate_relaunch_request_refusals
 test_threshold_default_15
 test_capture_is_the_default_before_the_drift_cap
 test_a_capture_cancelled_while_building_its_output_fires_on_the_next_run
@@ -952,6 +1158,7 @@ test_fresh_start_after_n_compactions
 test_fresh_start_on_high_context_after_compaction
 test_a_legacy_marker_gates_as_a_handoff
 test_a_failed_fresh_start_launch_releases_the_stop
+test_failed_launch_with_uncleaned_successor_guards_stop
 test_threshold_configurable
 test_fires_once_per_context_cycle
 test_rearms_after_compaction

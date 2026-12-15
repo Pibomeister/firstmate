@@ -75,6 +75,8 @@
 #   (ah) hung fetch                                               -> bounded, REFUSE
 #   (ai) commits held only by the no-mistakes gate                -> REFUSE, gate not fetched
 #   (aj) file saved during the refresh, work landed                -> REFUSE, file intact
+#   (ak) a live provider failover holds the task's failover lock  -> REFUSE;
+#        a dead holder                                            -> ALLOW, failover state retired
 set -u
 
 # shellcheck source=tests/lib.sh disable=SC1091
@@ -666,8 +668,8 @@ run_teardown() {
     "$TEARDOWN" task-x1 "$@"
 }
 
-configure_orca_teardown_case() {  # <case-dir>
-  local case_dir=$1
+configure_orca_teardown_case() {  # <case-dir> [mode]
+  local case_dir=$1 mode=${2:-local-only}
   fm_write_meta "$case_dir/state/task-x1.meta" \
     'window=fm-task-x1' \
     'endpoint_task_id=task-x1' \
@@ -675,7 +677,7 @@ configure_orca_teardown_case() {  # <case-dir>
     "project=$case_dir/project" \
     'harness=claude' \
     'kind=ship' \
-    'mode=local-only' \
+    "mode=$mode" \
     'yolo=off' \
     'spawn_gen=teardown-test-task-x1' \
     'backend=orca' \
@@ -686,6 +688,10 @@ configure_orca_teardown_case() {  # <case-dir>
 #!/usr/bin/env bash
 case "${1:-} ${2:-}" in
   "worktree show")
+    if [ "${FM_ORCA_SHOW_RESULT:-}" = selector-not-found ]; then
+      printf '{"ok":false,"error":{"code":"selector_not_found","message":"selector not found"}}\n'
+      exit 1
+    fi
     printf '{"ok":true,"result":{"worktree":{"id":"wt-task-x1::/orca/wt-task-x1","path":"%s"}}}\n' "${FM_ORCA_RECORDED_PATH:?}"
     ;;
   "terminal close")
@@ -787,9 +793,9 @@ test_orca_other_remove_error_is_visible_and_retains_records() {
 # FM_ORCA_FAIL_HANDLE, fails every paired-environment list when
 # FM_ORCA_REMOTE_LIST_FAIL=1, and removes the worktree directory on
 # `worktree rm`.
-configure_orca_sweep_case() {  # <case-dir>
+configure_orca_sweep_case() {  # <case-dir> [mode]
   local case_dir=$1
-  configure_orca_teardown_case "$case_dir"
+  configure_orca_teardown_case "$case_dir" "${2:-local-only}"
   cat > "$case_dir/fakebin/orca" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${FM_ORCA_SWEEP_LOG:?}"
@@ -942,6 +948,100 @@ backlog_row_state() {
   local case_dir=$1
   tasks-axi show task-x1 --file "$case_dir/data/backlog.md" 2>/dev/null |
     sed -n 's/^  state: *//p' | head -1
+}
+
+test_orca_resume_after_worktree_removal() {
+  local case_dir head outcome rc show_result
+  for outcome in merged open different-head forge-error moved dangling-path; do
+    case_dir=$(make_case "orca-resume-$outcome")
+    configure_orca_teardown_case "$case_dir" no-mistakes
+    seed_backlog_in_flight "$case_dir"
+    wt_commit_file "$case_dir" change.txt 'merged change'
+    head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    printf 'pr=https://github.com/example/repo/pull/7\npr_head=%s\n' "$head" >> "$case_dir/state/task-x1.meta"
+    printf 'remaining runtime state\n' > "$case_dir/state/task-x1.live.json"
+    if [ "$outcome" = merged ]; then
+      # Simulate a surviving local ref with a later commit and a deleted
+      # upstream. Recovery cannot use the missing worktree as proof it landed.
+      wt_commit_file "$case_dir" later.txt 'unlanded change'
+      git -C "$case_dir/project" branch keep-local-tip fm/task-x1
+      git -C "$case_dir/project" update-ref refs/remotes/origin/keep-local-tip "$head"
+      git -C "$case_dir/project" branch --set-upstream-to=origin/keep-local-tip keep-local-tip >/dev/null
+      git -C "$case_dir/project" update-ref -d refs/remotes/origin/keep-local-tip
+    fi
+    rm -rf "$case_dir/wt"
+    [ "$outcome" != dangling-path ] || ln -s "$case_dir/missing" "$case_dir/wt"
+    add_gh_pr_merged_for_head "$case_dir" "$head"
+    case "$outcome" in
+      open) sed 's/MERGED/OPEN/' "$case_dir/fakebin/gh" > "$case_dir/gh.stub" ;;
+      different-head) sed "s/$head/0123456789012345678901234567890123456789/" "$case_dir/fakebin/gh" > "$case_dir/gh.stub" ;;
+      forge-error) printf '#!/usr/bin/env bash\nexit 1\n' > "$case_dir/gh.stub" ;;
+    esac
+    if [ -f "$case_dir/gh.stub" ]; then
+      cat "$case_dir/gh.stub" > "$case_dir/fakebin/gh"
+    fi
+    show_result=selector-not-found
+    [ "$outcome" != moved ] || show_result=present
+
+    rc=0
+    # A recovery may inspect the selector and close the exact terminal, but
+    # this fake backend rejects any attempt to remove a worktree again.
+    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SHOW_RESULT="$show_result" \
+      FM_ORCA_REMOVE_RESULT=backend-error run_teardown "$case_dir" \
+        > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    if [ "$outcome" = merged ]; then
+      expect_code 0 "$rc" "merged Orca resume: $(cat "$case_dir/stderr")"
+      assert_absent "$case_dir/state/task-x1.meta" "resume retained the task record"
+      assert_absent "$case_dir/state/task-x1.live.json" "resume retained runtime state"
+      [ "$(backlog_row_state "$case_dir")" = 'done' ] || fail "resume did not close the backlog"
+      git -C "$case_dir/project" show keep-local-tip:later.txt > "$case_dir/local-tip" \
+        || fail "resume pruned a local branch whose tip was unverified"
+      assert_grep 'unlanded change' "$case_dir/local-tip" "resume changed the unverified local tip"
+    else
+      expect_code 1 "$rc" "unsafe Orca resume ($outcome)"
+      assert_present "$case_dir/state/task-x1.meta" "unsafe resume retired the task ($outcome)"
+      assert_present "$case_dir/state/task-x1.live.json" "unsafe resume retired runtime state ($outcome)"
+      [ "$(backlog_row_state "$case_dir")" = in_flight ] || fail "unsafe resume closed the backlog ($outcome)"
+    fi
+  done
+  pass "Orca teardown resumes a removed worktree whose recorded PR head merged"
+}
+
+test_orca_term_after_removal_releases_locks() {
+  local case_dir head rc=0
+  case_dir=$(make_case orca-term-after-removal)
+  configure_orca_sweep_case "$case_dir" no-mistakes
+  seed_backlog_in_flight "$case_dir"
+  wt_commit_file "$case_dir" change.txt 'merged change'
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  printf 'pr=https://github.com/example/repo/pull/7\npr_head=%s\n' "$head" >> "$case_dir/state/task-x1.meta"
+  add_gh_pr_merged_for_head "$case_dir" "$head"
+  touch "$case_dir/config/status-archive"
+  printf '1\t1\tsignal\ttask-x1.status\tdone\n' > "$case_dir/state/.wake-queue"
+  cat > "$case_dir/fakebin/awk" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = "${FM_TERM_CASE:?}/state/.wake-queue" ] &&
+     [ -f "$FM_TERM_CASE/data/task-x1/status.log" ]; then
+    kill -TERM "$PPID"
+  fi
+done
+exec /usr/bin/awk "$@"
+SH
+  chmod +x "$case_dir/fakebin/awk"
+  FM_SUPERVISION_ACTOR=main FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    FM_TERM_CASE="$case_dir" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 143 "$rc" "interrupted Orca teardown: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/wt" "fixture did not reach worktree removal"
+  assert_present "$case_dir/data/task-x1/status.log" "fixture did not archive the status"
+  assert_present "$case_dir/state/task-x1.backlog-close" "interrupted close lost its marker"
+  assert_present "$case_dir/state/task-x1.meta" "interrupted close lost its task record"
+  assert_absent "$case_dir/state/.fm-lease-command.lock" "TERM retained the lease-command lock"
+  assert_absent "$case_dir/state/.wake-queue.lock" "TERM retained the wake-queue lock"
+  assert_absent "$case_dir/state/.control-task-x1.lock" "TERM retained the control lock"
+  assert_absent "$case_dir/state/.failover-task-x1.lock" "TERM retained the failover lock"
+  [ "$(backlog_row_state "$case_dir")" = in_flight ] || fail "interrupted cleanup closed the backlog"
+  pass "TERM after Orca worktree removal releases teardown locks and preserves retry records"
 }
 
 # Build the teardown test's executable search path without lsof, regardless of
@@ -1413,6 +1513,47 @@ test_gate_remote_is_not_refreshed_into_landed() {
   expect_code 1 "$rc" "gate-not-refreshed: commits only on the gate must refuse"
   grep -q REFUSED "$case_dir/stderr" || fail "gate-not-refreshed: no REFUSED line"
   pass "commits held only by the no-mistakes gate are not refreshed into landed"
+}
+
+# A landed task's provider-failover state goes with it: the attempt ledger,
+# the watcher's screen markers, the provider-error record, and a dead
+# holder's failover lock. A live failover holding the lock refuses teardown.
+test_teardown_retires_provider_failover_state() {
+  local case_dir rc holder i
+  case_dir=$(make_case failover-state)
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit "$case_dir" "shippable work"
+  git -C "$case_dir/wt" push -q origin fm/task-x1
+  git -C "$case_dir/project" fetch -q origin
+  printf '1\tattempt\tclaude\tcodex\trate_limit\n' > "$case_dir/state/.failover-task-x1"
+  printf 'h1' > "$case_dir/state/task-x1.failover-seen"
+  printf 'h1' > "$case_dir/state/task-x1.failover-judged"
+  printf 'class=rate_limit\n' > "$case_dir/state/task-x1.provider-error"
+
+  bash -c '. "$1/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$2" && touch "$3"; sleep 30' _ \
+    "$ROOT" "$case_dir/state/.failover-task-x1.lock" "$case_dir/held" &
+  holder=$!
+  i=0
+  while [ ! -e "$case_dir/held" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ -e "$case_dir/held" ] || fail 'failover-state: fixture lock holder never took the lock'
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  expect_code 1 "$rc" "failover-state: teardown must refuse while a failover holds the lock"
+  assert_grep 'a provider failover is already running for task task-x1' "$case_dir/stderr" \
+    "failover-state: the refusal did not name the running failover"
+  [ -e "$case_dir/state/task-x1.meta" ] || fail 'failover-state: the refusal removed the task record'
+  [ -e "$case_dir/state/.failover-task-x1" ] || fail 'failover-state: the refusal removed the failover ledger'
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "failover-state: teardown should succeed once the holder is dead"$'\n'"$(cat "$case_dir/stderr")"
+  local f
+  for f in .failover-task-x1 .failover-task-x1.lock task-x1.failover-seen task-x1.failover-judged task-x1.provider-error; do
+    [ ! -e "$case_dir/state/$f" ] && [ ! -L "$case_dir/state/$f" ] || fail "failover-state: teardown left state/$f behind"
+  done
+  pass "teardown refuses during a live provider failover and retires the task's failover state after it"
 }
 
 test_no_mistakes_origin_remote_allows() {
@@ -2457,6 +2598,70 @@ SH
   assert_grep "left-behind-clone" "$case_dir/stderr" \
     "dirty-return-later-refusal: a later refusal dropped the remaining paths"
   pass "a dirty return is reported even when a later teardown step refuses"
+}
+
+test_treehouse_secondmate_retirement_with_local_project_history() {
+  local mode case_dir home project external orphan rc
+  local -a options
+  for mode in ordinary forced; do
+    case_dir=$(make_case "treehouse-secondmate-local-history-$mode")
+    write_meta "$case_dir" local-only secondmate
+    home="$case_dir/secondmate-home"
+    mkdir -p "$home"/{state,data,config,projects} "$case_dir/firstmate"
+    printf 'task-x1\n' > "$home/.fm-secondmate-home"
+    printf 'treehouse\n' > "$home/config/worktree-allocator"
+    orphan="$case_dir/.firstmate-worktrunk/interrupted-seed.fixture"
+    mkdir -p "$orphan"
+    external="$case_dir/external-child"
+    mkdir -p "$external"
+    printf 'external-child\n' > "$external/.fm-secondmate-home"
+    printf -- '- external-child - fixture (home: %s; scope: fixture; projects: ; added 2026-07-14)\n' \
+      "$external" > "$home/data/secondmates.md"
+    printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
+    project="$home/projects/local"
+    git clone -q "$case_dir/project" "$project"
+    git -C "$project" -c user.name=Fixture -c user.email=fixture@example.invalid \
+      commit --allow-empty -qm 'Landed on local main'
+    options=()
+    [ "$mode" != forced ] || options+=(--force)
+    rc=0
+    FM_HOME="$case_dir/firstmate" run_teardown "$case_dir" ${options[@]+"${options[@]}"} \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 0 "$rc" "Treehouse-only $mode retirement should succeed"$'\n'"$(cat "$case_dir/stderr")"
+    assert_present "$external/.fm-secondmate-home" "external Treehouse child was changed"
+    assert_present "$orphan" "unattributed Worktrunk reservation was removed"
+    assert_absent "$home" "retired Treehouse-only secondmate home survived"
+    assert_absent "$case_dir/state/task-x1.meta" "retired Treehouse-only secondmate record survived"
+  done
+  pass "Treehouse-only retirement allows commits landed on local main"
+}
+
+test_secondmate_retirement_refuses_unsafe_shared_worktrunk_root() {
+  local mode case_dir home root target rc
+  local -a options
+  for mode in ordinary forced; do
+    case_dir=$(make_case "unsafe-shared-worktrunk-root-$mode")
+    write_meta "$case_dir" local-only secondmate
+    home="$case_dir/secondmate-home"
+    mkdir -p "$home"/{state,data,config,projects} "$case_dir/firstmate"
+    printf 'task-x1\n' > "$home/.fm-secondmate-home"
+    printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
+    root="$case_dir/.firstmate-worktrunk"
+    target="$case_dir/relocated-allocations"
+    mkdir -p "$target/reservation/checkout"
+    ln -s "$target" "$root"
+    options=()
+    [ "$mode" != forced ] || options+=(--force)
+    rc=0
+    FM_HOME="$case_dir/firstmate" run_teardown "$case_dir" ${options[@]+"${options[@]}"} \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 1 "$rc" "secondmate retirement must refuse a symlinked shared Worktrunk root ($mode)"
+    assert_grep 'unsafe Worktrunk allocation root' "$case_dir/stderr" "retirement did not report the unsafe root"
+    assert_present "$target/reservation/checkout" "relocated checkout was removed"
+    assert_present "$home/.fm-secondmate-home" "retiring home was removed"
+    assert_present "$case_dir/state/task-x1.meta" "retiring home record was removed"
+  done
+  pass "secondmate retirement refuses symlinked shared Worktrunk roots"
 }
 
 test_forced_secondmate_child_scout_nested_clone_returns_clean() {
@@ -6216,6 +6421,45 @@ test_status_archive_opt_in() {
   pass "status archival is opt-in and preserves the complete log"
 }
 
+test_teardown_keeps_task_records_outside_supervision() {
+  local case_dir rc entry state_line
+  case_dir=$(make_case task-records-kept)
+  write_meta "$case_dir" local-only ship
+  printf 'done [at=1795502000]: committed on the branch\n' > "$case_dir/state/task-x1.status"
+  mkdir -p "$case_dir/state/task-x1.inbox/handled"
+  printf 'schema=fm-task-inbox.v1\nat=2026-11-24T06:25:00Z\n--\nsteer\n' > "$case_dir/state/task-x1.inbox/handled/001.msg"
+  cp "$case_dir/state/task-x1.meta" "$case_dir/expected-meta"
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "teardown with kept records: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "live meta survived teardown"
+  assert_absent "$case_dir/state/task-x1.status" "live status survived teardown"
+  assert_absent "$case_dir/state/task-x1.inbox" "live inbox survived teardown"
+  entry=$(find "$case_dir/state/task-records" -mindepth 1 -maxdepth 1 -type d -name 'task-x1.*')
+  [ -n "$entry" ] || fail "teardown kept no task records"
+  cmp -s "$case_dir/expected-meta" "$entry/task-x1.meta" || fail "kept meta differs from the live one"
+  assert_grep 'committed on the branch' "$entry/task-x1.status" "kept status lost its history"
+  assert_present "$entry/task-x1.inbox/handled/001.msg" "kept inbox lost a steer"
+  state_line=$(FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_CREW_STATE_NO_FORGE=1 \
+    "$ROOT/bin/fm-crew-state.sh" task-x1 2>&1 || true)
+  assert_contains "$state_line" "no metadata for task-x1" "current-state read treated kept records as a live task"
+  pass "teardown keeps a copy of the task records that current-state reads ignore"
+}
+
+test_teardown_continues_when_task_records_cannot_be_kept() {
+  local case_dir rc
+  case_dir=$(make_case task-records-unsafe)
+  write_meta "$case_dir" local-only ship
+  printf 'done: complete\n' > "$case_dir/state/task-x1.status"
+  printf 'not a directory\n' > "$case_dir/state/task-records"
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "teardown with an unusable record archive"
+  assert_grep "could not keep task-x1's task records" "$case_dir/stderr" "the lost copy was not reported"
+  assert_absent "$case_dir/state/task-x1.meta" "live meta survived teardown"
+  pass "a failed record copy warns and cleanup still completes"
+}
+
 test_record_export_config_absent_never_reads_the_exporter() {
   local case_dir rc=0
   case_dir=$(make_case record-export-off)
@@ -6597,12 +6841,13 @@ test_status_archive_missing_status_noop() {
   printf '%s\n' "$$" > "$case_dir/state/.status-presentation-lock/pid"
   printf 'neighbor\tidentity\t0\t0\n' > "$case_dir/state/.status-presentation-cursor"
   cp "$case_dir/state/.status-presentation-cursor" "$case_dir/cursor.before"
-  # A regression must fail within a bound, not wait forever on our live lock.
+  # Bound a presentation-lock regression while allowing the full teardown's
+  # process and worktree checks to finish on a loaded host.
   . "$ROOT/bin/fm-timeout-lib.sh"
   rc=0
   FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
     FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH" \
-    fm_run_timed 20 "$TEARDOWN" task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    fm_run_timed 180 "$TEARDOWN" task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "local missing-status retirement"
   cmp -s "$case_dir/cursor.before" "$case_dir/state/.status-presentation-cursor" || fail "missing-status no-op rewrote neighboring cursor"
   assert_present "$case_dir/state/.status-presentation-lock" "missing-status no-op contended with presentation lock"
@@ -6786,6 +7031,8 @@ test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary
 test_work_written_at_reap_boundary_is_preserved
 test_status_archive_opt_in
+test_teardown_keeps_task_records_outside_supervision
+test_teardown_continues_when_task_records_cannot_be_kept
 test_record_export_config_absent_never_reads_the_exporter
 test_record_export_unopted_symlinked_config_does_not_block_teardown
 test_record_export_archives_before_teardown_or_preserves_sources_on_failure
@@ -6806,6 +7053,8 @@ test_forced_child_missing_adapter_sibling_refuses_before_cleanup
 test_forced_secondmate_own_missing_adapter_sibling_refuses_before_child_cleanup
 test_retained_sources_still_reach_the_ordinary_refusal
 test_orca_selector_not_found_with_absent_path_completes_cleanup
+test_orca_resume_after_worktree_removal
+test_orca_term_after_removal_releases_locks
 test_orca_selector_not_found_with_present_path_refuses_and_retains_records
 test_orca_other_remove_error_is_visible_and_retains_records
 test_orca_teardown_sweeps_task_terminals_on_every_environment
@@ -6830,6 +7079,7 @@ test_reachable_work_needs_no_fetch
 test_hung_fetch_is_bounded_and_refuses
 test_gate_remote_is_not_refreshed_into_landed
 test_no_mistakes_origin_remote_allows
+test_teardown_retires_provider_failover_state
 test_no_mistakes_truly_unpushed_refuses
 test_no_mistakes_mirror_only_branch_refuses
 test_local_only_force_overrides_unpushed
@@ -6887,6 +7137,8 @@ test_ship_nested_clone_is_refused_and_bytes_stay
 test_dirty_return_warns_which_slot_was_lost
 test_dirty_return_warns_even_when_a_later_step_refuses
 test_forced_secondmate_child_scout_nested_clone_returns_clean
+test_treehouse_secondmate_retirement_with_local_project_history
+test_secondmate_retirement_refuses_unsafe_shared_worktrunk_root
 test_forced_secondmate_dirty_child_return_warns_and_completes
 test_return_that_removes_copy_warns_cannot_verify
 test_scout_ignored_files_survive_scratch_clean

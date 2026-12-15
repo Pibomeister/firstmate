@@ -19,7 +19,7 @@
 # published only when bin/fm-dod-lib.sh accepts the named head, so an
 # unpushed copy is not reported upstream as ready. The cadence path uses
 # fm-crew-state.sh, which applies the same gate: a no-mistakes
-# pre-validation `done: {summary}` still reads done (the pipeline handoff),
+# pre-validation `done: {summary}` (an older brief's handoff) still reads done,
 # while a CI-ready or direct-PR/local-only done whose head lives only in the
 # disposable copy reads blocked and is not a terminal inactive outcome.
 # A line still being appended (no trailing newline yet)
@@ -124,19 +124,6 @@ SCAN_MARKER="$STATE/.inactive-outcome-reconcile"
 SCAN_LOCK="$STATE/.inactive-outcome-reconcile.lock"
 CREW_STATE_BIN="${FM_INACTIVE_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}"
 
-# shellcheck source=bin/fm-wake-lib.sh
-. "$SCRIPT_DIR/fm-wake-lib.sh"
-# shellcheck source=bin/fm-classify-lib.sh
-. "$SCRIPT_DIR/fm-classify-lib.sh"
-# shellcheck source=bin/fm-parent-channel-lib.sh
-. "$SCRIPT_DIR/fm-parent-channel-lib.sh"
-# shellcheck source=bin/fm-timeout-lib.sh
-. "$SCRIPT_DIR/fm-timeout-lib.sh"
-# shellcheck source=bin/fm-dod-lib.sh
-. "$SCRIPT_DIR/fm-dod-lib.sh"
-# shellcheck source=bin/fm-backend.sh
-. "$SCRIPT_DIR/fm-backend.sh"
-
 FM_INACTIVE_RECONCILE_SECS=${FM_INACTIVE_RECONCILE_SECS:-900}
 case "$FM_INACTIVE_RECONCILE_SECS" in
   ''|*[!0-9]*|0)
@@ -160,17 +147,88 @@ if [ "$FM_INACTIVE_RECONCILE_BUDGET_SECS" -gt 30 ]; then
   exit 2
 fi
 
-if [ "$(uname)" = Darwin ]; then
-  file_mtime() { /usr/bin/stat -f %m "$1" 2>/dev/null; }
-else
-  file_mtime() { stat -c %Y "$1" 2>/dev/null; }
-fi
+case "${OSTYPE:-}" in
+  darwin*) file_mtime() { /usr/bin/stat -f %m "$1" 2>/dev/null; } ;;
+  linux*)  file_mtime() { stat -c %Y "$1" 2>/dev/null; } ;;
+  *)
+    if [ "$(uname)" = Darwin ]; then
+      file_mtime() { /usr/bin/stat -f %m "$1" 2>/dev/null; }
+    else
+      file_mtime() { stat -c %Y "$1" 2>/dev/null; }
+    fi
+    ;;
+esac
+
+_RECONCILE_CLOCK_BASE=''
+_RECONCILE_CLOCK_SEC=0
+reconcile_now_var() {  # sets _RECONCILE_NOW
+  case "${FM_INACTIVE_RECONCILE_NOW:-}" in
+    ''|*[!0-9]*)
+      if [ -z "$_RECONCILE_CLOCK_BASE" ]; then
+        _RECONCILE_CLOCK_BASE=$(date +%s)
+        _RECONCILE_CLOCK_SEC=${SECONDS:-0}
+      fi
+      _RECONCILE_NOW=$((_RECONCILE_CLOCK_BASE + (${SECONDS:-0} - _RECONCILE_CLOCK_SEC)))
+      ;;
+    *) _RECONCILE_NOW=$FM_INACTIVE_RECONCILE_NOW ;;
+  esac
+}
 
 reconcile_now() {
-  case "${FM_INACTIVE_RECONCILE_NOW:-}" in
-    ''|*[!0-9]*) date +%s ;;
-    *) printf '%s\n' "$FM_INACTIVE_RECONCILE_NOW" ;;
+  reconcile_now_var
+  printf '%s\n' "$_RECONCILE_NOW"
+}
+
+# Early poll cooldown fast-path for ordinary non-secondmate homes: when the
+# scan marker is a regular file younger than FM_INACTIVE_RECONCILE_SECS and no
+# scan lock is held, exit before loading heavy libraries or spawning the outer
+# timeout wrapper.
+if [ "$#" -le 2 ] && [ "${1:-scan}" = scan ] && [ "${2:-}" = '' ] \
+  && [ ! -e "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ] \
+  && [ -d "$OUTCOME_DIR" ] && [ ! -L "$OUTCOME_DIR" ] \
+  && [ -f "$SCAN_MARKER" ] && [ ! -L "$SCAN_MARKER" ] \
+  && [ ! -e "$SCAN_LOCK" ] && [ ! -L "$SCAN_LOCK" ]; then
+  _fast_m=$(file_mtime "$SCAN_MARKER" 2>/dev/null || true)
+  case "$_fast_m" in
+    ''|*[!0-9]*) ;;
+    *)
+      reconcile_now_var
+      if [ "$_RECONCILE_NOW" -lt "$((10#$_fast_m))" ] \
+        || [ $((_RECONCILE_NOW - 10#$_fast_m)) -lt "$FM_INACTIVE_RECONCILE_SECS" ]; then
+        exit 0
+      fi
+      ;;
   esac
+fi
+
+_FM_IR_WAKE_LOADED=0
+_FM_IR_TIMEOUT_LOADED=0
+_FM_IR_FULL_LOADED=0
+_fm_ir_load_timeout_lib() {
+  [ "$_FM_IR_TIMEOUT_LOADED" -eq 0 ] || return 0
+  # shellcheck source=bin/fm-timeout-lib.sh
+  . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  _FM_IR_TIMEOUT_LOADED=1
+}
+_fm_ir_load_wake_lib() {
+  [ "$_FM_IR_WAKE_LOADED" -eq 0 ] || return 0
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "$SCRIPT_DIR/fm-wake-lib.sh"
+  _FM_IR_WAKE_LOADED=1
+}
+_fm_ir_load_full_libs() {
+  [ "$_FM_IR_FULL_LOADED" -eq 0 ] || return 0
+  _fm_ir_load_wake_lib
+  _fm_ir_load_timeout_lib
+  # shellcheck source=bin/fm-classify-lib.sh
+  . "$SCRIPT_DIR/fm-classify-lib.sh"
+  # shellcheck source=bin/fm-parent-channel-lib.sh
+  . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+  # shellcheck source=bin/fm-dod-lib.sh
+  . "$SCRIPT_DIR/fm-dod-lib.sh"
+  # shellcheck source=bin/fm-backend.sh
+  . "$SCRIPT_DIR/fm-backend.sh"
+  _FM_IR_FULL_LOADED=1
 }
 
 clean_field() {
@@ -195,9 +253,14 @@ sha256_text() {
 record_path() { printf '%s/%s.%s\n' "$OUTCOME_DIR" "$1" "$2"; }
 
 record_value() {
-  local record=$1 key=$2
+  local record=$1 key=$2 line val='' found=0
   [ -f "$record" ] && [ ! -L "$record" ] || return 0
-  grep "^${key}=" "$record" 2>/dev/null | tail -1 | cut -d= -f2- || true
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "${key}="*) val=${line#"${key}="}; found=1 ;;
+    esac
+  done < "$record" 2>/dev/null || true
+  [ "$found" -eq 0 ] || printf '%s\n' "$val"
 }
 
 record_phase_set() {
@@ -318,15 +381,22 @@ scan_marker_age() {
 }
 
 scan_marker_cursor() {
+  local line val='' found=0
   [ -f "$SCAN_MARKER" ] && [ ! -L "$SCAN_MARKER" ] || return 0
-  grep '^cursor=' "$SCAN_MARKER" 2>/dev/null | tail -1 | cut -d= -f2- || true
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      cursor=*) val=${line#cursor=}; found=1 ;;
+    esac
+  done < "$SCAN_MARKER" 2>/dev/null || true
+  [ "$found" -eq 0 ] || printf '%s\n' "$val"
 }
 
 write_scan_marker() { # <cursor>
   local cursor=$1 marker_tmp
+  reconcile_now_var
   marker_tmp=$(mktemp "$STATE/.inactive-outcome-reconcile.XXXXXX") || return 1
   {
-    printf 'epoch=%s\n' "$(reconcile_now)"
+    printf 'epoch=%s\n' "$_RECONCILE_NOW"
     printf 'cursor=%s\n' "$cursor"
   } > "$marker_tmp" || { rm -f "$marker_tmp"; return 1; }
   chmod 600 "$marker_tmp" 2>/dev/null || true
@@ -334,7 +404,14 @@ write_scan_marker() { # <cursor>
 }
 
 meta_field() {
-  grep "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2- || true
+  local file=$1 key=$2 line val='' found=0
+  [ -r "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "${key}="*) val=${line#"${key}="}; found=1 ;;
+    esac
+  done < "$file" 2>/dev/null || true
+  [ "$found" -eq 0 ] || printf '%s\n' "$val"
 }
 
 meta_incarnation() { # <meta>
@@ -572,7 +649,8 @@ ledger_pass() {
   local meta id lock
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
-    id=$(basename "$meta" .meta)
+    id=${meta##*/}
+    id=${id%.meta}
     valid_id "$id" || continue
     [ "$(meta_field "$meta" kind)" != secondmate ] || continue
     lock=$(fm_meta_lock_path "$meta") || continue
@@ -634,7 +712,7 @@ reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <timeou
   status="$STATE/$id.status"
   turn="$STATE/$id.turn-ended"
   last=$(last_status_line "$status")
-  status_line_verb "$last" | grep -Fx captain-held >/dev/null 2>&1 && return 0
+  [ "$(status_line_verb "$last")" = captain-held ] && return 0
   # A ledger that states its own outcome is the ledger-first path's to deliver.
   if [ -n "$self" ]; then
     child_terminal_ledger_line "$status" >/dev/null
@@ -699,6 +777,50 @@ reconcile_direct_child() { # <id> <meta> <secondmate-id-or-empty> <timeout>
   return "$rc"
 }
 
+# Build a read-only pre-index of all state/*.meta files in one perl pass:
+# "|<id>=<kind>:<newest_mtime>|..." (Bash 3.2 compatible, no associative arrays).
+# Used only to skip locking tasks that cannot possibly be due during this scan
+# (kind=secondmate or activity mtime well below FM_INACTIVE_RECONCILE_SECS);
+# every potentially due or irregular task still acquires its meta lock and
+# re-checks exact mtimes and fields under lock.
+_SCAN_PREINDEX=''
+build_scan_preindex() {
+  _SCAN_PREINDEX=''
+  local -a metas=()
+  local m
+  for m in "$STATE"/*.meta; do
+    [ -f "$m" ] || continue
+    metas+=("$m")
+  done
+  [ "${#metas[@]}" -gt 0 ] || return 0
+  command -v perl >/dev/null 2>&1 || return 0
+  _SCAN_PREINDEX=$(perl -e '
+    my $state = shift @ARGV;
+    my $out = "|";
+    for my $meta (@ARGV) {
+      next if -l $meta || !-f $meta;
+      my ($id) = $meta =~ m{([^/]+)\.meta$};
+      next unless defined $id && $id =~ /\A[A-Za-z0-9._-]+\z/;
+      my $kind = "";
+      if (open my $fh, "<", $meta) {
+        while (my $line = <$fh>) {
+          chomp $line;
+          if ($line =~ /^kind=(.*)$/) { $kind = $1; }
+        }
+        close $fh;
+      }
+      my $newest = 0;
+      for my $p ($meta, "$state/$id.status", "$state/$id.turn-ended") {
+        my @st = stat($p);
+        if (@st && defined $st[9] && $st[9] > $newest) { $newest = $st[9]; }
+      }
+      my $is_sm = ($kind eq "secondmate") ? 1 : 0;
+      $out .= "$id=$is_sm:$newest|";
+    }
+    print $out;
+  ' "$STATE" "${metas[@]}" 2>/dev/null || true)
+}
+
 # SCAN_FIRST_VISIT_PENDING is armed by scan() before its passes. The deadline
 # below is whole-second arithmetic, so a small budget can quantize to zero
 # between the deadline computation and these checks; without the guaranteed
@@ -706,24 +828,56 @@ reconcile_direct_child() { # <id> <meta> <secondmate-id-or-empty> <timeout>
 # write_scan_marker had already advanced the cursor past the skipped child.
 scan_pass() { # <cursor> <after|through> <deadline> <secondmate-id-or-empty>
   local cursor=$1 range=$2 deadline=$3 self=${4:-} meta id remaining rc first
+  local pre pre_kind pre_mtime margin now_s wall_now
+  case "${FM_INACTIVE_RECONCILE_NOW:-}" in
+    ''|*[!0-9]*) margin=$((FM_INACTIVE_RECONCILE_BUDGET_SECS + 2)) ;;
+    *) margin=0 ;;
+  esac
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
-    id=$(basename "$meta" .meta)
+    id=${meta##*/}
+    id=${id%.meta}
     valid_id "$id" || continue
     case "$range" in
       after) [ -z "$cursor" ] || [[ "$id" > "$cursor" ]] || continue ;;
       through) [ -n "$cursor" ] && [[ "$id" > "$cursor" ]] && continue ;;
     esac
+    if [ -n "$_SCAN_PREINDEX" ]; then
+      case "$_SCAN_PREINDEX" in
+        *"|${id}="*)
+          pre=${_SCAN_PREINDEX#*"|${id}="}
+          pre=${pre%%|*}
+          pre_kind=${pre%%:*}
+          pre_mtime=${pre#*:}
+          if [ "$pre_kind" = 1 ]; then
+            continue
+          fi
+          case "$pre_mtime" in
+            ''|*[!0-9]*|0) ;;
+            *)
+              reconcile_now_var
+              now_s=$_RECONCILE_NOW
+              if [ "$now_s" -lt "$pre_mtime" ] \
+                || [ $((now_s - pre_mtime)) -lt $((FM_INACTIVE_RECONCILE_SECS - margin)) ]; then
+                continue
+              fi
+              ;;
+          esac
+          ;;
+      esac
+    fi
+    _fm_ir_load_full_libs
     first=0
     if [ "${SCAN_FIRST_VISIT_PENDING:-0}" -eq 1 ]; then
       first=1
       SCAN_FIRST_VISIT_PENDING=0
     fi
+    wall_now=$((_SCAN_WALL_BASE + (${SECONDS:-0} - _SCAN_WALL_SEC)))
     if [ "$first" -eq 0 ]; then
-      [ "$(date +%s)" -lt "$deadline" ] || return 3
+      [ "$wall_now" -lt "$deadline" ] || return 3
     fi
     write_scan_marker "$id" || return 1
-    remaining=$((deadline - $(date +%s)))
+    remaining=$((deadline - wall_now))
     if [ "$first" -eq 1 ] && [ "$remaining" -lt 1 ]; then
       remaining=1
     fi
@@ -740,11 +894,17 @@ scan() {
   local startup=${1:-0} self='' cursor deadline rc=0 marker_rc=0
   mkdir -p "$STATE" "$OUTCOME_DIR" || return 1
   [ ! -L "$OUTCOME_DIR" ] || return 1
-  if self=$(home_secondmate_id); then
-    # The ledger-first delivery is per poll, not per cadence.
-    ledger_pass
+  if [ -e "$FM_HOME/.fm-secondmate-home" ] || [ -L "$FM_HOME/.fm-secondmate-home" ]; then
+    _fm_ir_load_full_libs
+    if self=$(home_secondmate_id); then
+      # The ledger-first delivery is per poll, not per cadence.
+      ledger_pass
+    else
+      marker_rc=$?
+      self=''
+    fi
   else
-    marker_rc=$?
+    marker_rc=1
     self=''
   fi
   if [ "$startup" != 1 ] && [ "$(scan_marker_age)" -lt "$FM_INACTIVE_RECONCILE_SECS" ]; then
@@ -754,11 +914,15 @@ scan() {
   valid_id "$cursor" || cursor=''
   write_scan_marker "$cursor" || return 1
   if [ -z "$self" ] && [ "$marker_rc" -ne 1 ]; then
+    _fm_ir_load_full_libs
     publish_actionable "inactive-reconcile-diagnostic:invalid-secondmate-home" \
       "inactive terminal outcomes remain unreconciled: invalid .fm-secondmate-home marker" || true
     return 0
   fi
-  deadline=$(( $(date +%s) + FM_INACTIVE_RECONCILE_BUDGET_SECS ))
+  _SCAN_WALL_BASE=$(date +%s)
+  _SCAN_WALL_SEC=${SECONDS:-0}
+  deadline=$((_SCAN_WALL_BASE + FM_INACTIVE_RECONCILE_BUDGET_SECS))
+  build_scan_preindex
   SCAN_FIRST_VISIT_PENDING=1
   scan_pass "$cursor" after "$deadline" "$self" || rc=$?
   if [ "$rc" -eq 0 ] && [ -n "$cursor" ]; then
@@ -801,6 +965,7 @@ case "$mode" in
       --startup) startup=1 ;;
       *) printf 'usage: fm-inactive-reconcile.sh scan [--startup]\n' >&2; exit 2 ;;
     esac
+    _fm_ir_load_timeout_lib
     # The scan's own whole-second deadline enforces the budget; this outer
     # process-group kill is only the backstop for a scan wedged outside every
     # bounded section (an unbounded lock wait), so it fires one second after
@@ -813,6 +978,7 @@ case "$mode" in
     ;;
   _scan-locked)
     [ "$#" -eq 2 ] || exit 2
+    _fm_ir_load_wake_lib
     fm_lock_acquire_wait "$SCAN_LOCK" || exit 1
     trap 'fm_lock_release "$SCAN_LOCK"' EXIT
     scan "$2"
@@ -822,16 +988,19 @@ case "$mode" in
       printf 'usage: fm-inactive-reconcile.sh report <task-id>\n' >&2
       exit 2
     fi
+    _fm_ir_load_full_libs
     report_child "$2"
     ;;
   acknowledge)
     [ "$#" -eq 2 ] || { printf 'usage: fm-inactive-reconcile.sh acknowledge <fingerprint>\n' >&2; exit 2; }
+    _fm_ir_load_wake_lib
     fm_lock_acquire_wait "$SCAN_LOCK" || exit 1
     trap 'fm_lock_release "$SCAN_LOCK"' EXIT
     acknowledge "$2"
     ;;
   acknowledge-notice)
     [ "$#" -eq 2 ] || exit 2
+    _fm_ir_load_wake_lib
     fm_lock_acquire_wait "$SCAN_LOCK" || exit 1
     trap 'fm_lock_release "$SCAN_LOCK"' EXIT
     acknowledge_notice "$2"

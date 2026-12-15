@@ -7,7 +7,7 @@
 #   fm-capacity.sh --json     the fm-lane-capacity.v1 document on stdout
 #   fm-capacity.sh --publish  write that document to state/lane-capacity.json
 #   fm-capacity.sh --admit    this home's own admission verdict as an exit status
-#   fm-capacity.sh --spawn-gate  the fresh-spawn verdict bin/fm-spawn.sh enforces
+#   fm-capacity.sh --spawn-gate  the capacity verdict supplied to bin/fm-spawn.sh
 #
 # It reads this home's state/*.meta, the optional config/lane-capacity, the
 # pressure files and reserve flags that file names, and the host's own probes.
@@ -28,6 +28,10 @@
 # lanes counts task metadata records whose kind is not secondmate (ship and
 # scout work, including records not yet reconciled after an endpoint died).
 # secondmates counts persistent secondmates separately; they hold no lane.
+# A finished lane (fm_task_record_is_finished in bin/fm-classify-lib.sh: a
+# done or failed status outcome, a recorded PR handoff, or a written scout
+# report) is still counted in lanes but holds no place, exactly as a
+# PR-ready lane does.
 #
 # target is the cap from config/lane-capacity. Absent means no target, so
 # free_lanes=unknown reason=no-target and the counts are still printed. A
@@ -103,7 +107,7 @@
 #   limits {min_avail_gb, min_disk_gb, max_load1} (null when unset),
 #   verdict {admit, free_lanes, reasons[]}.
 # verdict.admit is true only with a valid cap, the lanes holding a place
-# (lanes minus pr_ready and not_live) under it, and no constraint; its reasons are the constraints in words. The document carries
+# (lanes minus pr_ready, finished, and not_live) under it, and no constraint; its reasons are the constraints in words. The document carries
 # labels and derived states only, never paths, addresses, commands, or tokens:
 # a beat's own why and error text is published as counts (pressure_why=N,
 # beat_errors=N), and an invalid config line by its line number and a fixed
@@ -118,15 +122,16 @@
 # --admit exits 0 when config/lane-capacity is absent or the verdict admits,
 # and 75 with one `deferred:` line on stderr when it does not.
 #
-# --spawn-gate [<task-id>] is narrower and is the only verdict that blocks a
-# fresh spawn: the named spawning task's own record never counts against it.
+# --spawn-gate [<task-id>] is the narrower fresh-spawn capacity verdict;
+# bin/fm-spawn.sh owns admission and its priority exception.
+# The named spawning task's own record never counts against this verdict.
 # It exits 0 when config/lane-capacity is absent, when the lanes holding a
 # place are under the cap, and when load1 is under the load level that
 # bin/fm-load-relief.sh levels reports: its ceiling (config/load-relief
 # ceiling, else max-load1, else the logical core count) while no worker is
 # paused for load, and its resume level while any record is kept - including
-# one held for an open decision or captain hold - so a new spawn never takes
-# the room a paused worker is waiting for. An unreadable load or core
+# one held for an open decision or captain hold - to reserve room for paused
+# workers. An unreadable load or core
 # probe imposes no load hold; a malformed config/load-relief makes the gate
 # exit 1. Otherwise it exits 75 with one `deferred:` line naming the cause.
 # The memory, disk, pressure, reserve, battery, and report-only cpu holds
@@ -149,6 +154,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 LANE_CONFIG="$CONFIG/lane-capacity"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
 PUBLISHED="$STATE/lane-capacity.json"
 
 # shellcheck source=bin/fm-backend.sh
@@ -347,6 +354,7 @@ $2
 lanes=0
 secondmates=0
 pr_ready=0
+finished=0
 not_live=0
 lane_ids=
 not_live_ids=
@@ -368,6 +376,10 @@ for meta in "$STATE"/*.meta; do
 "
   if [ "$LM_PR" = 1 ]; then
     pr_ready=$((pr_ready + 1))
+    continue
+  fi
+  if fm_task_record_is_finished "$meta"; then
+    finished=$((finished + 1))
     continue
   fi
   active=0
@@ -395,7 +407,8 @@ $id "*) ;; *) continue ;; esac
 $probe_out
 EOF_PROBED
 fi
-holding=$((lanes - pr_ready - not_live))
+holding=$((lanes - pr_ready - finished - not_live))
+[ "$holding" -ge 0 ] || holding=0
 # --- config/lane-capacity ---------------------------------------------------
 target=none
 target_error=

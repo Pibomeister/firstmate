@@ -242,6 +242,45 @@ test_merged_pr_removes_worktree_keeps_branch_and_prunes() {
   pass "merged pull request removes the worktree, keeps the branch, and prunes"
 }
 
+test_moved_worktrunk_checkout_is_kept() {
+  local git_dir moved
+  begin_case moved-worktrunk
+  publish_pr MERGED
+  git_dir=$(git -C "$CASE_WT" rev-parse --absolute-git-dir) || fail "could not locate the worktree record"
+  printf 'fixture-ownership-token\n' > "$git_dir/firstmate-worktrunk-owner"
+  moved="$CASE_DIR/moved"
+  git -C "$CASE_REPO" worktree move "$CASE_WT" "$moved" || fail "could not move the checkout"
+  mkdir -p "$moved/.cache"
+  touch "$moved/.cache/fixture"
+  capture_clean "$CASE_DIR"
+  assert_out "Firstmate Worktrunk allocation owns it"
+  [ -f "$moved/.cache/fixture" ] || fail "cleanup removed a cache in the moved checkout"
+  [ -f "$git_dir/firstmate-worktrunk-owner" ] || fail "cleanup removed the worktree ownership record"
+  pass "cleanup preserves a moved Worktrunk checkout and its caches"
+}
+
+test_plain_mv_worktrunk_checkout_survives_cleanup() {
+  local original moved git_dir tip
+  begin_case plain-mv-worktrunk
+  publish_pr MERGED
+  original="$CASE_DIR/original"
+  moved="$CASE_DIR/moved"
+  git -C "$CASE_REPO" worktree add -q --detach "$original" main || fail "could not add detached checkout"
+  git -C "$original" -c user.name=Fixture -c user.email=fixture@example.invalid \
+    commit -qm only-copy --allow-empty || fail "could not commit in detached checkout"
+  tip=$(git -C "$original" rev-parse HEAD) || fail "could not read detached HEAD"
+  [ -z "$(git -C "$CASE_REPO" for-each-ref --contains "$tip")" ] || fail "detached tip has another ref"
+  git_dir=$(git -C "$original" rev-parse --absolute-git-dir) || fail "could not locate the worktree record"
+  printf 'fixture-ownership-token\n' > "$git_dir/firstmate-worktrunk-owner"
+  mv "$original" "$moved" || fail "could not move the checkout"
+  capture_clean "$CASE_DIR"
+  assert_removed
+  assert_out "pull request MERGED $PR_URL"
+  [ -f "$git_dir/firstmate-worktrunk-owner" ] || fail "cleanup pruned the moved Worktrunk ownership record"
+  [ "$(git -C "$moved" rev-parse HEAD)" = "$tip" ] || fail "cleanup lost the detached HEAD"
+  pass "cleanup preserves ownership and the detached HEAD after a plain mv"
+}
+
 test_closed_pr_removes_worktree_keeps_branch() {
   begin_case closed
   publish_pr CLOSED
@@ -516,6 +555,32 @@ test_pull_request_lookup_failure_removes_nothing() {
   assert_branch "$CASE_REPO" feature
   assert_out "pull request lookup failed"
   pass "a failed pull request lookup removes nothing"
+}
+
+# The fake forge honors --limit like gh: 21 pull requests exist, the first 20
+# merged at the worktree head and the open one past the 20-row bound.
+test_pull_request_list_at_the_bound_removes_nothing() {
+  local sha i rows=''
+  begin_case prbound
+  cat > "$CASE_DIR/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_TEST_GH_LOG:?}"
+limit=30
+while [ "$#" -gt 0 ]; do
+  [ "$1" = --limit ] && { limit=$2; shift; }
+  shift
+done
+jq --argjson n "$limit" '.[:$n]' "${FM_TEST_GH_JSON_FILE:?}"
+SH
+  chmod +x "$CASE_DIR/bin/gh"
+  sha=$(git -C "$CASE_WT" rev-parse HEAD) || fail "could not read the worktree head"
+  for i in $(seq 1 20); do rows="$rows$(pr_row "$i" MERGED "$sha"),"; done
+  printf '[%s%s]\n' "$rows" "$(pr_row 21 OPEN "$sha")" > "$CASE_DIR/pr.json"
+  capture_clean "$CASE_DIR"
+  assert_kept
+  assert_branch "$CASE_REPO" feature
+  assert_out "pull request lookup failed"
+  pass "a pull request list at its 20-row bound removes nothing and reports the lookup"
 }
 
 test_locked_worktree_is_not_removed() {
@@ -1056,6 +1121,48 @@ test_spent_lane_record_is_forgotten() {
   pass "a lane whose worktree and terminal are both gone is forgotten"
 }
 
+test_incomplete_lane_terminal_inventory_is_reported() {
+  local shape mode record
+  for shape in missing-worktree missing-repository no-worktree; do
+    begin_lane_case "lane-incomplete-$shape"
+    printf '[]\n' > "$CASE_DIR/pr.json"
+    git -C "$CASE_REPO" worktree remove "$CASE_WT"
+    case "$shape" in
+      missing-repository) rm -rf "$CASE_REPO" ;;
+      no-worktree)
+        rm "$LANE_RECORD"
+        FM_HOME="$CASE_DIR" "$ROOT/bin/fm-lane-register.sh" "$LANE_ID" --repo "$CASE_REPO" \
+          --terminal term-lane >/dev/null || fail "could not register a terminal-only lane"
+        ;;
+    esac
+    jq -n '{ok: true, result: {worktrees: [],
+      terminals: [range(0; 200) | {handle: ("term-" + tostring)}],
+      truncated: true, totalCount: 211}}' > "$CASE_DIR/orca.json"
+    record=$(cat "$LANE_RECORD")
+    for mode in direct scan; do
+      if [ "$mode" = scan ]; then
+        : > "$CASE_DIR/state/worktree-cleanup.log"
+        capture_pass "$CASE_DIR" scan
+        assert_equals '' "$CAP_OUT" "a watcher scan must keep its output in the log"
+        CAP_OUT=$(cat "$CASE_DIR/state/worktree-cleanup.log")
+      else
+        capture_pass "$CASE_DIR"
+      fi
+      assert_out 'lane terminal term-lane inventory is unreadable or incomplete'
+      assert_equals "$record" "$(cat "$LANE_RECORD")" "an incomplete inventory must preserve the lane record"
+      assert_not_contains "$CAP_OUT" 'forget lane' "an incomplete inventory must not forget the lane"
+    done
+    lane_orca_json term-lane
+    capture_pass "$CASE_DIR"
+    [ -f "$LANE_RECORD" ] || fail "a live terminal lost its lane record"
+    lane_orca_json ''
+    capture_pass "$CASE_DIR"
+    assert_out "forget lane $LANE_ID"
+    [ ! -e "$LANE_RECORD" ] || fail "a complete absent-terminal proof did not retire the lane"
+  done
+  pass "every lane-record cleanup path visibly refuses an incomplete terminal inventory"
+}
+
 test_registered_lane_cache_files_are_kept() {
   begin_lane_case lane-cache
   publish_pr MERGED
@@ -1171,6 +1278,8 @@ test_lane_inside_a_registered_project_keeps_the_lane_checks() {
 
 fm_test_run \
   test_merged_pr_removes_worktree_keeps_branch_and_prunes \
+  test_moved_worktrunk_checkout_is_kept \
+  test_plain_mv_worktrunk_checkout_survives_cleanup \
   test_closed_pr_removes_worktree_keeps_branch \
   test_tracked_changes_are_reported \
   test_untracked_files_are_reported \
@@ -1190,6 +1299,7 @@ fm_test_run \
   test_unknown_process_scan_removes_nothing \
   test_scan_is_silent_and_logged \
   test_pull_request_lookup_failure_removes_nothing \
+  test_pull_request_list_at_the_bound_removes_nothing \
   test_locked_worktree_is_not_removed \
   test_disabled_scan_leaves_the_worktree \
   test_task_record_keeps_the_worktree \
@@ -1220,6 +1330,7 @@ fm_test_run \
   test_targeted_pass_keeps_a_registered_lane_until_its_terminal_closes \
   test_registered_lane_dry_run_changes_nothing \
   test_spent_lane_record_is_forgotten \
+  test_incomplete_lane_terminal_inventory_is_reported \
   test_registered_lane_cache_files_are_kept \
   test_registered_lane_orca_does_not_list_is_removed_by_git \
   test_lane_record_is_kept_when_orca_is_absent \

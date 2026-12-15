@@ -75,7 +75,7 @@ One runner-assigned verifier context (`independent-context`) and trusted evidenc
 autonomous form. A fresh host context without attestation remains valid in guided mode and records
 `host-unattested`; the gate refuses it once the build gate records an implementer seat or the run
 holds any bypass or delegated grant record, for the rest of that run. Under the unattended policy
-(ADR-0014) it is a recorded note instead, whose boundary is the live merge-gate read (an exception
+(ADR-0014) it is a recorded note instead, whose boundary is the declared run supervisor (an exception
 to ruling `closure-requires-independent-verification`), and the gate is recorded with its evidence
 command, as [the unattended-lifecycle reference](../../references/shared/references/unattended-lifecycle/REFERENCE.md) says.
 
@@ -99,15 +99,20 @@ receipt's (`common#/$defs/revision_ref`); an uncommitted edit on the same revisi
    a surface to an evidence kind.
 3. Seat [`roles/verifier/ROLE.md`](../../references/shared/roles/verifier/ROLE.md) outside the implementer lineage. Give it the claim, criteria,
    revision, recipe, permitted commands, environment and required evidence kinds—never the
-   implementer's narrative, claimed result or reviewer verdict. An unfillable seat is `unavailable`.
+   implementer's narrative, claimed result or reviewer verdict. For a refusal or detection
+   criterion, permit building a labelled disposable copy of the head with the named code path
+   broken and running the same check there. An unfillable seat is `unavailable`.
 4. Run each command fresh and complete, at the revision under verification. A partial run, a cached
    result and a previous run's output are not this run's evidence.
    Where a criterion declares a runnable surface, build and launch the application, wait for the
    declared readiness signal, and drive the declared path or request. Tests, type checks and builds
    may support the receipt; none substitutes for the running-app evidence kind the criterion names.
-5. Read the whole output: exit status first, then the counts the output reports. A suite that reports
-   failures while exiting zero is read by its output, and the disagreement is recorded as
-   `exit_disagreement` with `verdict_from: output` and an `output_reports` quote.
+5. Read the whole output: exit status first, then the counts the output reports, then every failure
+   line. Long output is read from its saved log, whose digest covers all of it: those lines and every
+   line that ties the check to its criterion enter the seat's context, and a judgment that needs the
+   whole log reads it ([`roles/verifier/ROLE.md`](../../references/shared/roles/verifier/ROLE.md) rule 8). A suite that reports failures while
+   exiting zero is read by its output, and the disagreement is recorded as `exit_disagreement` with
+   `verdict_from: output` and an `output_reports` quote.
 6. Record one receipt per check with the command as an argument vector or the probe with its target,
    the exit status, the digest of the relevant output, the revision, the environment identity, and
    the criteria it supports. For an opened run the receipt also names the ticket verification id it
@@ -120,12 +125,20 @@ receipt's (`common#/$defs/revision_ref`); an uncommitted edit on the same revisi
 7. Set the outcome of each check to what happened: it ran and confirmed, it ran and refuted, it did
    not run, it does not apply to this change, or it ran and settled nothing. Each outcome that is not
    a pass carries a reason.
+   A criterion that says something is refused, blocked, fails closed, is detected or never happens,
+   and whose pass rests on a test or static check rather than on driving that path and observing the
+   refusal, passes only with a control: the same check, run at the head under verification against a
+   labelled disposable copy in which the named code path is broken, recorded as its own `probe`
+   receipt bound to that head that names the same ticket `check` id, `passed` when the check fails
+   there and `failed` when it still passes. One control per way the criterion names, not a mutation
+   sweep. Without a passed control the outcome is `inconclusive`, reason `no control`.
 8. Assemble the matrix: every criterion on one axis, every receipt on the other, and no criterion
    left without a cell.
 9. Never rewrite a recorded receipt. To correct one, record a new passed or failed receipt for the
    same check, covering every criterion it supports, whose `supersedes` names its `{id, hash}`.
 10. Claim exactly what the receipts support, and publish the matrix and the receipts through the
-    knowledgebase adapter's `publishArtifact` operation with a run-artifact placement. Return the
+    knowledgebase adapter's `publishArtifact` operation with a run-artifact placement (under a
+    knowledgebase coverage limit, skip it and name them as not published). Return the
     receipts and matrix exactly as artifacts. Do not add a prose approval over them; each criterion's
     outcome is the verdict. Publish a successful newly discovered recipe as a content-addressed
     `verification-recipe` artifact for later runs.
@@ -157,8 +170,8 @@ Gate: a runnable frontend or backend criterion is never passed by tests, type ch
 It needs the project-declared running-surface evidence kind, or an explicit non-pass outcome.
 
 Gate: an implementer-authored or host-unattested receipt cannot satisfy autonomous closure; under the
-unattended policy a host-unattested one counts, labelled worker-attested, whose boundary is the live
-merge-gate read (an exception to ruling `closure-requires-independent-verification`), and an
+unattended policy a host-unattested one counts, labelled worker-attested, whose boundary is the declared
+run supervisor (an exception to ruling `closure-requires-independent-verification`), and an
 implementer-authored one still never does. A missing
 independent seat is `unavailable`, never self-verification with a note.
 
@@ -232,15 +245,30 @@ is reported, not accommodated.
 ## Stop conditions
 
 `complete`: every acceptance criterion has an outcome and a reason where that outcome is not a pass,
-and the receipts are published. A run whose checks all failed is complete; the failures are the
-result.
+and the receipts are published (or, under a knowledgebase coverage limit, named as not published).
+A run whose checks all failed is complete; the failures are the result.
 
 `needs-input`: the claim resolves to no acceptance criterion, or no revision was named. Returns the
 criterion or the revision it would need, and no partial matrix presented as a verdict.
 
+Under the unattended policy, a ticket that declares no acceptance criteria and no verification at
+all is a coverage limit, never `needs-input`: record it once naming its cause and verify with the
+repository checks actually run, the project's declared test command among them when it declares one
+(its verification recipes, [`schemas/project.schema.json`](../../references/shared/schemas/project.schema.json)). The independent verifier seat records
+each on the `verify` gate with its real command, exit status and output digest, declaring itself
+with `--author-kind`, `--host` and `--seat-id`; a verify must always declare an independent seat, so
+the build's implementer seat, or no seat, is refused. The gate
+counts those checks and nothing else, and records the limit on its ship decision and in the ship
+disclosure. A ticket that declares criteria or verification the gate cannot read is judged like any
+other. Outside the policy it is `unavailable`.
+
 `failed`: the repository is unreadable at the named revision, the environment cannot be identified,
-or the knowledgebase refuses the write. The receipts are returned unpublished with the refusal rather
-than written to a path in the repository.
+or a configured knowledgebase refuses the write. The receipts are returned unpublished with the
+refusal rather than written to a path in the repository.
+
+A knowledgebase coverage limit — `.cursor/bin/ak kb check` exit 3 (kb.unbound, kb.unregistered), a publish exit 3 (kb.read-only), kb.in-repo-missing, or a
+missing or unknown `.cursor/bin/ak kb` command — never stops this phase under any policy: reads are unavailable,
+each skipped publish is named in the result as not published, and only exit 1 stops.
 
 `cancelled`: the caller withdrew the claim mid-run. Receipts already taken are kept and published as
 what they are — evidence about the checks that ran — because a completed check is a fact whether or

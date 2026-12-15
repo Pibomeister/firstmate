@@ -28,9 +28,20 @@
 # The receipt binds the terminal observation to the canonical registration and
 # lets a restart finish fixed-path removal without executing state-file bytes.
 
+_FM_PR_LIB_DIR=${BASH_SOURCE[0]%/*}
+[ "$_FM_PR_LIB_DIR" != "${BASH_SOURCE[0]}" ] || _FM_PR_LIB_DIR=.
+case "$_FM_PR_LIB_DIR" in
+  /*)
+    case "$_FM_PR_LIB_DIR" in
+      */.|*/..|*/./*|*/../*) _FM_PR_LIB_DIR="$(CDPATH='' cd -- "$_FM_PR_LIB_DIR" && pwd)" ;;
+      *) _FM_PR_LIB_DIR=${_FM_PR_LIB_DIR%/} ;;
+    esac ;;
+  *) _FM_PR_LIB_DIR="$(CDPATH='' cd -- "${_FM_PR_LIB_DIR:-/}" && pwd)" ;;
+esac
 # shellcheck source=bin/fm-bash-compat-lib.sh
-. "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; CDPATH='' cd -- "${d:-/}" && pwd)/fm-bash-compat-lib.sh"
-_FM_PR_LIB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$_FM_PR_LIB_DIR/fm-bash-compat-lib.sh"
+_FM_PR_LIB_ROOT="${_FM_PR_LIB_DIR%/*}"
+unset _FM_PR_LIB_DIR
 
 FM_PR_PROVIDER=
 FM_PR_URL=
@@ -999,9 +1010,10 @@ fm_pr_poll_retirement_parse() {
 fm_pr_poll_retirement_receipt_valid() {
   local state=$1 id=$2 receipt state_device meta
   fm_pr_task_id_valid "$id" || return 1
+  receipt="$state/$id.pr-poll-retirement"
+  [ -f "$receipt" ] && [ ! -L "$receipt" ] || return 1
   [ -d "$state" ] && [ ! -L "$state" ] || return 1
   state_device=$(fm_pr_file_device "$state") || return 1
-  receipt="$state/$id.pr-poll-retirement"
   fm_pr_private_file_valid "$receipt" 600 "$state_device" || return 1
   fm_pr_poll_retirement_parse "$receipt" || return 1
   [ "$FM_PR_RETIRE_ID" = "$id" ] || return 1
@@ -1016,18 +1028,31 @@ fm_pr_poll_retirement_receipt_valid() {
   FM_PR_RETIRE_RECEIPT_IDENTITY=$(fm_pr_file_identity "$receipt") || return 1
 }
 
-fm_pr_github_read_record_with_gh() {  # <host> <owner> <repo> <number>
-  local host=$1 owner=$2 repo=$3 number=$4 fields line total=0 named=0
-  local state='' merged=''
+fm_pr_github_read_record_with_gh() {  # <host> <owner> <repo> <number> [timeout-seconds]
+  local host=$1 owner=$2 repo=$3 number=$4 bound=${5:-} fields line total=0 named=0
+  local state='' merged='' gh_rc=0
   FM_PR_RECORD_STATE=
   FM_PR_RECORD_MERGED=
+  FM_PR_GH_LAST_RC=0
+  FM_PR_GH_LAST_OUT=
 
   # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
-  if ! fields=$(GH_HOST=$host gh api graphql \
-    -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged}}}' \
-    -F "owner=$owner" -F "repo=$repo" -F "number=$number" \
-    --jq '.data.repository.pullRequest | "state=" + (.state // ""), "merged=" + (.merged | tostring)' \
-    2>/dev/null) || [ -z "$fields" ]; then
+  if [ -n "$bound" ] && declare -F fm_run_timed >/dev/null 2>&1; then
+    fields=$(fm_run_timed "$bound" env GH_HOST="$host" gh api graphql \
+      -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged}}}' \
+      -F "owner=$owner" -F "repo=$repo" -F "number=$number" \
+      --jq '.data.repository.pullRequest | "state=" + (.state // ""), "merged=" + (.merged | tostring)' \
+      2>/dev/null) || gh_rc=$?
+  else
+    fields=$(GH_HOST=$host gh api graphql \
+      -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged}}}' \
+      -F "owner=$owner" -F "repo=$repo" -F "number=$number" \
+      --jq '.data.repository.pullRequest | "state=" + (.state // ""), "merged=" + (.merged | tostring)' \
+      2>/dev/null) || gh_rc=$?
+  fi
+  if [ "$gh_rc" -ne 0 ] || [ -z "$fields" ]; then
+    FM_PR_GH_LAST_RC=$gh_rc
+    FM_PR_GH_LAST_OUT=$fields
     return 1
   fi
   while IFS= read -r line; do
@@ -1054,12 +1079,18 @@ FIELDS
   FM_PR_RECORD_MERGED=$merged
 }
 
-fm_pr_github_read_record_with_gh_axi() {  # <host> <owner> <repo> <number>
-  local host=$1 owner=$2 repo=$3 number=$4 output state
+fm_pr_github_read_record_with_gh_axi() {  # <host> <owner> <repo> <number> [timeout-seconds]
+  local host=$1 owner=$2 repo=$3 number=$4 bound=${5:-} output state
   FM_PR_RECORD_STATE=
   FM_PR_RECORD_MERGED=
-  if ! output=$(GH_HOST=$host gh-axi pr view "$number" --repo "$owner/$repo" 2>/dev/null); then
-    return 1
+  if [ -n "$bound" ] && declare -F fm_run_timed >/dev/null 2>&1; then
+    if ! output=$(fm_run_timed "$bound" env GH_HOST="$host" gh-axi pr view "$number" --repo "$owner/$repo" 2>/dev/null); then
+      return 1
+    fi
+  else
+    if ! output=$(GH_HOST=$host gh-axi pr view "$number" --repo "$owner/$repo" 2>/dev/null); then
+      return 1
+    fi
   fi
   if ! state=$(printf '%s\n' "$output" | awk '
     $1 == "state:" { count++; value=$2 }
@@ -1098,12 +1129,29 @@ fm_pr_github_read_record_with_gh_axi() {  # <host> <owner> <repo> <number>
   esac
 }
 
-fm_pr_github_read_record() {  # <host> <owner> <repo> <number>
-  if command -v gh >/dev/null 2>&1 && fm_pr_github_read_record_with_gh "$@"; then
-    return 0
+fm_pr_github_read_record() {  # <host> <owner> <repo> <number> [timeout-seconds]
+  local bound=${5:-}
+  FM_PR_GH_LAST_RC=0
+  FM_PR_GH_LAST_OUT=
+  if command -v gh >/dev/null 2>&1; then
+    if fm_pr_github_read_record_with_gh "$1" "$2" "$3" "$4" "$bound"; then
+      return 0
+    fi
+    # gh-axi wraps gh (unless GH_BIN overrides it); when gh already hit the
+    # timeout bound (124), auth-required (4), or explicit auth/rate-limit
+    # denial, invoking gh-axi cannot succeed and only burns Node.js startup CPU.
+    if [ -z "${GH_BIN:-}" ]; then
+      if [ "$FM_PR_GH_LAST_RC" -eq 4 ] || [ "$FM_PR_GH_LAST_RC" -eq 124 ]; then
+        return 1
+      fi
+      case "$FM_PR_GH_LAST_OUT" in
+        *'API rate limit exceeded'*|*'Requires authentication'*|*'Bad credentials'*|*'gh auth login'*)
+          return 1 ;;
+      esac
+    fi
   fi
   command -v gh-axi >/dev/null 2>&1 || return 1
-  fm_pr_github_read_record_with_gh_axi "$@"
+  fm_pr_github_read_record_with_gh_axi "$1" "$2" "$3" "$4" "$bound"
 }
 
 fm_pr_gitlab_read_record() {  # <host> <path> <number>

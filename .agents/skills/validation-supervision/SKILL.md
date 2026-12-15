@@ -8,7 +8,8 @@ metadata:
 
 # Validation supervision
 
-For a no-mistakes ship, trigger validation on the same worker after its implementation commit, using the harness invocation owned by `harness-adapters`.
+For a no-mistakes ship, the worker starts validation itself right after its implementation commit, announced by a `working:` handoff line under its Definition of done, so firstmate sends no go.
+Steer it to start validation, using the harness invocation owned by `harness-adapters`, only when it has not started: it stopped after committing, or an older brief's pre-validation `done:` handoff is waiting with no run attributed to the task.
 The task worker that starts a no-mistakes run drives the pipeline and owns every `no-mistakes axi run` and `no-mistakes axi respond` call through the next gate or outcome.
 For a named PR check outside that worker-owned run, firstmate arms the check watch and the paused worker does not poll; `process-event-sources` owns its lifecycle and historical-result revalidation.
 Firstmate never invokes `no-mistakes axi respond` for a crew-owned run.
@@ -35,3 +36,6 @@ Judge validation by the resolved state line from [`bin/fm-crew-state.sh`](../../
 Workers parked at approval or fix-review must follow the active gate help.
 A worker hand-editing, committing, aborting, or restarting during an active validation run duplicates pipeline ownership outside the supersession sequence above; steer it back to the gate response flow.
 The worker reports the PR when CI first becomes green rather than waiting for merge monitoring to finish.
+
+When a covered merge review blocks the PR, steer the fix round with the open finding ids from `bin/fm-merge-review.sh findings <PR url> --head <full-sha>`, so the worker and the next round's reviewers name the same findings.
+From the third review round, `ask-user-authority` "Third same-theme review round" owns what each finding state requires.

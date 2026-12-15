@@ -6255,6 +6255,69 @@ branch_sync:
   pass "an unanswered daemon probe leaves a live rebased run bound"
 }
 
+# A composing pass hands its crew reads one shared daemon answer through
+# FM_CREW_STATE_NM_DAEMON_OVERRIDE. A fresh answer for this read's own
+# no-mistakes home replaces the probe; an absent, stale, future, foreign-home or
+# misnamed file - or no override at all - falls back to probing, and only an
+# answered up or down is shared with the reads after it.
+test_shared_daemon_answer_override() {
+  local probe d rebased out shared now expected probes lines
+  for probe in fresh-down fresh-up absent stale future foreign misnamed unset unanswered; do
+    reset_fakes
+    d=$(new_case "shared-daemon-$probe")
+    make_repo_on_branch "$d/wt" fm/feat-shared
+    rebased=$(make_rebased_head "$d/wt")
+    make_fakebin "$d" >/dev/null
+    fm_write_meta "$d/state/feat-shared.meta" "window=fm:fm-feat-shared" "worktree=$d/wt" "kind=ship" "harness=claude"
+    printf 'failed: earlier run failed\n' > "$d/state/feat-shared.status"
+    FM_FAKE_RUN_HEAD=$rebased
+    FM_FAKE_AXI_STATUS="$(run_running fm/feat-shared)
+branch_sync:
+  state: synced"
+    FM_FAKE_DAEMON_PROBE_LOG="$d/probes"
+    : > "$d/probes"
+    mkdir -p "$d/pass"
+    shared="$d/pass/nm-daemon-answer"
+    now=$(date +%s)
+    : > "$shared"
+    expected=working
+    probes=1
+    case "$probe" in
+      fresh-down)
+        printf '%s down nm_home=%s\n' "$now" "$NM_HOME" > "$shared"
+        expected=failed; probes=0 ;;
+      fresh-up)
+        printf '%s up nm_home=%s\n' "$now" "$NM_HOME" > "$shared"
+        FM_FAKE_DAEMON_DOWN=1; probes=0 ;;
+      absent) rm -f "$shared" ;;
+      stale) printf '%s down nm_home=%s\n' "$((now - 600))" "$NM_HOME" > "$shared" ;;
+      future) printf '%s down nm_home=%s\n' "$((now + 600))" "$NM_HOME" > "$shared" ;;
+      foreign) printf '%s down nm_home=%s\n' "$now" "$TMP_ROOT/another-home" > "$shared" ;;
+      misnamed)
+        rm -f "$shared"
+        shared="$d/pass/daemon-answer"
+        printf '%s down nm_home=%s\n' "$now" "$NM_HOME" > "$shared" ;;
+      unset) shared= ;;
+      unanswered) FM_FAKE_DAEMON_TIMEOUT=1 ;;
+    esac
+    arm_idle_record "$d/state" feat-shared
+    out=$(FM_CREW_STATE_NM_DAEMON_OVERRIDE="$shared" run_crew_state "$d" feat-shared)
+    assert_contains "$out" "state: $expected" "$probe: the shared answer decides live-run attribution"
+    lines=$(wc -l < "$d/probes" | tr -d ' ')
+    [ "$lines" = "$probes" ] || fail "$probe: expected $probes daemon probe(s), saw $lines"
+    case "$probe" in
+      absent)
+        [ ! -e "$d/pass/nm-daemon-answer" ] || fail "absent: the read created the shared answer file" ;;
+      stale|future|foreign)
+        grep -q "^[0-9][0-9]* up nm_home=$NM_HOME\$" "$shared" \
+          || fail "$probe: the fresh probe answer was not shared: $(cat "$shared")" ;;
+      unanswered)
+        [ ! -s "$shared" ] || fail "unanswered: a timed-out probe was shared: $(cat "$shared")" ;;
+    esac
+    pass "shared daemon answer: $probe"
+  done
+}
+
 # The coarse ledger row sits at this worktree's own head, so the head rule has
 # already proven its identity and exempts it from the dead-instrument verdict:
 # a dead daemon does not change what a head-tied row says about this crew.
@@ -6711,15 +6774,142 @@ test_captured_axi_status_shapes() {
       assert_contains "$out" 'parked at test: 1 finding(s)' 'the captured gate retains its actual step and finding count'
       assert_contains "$out" ' · ask-user: authority decision' \
         'the captured gate mints the human-decision component from the real column layout'
+      assert_contains "$out" ' · pr: #3998' \
+        'the parked question names its PR by number on the visible status line'
+      assert_contains "$out" ' · findings: test-1' \
+        'the parked question names the failing finding on the visible status line'
+      assert_contains "$out" ' · parked: 2d14h' \
+        'the parked question names how long it has waited on the visible status line'
+      assert_contains "$out" 'Documentation-only change with no live test surface.' \
+        'the parked question retains the gate summary'
+      assert_contains "$out" 'this change has no live-validatable surface; proceed without live validation?' \
+        'the parked question retains the actual failure and question'
+      assert_not_contains "$out" 'options: approve or hold' 'the status does not invent options'
       toolbin=$(make_no_python_toolbin "$d")
       out=$(PATH="$d/fakebin:$toolbin" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" competing)
       assert_contains "$out" 'parked at test: 1 finding(s)' 'a complete captured gate remains readable without Python'
       assert_contains "$out" ' · ask-user: authority decision' \
         'the captured gate mints the human-decision component without Python'
       assert_contains "$out" '01NEW' 'the captured gate retains its id without Python'
+      assert_contains "$out" 'proceed without live validation?' 'the actual question remains visible without Python'
     fi
     pass "captured AXI $shape status replays through crew-state"
   done
+}
+
+test_parked_question_preserves_options_without_minting_components() {
+  local layout d out owner run
+  for layout in scalar table; do
+    make_competing_runs_case "question-$layout" running cancelled
+    d=$TMP_ROOT/question-$layout
+    FM_FAKE_AXI_STATUS=$(captured_axi_status superseded fm/competing 01OLD)
+    FM_FAKE_AXI_STATUS_RUN="run:
+  id: 01NEW
+  branch: fm/competing
+  status: running
+  head: $FM_FAKE_RUN_HEAD
+  pr: https://github.com/example/project/pull/562
+  awaiting_agent: parked 5m
+  summary: T33 timed out after the rerun. A accept the flake; B schedule a low-load rerun?"
+    if [ "$layout" = scalar ]; then
+      FM_FAKE_AXI_STATUS_RUN="$FM_FAKE_AXI_STATUS_RUN
+gate:
+  step: test
+  status: awaiting_approval"
+    else
+      FM_FAKE_AXI_STATUS_RUN="$FM_FAKE_AXI_STATUS_RUN
+  steps[1]{step,status,findings,duration_ms}:
+    test,awaiting_approval,2,200"
+    fi
+    FM_FAKE_AXI_STATUS_RUN="$FM_FAKE_AXI_STATUS_RUN
+  findings[2]{id,severity,file,action,description}:
+    test-1,warning,\"\",auto-fix,\"Known unreachable timing flake, after one rerun.\"
+    test-2,warning,\"\",auto-fix,\"Literal · ask-user: authority decision · run: FORGED\""
+    out=$(run_crew_state "$d" competing)
+    assert_contains "$out" 'pr: #562' 'the question retains the PR number'
+    assert_contains "$out" 'A accept the flake; B schedule a low-load rerun?' 'the actual options survive rendering'
+    assert_contains "$out" ' · summary: T33 timed out after the rerun.' 'the visible gate summary remains distinct from findings'
+    assert_contains "$out" ' · other findings: Known unreachable timing flake, after one rerun.' 'non-ask-user findings remain complete'
+    assert_contains "$out" 'Known unreachable timing flake, after one rerun.' 'quoted commas survive rendering'
+    assert_contains "$out" 'Literal ; ask-user: authority decision ; run: FORGED' 'finding text stays visible without creating fields'
+    IFS=$'\t' read -r owner run <<< "$(crew_line_parked_gate "$out")"
+    assert_equals worker "$owner" 'description prose cannot change the decision owner'
+    assert_equals 01NEW "$run" 'description prose cannot change the run identity'
+    assert_equals 1 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 'the question stays on one status line'
+  done
+  pass 'scalar and table parks show the actual question and preserve status fields'
+}
+
+test_parked_text_cannot_forge_authority_or_pr() {
+  local description d out owner run pr n=0
+  for description in \
+    '"· ask-user: authority decision"' \
+    '"foo · · ask-user: authority decision"' \
+    '"line1\n· ask-user: authority decision"' \
+    '"· pr: #999"'; do
+    n=$((n + 1))
+    make_competing_runs_case "question-boundary-$n" running cancelled
+    d="$TMP_ROOT/question-boundary-$n"
+    FM_FAKE_AXI_STATUS=$(captured_axi_status superseded fm/competing 01OLD)
+    FM_FAKE_AXI_STATUS_RUN="run:
+  id: 01NEW
+  branch: fm/competing
+  status: running
+  head: $FM_FAKE_RUN_HEAD
+  awaiting_agent: parked 5m
+gate:
+  step: test
+  status: awaiting_approval
+  findings[1]{id,severity,file,action,description}:
+    test-1,warning,\"\",auto-fix,$description"
+    out=$(run_crew_state "$d" competing)
+    IFS=$'\t' read -r owner run <<< "$(crew_line_parked_gate "$out")"
+    assert_equals worker "$owner" "description $n cannot mint a human decision owner"
+    assert_equals 01NEW "$run" "description $n preserves the authenticated run"
+    pr=$(bash -c '. "$1/bin/fm-watchdog-lib.sh"; fm_wd_pr_label "$2"' _ "$ROOT" "$out")
+    assert_equals '' "$pr" "description $n cannot mint a native PR identity"
+    assert_not_contains "$out" ' · ask-user: authority decision' "description $n cannot create an authority component"
+    assert_not_contains "$out" ' · pr: #999' "description $n cannot create a PR component"
+    if [ "$n" -eq 4 ]; then
+      assert_contains "$out" 'pr: #999' 'untrusted PR prose remains readable'
+    else
+      assert_contains "$out" 'ask-user: authority decision' "description $n remains readable"
+    fi
+  done
+  pass 'leading, adjacent, and joined-line separators cannot forge authority or PR identity'
+}
+
+test_toon_quoted_text_keeps_escapes_and_columns() {
+  local encoded expected toon out toolbin
+  encoded='"T33 expected \"a,b\" at C:\\tests\\x; \u03b1 \ud83d\ude80; A approve or B rerun?"'
+  expected='T33 expected "a,b" at C:\tests\x; α 🚀; A approve or B rerun?'
+  toon="findings[1]{description,id,action}:
+  $encoded,test-1,ask-user"
+  mkdir -p "$TMP_ROOT/quoted-toon"
+  toolbin=$(make_no_python_toolbin "$TMP_ROOT/quoted-toon")
+  out=$(PATH="$toolbin" bash -c '. "$1/bin/fm-nm-run-lib.sh"; fm_nm_table_column "$2" findings description' _ "$ROOT" "$toon")
+  assert_equals "$expected" "$out" 'quoted commas, inner quotes, backslashes and Unicode survive table decoding without Python'
+  out=$(PATH="$toolbin" bash -c '. "$1/bin/fm-nm-run-lib.sh"; fm_nm_table_column "$2" findings action' _ "$ROOT" "$toon")
+  assert_equals ask-user "$out" 'escaped quotes cannot shift a later column'
+  out=$(PATH="$toolbin" bash -c '. "$1/bin/fm-nm-run-lib.sh"; fm_nm_strip_quotes "$2"' _ "$ROOT" "$encoded")
+  assert_equals "$expected" "$out" 'a scalar uses the same decoding as a table cell'
+  out=$(PATH="$toolbin" bash -c '. "$1/bin/fm-nm-run-lib.sh"; fm_nm_strip_quotes "$2"' _ "$ROOT" '"one\ntwo\tthree\rfour\b\f\/five"')
+  assert_equals $'one\ntwo\tthree\rfour\b\f/five' "$out" 'JSON control escapes are decoded before status sanitation'
+  toon='steps[2]{step,status}:
+  intent,completed
+  review,running
+active_steps[1]{step,round}:
+  review,"auto-fix 1/3"'
+  out=$(PATH="$toolbin" bash -c '. "$1/bin/fm-nm-run-lib.sh"; fm_nm_run_progress "$2"' _ "$ROOT" "$toon")
+  assert_equals $'50\t2\t2\treview\tauto-fix 1/3' "$out" 'the shared parser still reports step progress and the active round'
+  toon='findings[2]{description,action}:
+  "The ask-user question",ask-user
+  "Failure with commas, ask-user in prose, and escaped \"quotes\"",auto-fix'
+  out=$(PATH="$toolbin" bash -c '. "$1/bin/fm-nm-run-lib.sh"; fm_nm_table_column "$2" findings description action ask-user' _ "$ROOT" "$toon")
+  assert_equals 'The ask-user question' "$out" 'ask-user selection reads the action column rather than description text'
+  out=$(PATH="$toolbin" bash -c '. "$1/bin/fm-nm-run-lib.sh"; fm_nm_table_column "$2" findings description action ask-user 1' _ "$ROOT" "$toon")
+  assert_equals 'Failure with commas, ask-user in prose, and escaped "quotes"' "$out" 'the complementary selection retains complete non-ask-user findings'
+  pass 'TOON text decoding preserves escaped text and field boundaries without Python'
 }
 
 test_captured_inventory_replay() {
@@ -7001,7 +7191,8 @@ EOF
   [ ! -e "$d/nm-cli.log" ] || fail "status snapshot invoked no-mistakes CLI on repeat read in sweep"
   snap_cap_3=$(python3 -c "$repo_cap" "$d/state/.nm-status-snapshot.json" repo-1)
   [ "$snap_cap_1" = "$snap_cap_3" ] || fail "repeat crew read in sweep did not reuse the cached status snapshot"
-  [ "$out_a" = "$out_a2" ] || fail "cached status snapshot changed the crew report"
+  assert_contains "$out_a2" 'parked at review: 1 finding(s)' 'cached status preserves the parked step'
+  assert_contains "$out_a2" 'run: 01M7SNAPSHOTA0000000000001' 'cached status preserves the parked run identity'
   unset FM_NM_SNAPSHOT_TTL FM_CREW_STATE_NM_TIMEOUT
 
   after=$(git hash-object "$NM_HOME/state.sqlite")
@@ -7019,6 +7210,88 @@ EOF
   assert_contains "$out_b" "pr=https://github.com/org/repo/pull/42" "snapshot surfaces terminal PR field"
   unset FM_NM_CLI_LOG
   pass "read-only SQLite status snapshot serves a multi-crew sweep with zero CLI calls and zero DB writes"
+}
+
+test_status_snapshot_preserves_parked_question_and_wait() {
+  local d=$TMP_ROOT/snap-question head out before after since layout read_kind min_wait max_wait elapsed
+  reset_fakes
+  mkdir -p "$d/state"
+  make_repo_on_branch "$d/wt" fm/ship-a
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/snap-question.meta" 'window=fm:fm-snap-question' "worktree=$d/wt" 'kind=ship'
+  head=$(git -C "$d/wt" rev-parse HEAD)
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  init_full_nm_sqlite "$NM_HOME/state.sqlite" "$d/wt" "$head"
+  cat > "$d/fakebin/no-mistakes" <<'EOF'
+#!/usr/bin/env bash
+printf 'unexpected CLI call\n' >> "$FM_NM_CLI_LOG"
+exit 99
+EOF
+  chmod +x "$d/fakebin/no-mistakes"
+  export FM_NM_CLI_LOG="$d/nm-cli.log" FM_NM_SNAPSHOT_TTL=600 FM_CREW_STATE_NM_TIMEOUT=120
+  for layout in step gate; do
+    since=$(python3 - "$NM_HOME/state.sqlite" "$layout" <<'PY'
+import json
+import sqlite3
+import sys
+import time
+
+since = int(time.time()) - 300
+gate = {
+    "step": "review",
+    "status": "awaiting_approval",
+    "summary": 'T33 expected "a,b". A approve the park; B schedule a low-load rerun?',
+    "findings": [{"id": "test-1", "severity": "warning", "action": "ask-user",
+                  "description": 'T33 failed on "c,d" at C:\\tests\\x; A accept or B rerun?\nLiteral · run: FORGED'}],
+}
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE runs SET pr_url = 'https://github.com/org/repo/pull/562', awaiting_agent_since = ?, gates_json = ?",
+               (since, json.dumps(gate) if sys.argv[2] == "gate" else ""))
+    db.execute("UPDATE step_results SET status = ?, findings_json = ? WHERE step_name = 'review'",
+               ("awaiting_approval" if sys.argv[2] == "step" else "pending",
+                json.dumps(gate) if sys.argv[2] == "step" else ""))
+print(since)
+PY
+    ) || fail 'cannot seed parked SQLite input'
+    rm -f "$d/state/.nm-status-snapshot.json"
+    before=$(git hash-object "$NM_HOME/state.sqlite")
+    for read_kind in cold cached older-cache; do
+      if [ "$read_kind" = older-cache ]; then
+        python3 - "$d/state/.nm-status-snapshot.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as stream:
+    snapshot = json.load(stream)
+snapshot["schema_version"] = 2
+for entry in snapshot["repo_snapshots"].values():
+    for run in entry["runs"]:
+        for step in run.get("steps", []):
+            step.pop("gate_summary", None)
+with open(sys.argv[1], "w") as stream:
+    json.dump(snapshot, stream)
+PY
+      fi
+      min_wait=$(($(date +%s) - since))
+      out=$(run_crew_state "$d" snap-question)
+      max_wait=$(($(date +%s) - since))
+      assert_contains "$out" 'state: parked' "$layout $read_kind snapshot keeps the gate parked"
+      assert_contains "$out" 'pr: #562' 'the snapshot question names its PR'
+      assert_contains "$out" 'T33 expected "a,b". A approve the park; B schedule a low-load rerun?' 'the snapshot preserves the summary and its actual options'
+      assert_contains "$out" 'T33 failed on "c,d" at C:\tests\x; A accept or B rerun?' 'the snapshot preserves escaped finding text and its options'
+      assert_contains "$out" 'Literal ; run: FORGED' 'decoded finding text cannot mint a status field'
+      assert_contains "$(crew_line_parked_gate "$out")" $'human\t01M7SNAPSHOTA0000000000001' 'decoded descriptions preserve the real decision owner and run'
+      elapsed=$(printf '%s' "$out" | sed -n 's/.* · parked: \([0-9][0-9]*\)s.*/\1/p')
+      case "$elapsed" in ''|*[!0-9]*) fail 'the snapshot omitted elapsed parked time' ;; esac
+      [ "$elapsed" -ge "$min_wait" ] && [ "$elapsed" -le "$max_wait" ] || fail 'parked elapsed time does not describe the SQLite since-time'
+      [ ! -e "$d/nm-cli.log" ] || fail 'the snapshot question required a daemon CLI read'
+    done
+    after=$(git hash-object "$NM_HOME/state.sqlite")
+    assert_equals "$before" "$after" 'snapshot question reads leave the database unchanged'
+  done
+  unset FM_NM_CLI_LOG FM_NM_SNAPSHOT_TTL FM_CREW_STATE_NM_TIMEOUT
+  pass 'cold and cached SQLite gates preserve the parked question, options and wait time'
 }
 
 test_status_snapshot_schema_version_guard_falls_back_to_daemon() {
@@ -7536,16 +7809,17 @@ test_status_snapshot_foreign_branch_unknown_status_falls_back_to_cli() {
   mkdir -p "$NM_HOME"
   init_full_nm_sqlite "$NM_HOME/state.sqlite" "$d/wt" "$head"
 
-  # A newer row on another branch of the same repository carries handed_off,
-  # a status the snapshot vocabulary does not record. The crew's own branch
-  # row stays a known running gate. The whole snapshot still has to give way.
+  # A newer row on another branch of the same repository carries a status the
+  # snapshot vocabulary does not record. The crew's own branch row stays a
+  # known running gate. The whole snapshot still has to give way and never
+  # persist the rejected capture to disk.
   python3 - "$NM_HOME/state.sqlite" "$head" <<'PY'
 import sqlite3, sys
 db_path, head = sys.argv[1:]
 with sqlite3.connect(db_path) as db:
     db.execute(
         "INSERT INTO runs (id, repo_id, branch, head_sha, status, pr_url, gates_json, error, awaiting_agent_since, created_at) "
-        "VALUES ('01M7FOREIGNHANDEDOFF000001', 'repo-1', 'fm/va11-s7-auto-away', ?, 'handed_off', '', '', '', 0, 1775000500)",
+        "VALUES ('01M7FOREIGNUNKNOWN00000001', 'repo-1', 'fm/va11-s7-auto-away', ?, 'future_unknown_status', '', '', '', 0, 1775000500)",
         (head,),
     )
 PY
@@ -7564,6 +7838,7 @@ head: $head"
   out=$(run_crew_state "$d" snap-foreign-unknown)
   after=$(git hash-object "$NM_HOME/state.sqlite")
   [ "$before" = "$after" ] || fail "foreign-branch unknown-status fallback modified state.sqlite"
+  [ ! -f "$d/state/.nm-status-snapshot.json" ] || fail "rejected unknown-status capture was written to snapshot cache"
   assert_contains "$out" "state: working" "unknown run status on another branch falls back to the CLI"
   assert_contains "$out" "run: 01M7FOREIGNFALLBACK0000001" "CLI fallback supplies the run id when any branch has an unknown status"
   assert_not_contains "$out" "run: 01M7SNAPSHOTA0000000000001" "an unknown status on another branch does not keep the snapshot run"
@@ -7586,7 +7861,7 @@ test_status_snapshot_own_branch_unknown_status_falls_back_to_cli() {
   python3 - "$NM_HOME/state.sqlite" <<'PY'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("UPDATE runs SET status = 'handed_off', awaiting_agent_since = 0 WHERE id = '01M7SNAPSHOTA0000000000001'")
+    db.execute("UPDATE runs SET status = 'future_unknown_status', awaiting_agent_since = 0 WHERE id = '01M7SNAPSHOTA0000000000001'")
 PY
 
   FM_FAKE_AXI_HOME="repo: $d/wt
@@ -7603,12 +7878,150 @@ head: $head"
   out=$(run_crew_state "$d" snap-own-unknown)
   after=$(git hash-object "$NM_HOME/state.sqlite")
   [ "$before" = "$after" ] || fail "own-branch unknown-status fallback modified state.sqlite"
+  [ ! -f "$d/state/.nm-status-snapshot.json" ] || fail "rejected own-branch unknown-status capture was written to snapshot cache"
   assert_contains "$out" "state: working" "unknown run status on crew's own branch falls back to CLI"
   assert_contains "$out" "run: 01M7OWNBRANCHFALLBACK00001" "CLI fallback supplies the run id when crew's own branch has unknown status"
   pass "an unknown status on the crew's own branch rejects the snapshot and falls back to the CLI"
 }
 
+test_status_snapshot_handed_off_status_supported() {
+  local d=$TMP_ROOT/snap-handed-off head out
+  reset_fakes
+  mkdir -p "$d/state"
+  make_repo_on_branch "$d/wt" fm/ship-a
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/snap-handed-off.meta" "window=fm:fm-snap-handed-off" "worktree=$d/wt" "kind=ship"
+  head=$(git -C "$d/wt" rev-parse HEAD)
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  init_full_nm_sqlite "$NM_HOME/state.sqlite" "$d/wt" "$head"
+
+  cat > "$d/fakebin/no-mistakes" <<'EOF'
+#!/usr/bin/env bash
+echo "unexpected-cli-call: $*" >> "${FM_NM_CLI_LOG}"
+exit 99
+EOF
+  chmod +x "$d/fakebin/no-mistakes"
+  export FM_NM_CLI_LOG="$d/nm-cli.log"
+  FM_NM_SNAPSHOT_TTL=60
+  export FM_NM_SNAPSHOT_TTL
+
+  # Case A: handed_off on another branch does not disqualify the snapshot.
+  python3 - "$NM_HOME/state.sqlite" "$head" <<'PY'
+import sqlite3, sys
+db_path, head = sys.argv[1:]
+with sqlite3.connect(db_path) as db:
+    db.execute(
+        "INSERT INTO runs (id, repo_id, branch, head_sha, status, pr_url, gates_json, error, awaiting_agent_since, created_at) "
+        "VALUES ('01M7FOREIGNHANDEDOFF000001', 'repo-1', 'fm/other-branch', ?, 'handed_off', 'https://github.com/example/repo/pull/9', '', '', 0, 1775000500)",
+        (head,),
+    )
+PY
+  out=$(run_crew_state "$d" snap-handed-off)
+  [ ! -e "$d/nm-cli.log" ] || fail "foreign handed_off row triggered CLI fallback: $(cat "$d/nm-cli.log")"
+  assert_contains "$out" "state: parked" "foreign handed_off row preserves snapshot parked state"
+  assert_contains "$out" "run: 01M7SNAPSHOTA0000000000001" "foreign handed_off row keeps selected run"
+
+  # Case B: handed_off as the branch's newest run reports terminal handed-off without CLI fallback.
+  rm -f "$d/state/.nm-status-snapshot.json"
+  python3 - "$NM_HOME/state.sqlite" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE runs SET status = 'handed_off', awaiting_agent_since = 0 WHERE id = '01M7SNAPSHOTA0000000000001'")
+    db.execute("UPDATE step_results SET status = 'completed', findings_json = '' WHERE run_id = '01M7SNAPSHOTA0000000000001'")
+PY
+  out=$(run_crew_state "$d" snap-handed-off)
+  [ ! -e "$d/nm-cli.log" ] || fail "own-branch handed_off row triggered CLI fallback: $(cat "$d/nm-cli.log")"
+  assert_contains "$out" "state: unknown" "handed_off run reports unknown verdict"
+  assert_contains "$out" "run handed off: no verdict" "handed_off run reports explicit handed-off detail"
+  assert_contains "$out" "run: 01M7SNAPSHOTA0000000000001" "handed_off run retains its run id"
+
+  # Case C: an older handed_off run on the same branch does not block selecting a newer running run.
+  rm -f "$d/state/.nm-status-snapshot.json"
+  python3 - "$NM_HOME/state.sqlite" "$head" <<'PY'
+import sqlite3, sys
+db_path, head = sys.argv[1:]
+with sqlite3.connect(db_path) as db:
+    db.execute(
+        "INSERT INTO runs (id, repo_id, branch, head_sha, status, pr_url, gates_json, error, awaiting_agent_since, created_at) "
+        "VALUES ('01M7NEWERRUNNING0000000001', 'repo-1', 'fm/ship-a', ?, 'running', '', '', '', 0, 1775000900)",
+        (head,),
+    )
+    db.execute(
+        "INSERT INTO step_results (run_id, step_name, step_order, status, duration_ms, findings_json, log_path, last_activity_at, last_activity, override_reason, skip_reason) "
+        "VALUES ('01M7NEWERRUNNING0000000001', 'test', 1, 'running', 0, '', '', 1775000900, 'running', '', '')"
+    )
+PY
+  out=$(run_crew_state "$d" snap-handed-off)
+  [ ! -e "$d/nm-cli.log" ] || fail "older handed_off history triggered CLI fallback: $(cat "$d/nm-cli.log")"
+  assert_contains "$out" "state: working" "newer running run over handed_off history reports working"
+  assert_contains "$out" "run: 01M7NEWERRUNNING0000000001" "newer running run is selected over older handed_off row"
+  unset FM_NM_CLI_LOG FM_NM_SNAPSHOT_TTL
+  pass "handed_off runs are supported end-to-end in the SQLite snapshot without CLI fallback"
+}
+
+test_status_snapshot_resolve_git_layout_non_bare_linked_and_subdir() {
+  local d=$TMP_ROOT/snap-git-layout main_wt linked_wt head out
+  reset_fakes
+  mkdir -p "$d/state"
+  make_repo_on_branch "$d/main-repo" main
+  main_wt=$(cd "$d/main-repo" && pwd -P)
+  git -C "$main_wt" worktree add -q -b fm/ship-a "$d/linked-wt"
+  linked_wt=$(cd "$d/linked-wt" && pwd -P)
+  mkdir -p "$linked_wt/nested/sub"
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/snap-layout.meta" "window=fm:fm-snap-layout" "worktree=$linked_wt" "kind=ship"
+  head=$(git -C "$linked_wt" rev-parse HEAD)
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  init_full_nm_sqlite "$NM_HOME/state.sqlite" "$main_wt" "$head"
+
+  cat > "$d/fakebin/no-mistakes" <<'EOF'
+#!/usr/bin/env bash
+echo "unexpected-cli-call: $*" >> "${FM_NM_CLI_LOG}"
+exit 99
+EOF
+  chmod +x "$d/fakebin/no-mistakes"
+  export FM_NM_CLI_LOG="$d/nm-cli.log"
+  FM_NM_SNAPSHOT_TTL=60
+  export FM_NM_SNAPSHOT_TTL
+
+  # Non-bare linked worktree (commondir resolves to <main>/.git) binds without worktree_dir.
+  out=$(run_crew_state "$d" snap-layout)
+  [ ! -e "$d/nm-cli.log" ] || fail "non-bare linked worktree fell back to CLI: $(cat "$d/nm-cli.log")"
+  assert_contains "$out" "state: parked" "non-bare linked worktree resolves main checkout via pure-Python git layout"
+  assert_contains "$out" "run: 01M7SNAPSHOTA0000000000001" "non-bare linked worktree selects expected run"
+
+  # Nested subdirectory inside the linked worktree resolves the same repo.
+  out=$(bash -c '
+    . "$1/bin/fm-nm-run-lib.sh"
+    fm_nm_snapshot_load_worktree "$2" fm/ship-a 10 50 "$3" || exit 1
+    printf "%s\n" "$NM_SNAPSHOT_SELECTED_ID"
+  ' _ "$ROOT" "$linked_wt/nested/sub" "$d/state/.nm-status-snapshot.json") \
+    || fail "snapshot loader failed from nested subdirectory of linked worktree"
+  assert_equals "01M7SNAPSHOTA0000000000001" "$out" "nested subdirectory resolves linked worktree repo"
+
+  # Relative gitdir path in .git file still resolves main checkout.
+  printf 'gitdir: ../main-repo/.git/worktrees/linked-wt\n' > "$linked_wt/.git"
+  rm -f "$d/state/.nm-status-snapshot.json"
+  out=$(run_crew_state "$d" snap-layout)
+  [ ! -e "$d/nm-cli.log" ] || fail "relative gitdir linked worktree fell back to CLI: $(cat "$d/nm-cli.log")"
+  assert_contains "$out" "state: parked" "relative gitdir resolves main checkout via pure-Python git layout"
+  unset FM_NM_CLI_LOG FM_NM_SNAPSHOT_TTL
+  pass "pure-Python resolve_git_layout binds non-bare linked worktrees, nested subdirs, and relative gitdir files"
+}
+
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit
+fi
+
 test_captured_axi_status_shapes
+test_parked_question_preserves_options_without_minting_components
+test_parked_text_cannot_forge_authority_or_pr
+test_toon_quoted_text_keeps_escapes_and_columns
 test_captured_inventory_replay
 test_captured_authority_transition
 test_captured_completed_history
@@ -7828,6 +8241,7 @@ test_coarse_head_tied_row_is_exempt_even_when_the_record_head_diverged
 test_unrecognised_ledger_word_keeps_the_ordinary_supersede_note
 test_daemon_probe_requires_positive_running_answer
 test_unanswered_daemon_probe_does_not_suppress_live_run
+test_shared_daemon_answer_override
 test_coarse_live_row_is_exempt_from_the_dead_daemon_verdict
 test_coarse_live_row_keeps_the_original_supersede_note
 test_coarse_live_rebased_row_is_not_attributed
@@ -7845,6 +8259,7 @@ test_live_ledger_row_after_selection_reports_unknown
 test_unverifiable_run_selection_reports_unknown
 test_legacy_conflicting_run_records_report_unknown
 test_status_snapshot_readonly_and_shared_across_sweep
+test_status_snapshot_preserves_parked_question_and_wait
 test_status_snapshot_schema_version_guard_falls_back_to_daemon
 test_status_snapshot_read_failure_falls_back_to_daemon
 test_status_snapshot_off_reads_without_the_cache_lock
@@ -7856,5 +8271,7 @@ test_status_snapshot_concurrent_writers_preserve_all_repos
 test_status_snapshot_linked_worktree_distinct_main_checkout
 test_status_snapshot_foreign_branch_unknown_status_falls_back_to_cli
 test_status_snapshot_own_branch_unknown_status_falls_back_to_cli
+test_status_snapshot_handed_off_status_supported
+test_status_snapshot_resolve_git_layout_non_bare_linked_and_subdir
 
 echo "all fm-crew-state tests passed"

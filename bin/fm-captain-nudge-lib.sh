@@ -82,9 +82,9 @@ fm_nudge_mtime() {
 fm_nudge_expand_path() {
   # shellcheck disable=SC2088 # The patterns match a literal "~/" config value.
   case "$1" in
-    # Quoted: bash tilde-expands unquoted case patterns, so ~/* would never
-    # match a literal "~/..." config value.
-    '~/'*) printf '%s\n' "${HOME}/${1#'~/'}" ;;
+    # Backslash-escaped: bash tilde-expands unquoted case patterns, so ~/*
+    # would never match a literal "~/..." config value (and '~/'* hits SC2088).
+    \~/*) printf '%s\n' "${HOME}/${1#\~/}" ;;
     '~') printf '%s\n' "${HOME}" ;;
     *) printf '%s\n' "$1" ;;
   esac
