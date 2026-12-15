@@ -342,8 +342,11 @@ test_valid_grant_launches_in_reserved_copy() {
   # A launch that adopts the copy and then fails before its record exists (the
   # pane never reaches the copy) must keep the lease, claim and reservation the
   # grant depends on.
-  out=$(spawn_ship "$CASE_DIR/unused" lane-v --ak-grant "$grant") || rc=$?
+  printf '#!/bin/sh\nexit 127\n' > "$FAKEBIN_DIR/wt"
+  chmod +x "$FAKEBIN_DIR/wt"
+  out=$(FM_WORKTREE_ALLOCATOR=worktrunk spawn_ship "$CASE_DIR/unused" lane-v --ak-grant "$grant") || rc=$?
   [ "$rc" -ne 0 ] || fail "a launch whose pane never reaches the copy must fail: $out"
+  assert_not_contains "$out" "Worktrunk" "the granted checkout is authoritative even during early failure"
   assert_absent "$HOME_DIR/state/lane-v.meta" "the failed launch published no record"
   assert_contains "$(status_own_open_decisions "$HOME_DIR/state/lane-v.status")" $'lane-preflight\tblocked\t' "a failed launch keeps its preflight blocker open"
   printf 'blocked [key=separate-check]: still pending\n' >> "$HOME_DIR/state/lane-v.status"
@@ -358,7 +361,7 @@ test_valid_grant_launches_in_reserved_copy() {
   # NODE_OPTIONS flag so Node-based tasks-axi runs normally while write_stub_gate
   # verifies NODE_OPTIONS is unset before executing the pinned gate bundle.
   out=$(AK_LIFECYCLE_POLICY=unattended AK_LIFECYCLE_SUPERVISOR='' AK_LIFECYCLE_SUPERVISOR_DECLARATION='/stale' \
-    NODE_OPTIONS='--no-deprecation' \
+    FM_WORKTREE_ALLOCATOR=worktrunk NODE_OPTIONS='--no-deprecation' \
     spawn_ship "$copy" lane-v --ak-grant "$grant") || rc=$?
   expect_code 0 "$rc" "a lane with a valid grant must launch from a supervisor under the unattended policy: $out"
   assert_not_contains "$(status_own_open_decisions "$HOME_DIR/state/lane-v.status")" $'lane-preflight\t' "successful dispatch closes its preflight blocker"
@@ -374,6 +377,8 @@ test_valid_grant_launches_in_reserved_copy() {
     "the task record keeps the verified gate digest"
   assert_equals "ak_adapter=$FIXTURE_ADAPTER" "$(grep '^ak_adapter=' "$HOME_DIR/state/lane-v.meta")" \
     "the task record keeps the pinned adapter identity"
+  assert_absent "$HOME_DIR/projects/.firstmate-worktrunk" "adopting a granted copy creates no Worktrunk reservation"
+  assert_not_contains "$(cat "$HOME_DIR/state/lane-v.meta")" "worktree_allocator=worktrunk" "the grant stays Treehouse-owned"
   assert_equals 1 "$(pool_slots)" "adopting the reserved copy leases no other"
   assert_not_contains "$(cat "$CASE_DIR/gate.log")" "--phase" "the preflight must not record a phase use for the worker"
   assert_contains "$(cat "$CASE_DIR/gate.log")" "--run lane-preflight-lane-v" "the preflight supplies an explicit run identifier"
@@ -625,7 +630,9 @@ case "${1:-}" in
       esac
     done
     payload=${1:-}
+    case "$payload" in C-u|Enter) rm -f "$D/relaunch-probe" ;; esac
     if [ "$literal" = 1 ]; then
+      printf '%s\n' "$payload" > "$D/relaunch-probe"
       case "$payload" in
         ". '"*"'")
           staged=${payload#". '"}
@@ -643,18 +650,58 @@ case "${1:-}" in
     for a in "$@"; do
       case "$a" in
         *cursor_y*) printf '1\n'; exit 0 ;;
+        *cursor_x*) printf '7\n'; exit 0 ;;
         *pane_pid*) cat "$D/pane_pid"; printf '\n'; exit 0 ;;
         *pane_current_command*) cat "$D/command"; printf '\n'; exit 0 ;;
         *pane_current_path*) cat "$D/cwd"; printf '\n'; exit 0 ;;
       esac
     done
     printf 'fakepane\n'; exit 0 ;;
-  capture-pane) printf '╭────╮\n│    │\n╰────╯\n'; exit 0 ;;
+  capture-pane)
+    if [ -f "$D/relaunch-probe" ]; then cat "$D/relaunch-probe"; exit 0; fi
+    end=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -E) end=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    case "$end" in
+      ''|*[!0-9]*) ;;
+      *) printf '%s\n' '% '; exit 0 ;;
+    esac
+    printf '╭────╮\n│    │\n╰────╯\n'; exit 0 ;;
   list-windows) [ -f "$D/windows" ] && cat "$D/windows"; exit 0 ;;
 esac
 exit 0
 SH
   chmod +x "$dir/fakebin/tmux"
+  cat > "$dir/fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  '-p 4242426 -o comm=') printf -- '-zsh\n' ;;
+  '-ww -p 4242426 -o args=') printf -- '-zsh\n' ;;
+  '-p 4242426 -o pgid=') printf '4242426\n' ;;
+  '-p 4242426 -o stat=') printf 'Ss\n' ;;
+  '-p 4242426 -o tpgid=') printf '4242426\n' ;;
+  *) exec /bin/ps "$@" ;;
+esac
+SH
+  chmod +x "$dir/fakebin/ps"
+  cat > "$dir/fakebin/pgrep" <<'SH'
+#!/usr/bin/env bash
+case "$*" in '-g 4242426') printf '4242426\n' ;; *) exec /usr/bin/pgrep "$@" ;; esac
+SH
+  chmod +x "$dir/fakebin/pgrep"
+  cat > "$dir/fakebin/bashenv" <<'SH'
+kill() {
+  if [ "${1:-}" = -INT ] && [ "${2:-}" = 4242426 ]; then
+    [ -z "${FM_FAKE_DIR:-}" ] || rm -f "$FM_FAKE_DIR/relaunch-probe"
+    return 0
+  fi
+  builtin kill "$@"
+}
+SH
   printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/sleep"
   chmod +x "$dir/fakebin/sleep"
   fm_fake_exit0 "$dir/fakebin" gh gh-axi no-mistakes treehouse
@@ -664,14 +711,8 @@ SH
   printf '%s\n' 'project ak-grant' 'project tool never false' > "$home/config/lane-preflight"
   grant="$dir/grants/$id.json"
   write_grant "$grant" "$id" "$wt" "$(iso_in 7200)"
-  # The test shell stays alive for the entire transaction, giving the pane
-  # double a real shell PID and portable basename for the relaunch readiness check.
-  local shell
-  printf '%s' "$$" > "$dir/fake/pane_pid"
-  shell=$(ps -p "$$" -o comm=)
-  shell=${shell##*/}
-  shell=${shell#-}
-  printf '%s' "$shell" > "$dir/fake/shell"
+  printf '4242426' > "$dir/fake/pane_pid"
+  printf 'zsh' > "$dir/fake/shell"
   printf 'codex' > "$dir/fake/command"
   printf '%s\n' "fm-$id" > "$dir/fake/windows"
   printf '%s' "$wt" > "$dir/fake/cwd"
@@ -693,7 +734,7 @@ SH
     echo "effort=default"
   } > "$home/state/$id.meta"
   rc=0
-  out=$(env PATH="$dir/fakebin:$PATH" FM_HOME="$home" FM_FAKE_DIR="$dir/fake" \
+  out=$(env PATH="$dir/fakebin:$PATH" BASH_ENV="$dir/fakebin/bashenv" FM_HOME="$home" FM_FAKE_DIR="$dir/fake" \
     HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' XDG_STATE_HOME='' FM_SPAWN_NO_GUARD=1 \
     FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
     "$ROOT/bin/fm-control.sh" "$id" relaunch --note 'replacement continues the same task' 2>&1) || rc=$?

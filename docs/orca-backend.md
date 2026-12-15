@@ -7,7 +7,7 @@ Firstmate agents load [`firstmate-orca`](../.agents/skills/firstmate-orca/SKILL.
 ## Setup
 
 Pick Orca when you already use the Orca macOS app and want Orca-managed worktrees and terminals instead of Treehouse plus a session multiplexer.
-Orca is macOS-only, explicit-only, and does not support secondmate spawns.
+Orca is macOS-only, explicit-only, and supports no secondmate spawn except a local Droid secondmate.
 
 Prerequisites:
 
@@ -99,6 +99,7 @@ If that removal returns `selector_not_found`, cleanup treats the worktree as alr
 An omitted recorded path, an existing path (including a dangling symlink), or a path lookup error refuses that recovery; other Orca removal errors also stop cleanup.
 The same removal rule applies to forced secondmate child cleanup and spawn abort cleanup; `bin/backends/orca.sh` owns the implementation and `tests/fm-backend-orca.test.sh` pins the boundary.
 It never raw-deletes an Orca worktree.
+A ship whose cleanup was interrupted after Orca removed its worktree resumes under plain teardown, without `--force`, only when both the recorded path and Orca selector are confirmed gone and the forge confirms the recorded PR merged at the recorded head; `bin/fm-teardown.sh`'s header owns that rule.
 A close the CLI never attempted, because `orca` is not on the path, stops cleanup with the metadata intact even under `--force`: removing those records would leave nothing on disk naming a terminal that may still be live.
 Reinstall the CLI and rerun; [`verification/runtime-backends.md`](verification/runtime-backends.md) "Endpoint close" owns what this arm can and cannot prove about its own close.
 
@@ -154,7 +155,9 @@ The [Orca environment source](configuration.md#orca-environment-source-configlau
 
 - Orca is macOS-only and explicit-only.
 - The app must be running and report ready.
-- Secondmate spawns are unsupported.
+- Secondmate spawns are unsupported except a local Droid secondmate.
+  That route anchors one terminal to the already seeded home, which Orca registers as a folder and never creates or removes, and `bin/fm-droid-supervision.sh` owns its read-only admission and generation-bound delivery binding.
+  A refused launch or relaunch changes no endpoint, and [the Droid protocol](supervision-protocols/droid.md) owns wake ownership and delivery.
 - Escape and Ctrl+U are verified for Droid only; relaunch stops any other agent by closing its terminal.
 - Orca exposes no stable CLI version or protocol marker, so readiness is the compatibility gate rather than a version floor.
 - Only the verified terminal-handle and worktree result fields are accepted; speculative response shapes are rejected.

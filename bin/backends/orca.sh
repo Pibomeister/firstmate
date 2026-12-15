@@ -295,6 +295,28 @@ fm_backend_orca_worktree_create() {  # <project-path> <name>
   [ -z "$terminal" ] || printf '\t%s' "$terminal"
 }
 
+# fm_backend_orca_home_worktree: the Orca worktree id for an existing Droid
+# secondmate home, registered as a folder so Orca never creates, moves, or
+# removes a git worktree for it. The returned worktree must be the home path
+# itself on the local host; anything else is refused.
+fm_backend_orca_home_worktree() {  # <home>
+  local home=$1 out id path host
+  fm_backend_orca_tool_check || return 1
+  out=$(fm_backend_orca_blip fm_orca_cli repo show --repo "path:$home" --json 2>/dev/null || true)
+  if ! printf '%s' "$out" | fm_backend_orca_json_get repo-id >/dev/null 2>&1; then
+    fm_backend_orca_blip_mutation fm_orca_cli repo add --kind folder --path "$home" --json >/dev/null || return 1
+  fi
+  out=$(FM_ORCA_CLI_CACHE=0 fm_orca_cli worktree show --worktree "path:$home" --json) || return 1
+  id=$(printf '%s' "$out" | fm_backend_orca_json_get worktree-id) || return 1
+  path=$(printf '%s' "$out" | fm_backend_orca_json_get worktree-path) || return 1
+  host=$(printf '%s' "$out" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(String(((d.result||{}).worktree||{}).hostId||""))') || return 1
+  if [ "$path" != "$home" ] || [ "$host" != local ]; then
+    echo "error: Orca resolved secondmate home $home to $path on host ${host:-unknown}; refusing" >&2
+    return 1
+  fi
+  printf '%s' "$id"
+}
+
 fm_backend_orca_terminal_create() {  # <worktree-id> <title>
   local worktree_id=$1 title=$2 out terminal
   fm_backend_orca_tool_check || return 1
@@ -339,6 +361,31 @@ try {
 ' "$1"
 }
 
+fm_backend_orca_error_code() {
+  node -e '
+const fs = require("fs");
+try {
+  const data = JSON.parse(fs.readFileSync(0, "utf8"));
+  const code = data.ok === false && data.error && data.error.code;
+  if (typeof code === "string") process.stdout.write(code);
+} catch (_) {
+  process.exit(1);
+}
+' 2>/dev/null
+}
+
+# A missing filesystem path alone could be a moved worktree or a backend
+# outage. Resume only when the exact Orca selector is absent as well.
+fm_backend_orca_worktree_confirmed_gone() {  # <worktree-id> <recorded-worktree-path>
+  local worktree_id=$1 path=$2 out
+  case "$path" in /*) ;; *) return 1 ;; esac
+  [ -n "$worktree_id" ] || return 1
+  [ "$(fm_backend_orca_recorded_path_state "$path")" = absent ] || return 1
+  out=$(FM_ORCA_CLI_CACHE=0 fm_backend_orca_blip_read fm_orca_cli worktree show \
+    --worktree "id:$worktree_id" --json 2>/dev/null) || true
+  [ "$(printf '%s' "$out" | fm_backend_orca_error_code)" = selector_not_found ]
+}
+
 # fm_backend_orca_remove_worktree removes a task worktree through Orca. It
 # passes `--force` unless the third argument is `--no-force`, which leaves
 # Orca's own refusals in force: a live terminal or agent session, or a dirty
@@ -362,18 +409,7 @@ fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path] [-
     rm -f -- "$err_file"
     return 0
   fi
-  error_code=$(printf '%s' "$out" | node -e '
-const fs = require("fs");
-let data;
-try {
-  data = JSON.parse(fs.readFileSync(0, "utf8"));
-} catch (_) {
-  process.exit(1);
-}
-const code = data.error && data.error.code;
-if (!code) process.exit(1);
-process.stdout.write(String(code));
-' 2>/dev/null || true)
+  error_code=$(printf '%s' "$out" | fm_backend_orca_error_code || true)
   if [ "$error_code" = selector_not_found ]; then
     if [ -z "$worktree_path" ]; then
       echo "error: Orca no longer lists worktree $worktree_id, but no recorded path was provided to prove it is absent; refusing removal" >&2
@@ -529,8 +565,9 @@ fm_backend_orca_recorded_droid() {  # <terminal-id> <expected-label>
   local terminal=$1 label=${2:-} id meta harness recorded
   case "$label" in fm-*) id=${label#fm-} ;; *) return 1 ;; esac
   command -v fm_backend_meta_exact_value >/dev/null 2>&1 || return 1
+  case "$id" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
   meta="${FM_STATE_OVERRIDE:-$FM_HOME/state}/$id.meta"
-  [ -f "$meta" ] || return 1
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
   harness=$(fm_backend_meta_exact_value "$meta" harness) || return 1
   recorded=$(fm_backend_meta_exact_value "$meta" terminal) || return 1
   [ "$harness" = droid ] && [ "$recorded" = "$terminal" ]
@@ -811,6 +848,7 @@ EOF
 # fm_backend_orca_terminal_facts: one `orca terminal show` read of <terminal>,
 # printed as \x1f-separated fields so an empty field survives `read`:
 #   ok|stale  connected(true|false)  exit-cause-kind  execution-host  pty-id  worktree-path  writable(true|false|'')
+# Pass incarnation as the second argument to include Orca's incarnationId.
 # `stale` is Orca's own terminal_handle_stale answer: it no longer recognizes
 # the handle at all. `false` needs both connected and writable false, the pair
 # Orca reports after the pty is gone. Other CLI failures, unparsable output, other
@@ -847,8 +885,10 @@ else if (t.connected === false && t.writable === false) connected = "false";
 else process.exit(1);
 const kind = t.exitCause && typeof t.exitCause === "object" ? str(t.exitCause.kind) : "";
 const writable = typeof t.writable === "boolean" ? String(t.writable) : "";
-emit(["ok", connected, kind, str(t.executionHostId), str(t.ptyId), str(t.worktreePath), writable]);
-' "$terminal" "$rc"
+const facts = ["ok", connected, kind, str(t.executionHostId), str(t.ptyId), str(t.worktreePath), writable];
+if (process.argv[3] === "incarnation") facts.push(str(t.incarnationId));
+emit(facts);
+' "$terminal" "$rc" "${2:-}"
 }
 
 fm_backend_orca_handoff_terminal() {

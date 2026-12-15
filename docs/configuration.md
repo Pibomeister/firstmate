@@ -27,6 +27,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Two-model review before a merge | [Merge review](#merge-review-configmerge-review) |
 | Private bug-bot merge entrypoint | [Bug-bot merge gate](#bug-bot-merge-gate) |
 | Closing merged tasks without a supervisor turn | [Automatic closeout](#automatic-closeout-configauto-closeout) |
+| Where the second copy of a salvage snapshot goes | [Salvage host](#salvage-host-configsalvage-host) |
 | Letting a lane owner land its own approved pull request | [Self-landing](#self-landing-configself-land) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
@@ -115,6 +116,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Successor handoff acknowledgements, `data/handoff-ack-<nonce>.json` (`bin/fm-handoff-lib.sh`).
 - The mission ledger's intake record `data/ledger-intake.tsv`, which says where each filed backlog item came from (`bin/fm-ledger.sh`).
 - Merge review receipts under `data/merge-review/`, one directory per pull request and head commit, with that pull request's review round, finding, and follow-up records beside them (`bin/fm-merge-review.sh`).
+- Salvage snapshots under `data/salvage/<id>/`: the bundle of a task copy's unlanded work and its `receipt` (`bin/fm-salvage.sh`).
 
 `state/` holds runtime records:
 
@@ -131,7 +133,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Copies of cleaned-up tasks' metadata, status, and steering records under `state/task-records/`, read only by the RSI instrument and never by supervision (`bin/fm-task-records.sh`).
 - The home's write-once producer identity, `state/producer-identity.json` (`bin/fm-producer-identity-lib.sh`), and the fleet ledger's record counters, `state/.fleet-ledger.seq` and `state/.<id>.fleet-ledger-rev` (`bin/fm-fleet-ledger.sh`).
 - The dry-run unblocker's stall claims under `state/unblock/` and its candidate log, `state/unblock.jsonl` (`bin/fm-unblock.sh`).
-- Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
+- Parent-owned secondmate pending-reply records under `state/pending-replies/`, and the resume cursor of a cut-short pass over them, `state/.pending-reply-tick-cursor` (`bin/fm-pending-reply-lib.sh`).
 - Per-session Herdr client memos, `state/.herdr-client.<session>`, that carry a client selection past the command substitution that made it (`bin/backends/herdr.sh`; [`herdr-backend.md`](herdr-backend.md) "Client selection").
 - Per-task claim ledgers, `state/<id>.claims.jsonl` ([`claim-ledger.md`](claim-ledger.md)).
 - Opt-in dispatch claim receipts under `state/ledger-claims/` (`bin/fm-ledger.sh`).
@@ -552,13 +554,14 @@ The instruction is a planned fresh start, a full handoff to a new session, only 
 A handoff for a failed compaction, a quota limit, or a harness switch is a deliberate handoff that the captain or the session starts on the same path.
 A fresh start asks the session to file its open asks, proposals, and orders as ledger items first, persist its decisions and durable knowledge, write the handoff from the ledger with `bin/fm-ledger.sh handoff` (or, when the backlog cannot be read, write the document by hand and record it with `bin/fm-order.sh handoff --doc`), and hand off to a successor.
 Anything learned after the document is recorded goes into durable records, never into an addendum file, because the successor reads only the hashed document and re-checks live records at pickup.
-A primary launches its successor with `bin/fm-handoff-launch.sh <handoff file>` on the home's recorded Orca or tmux backend.
+A primary launches its successor with `bin/fm-handoff-launch.sh <handoff file>` on the home's recorded Orca, tmux, or Herdr backend.
 The launcher and `bin/fm-handoff-ack.sh` implement the acknowledgement and lock-transfer contract owned by `bin/fm-handoff-lib.sh`; its header defines the records and watchdog events.
 Codex successors on Orca can acknowledge with `ORCA_TERMINAL_HANDLE` or `TERM_PROGRAM` stripped, including when a shared daemon serves their tool shells.
 The launcher binds the successor endpoint before acknowledgement, and the contract above owns its verification and refusal rules.
 The launcher refuses rather than guess when the backend or harness cannot be determined, and it does not end the current session before a committed transfer.
 Its `--help` owns background-launch and unfinished-exit behavior.
 Orca uses `orca agent launch` with a prompt argument; tmux executes direct argv.
+For Herdr placement and executable selection, see [Primary handoff](herdr-backend.md#primary-handoff).
 A tmux pane does not inherit the session's environment, so a tmux successor launched without an account choice is given the session's own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
 Orca owns the agent's permission posture; an explicit `auto` home setting currently refuses rather than substituting a shell launch.
 The successor may run on Codex, on agy, or on another signed-in `config/claude-accounts` entry, without changing any account pin, sign-in, or spend setting; the launcher's `--help` owns the options and their backend limits.
@@ -641,14 +644,16 @@ A new context (startup, resume, clear, or compact) clears the recorded handoff, 
 When a supervisor's pool runs short or out, `bin/fm-supervisor-failover.sh primary <handoff file>` or `FM_HOME=<home> bin/fm-supervisor-failover.sh secondmate <id>` replaces it while keeping its home, task records, and checks.
 The watchdog's quota guard nudge names these commands to the primary when a check finds a supervisor pool short or exhausted ([quota guard](watchdog.md)), and the primary runs them.
 The watchdog starts them itself only for a supervisor already stopped at a usage limit, and only with `supervisor-failover=on` ([watchdog supervisor failover](watchdog.md#supervisor-failover)).
-It first tries another signed-in Claude account with headroom, for a primary on tmux only, and then a comparable model on another verified runtime with measured headroom.
+It first tries another signed-in Claude account with headroom, for a primary on tmux or a secondmate that runs on Claude, and then a comparable model on another verified runtime with measured headroom.
+A secondmate moved to another account runs on it for that relaunch only, and a later relaunch returns it to its own pin.
 Stale quota data or an applicable scope that is not measured is never headroom, as the quota guard judges it.
 For a one-snapshot supervisor pool check with bounded history, use [`bin/fm-quota-guard.sh check`](../bin/fm-quota-guard.sh); its header owns the TOON interface and the separate watchdog interface.
 A primary is replaced through the verified handoff above, and a secondmate through `bin/fm-control.sh <id> relaunch`.
 It never signs in, spends, or edits an account pin, and it reports the replacement and the reason, or that no candidate has headroom.
 Its `--help` owns the candidate order, refusals, and output, and [`tests/fm-supervisor-failover.test.sh`](../tests/fm-supervisor-failover.test.sh) covers them.
 
-The comparable models come from `--candidate` or from `config/supervisor-failover-candidates`, which is local to each home and not inherited.
+The comparable models come from `--candidate`, from `config/supervisor-failover-candidates`, which is local to each home and not inherited, or else from the non-Claude entries of the shipped default [provider failover order](#provider-failover-configfailover-order); a custom `config/failover-order` never supplies supervisor candidates.
+The shipped models apply only when that file is absent: an empty or comment-only file declares no comparable models, so only the Claude account step runs.
 Each line is one `<harness>:<model>`, such as `codex:gpt-5.5`, in preference order; blank lines and lines that start with `#` are ignored.
 List only models of the supervisor's own reasoning class, because the script never invents a candidate or judges model strength.
 A provider refusal (429, rate, usage, or billing limit) instead moves the agent automatically under [provider failover](#provider-failover-configfailover-order).
@@ -658,18 +663,19 @@ A provider refusal (429, rate, usage, or billing limit) instead moves the agent 
 When a provider refuses a worker or the captain with an HTTP 429, a rate or usage limit, or a billing, credit, past-due, subscription, or account-hold error, Firstmate moves that agent to the next runtime in this home's failover order instead of letting it sit at an idle prompt.
 `bin/fm-failover.sh` is the one entry point; its `--help` owns the subcommands, output, exit codes, and bounds, and [`tests/fm-failover.test.sh`](../tests/fm-failover.test.sh) covers them.
 
-A ship or scout is detected two ways.
-A Claude worker's StopFailure hook, which `bin/fm-spawn.sh` installs, records the refusal for that turn end.
-For any runtime, the watcher also reads a refusal row the idle screen shows, except after a Claude turn end its hook already recorded as something else, and judges each screen once.
-On the first idle poll with either verdict, the watcher relaunches the worker in its same local copy, branch, and validation gates on the first eligible runtime in cyclic order after its current one, through `bin/fm-control.sh <id> relaunch`, with a note that carries the task's newest status events.
+A ship, scout, or second mate is detected two ways.
+A Claude worker's or second mate's StopFailure hook, which `bin/fm-spawn.sh` installs, records the refusal for that turn end.
+For a ship or scout on any runtime, the watcher also reads a refusal row the idle screen shows, except after a Claude turn end its hook already recorded as something else, and judges each screen once.
+For an idle second mate, the watcher acts when its hook records a refusal, or when its screen shows the usage-limit menu (`fm_wd_observe_dialog` names it `usage-limit`) with no hook record, judging each screen once and never typing into the menu.
+On the first idle poll with either verdict, the watcher relaunches the worker in its same local copy, branch, and validation gates, or a second mate in its same home, on the first eligible runtime in cyclic order after its current one, through `bin/fm-control.sh <id> relaunch`, with a note that carries the task's newest status events.
+A runtime that `bin/fm-control.sh` would refuse before it stops anything is skipped without spending an attempt: one not verified for that kind of agent, or any move off Claude that the `claude-tooling` check of `bin/fm-quota-reroute.sh` refuses.
+A second mate follows the same order and also skips any runtime that is not a verified supervisor runtime, so Muse and Kimi are skipped for it.
+A second mate moved to another declared Claude account runs on it for that launch only, its own account pin file is never edited, and a later relaunch without an account returns it to that pin.
 It wakes firstmate with a check naming the runtime change, or why no runtime took over.
 After a relaunch it reads the new session's screen for a short settle window: a session waiting on a launch prompt, a usage-limit screen, an empty screen, or a boot spinner is reported as relaunched and waiting rather than as switched, and a session that ended at launch is reported as a failed move.
 If startup cannot be verified within the reading budget, it reports the session as relaunched with startup unverified and asks firstmate to check its terminal.
 A usage-limit screen is never reported with wording that tells a person to type into that pane.
-The watcher and stall-watch never run provider failover for a second mate.
-The automatic route for a limit-blocked supervisor, a second mate included, is the watchdog's direct call to `bin/fm-supervisor-failover.sh` ([supervisor failover](#supervisor-failover)).
-`bin/fm-failover.sh worker <mate>` is a manual entry point for a second mate: it hands the mate to supervisor failover in the home that owns it, which keeps its home and its account pin.
-A captain-held, remote, finished, or deliberately stopped task is left alone, and each task allows 3 attempts an hour.
+A captain-held, remote, finished, or deliberately stopped task is left alone, a second mate's finished request does not count as finished, and each task allows 3 attempts an hour.
 The whole failover call, every relaunch included, ends strictly inside the watcher's stale grace, so a slow failover never makes the watcher itself look stopped.
 
 A Claude captain is detected by the tracked StopFailure hook in `.claude/settings.json`.
@@ -682,26 +688,27 @@ Every switch is recorded in the dispatch log as a `failover` event with its time
 
 The optional local `config/failover-order` lists one runtime per line, in preference order; blank lines and lines that start with `#` are ignored.
 An entry is `<harness>[:<model>][@<account>] [host=<ssh-host>]`.
-The account is `next`, `ordinary`, or one absolute path declared in `config/claude-accounts`, and only a `claude` entry names one; `claude@next` expands to every declared account other than the current one.
+The account is `next`, `ordinary`, or one absolute path declared in `config/claude-accounts`, and only a `claude` entry names one; `claude@next` expands to every declared account other than the current one, starting with the account after it in `config/claude-accounts` and wrapping around.
 Accounts compare by their config directory, so `ordinary` and a declared `$HOME/.claude` are one account.
 An unpinned Claude worker counts as running on the account the supervisor inherits, which holds only when the worker was spawned under that same `CLAUDE_CONFIG_DIR`.
 A `host=` entry is recorded as `host worktree handoff not implemented` in the dispatch log, and local candidates are considered.
 The remote transport currently cannot relocate a local task worktree.
 Preflight excludes accounts below 30% five-hour remaining.
-Without the file the order is `codex host=hetzner`, then local `codex`, `droid`, and `claude@next`.
+Without the file the order is `claude@next`, so a usage-limited Claude agent moves to another declared Claude account first, then the comparable models Gemini Neon (`agy:gemini-4-neon-high`), Muse Wonder (`muse:muse-wonder-1.0`), GPT Sol (`codex:gpt-6.2-sol`), and Kimi K3.1 Pro (`kimi:kimi-code/k3.1-pro`).
+Quota evidence still decides: a runtime whose `quota-axi` reading is exhausted is skipped, and unmeasured quota is disclosed and does not skip.
 After the final entry, selection resumes at the beginning of the order while skipping the refused runtime and runtimes already attempted during the current failover window.
 Example:
 
 ```text
 # Preferred order when a provider refuses an agent
-codex host=hetzner
-codex
-droid
 claude@next
+agy:gemini-4-neon-high
+codex host=hetzner
+codex:gpt-6.2-sol
 ```
 
 `bin/fm-failover.sh preflight` makes one real one-line call through each supported local runtime's CLI, and for each declared Claude account, then reads the five-hour and weekly percent left from `quota-axi`.
-Host entries stay unmeasured until worktree handoff is implemented, and a runtime with no supported probe is excluded.
+Host entries stay unmeasured until worktree handoff is implemented, and a runtime with no supported probe stays unmeasured rather than excluded.
 A runtime whose call fails, whose weekly window reads 0, or whose five-hour window reads under the floor is excluded from the night plan, which `bin/fm-failover.sh plan` prints and every failover honors for 12 hours.
 Only provider failover reads the night plan; ordinary dispatch does not consult it.
 An unreadable window is disclosed and does not exclude.
@@ -919,7 +926,7 @@ For spawn-capable adapters, the runtime session-provider backend controls where 
 | `tern` | Experimental; no dedicated real-backend CI lane | [`docs/tern-backend.md`](tern-backend.md) |
 | `hc` | Experimental; no dedicated real-backend CI lane | [`bin/backends/hc.sh`](../bin/backends/hc.sh) header |
 
-Treehouse remains the worktree provider for tmux, herdr, zellij, cmux, paseo, rex, t3code, tern, and hc, since herdr, zellij, cmux, paseo, rex, t3code, tern, and hc are session providers only; Orca provides both the task worktree and terminal endpoint.
+Treehouse remains the default worktree provider for tmux, herdr, zellij, cmux, paseo, rex, t3code, tern, and hc, since herdr, zellij, cmux, paseo, rex, t3code, tern, and hc are session providers only; a home can opt into Worktrunk instead (see [Worktree allocator](#worktree-allocator)), and Orca provides both the task worktree and terminal endpoint.
 
 ### Backend selection order
 
@@ -945,7 +952,7 @@ Paseo and tern stay explicit-only because their runtime markers leak into every 
 ### Accepted backends and secondmate limits
 
 Any value other than `tmux`, `herdr`, `zellij`, `orca`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, or `hc` is rejected until another adapter is implemented and verified.
-`fm-spawn.sh` accepts `tmux`, `herdr`, `zellij`, `orca`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, and `hc` for ship and scout tasks; `backend=orca`, `backend=cmux`, `backend=paseo`, `backend=tern`, and `backend=hc` all still refuse `--secondmate` until secondmate launch semantics are designed for each, while `backend=t3code` supports secondmates and runs only the `claude` and `codex` harnesses.
+`fm-spawn.sh` accepts `tmux`, `herdr`, `zellij`, `orca`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, and `hc` for ship and scout tasks; `backend=cmux`, `backend=paseo`, `backend=tern`, and `backend=hc` all still refuse `--secondmate` until secondmate launch semantics are designed for each, `backend=orca` admits `--secondmate` only for a local `droid` secondmate ([Orca limits](orca-backend.md#active-limits)), while `backend=t3code` supports secondmates and runs only the `claude` and `codex` harnesses.
 
 `codex-app` is not an accepted runtime backend yet; [`docs/codex-app-backend.md`](codex-app-backend.md) owns the Codex App boundary.
 
@@ -1435,7 +1442,7 @@ Any other malformed line is an error that refuses both a review run and a covere
 | `timeout` | 60 to 14400 seconds (default 1800) | The bound on one reviewer call. |
 | `council-config` | an absolute path to an AgentKit council roster | From review round three, a finding the seats disagree on goes to that council through `ak council run`, and stays open unless the council defers it. One answer stands for a head; a call that gives no answer leaves the finding waiting, and the next run asks again. With the key absent no council is asked, no stored council answer counts at the head it was given for or at a later head, and such a finding stays open. A later head then keeps a deferral it carries only when the seats still declared deferred it themselves at the head before. |
 | `ak` | absolute path to an executable agent-kit `ak` | Turns on the converging review: each round is recorded in a per-pull-request ledger, and agent-kit's `ak review scope` and `ak review decide` choose the next round and the verdict. Every seat id must map to a distinct agent-kit seat id. |
-| `repro` | `on` or `off` (default `off`) | Converging review only. With `on`, a fix-only round runs each reviewer-written reproduction at the head, and at the merge base only when it fails at the head, so a new finding it proves blocks. The script is not sandboxed and runs on the worker host. With `off`, no reproduction runs, and a new finding is filed as a follow-up unless it is a security, destructive or data-loss finding. |
+| `repro` | `on` or `off` (default `off`) | Converging review only. With `on`, a fix-only round runs each reviewer-written reproduction at the head, and at the merge base only when it fails at the head, so a new finding it proves blocks, subject to ak's severity rule. The script is not sandboxed and runs on the worker host. With `off`, no reproduction runs, and a new finding is filed as a follow-up unless it is a security, destructive or data-loss finding. |
 
 `<family>` is this home's own name for a model family, such as `anthropic` or `google`.
 Two reviews from one family count as one, so a run needs seats from at least two families.
@@ -1456,6 +1463,7 @@ council-config=<absolute path to the roster>
 `bin/fm-merge-review.sh` owns the verdict rule, the review rounds and the findings that carry across them, the tie-break, the converging review (`ak=`), the receipt and ledger format under `data/merge-review/`, the model identity evidence, and the limits of a local receipt.
 The `ship-landing` skill owns when a supervisor dispatches the review worker.
 This file holds only merges that go through `bin/fm-pr-merge.sh` for a repository a `require` line names; a merge made any other way, or in an unlisted repository, is not checked.
+Separately, every merge path needs an exact-head non-author review file whether or not this file names the repository, and an approved review here never stands in for that file ([`bin/fm-review-file-lib.sh`](../bin/fm-review-file-lib.sh) owns that rule and its review file).
 The file is a home-local setting and is not inherited by secondmate homes.
 
 ## Self-landing (config/self-land)
@@ -1493,6 +1501,16 @@ The watcher closes a merged ship task with no supervisor turn.
 This is on by default.
 Write `off` as the first line of the local, gitignored `config/auto-closeout` file to turn it off in this home.
 `bin/fm-closeout.sh` owns the conditions that keep a task, the retry timing and its environment overrides, and the closeout receipt.
+The file is a home-local setting and is not inherited by secondmate homes.
+
+## Salvage host (config/salvage-host)
+
+The local, gitignored `config/salvage-host` file names where the second copy of a salvage snapshot goes.
+Its first line is an ssh destination, such as a host alias for another of this operator's machines.
+There is no default: with no host configured, a copy that holds unlanded work is not snapshotted and nothing is removed.
+The destination must accept a non-interactive ssh login from this home's account.
+`bin/fm-salvage.sh` owns the remote folder, the checks and the receipt.
+Salvage does not handle a copy that has a submodule or an untracked folder that is its own repository, and it refuses that copy with nothing written or removed.
 The file is a home-local setting and is not inherited by secondmate homes.
 
 ## PR health monitor (config/pr-health-monitor)
@@ -1539,7 +1557,7 @@ The optional local, gitignored `config/lane-capacity` file says how many ship an
 `bin/fm-capacity.sh` reads it to report how many lanes are open for queued work, alongside running lanes, 1-minute load against logical cores, free memory, and free disk.
 With the file absent nothing changes: the report prints counts and host figures only, never invents a target, never advises holding dispatch, and nothing is published; a malformed value is reported as invalid rather than guessed.
 Persistent secondmates hold no lane.
-A lane whose task has recorded its ready PR frees its place, as project capacity does, while it still counts among the running lanes.
+A lane whose task is finished - its ready PR recorded, a done or failed outcome in its status log, or a written scout report - frees its place, as project capacity does, while it still counts among the running lanes; `fm_task_record_is_finished` in [`bin/fm-classify-lib.sh`](../bin/fm-classify-lib.sh) owns that predicate.
 The file is a per-machine choice and is not inherited by secondmate homes, so each home owns its own numbers.
 
 The first non-comment line is the cap, one non-negative integer, so a file holding only that integer keeps its earlier meaning.
@@ -2078,7 +2096,7 @@ On Zellij, cmux, Orca, Paseo, and tern a typed-plane Cursor send (a harness-nati
 
 For Muse's supported task kinds and secondmate restriction, see the [harness router](../.agents/skills/harness-adapters/SKILL.md#non-negotiable-safety); [README requirements](../README.md#requirements) list primary support.
 muse is verified for crewmate and scout launches ONLY, and `fm-spawn.sh` refuses it for a secondmate, because muse ships no usable hook surface for a primary session's turn-end supervision; [`docs/verification/muse.md`](verification/muse.md) owns that evidence.
-Droid is verified for crewmate and scout launches only; the [Droid adapter reference](../.agents/skills/harness-adapters/references/harness/droid.md) owns its worker limits, model discovery, selection, effort, and billing distinctions; [`runtime-backends.md`](verification/runtime-backends.md#factory-droid-cli) owns its live worker evidence and model selection mechanics.
+Droid is verified for crewmate and scout launches and for a local secondmate on the Orca route only; the [Droid adapter reference](../.agents/skills/harness-adapters/references/harness/droid.md) owns its worker limits, model discovery, selection, effort, and billing distinctions; [`runtime-backends.md`](verification/runtime-backends.md#factory-droid-cli) owns its live worker evidence and model selection mechanics.
 muse also needs a worker-reachable credential before spawning, and the portable fleet path is the `<config>/muse/auth.json` credential stored by `muse login`, because a caller-only `META_API_KEY` does not cross a long-lived backend daemon.
 
 gemini is likewise refused for secondmates because it has no primary supervision protocol; [its adapter reference](../.agents/skills/harness-adapters/references/harness/gemini.md) owns the credential precondition, canonical-launch wiring, and raw-launch limitations.
@@ -2394,6 +2412,7 @@ An empty, malformed, unreadable, or unusable per-secondmate pin refuses with its
 For example, `config/secondmate-accounts/work/claude-account` containing `/home/me/.claude-work` selects that existing Claude login for the local secondmate named `work`.
 Removing that file restores the primary home's account selection on the next launch.
 Every spawn, control-plane relaunch, and automatic recovery reads the durable setting again, never a previous task record or ambient account choice.
+The one exception is a [provider](#provider-failover-configfailover-order) or [supervisor failover](#supervisor-failover) move to another declared Claude account, which applies to that launch only and never edits the pin.
 After changing a live mate's pin, use `bin/fm-control.sh <id> relaunch` to apply it.
 The relaunch checks the selected pin before stopping the current agent.
 
@@ -2634,7 +2653,7 @@ The name is the project's registered name, which is its clone directory name and
 A line that is only `#`, or that begins with `#` followed by whitespace, is a comment, as is a `#` line whose last field is not an integer.
 A project name may begin with `#` when that `#` is written immediately against the rest of the name and the line ends with the project's capacity.
 A name that is `#`, or that begins with `#` and a space, cannot be declared, because that line is a comment.
-A place is held by every ship or scout on that project in the root home or any local secondmate home registered under it, including one working in a separate clone of the same origin, until its ready PR is recorded or it is cleaned up; a local-only ship or a scout holds its place until cleanup.
+A place is held by every ship or scout on that project in the root home or any local secondmate home registered under it, including one working in a separate clone of the same origin, until it is finished - its ready PR recorded, a done or failed outcome in its status log, or a written scout report - or it is cleaned up.
 The declaration is matched by the spawning clone's directory name, so clones of the same origin share the cap only when they use that same directory name.
 A clone of that origin under a different directory name finds no declaration and is not capped, though its workers are still counted as holders for a same-origin clone that is capped.
 When every place is held, an ordinary `bin/fm-spawn.sh` launch creates no record, leaves the backlog item queued, prints one `deferred:` line naming the holders, and exits 75, so Firstmate dispatches the item again once a place frees.
@@ -2951,6 +2970,53 @@ FM_DISPATCH_BASE_URL=http://127.0.0.1:8080
 
 The live rule-match evidence is recorded in [`verification/dispatch-resolve.md`](verification/dispatch-resolve.md).
 
+## Worktree allocator
+
+Write `worktrunk` to `config/worktree-allocator` to use Worktrunk v0.83.0 or later.
+A spawn or home seed can override the setting with `FM_WORKTREE_ALLOCATOR`.
+The accepted values are `treehouse` and `worktrunk`.
+The default is Treehouse.
+Worktrunk must be available as `wt` on `PATH`.
+[Worktrunk installation](https://worktrunk.dev/installation/)
+
+Worktrunk creates a separate checkout for each worker and each new secondmate home seeded with `-`.
+A secondmate seeded this way inherits the allocator setting for its workers.
+Orca manages its own worker worktrees.
+Relaunch and teardown follow the recorded checkout and allocator, including after the setting changes.
+Firstmate checks ownership before using or removing the copy.
+If creation is interrupted, the error names the allocation directory for inspection.
+A worker that may have run keeps its checkout for recovery.
+
+Firstmate runs Worktrunk without automatic hooks and leaves the task branch available after removal.
+Worktrunk backs up changes before a forced removal and needs a configured Git author identity to create that backup.
+Worktrunk commands such as `wt list` can inspect these copies.
+Firstmate's usual spawn, relaunch, and teardown commands continue to manage their lifecycle.
+
+To reuse a project's ignored build caches or dependencies in worker copies, create `config/worktrunk-copy-ignored` and list the intended paths in the project's `.worktreeinclude`.
+Worktrunk copies only matching ignored files.
+[Worktrunk copy-ignored](https://worktrunk.dev/step/#wt-step-copy-ignored)
+
+A Worktrunk worker enrolls a project clone owned by its home before creating the checkout.
+Enrollment lives in the clone's Git common directory and persists after worker teardown and allocator changes.
+Retiring a secondmate refuses while an allocation is unresolved, an enrolled clone has unpublished history or working changes, or deleting a clone would also delete Worktrunk recovery refs.
+Firstmate checks live origin heads before removing an enrolled clone and preserves the clone if the origin or surviving history cannot be verified.
+A managed clone with a legacy allocation can be explicitly enrolled with `FM_HOME=<owning home> bin/fm-worktrunk-adopt.sh <project> <checkout> <task-id>` while its journal and checkout ownership marker can still be verified.
+Older clones without surviving ownership evidence require operator inventory before retirement.
+
+### Worktrunk recovery refs
+
+A forced removal of a checkout with working changes stores them in the project clone as `refs/wt-backup/<branch>`, or `refs/wt-backup/HEAD` for a detached checkout.
+Firstmate never replaces an existing recovery ref, so a later forced removal that needs the same ref refuses, and secondmate retirement refuses while any recovery ref exists.
+To clear the way, work in the project clone and on the ref named by the refusal:
+
+1. Record the ref's object id with `git -C <project> rev-parse <ref>`.
+2. Inspect it with `git -C <project> show --stat <oid>` and `git -C <project> show <oid>:<path>`.
+3. Preserve anything still needed, for example with `git -C <project> branch <recovery-branch> <oid>` or by restoring files from it.
+4. Delete the ref only if it still points at the inspected object: `git -C <project> update-ref -d <ref> <oid>`.
+   Git refuses the deletion if the ref changed since you inspected it.
+
+Then rerun the refused teardown or retirement.
+
 ## Toolchain
 
 On session start the first mate detects what its required toolchain is missing or too old and lists each problem with its exact install or upgrade command, or with manual instructions.
@@ -2995,12 +3061,13 @@ The per-backend delta is required only for the backend resolved from `FM_BACKEND
 | `hc` | `hc`, `jq`, `treehouse` |
 
 The JSON-emitting adapters (`herdr`, `zellij`, `cmux`, `paseo`, `rex`, `tern`, `hc`) need `jq` because their spawn and liveness paths parse backend JSON.
-Every session-provider-only backend (`tmux`, `herdr`, `zellij`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, `hc`) uses `treehouse` for worktrees.
+Every session-provider-only backend (`tmux`, `herdr`, `zellij`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, `hc`) uses `treehouse` for worktrees by default.
 
 Backend tool availability uses the adapter's own executable resolver, so bootstrap and spawn agree on supported non-`PATH` locations such as cmux's bundled CLI and the Rex server bundle's `rex`.
 An unknown resolved backend emits `BACKEND_INVALID` and blocks dispatch instead of silently dropping its dependency delta or falling back to tmux.
 
-Orca provides both the task worktree and terminal endpoint (see "Runtime backend" above), so `backend=orca` requires only `orca` on top of the universal toolchain and skips both `treehouse` and every other backend's session CLI.
+Orca provides both the task worktree and terminal endpoint (see "Runtime backend" above), so `backend=orca` skips `treehouse` and every other backend's session CLI.
+With `worktree-allocator=worktrunk`, bootstrap checks Worktrunk and `jq` in place of `treehouse` for every backend, including Orca, because secondmate home seeding uses them independently of the runtime backend.
 A herdr, zellij, cmux, paseo, rex, t3code, tern, or hc home is therefore never told `tmux` is missing, and the `treehouse` durable-lease upgrade check runs only for the backends that actually use treehouse.
 
 **Feature-specific requirements**
@@ -4385,7 +4452,8 @@ FM_HUNG_LADDER_BUDGET=30   # seconds one hung-worker ladder observation may run 
 FM_DISPATCH_RECORD_CHECK_BUDGET=15   # seconds the watcher's hourly dispatch-record check may run before it is treated as a failed check; zero or invalid values use 15
 FM_WORKTREE_CLEANUP=1   # set to 0 to skip the watcher's linked-worktree cleanup pass; bin/fm-worktree-cleanup.sh owns the pass
 FM_PENDING_REPLY_SEND_BUDGET=120   # seconds the watcher's pending-reply recovery send may run; a send stopped at the bound is reconciled as delivery unknown, never failed; zero or invalid values use 120
-FM_PENDING_REPLY_OBSERVE_BUDGET=20   # seconds the watcher's busy-or-idle read of a pending-reply target pane may run; a read that does not finish counts as unknown for that cycle
+FM_PENDING_REPLY_OBSERVE_BUDGET=20   # seconds the watcher's busy-or-idle read of a pending-reply target, local pane or remote host, may run; a read that does not finish counts as unknown for that cycle; zero or invalid values use 20
+FM_PENDING_REPLY_TICK_BUDGET=30   # seconds of record servicing after which one pending-reply pass starts no further record; selection time is outside it, so a pass is selection plus budget plus the record in flight; the rest wait for later passes (bin/fm-pending-reply-lib.sh header); 0 means one record per pass, invalid values use 30
 FM_DAEMON_PROBE_BUDGET=20   # seconds one away-daemon supervisor-pane probe may run (bin/fm-supervise-daemon.sh header); zero or invalid values use 20
 FM_CONTROL_CWD_SCAN_BUDGET=20   # seconds the tmux absence proof's scan for processes working inside the task's copy may run; a scan that does not finish leaves absence unproven; zero or invalid values use 20
 FM_WATCH_LOCK_WAIT=10   # seconds the watcher waits for a PR-poll control or publish lock before deferring that work to its next sweep; zero or invalid values use 10

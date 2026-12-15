@@ -586,6 +586,7 @@ case "$*" in
   *"#{pane_pid}"*) printf '4242426\n'; exit 0 ;;
   *"#{pane_tty}"*) exit 0 ;;
   *"#{cursor_y}"*) printf '1\n'; exit 0 ;;
+  *"#{cursor_x}"*) printf '7\n'; exit 0 ;;
 esac
 case "${1:-}" in
   display-message) printf 'firstmate\n'; exit 0 ;;
@@ -627,6 +628,7 @@ case "${1:-}" in
       prev=$arg
     done
     if [ -n "$literal" ]; then
+      printf '%s\n' "$literal" > "$FM_FAKE_AGY_STATE.relaunch-probe"
       case "$literal" in
         ". '"*"'") staged=${literal#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || literal=$(cat "$staged") ;;
       esac
@@ -639,6 +641,9 @@ case "${1:-}" in
       esac
       exit 0
     fi
+    case " $* " in
+      *' C-u '*|*' Enter '*) rm -f "$FM_FAKE_AGY_STATE.relaunch-probe" ;;
+    esac
     case " $* " in
       *' Enter '*)
         case "$state" in
@@ -665,6 +670,10 @@ case "${1:-}" in
     exit 0
     ;;
   capture-pane)
+    if [ -f "$FM_FAKE_AGY_STATE.relaunch-probe" ]; then
+      cat "$FM_FAKE_AGY_STATE.relaunch-probe"
+      exit 0
+    fi
     if [ "${FM_FAKE_AGY_FAIL:-}" = signal ] && [ "$state" = busy ]; then
       parent=$PPID
       spawn_pid=
@@ -677,6 +686,17 @@ case "${1:-}" in
       [ -z "$spawn_pid" ] || kill -TERM "$spawn_pid"
       exit 1
     fi
+    end=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -E) end=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    case "$end" in
+      ''|*[!0-9]*) ;;
+      *) printf '%s\n' '$ '; exit 0 ;;
+    esac
     fake_screen; exit 0 ;;
 esac
 exit 0
@@ -686,6 +706,10 @@ SH
 #!/usr/bin/env bash
 case "$*" in
   '-p 4242426 -o comm=') printf -- '-bash\n' ;;
+  '-ww -p 4242426 -o args=') printf -- '-bash\n' ;;
+  '-p 4242426 -o pgid=') printf '4242426\n' ;;
+  '-p 4242426 -o stat=') printf 'Ss\n' ;;
+  '-p 4242426 -o tpgid=') printf '4242426\n' ;;
   '-axo pid=,ppid=,comm=')
     case "$(cat "$FM_FAKE_AGY_STATE" 2>/dev/null)" in
       herdr-dead-progress|herdr-dead-bg) printf '100 1 bash\n' ;;
@@ -696,6 +720,20 @@ case "$*" in
 esac
 SH
   chmod +x "$fakebin/ps"
+  cat > "$fakebin/pgrep" <<'SH'
+#!/usr/bin/env bash
+case "$*" in '-g 4242426') printf '4242426\n' ;; *) exec /usr/bin/pgrep "$@" ;; esac
+SH
+  chmod +x "$fakebin/pgrep"
+  cat > "$fakebin/bashenv" <<'SH'
+kill() {
+  if [ "${1:-}" = -INT ] && [ "${2:-}" = 4242426 ]; then
+    [ -z "${FM_FAKE_AGY_STATE:-}" ] || rm -f "$FM_FAKE_AGY_STATE.relaunch-probe"
+    return 0
+  fi
+  builtin kill "$@"
+}
+SH
   cat > "$fakebin/agy" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -807,6 +845,7 @@ run_agy_spawn() {
     HERDR_PANE_ID='' HERDR_SESSION='' HERDR_ENV='' HERDR_SOCKET_PATH='' \
     FM_FAKE_ENDPOINT_POOL="${FM_FAKE_ENDPOINT_POOL:-}" FM_FAKE_PROJECT="$proj" \
     FM_AGY_READY_POLLS=4 FM_AGY_POLL_INTERVAL=0 FM_AGY_MODELS_TIMEOUT="$models_timeout" \
+    BASH_ENV="$fakebin/bashenv" \
     PATH="$fakebin:$BASE_PATH" \
     "$SPAWN" "${spawn_args[@]}" "$@" 2>&1
 }
