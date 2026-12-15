@@ -369,32 +369,36 @@ send_enter_only() {  # <backend> <target> [session]
   esac
 }
 
-# True when the composer's pending line is exactly the fixed prompt (ours,
-# left unsent), so pressing Enter cannot submit anybody else's text.
-pending_is_fixed_prompt() {  # <screen> <draft-json>
+composer_matches() {
   local plain line glyph prefix='' row=-1 draft=${2:-'""'}
   ensure_classifiers
   plain=$(printf '%s.' "$1" | fm_composer_strip_ansi) || return 1
   plain=${plain%.}
-  _fm_composer_scan_screen "$plain" '' 1
+  _fm_composer_scan_screen "$plain" '' 1 || return 1
   _fm_composer_select_cursorless "$plain" "$plain" 0 || return 1
   [ "$FM_COMPOSER_SELECTED_KIND" = bare ] || return 1
   [ "$FM_COMPOSER_SELECTED_FIRST" -eq "$FM_COMPOSER_SELECTED_LAST" ] || return 1
   while IFS= read -r line; do
     row=$((row + 1))
-    [ "$row" -ge "$FM_COMPOSER_SELECTED_FIRST" ] || continue
-    if [ "$row" -eq "$FM_COMPOSER_SELECTED_FIRST" ]; then
+    if [ "$row" -lt "$FM_COMPOSER_SELECTED_FIRST" ]; then
+      if fm_composer_leading_agent_glyph_var glyph "$line"; then return 1; fi
+    elif [ "$row" -eq "$FM_COMPOSER_SELECTED_FIRST" ]; then
       fm_composer_leading_agent_glyph_var glyph "$line" || return 1
-      prefix=${line#*"$glyph"}
+      [[ $line = "$glyph"* ]] || return 1
+      prefix=${line#"$glyph"}
       prefix=${prefix# }
     elif [[ $line = *[![:space:]]* ]]; then
+      if [ -z "$3" ] && [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
+        && [ "$FM_COMPOSER_SCAN_PI_OPEN" -eq "$((row - 2))" ] && [ "$FM_COMPOSER_SCAN_PI_CLOSE" -eq "$row" ]; then
+        break
+      fi
       _fm_composer_codex_footer_run "$plain" "$row" || return 1
       break
     else
-      [ -z "$2" ] || return 1
+      [ -n "$3" ] && [ -z "$2" ] || return 1
     fi
   done <<< "$plain"
-  jq -en --argjson draft "$draft" --arg prefix "$prefix" --arg text "$(fm_nudge_text)" '
+  jq -en --argjson draft "$draft" --arg prefix "$prefix" --arg text "$3" '
     ($draft | type == "string") and ($prefix + $draft == $text)
   ' >/dev/null
 }
@@ -587,13 +591,15 @@ process_captain() {  # <captain-json> [force]
   fi
   if [ -n "${OBS_DRAFT:-}" ]; then
     composer=pending
+  elif [ "$composer" = empty ] && [ -z "$dialog" ] && ! composer_matches "$OBS_SCREEN" "$OBS_DRAFT" ''; then
+    composer=unknown
   fi
   [ -n "$composer" ] || composer=unknown
 
   # Our own fixed prompt left unsent by an earlier pass: submit it (Enter only)
   # instead of reporting the composer as someone else's text.
   if [ "$composer" != empty ] && [ -z "$dialog" ] && [ "$last_nudge" -gt 0 ] \
-     && pending_is_fixed_prompt "$OBS_SCREEN" "$OBS_DRAFT"; then
+     && composer_matches "$OBS_SCREEN" "$OBS_DRAFT" "$(fm_nudge_text)"; then
     extra=$(jq -nc --arg t "${OBS_TARGET:-}" --arg b "$backend" '{target:$t, backend:$b}')
     decision=$(jq -nc '{event:"nudge",severity:"info",reason:"submitted own fixed prompt left unsent in composer (Enter only)",should_send:true}')
     if cfg_mode_is_act; then

@@ -603,7 +603,7 @@ done
 printf '{"ok":true,"result":{}}\n'
 SH
   chmod +x "$bin/orca"
-  for scenario in edited history continuation after-footer duplicate missing-space extra-space blank-edit split-edit \
+  for scenario in edited history nested prior nested-draft continuation after-footer duplicate missing-space extra-space blank-edit split-edit \
     missing-separator multiline screen-break blank-split blank-footer bare wrapped leading-space trailing-space matching footer; do
     home=$(write_home "orca-$scenario" '[{"id":"alpha","backend":"orca","handle":"term-123","open_work":{"repos":[]}}]')
     printf '{"last_nudge_epoch":1999999700}\n' > "$home/state/captains/alpha.json"
@@ -612,6 +612,9 @@ SH
     case "$scenario" in
       edited) draft="my unfinished edit" ;;
       history) screen+=$'\n❯ my unfinished edit'; draft='' ;;
+      nested) screen=$'› my unfinished note\n  › '"$FIXED"; draft='' ;;
+      prior) screen=$'❯ my unfinished note\n› '"$FIXED"; draft='' ;;
+      nested-draft) screen=$'› my unfinished note\n  ›'; draft=$FIXED ;;
       continuation) screen+=$'\nContext 100% left'; draft='' ;;
       after-footer) screen+=$'\ngpt-5.5 xhigh · Context 100% left\nmy unfinished edit'; draft='' ;;
       duplicate) draft=$FIXED ;;
@@ -649,6 +652,23 @@ SH
   pass "fm-captain-nudge: orca Enter-only survives Orca 1.4.310 empty --text refusal"
 }
 
+test_nudge_refuses_ambiguous_empty_composer() {
+  local cap home screen scenario
+  for scenario in prior extra edited; do
+    case "$scenario" in
+      prior) screen=$'› my unfinished note\n  ›' ;;
+      extra) screen=$'›\nmy unfinished note' ;;
+      edited) screen='› my unfinished note' ;;
+    esac
+    cap=$(fixture_captain 25 true "" empty "$screen" 1999998500) || fail "fixture failed: $scenario"
+    home=$(write_home "empty-$scenario" "[$cap]") || fail "setup failed: $scenario"
+    run_once "$home" || fail "nudge failed: $scenario"
+    assert_equals blocker "$(last_event "$home")" "ambiguous composer must block: $scenario"
+    [ ! -s "$home/send.log" ] || fail "sent into ambiguous composer: $scenario"
+  done
+  pass "fm-captain-nudge: prior input, extra rows and edits prevent a fresh nudge"
+}
+
 fm_test_run \
   test_help_and_usage \
   test_decide_nudge_happy_path \
@@ -676,6 +696,7 @@ fm_test_run \
   test_expand_path_literal_tilde \
   test_herdr_idle_tracks_screen_change_not_heartbeat \
   test_once_submits_own_unsent_prompt_only \
+  test_nudge_refuses_ambiguous_empty_composer \
   test_herdr_dead_pin_follows_the_homes_live_captain_handle \
   test_a_forced_pane_read_failure_never_follows_the_live_handle \
   test_orca_enter_only_survives_orca_14310_empty_text_refusal
