@@ -90,11 +90,10 @@
 # for the common case where there is no remote at all.
 # Safety is proved again after task processes are reaped, before backlog-close
 # publication, branch deletion, or worktree return.
-# Teardown also refuses (even with --force) while a worktree or retired
-# secondmate home (or any forced-child worktree) holds an active Lavish session
-# or when Lavish session state cannot
-# be inspected (bin/fm-lavish-lib.sh owns the detection contract).
-# Scout tasks (kind=scout in meta) carve out of that check: their worktree is
+# The Lavish guard in bin/fm-lavish-lib.sh applies even to scouts, --force,
+# retiring secondmate homes and their child worktrees. A late refusal retains
+# the checkout but does not undo earlier steps such as creating a release tag.
+# Scouts (kind=scout in meta) skip the landed-work check: their worktree is
 # declared scratch and the report at data/<task-id>/report.md is the work
 # product. Teardown proceeds only once the report exists and the shared
 # unresolved-decision completion gate verifies its captain-held inventory.

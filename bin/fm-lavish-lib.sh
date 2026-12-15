@@ -4,6 +4,13 @@
 #
 # Usage: . bin/fm-lavish-lib.sh
 #
+# Check the same LAVISH_AXI_STATE_DIR as Lavish (default $HOME/.lavish-axi).
+# A missing state.json permits cleanup. An inspection error blocks it.
+# An artifact inside the target by recorded or resolved path protects it,
+# even if Git ignores the file. Open, feedback and unknown states block cleanup.
+# An ended session clears the guard only when no pending prompts, queued
+# prompts or artifact failures remain. A process-event registration alone
+# does not keep the worktree.
 fm_lavish_check_worktree() {
   local target=$1 dir=${LAVISH_AXI_STATE_DIR:-$HOME/.lavish-axi} match
   FM_LAVISH_ERROR=

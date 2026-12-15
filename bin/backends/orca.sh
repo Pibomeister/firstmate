@@ -377,7 +377,7 @@ try {
 # Orca's own refusals in force: a live terminal or agent session, or a dirty
 # tree, then fails the removal instead of being overridden. Neither form
 # passes `--delete-branch`.
-fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path] [--no-force]
+fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path] [--no-force|""] [removal callback]
   local worktree_id=${1:-} worktree_path=${2:-} out orca_rc=0 json_error='' json_rc=0 path_inspection path_state path_error err_file
   local -a force_args=(--force) remove_command=(fm_orca_cli)
   if [ -n "${4:-}" ]; then
@@ -482,7 +482,7 @@ verdict("clear", "");
 ' "$worktree_id" || printf 'unknown\tOrca worktree %s could not be classified' "$worktree_id"
 }
 
-fm_backend_orca_worktree_path() {
+fm_backend_orca_worktree_path() {  # <worktree-id> [recorded path for already-removed recovery]
   local worktree_id=${1:-} out path
   [ -n "$worktree_id" ] || { echo "error: missing Orca worktree id; cannot resolve worktree path" >&2; return 1; }
   fm_backend_orca_tool_check || return 1

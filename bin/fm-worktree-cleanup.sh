@@ -7,11 +7,9 @@
 # One decision line per linked worktree, and one line for each main checkout
 # the scan sees. A main checkout is never removed. A worktree that a task record
 # (worktree= or home= in any local home's state/*.meta) or a Treehouse pool owns,
-# or that has a live Orca terminal, is reported and left in place. A worktree
-# holding an active Lavish session
-# (bin/fm-lavish-lib.sh), or whose Lavish session state cannot be read, is also
-# reported and left in place. So is a
-# worktree whose path contains another registered worktree, because removing it
+# or that has a live Orca terminal, is reported and left in place. The Lavish
+# guard (bin/fm-lavish-lib.sh) can also block cache pruning and removal.
+# The pass retains a worktree containing another registered worktree because removing it
 # would destroy that worktree before its own checks run. When task records or an
 # installed Orca cannot be read, the worktree is reported and left in place. A
 # worktree with a live process whose working directory is inside it is skipped.
@@ -272,7 +270,8 @@ cache_root_of() {
 
 # prune_landed_caches <worktree>: 0 when the tree holds no untracked files
 # beyond known caches and profiles (pruning them, unless this is a dry run),
-# 1 when another untracked file is present, 2 when the tree cannot be read.
+# 1 when another untracked file is present, 2 when the tree cannot be read,
+# 3 when the Lavish guard has already reported a refusal.
 # Callers must already have proved the work has landed.
 prune_landed_caches() {
   local wt=$1 status_file=$SCRATCH/prune-status line path root
@@ -499,7 +498,8 @@ remove_orca_worktree() {
 }
 
 # 0 when the directory is gone, 1 when removal is refused, 2 when Orca accepted
-# the removal and the directory is still there at the end of the wait. Orca
+# the removal and the directory is still there at the end of the wait,
+# 3 when the Lavish guard has already reported a refusal. Orca
 # answers success at once and removes the directory afterward.
 remove_with_owner() {
   local repo=$1 wt=$2 orca_listed=$3 waited=0

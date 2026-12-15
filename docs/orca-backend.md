@@ -92,13 +92,16 @@ Limitation: a captain session that started before that setting existed, or with 
 Cleanup keeps all shared Firstmate safety checks.
 A scout still requires its report and completed decision inventory.
 A ship still refuses dirty or unlanded work.
-Before releasing an existing worktree, cleanup resolves the recorded Orca worktree id and verifies its path matches the recorded worktree path.
-A missing, unreadable, or mismatched identity preserves metadata and stops rather than deleting anything.
-After those checks, Firstmate closes the exact terminal and releases the exact worktree with Orca's worktree command.
-If that removal returns `selector_not_found`, cleanup treats the worktree as already removed only when the recorded path is confirmed absent.
+Teardown verifies the Orca worktree ID and path before closing the recorded terminal.
+It checks the target again with a fresh Orca lookup before each removal attempt, even if the recorded directory has disappeared.
+An unverifiable or mismatched target stops teardown and preserves task metadata.
+For scouts and forced teardown, the initial lookup can confirm that the worktree is already gone.
+At removal, the same recovery applies if the worktree disappeared after verification.
+Recovery requires both an Orca `selector_not_found` response and confirmed absence of the recorded path.
 An omitted recorded path, an existing path (including a dangling symlink), or a path lookup error refuses that recovery; other Orca removal errors also stop cleanup.
-The same removal rule applies to forced secondmate child cleanup and spawn abort cleanup; `bin/backends/orca.sh` owns the implementation and `tests/fm-backend-orca.test.sh` pins the boundary.
-It never raw-deletes an Orca worktree.
+The same recovery rule applies to forced secondmate child cleanup and to removal errors during spawn abort.
+Firstmate removes the verified worktree only through Orca.
+`bin/backends/orca.sh` owns removal and `tests/fm-backend-orca.test.sh` pins the recovery boundary.
 A close the CLI never attempted, because `orca` is not on the path, stops cleanup with the metadata intact even under `--force`: removing those records would leave nothing on disk naming a terminal that may still be live.
 Reinstall the CLI and rerun; [`verification/runtime-backends.md`](verification/runtime-backends.md) "Endpoint close" owns what this arm can and cannot prove about its own close.
 

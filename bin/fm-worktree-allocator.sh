@@ -235,7 +235,7 @@ fm_worktrunk_checkout_absent() { # <project> <worktree>
   done
 }
 
-fm_worktrunk_remove() ( # <project> <worktree> <task id> <owning home> [--force]
+fm_worktrunk_remove() ( # <project> <worktree> <task id> <owning home> [--force|""] [pre-removal check]
   local project=$1 path=$2 binary reply common backup_lock dirty branch head refs home stage
   local -a options=()
   case "${5:-}" in

@@ -1473,7 +1473,7 @@ fm_backend_kill() {  # <backend> <target>
   esac
 }
 
-fm_backend_remove_worktree() {  # <backend> <worktree-id> [recorded-worktree-path] [--no-force]
+fm_backend_remove_worktree() {  # <backend> <arguments to fm_backend_orca_remove_worktree>
   local backend=$1
   shift
   fm_backend_source "$backend" || return 1
@@ -1483,7 +1483,7 @@ fm_backend_remove_worktree() {  # <backend> <worktree-id> [recorded-worktree-pat
   esac
 }
 
-fm_backend_worktree_path() {  # <backend> <worktree-id>
+fm_backend_worktree_path() {  # <backend> <arguments to fm_backend_orca_worktree_path>
   local backend=$1
   shift
   fm_backend_source "$backend" || return 1
