@@ -1,0 +1,23 @@
+{
+  "rules": [
+    {
+      "when": "The home is on the gemini-fresh allowance because AGY Gemini remaining is high on a fresh row.",
+      "use": [
+        { "harness": "codex", "model": "gpt-6.2-sol", "effort": "medium" },
+        { "harness": "droid", "model": "gpt-5.6-terra" }
+      ],
+      "why": "quota-alloc:gemini-fresh. Captains stay on AGY gemini-4-neon-high. Workers use Codex gpt-6.2-sol, then Droid for crew and scout only."
+    },
+    {
+      "when": "The home is on the claude-out allowance because every in-use Claude weekly window is exhausted on fresh data.",
+      "use": [
+        { "harness": "codex", "model": "gpt-6.2-sol", "effort": "medium" },
+        { "harness": "droid", "model": "gpt-5.6-terra" }
+      ],
+      "why": "quota-alloc:claude-out. Do not start a new Claude captain. Workers stay off Claude."
+    }
+  ],
+  "default": [
+    { "harness": "codex", "model": "gpt-6.2-sol", "effort": "medium" }
+  ]
+}

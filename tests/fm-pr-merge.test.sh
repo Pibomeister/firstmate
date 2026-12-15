@@ -39,6 +39,56 @@ FJ_STALE_HEAD=dddddddddddddddddddddddddddddddddddddddd
 
 JQ_BIN=$(command -v jq) || fail "these tests read glab's JSON with the real jq, which was not found"
 REAL_MV=$(command -v mv) || fail "these tests need mv to simulate a failed poll publish"
+REAL_SHASUM=$(command -v shasum) || fail 'these tests need shasum for merge evidence'
+if ! command -v sqlite3 >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  mkdir -p "$TMP_ROOT/sqlite3-fallback"
+  cat > "$TMP_ROOT/sqlite3-fallback/sqlite3" <<'PY'
+#!/usr/bin/env python3
+import sqlite3, sys
+from pathlib import Path
+args = sys.argv[1:]
+readonly = False
+sep = "|"
+pos = []
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "-readonly":
+        readonly = True
+    elif a in ("-batch", "-noheader", "-bail"):
+        pass
+    elif a == "-separator":
+        i += 1
+        sep = args[i]
+    elif a == "-init":
+        i += 1
+    elif a.startswith("-"):
+        pass
+    else:
+        pos.append(a)
+    i += 1
+db_path = pos[0]
+sql = " ".join(pos[1:]) if len(pos) > 1 else sys.stdin.read()
+if readonly:
+    conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+else:
+    conn = sqlite3.connect(db_path, timeout=30)
+try:
+    s = sql.strip()
+    if s.upper().startswith("SELECT") and ";" not in s.rstrip(";"):
+        for row in conn.execute(sql).fetchall():
+            print(sep.join("" if v is None else str(v) for v in row))
+    else:
+        conn.executescript(sql)
+        conn.commit()
+finally:
+    conn.close()
+PY
+  chmod +x "$TMP_ROOT/sqlite3-fallback/sqlite3"
+  PATH="$TMP_ROOT/sqlite3-fallback:$PATH"
+  BASE_PATH=$PATH
+  export PATH
+fi
 
 # Build a fresh sandbox for one test case: a state dir with task metadata and a
 # directory for its forge-command mocks. Echoes the case directory.
@@ -57,7 +107,8 @@ make_case() {
     "worktree=$case_dir/wt" \
     "project=$case_dir/project" \
     "kind=ship" \
-    "mode=no-mistakes"
+    "mode=no-mistakes" \
+    "${FM_TEST_AUTHOR_META[@]}"
   printf '%s\n' \
     'state=MERGED' \
     'merged=true' \
@@ -79,7 +130,7 @@ make_case() {
 # name is given as classic:<context> or ruleset:<context>; with no names the
 # branch is unprotected and has no rules. Args: case_dir [kind:name]...
 write_github_required() {
-  local case_dir=$1 spec contexts='' checks='' rules='' protected=false
+  local case_dir=$1 spec contexts='' checks='' rules='' protected=false tip
   shift
   for spec in "$@"; do
     case "$spec" in
@@ -94,8 +145,9 @@ write_github_required() {
       *) fail "write_github_required: unknown spec '$spec'" ;;
     esac
   done
-  printf '{"name":"main","protected":%s,"protection":{"enabled":%s,"required_status_checks":{"enforcement_level":"%s","contexts":[%s],"checks":[%s]}}}\n' \
-    "$protected" "$protected" "$([ "$protected" = true ] && echo non_admins || echo off)" "$contexts" "$checks" \
+  tip=$(git -C "$case_dir/wt" rev-parse origin/main)
+  printf '{"name":"main","commit":{"sha":"%s"},"protected":%s,"protection":{"enabled":%s,"required_status_checks":{"enforcement_level":"%s","contexts":[%s],"checks":[%s]}}}\n' \
+    "$tip" "$protected" "$protected" "$([ "$protected" = true ] && echo non_admins || echo off)" "$contexts" "$checks" \
     > "$case_dir/github-branch.json"
   printf '[{"type":"deletion"}%s]\n' "${rules:+,$rules}" > "$case_dir/github-required-rules.json"
 }
@@ -181,6 +233,12 @@ SH
   cat > "$case_dir/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
+view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
+printf '%s\n' "${GH_HOST:-}" >> "$view_dir/github-hosts"
+if [ -f "$view_dir/require-canonical-host" ] && [ "${GH_HOST:-}" != github.com ]; then
+  echo 'error: wrong GitHub host' >&2
+  exit 1
+fi
 case "${1:-} ${2:-}" in
   "pr view")
     case " $* " in
@@ -219,10 +277,47 @@ case "${1:-} ${2:-}" in
           fi
         fi
         view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
+        if [ -f "$view_dir/automerge-off-after-view" ]; then
+          printf 'off\n' > "$view_dir/home/data/bug-bot/handoff/automerge"
+        fi
+        if [ -f "$view_dir/automerge-record-after-view" ]; then
+          printf 'changed\n' >> "$view_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+        fi
+        if [ -f "$view_dir/automerge-switch-extra-newline-after-view" ]; then
+          printf '\n' >> "$view_dir/home/data/bug-bot/handoff/automerge"
+        fi
+        if [ -f "$view_dir/automerge-retarget-after-view" ]; then
+          jq '.baseRefName="release"' "$view_dir/github-view.json" > "$view_dir/view.tmp"
+          mv "$view_dir/view.tmp" "$view_dir/github-view.json"
+        fi
+        if [ -f "$view_dir/automerge-base-tip-after-view" ]; then
+          jq '.commit.sha="cccccccccccccccccccccccccccccccccccccccc"' "$view_dir/github-branch.json" > "$view_dir/branch.tmp"
+          mv "$view_dir/branch.tmp" "$view_dir/github-branch.json"
+        fi
+        if [ -f "$view_dir/automerge-run-cancel-after-view" ]; then
+          sqlite3 "$NM_HOME/state.sqlite" "UPDATE runs SET status='cancelled' WHERE id='run-1'"
+        fi
+        if [ -f "$view_dir/automerge-receipt-after-view" ]; then
+          printf 'changed\n' >> "$view_dir/home/data/task-x1/verify.json"
+        fi
+        if [ -f "$view_dir/automerge-config-after-view" ]; then
+          printf 'changed\n' >> "$view_dir/home/config/merge-gate.json"
+        fi
+        if [ -f "$view_dir/automerge-check-neutral-after-view" ]; then
+          jq '.check_runs[0].conclusion="neutral"' "$view_dir/github-runs.json" > "$view_dir/runs.tmp"
+          mv "$view_dir/runs.tmp" "$view_dir/github-runs.json"
+        fi
+        if [ -f "$view_dir/automerge-human-hold-after-view" ]; then
+          printf '[{"body":"hold","user":{"type":"User"}}]\n' > "$view_dir/github-comments.json"
+        fi
         if [ -f "$view_dir/github-head-after-view" ]; then
           cp "$view_dir/github-head-after-view" "$view_dir/github-server-head"
           rm -f "$view_dir/github-head-after-view"
         fi
+        exit 0
+        ;;
+      *'headRefOid,baseRefName,baseRefOid'*)
+        cat "$FM_TEST_GH_VIEW_JSON"
         exit 0
         ;;
       *headRefOid*)
@@ -281,6 +376,12 @@ case "${1:-} ${2:-}" in
       echo 'error: could not reach the GitHub API' >&2
       exit 1
     fi
+    case " $* " in
+      *headRefOid*)
+        view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
+        if [ -f "$view_dir/github-landed-head" ]; then cat "$view_dir/github-landed-head"; else cat "$FM_TEST_GH_HEAD"; fi
+        exit 0 ;;
+    esac
     cat "$FM_TEST_GH_OUTCOME"
     exit 0
     ;;
@@ -288,6 +389,21 @@ case "${1:-} ${2:-}" in
     # The required-check reads: the branch itself, and its rules read without
     # the merge-queue filter the queue reader below applies.
     case " $* " in
+      *" /repos/"*"/commits/"*"/check-runs"*)
+        cat "$FM_TEST_GH_RUNS"
+        exit $? ;;
+      *" /repos/"*"/pulls/"*"/reviews?"*)
+        cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-reviews.json"
+        exit $? ;;
+      *" /repos/"*"/issues/"*"/comments?"*)
+        cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-comments.json"
+        exit $? ;;
+      *" /repos/"*"/pulls/"*"/comments?"*)
+        cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-inline.json"
+        exit $? ;;
+      *" /repos/"*"/pulls/"*)
+        cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-pr.json"
+        exit $? ;;
       *" repos/"*"/compare/"*)
         view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
         [ ! -e "$view_dir/review-compare-fail" ] || exit 1
@@ -340,6 +456,25 @@ case "${1:-} ${2:-}" in
           exit 1
         fi
         cat "$FM_TEST_GH_BRANCH"
+        view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
+        branch_reads=$(($(cat "$view_dir/branch-reads" 2>/dev/null || echo 0) + 1))
+        printf '%s\n' "$branch_reads" > "$view_dir/branch-reads"
+        if [ "$branch_reads" -ge 2 ] && [ -f "$view_dir/automerge-flip-during-base-tip" ]; then
+          case $(cat "$view_dir/automerge-flip-during-base-tip") in
+            receipt) printf 'changed\n' >> "$view_dir/home/data/task-x1/verify.json" ;;
+            switch) printf 'off\n' > "$view_dir/home/data/bug-bot/handoff/automerge" ;;
+            config) printf 'changed\n' >> "$view_dir/home/config/merge-gate.json" ;;
+            record) printf 'changed\n' >> "$view_dir/home/data/bug-bot/handoff/merge/TKT-1.json" ;;
+            check) jq '.check_runs[0].conclusion="neutral"' "$view_dir/github-runs.json" > "$view_dir/runs.tmp" && mv "$view_dir/runs.tmp" "$view_dir/github-runs.json" ;;
+            hold) printf '[{"body":"hold","user":{"type":"User"}}]\n' > "$view_dir/github-comments.json" ;;
+            label) jq '.labels=[{"name":"hold"}]' "$view_dir/github-pr.json" > "$view_dir/pr.tmp" && mv "$view_dir/pr.tmp" "$view_dir/github-pr.json" ;;
+            run) sqlite3 "$NM_HOME/state.sqlite" "UPDATE runs SET status='cancelled' WHERE id='run-1'" ;;
+          esac
+          rm "$view_dir/automerge-flip-during-base-tip"
+        fi
+        if [ -f "$view_dir/automerge-switch-off-during-base-tip" ]; then
+          printf 'off\n' > "$view_dir/home/data/bug-bot/handoff/automerge"
+        fi
         exit 0
         ;;
     esac
@@ -742,8 +877,36 @@ glab_merge_line() {
   grep -F ' mr merge ' "$1" || true
 }
 
+# Every merge needs an exact-head non-author review file
+# (bin/fm-review-file-lib.sh). Unless a case sets FM_TEST_NO_REVIEW_FILE, give
+# the requested pull request one at each head the case can present: the
+# caller's --expected-head, the live and updated GitHub heads, and the GitLab
+# and Forgejo fixture heads. A case that tests the review rule itself opts out
+# and writes its own.
+write_case_reviews() {  # <case_dir> <task-id> <url> [merge args...]
+  [ "$#" -ge 3 ] || return 0
+  local case_dir=$1 home url=$3 head pinned='' file
+  home=${FM_TEST_HOME:-$case_dir/home}
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --expected-head) pinned=${2:-}; shift ;;
+      --) break ;;
+    esac
+    shift
+  done
+  for head in "$pinned" "$MR_HEAD" "$MR_STALE_HEAD" "$FJ_HEAD" "$FJ_STALE_HEAD" \
+    "$(cat "$case_dir/github-head" 2>/dev/null || true)" \
+    "$(cat "$case_dir/github-head-after-update" 2>/dev/null || true)"; do
+    [[ "$head" =~ ^[0-9a-f]{40}$|^[0-9a-f]{64}$ ]] || continue
+    file=$(fm_test_review_file "$home" "$url" "$head" 2>/dev/null) || continue
+    [ -n "$file" ] || continue
+  done
+}
+
 run_pr_merge() {
   local case_dir=$1 rc; shift
+  [ -n "${FM_TEST_NO_REVIEW_FILE:-}" ] || write_case_reviews "$case_dir" "$@"
   FM_ROOT_OVERRIDE="$ROOT" \
   FM_HOME="${FM_TEST_HOME:-$case_dir/home}" \
   FM_STATE_OVERRIDE="$case_dir/state" \
@@ -777,6 +940,9 @@ run_pr_merge() {
   FM_TEST_AWAY_MUTATE_RC="$case_dir/away-mutate-rc" \
   FM_TEST_AWAY_WORDS_AT_MERGE="$case_dir/away-words-at-merge" \
   FM_TEST_REAL_MV="$REAL_MV" \
+  FM_TEST_REAL_SHASUM="$REAL_SHASUM" \
+  FM_TEST_REAL_JQ="$JQ_BIN" \
+  FM_TEST_CASE="$case_dir" \
   FM_TEST_GLAB_LOG="$case_dir/glab.log" \
   FM_TEST_GLAB_JSON="$case_dir/mr.json" \
   FM_TEST_TEA_LOG="$case_dir/tea.log" \
@@ -827,6 +993,65 @@ test_verified_merge_records_pr_and_head() {
     "records-before-merge: pr_head= was not recorded"
   assert_logged_gh_merge "$case_dir" 9 example/repo --squash
   pass "fm-pr-merge records pr= and pr_head= for a verified GitHub merge"
+}
+
+# No merge without an exact-head non-author review saved before it
+# (bin/fm-review-file-lib.sh). A pinned head is refused before any forge call; an
+# unpinned merge is refused at the live head the forge would merge.
+test_merge_needs_an_exact_head_non_author_review() {
+  local case_dir rc url=https://github.com/example/repo/pull/9 head=deadbeefcafefeed0000000000000000deadbeef
+  local other=1234567812345678123456781234567812345678
+
+  case_dir=$(make_case review-file-pinned-missing)
+  add_gh_mocks "$case_dir" "$head"
+  : > "$case_dir/gh-axi.log"
+  : > "$case_dir/gh.log"
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "review-file-pinned-missing: a merge with no review file must refuse"
+  assert_grep 'no exact-head non-author review file exists' "$case_dir/stderr" \
+    "review-file-pinned-missing: the refusal did not name the review file"
+  [ ! -s "$case_dir/gh.log" ] && [ ! -s "$case_dir/gh-axi.log" ] \
+    || fail "review-file-pinned-missing: the forge was called before the review was checked"
+  assert_no_grep '^pr=' "$case_dir/state/task-x1.meta" \
+    "review-file-pinned-missing: a refused merge recorded its pull request"
+
+  # A review of another head never stands for the live head.
+  case_dir=$(make_case review-file-live-other-head)
+  add_gh_mocks "$case_dir" "$head"
+  fm_test_review_file "$case_dir/home" "$url" "$other" >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "review-file-live-other-head: a review of another head must refuse"
+  assert_grep "head $head" "$case_dir/stderr" \
+    "review-file-live-other-head: the refusal did not name the live head"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "review-file-live-other-head: the forge merge ran without a review of its head"
+
+  # The author's own model reviewing its own head does not count.
+  case_dir=$(make_case review-file-same-model)
+  add_gh_mocks "$case_dir" "$head"
+  fm_test_review_file "$case_dir/home" "$url" "$head" tool=claude model=claude-test-author \
+    seat=claude:second >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "review-file-same-model: a same-model review must refuse"
+  assert_grep "is the author's model" "$case_dir/stderr" \
+    "review-file-same-model: the refusal did not name the author model"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "review-file-same-model: the forge merge ran on an author-model review"
+
+  # A non-author review at the live head lets the merge proceed.
+  fm_test_review_file "$case_dir/home" "$url" "$head" >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "review-file-same-model: a non-author review must allow the merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 9 example/repo --squash
+  pass "fm-pr-merge refuses a missing, other-head, or author-model review and merges with a non-author one"
 }
 
 # The forge call is the point of no return: once gh-axi has merged, nothing this
@@ -2847,6 +3072,336 @@ test_expected_head_matching_reaches_each_forge() {
   pass "fm-pr-merge sends a matching --expected-head to each forge"
 }
 
+prepare_automerge_case() {
+  local case_dir=$1 head=$2 base_sha receipt_hash
+  add_gh_mocks "$case_dir" "$head"
+  mkdir -p "$case_dir/home/data/bug-bot/handoff/merge" "$case_dir/home/data/task-x1" "$case_dir/nm"
+  printf 'green\n' > "$case_dir/home/data/bug-bot/handoff/automerge"
+  printf '{"schema":"fm-merge-gate-config.v1","repository":"example/repo","check_app_id":42,"checks":["ci"]}\n' > "$case_dir/home/config/merge-gate.json"
+  printf '{"head_sha":"%s","pipeline_run":"run-1","repro_exit_code":0,"verify_exit_code":0}\n' "$head" > "$case_dir/home/data/task-x1/verify.json"
+  receipt_hash=$(shasum -a 256 "$case_dir/home/data/task-x1/verify.json" | awk '{print $1}')
+  printf '{"task_id":"task-x1","head_sha":"%s","pipeline_run":"run-1","verify_receipt":"%s","verify_sha256":"%s"}\n' \
+    "$head" "$case_dir/home/data/task-x1/verify.json" "$receipt_hash" > "$case_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  printf '{"total_count":1,"check_runs":[{"id":1,"name":"ci","head_sha":"%s","status":"completed","conclusion":"success","app":{"id":42}}]}\n' "$head" > "$case_dir/github-runs.json"
+  printf '[]\n' > "$case_dir/github-reviews.json"
+  printf '[]\n' > "$case_dir/github-comments.json"
+  printf '[]\n' > "$case_dir/github-inline.json"
+  printf '{"head":{"sha":"%s"},"labels":[]}\n' "$head" > "$case_dir/github-pr.json"
+  base_sha=$(git -C "$case_dir/wt" rev-parse origin/main)
+  sqlite3 "$case_dir/nm/state.sqlite" "CREATE TABLE runs (id TEXT, status TEXT, branch TEXT, head_sha TEXT, pr_url TEXT, review_approved_head_sha TEXT, last_pushed_sha TEXT, last_pushed_at INTEGER, ci_ready_at INTEGER);
+    INSERT INTO runs VALUES ('run-1','running','fm/TKT-1-colors','$head','https://github.com/example/repo/pull/201','$head','$head',100,200);
+    CREATE TABLE step_results (run_id TEXT, step_name TEXT, status TEXT, override_reason TEXT, skip_reason TEXT, approval_reason TEXT);
+    INSERT INTO step_results (run_id, step_name, status) VALUES
+      ('run-1','intent','completed'),('run-1','rebase','completed'),('run-1','review','completed'),
+      ('run-1','test','completed'),('run-1','document','completed'),('run-1','lint','completed'),
+      ('run-1','push','completed'),('run-1','pr','completed'),('run-1','ci','running');"
+  [ -n "$base_sha" ] || fail 'automerge fixture has no base SHA'
+}
+
+run_automerge_case() {
+  local case_dir=$1 head=$2 config record receipt base_sha
+  config="$case_dir/home/config/merge-gate.json"
+  record="$case_dir/home/data/bug-bot/handoff/merge/TKT-1.json"
+  receipt="$case_dir/home/data/task-x1/verify.json"
+  base_sha=$(git -C "$case_dir/wt" rev-parse origin/main)
+  NM_HOME="$case_dir/nm" \
+    FM_PR_MERGE_AUTOMERGE_SWITCH="$case_dir/home/data/bug-bot/handoff/automerge" \
+    FM_PR_MERGE_AUTOMERGE_EXPECTED=green \
+    FM_PR_MERGE_AUTOMERGE_CONFIG="$config" \
+    FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256="$(shasum -a 256 "$config" | awk '{print $1}')" \
+    FM_PR_MERGE_AUTOMERGE_RECORD="$record" \
+    FM_PR_MERGE_AUTOMERGE_RECORD_SHA256="$(shasum -a 256 "$record" | awk '{print $1}')" \
+    FM_PR_MERGE_AUTOMERGE_VERIFY_FILE="$receipt" \
+    FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256="$(shasum -a 256 "$receipt" | awk '{print $1}')" \
+    FM_PR_MERGE_AUTOMERGE_BASE_BRANCH=main \
+    FM_PR_MERGE_AUTOMERGE_BASE_SHA="$base_sha" \
+    FM_PR_MERGE_AUTOMERGE_RUN_ID=run-1 \
+    FM_PR_MERGE_AUTOMERGE_TASK_BRANCH=fm/TKT-1-colors \
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/201 --expected-head "$head"
+}
+
+test_automerge_helper_boundary_refuses_stale_evidence() {
+  local case_dir head rc
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case automerge-boundary-clean)
+  prepare_automerge_case "$case_dir" "$head"
+  run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "automerge boundary clean case: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" 'clean automerge boundary did not submit a merge'
+  assert_grep 'fm-pr-merge: forge submission attempted' "$case_dir/stderr" 'clean automerge boundary did not report its forge attempt'
+  for kind in retarget base-tip switch-extra-newline run-cancel receipt switch-during-base \
+    config-during-base record-during-base check-neutral human-hold hold-label run-during-base wrong-landed-head; do
+    case_dir=$(make_case "automerge-boundary-$kind")
+    prepare_automerge_case "$case_dir" "$head"
+    case "$kind" in
+      retarget) touch "$case_dir/automerge-retarget-after-view" ;;
+      base-tip) touch "$case_dir/automerge-base-tip-after-view" ;;
+      switch-extra-newline) touch "$case_dir/automerge-switch-extra-newline-after-view" ;;
+      run-cancel) touch "$case_dir/automerge-run-cancel-after-view" ;;
+      receipt) printf 'receipt\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      switch-during-base) printf 'switch\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      config-during-base) printf 'config\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      record-during-base) printf 'record\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      check-neutral) printf 'check\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      human-hold) printf 'hold\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      hold-label) printf 'label\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      run-during-base) printf 'run\n' > "$case_dir/automerge-flip-during-base-tip" ;;
+      wrong-landed-head) printf '%s\n' cccccccccccccccccccccccccccccccccccccccc > "$case_dir/github-landed-head" ;;
+    esac
+    set +e
+    run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    [ "$rc" -eq 1 ] || fail "$kind must refuse in automerge pre-submission or outcome check: exit=$rc stderr=$(cat "$case_dir/stderr")"
+    case "$kind" in
+      wrong-landed-head)
+        assert_grep 'pr merge' "$case_dir/gh.log" 'wrong-head fixture never reached forge submission'
+        assert_grep 'fm-pr-merge: forge submission attempted' "$case_dir/stderr" 'wrong-head fixture lacks forge-attempt result'
+        assert_grep 'merged head differs from reviewed head' "$case_dir/stderr" 'wrong-head fixture refused before the landed-head check' ;;
+      *)
+        assert_no_grep 'pr merge' "$case_dir/gh.log" "$kind reached forge submission"
+        assert_no_grep 'fm-pr-merge: forge submission attempted' "$case_dir/stderr" "$kind falsely reported a forge attempt" ;;
+    esac
+    if [ -e "$case_dir/automerge-flip-during-base-tip" ]; then
+      fail "$kind did not flip evidence during the helper base-tip read"
+    fi
+  done
+  pass 'bug-bot automerge helper rechecks base, switch, run and landed head'
+}
+
+test_automerge_boundary_does_not_change_ordinary_merge() {
+  local case_dir head
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case ordinary-merge-with-retarget)
+  add_gh_mocks "$case_dir" "$head"
+  touch "$case_dir/automerge-retarget-after-view"
+  GH_HOST=enterprise.invalid run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/201 --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "ordinary merge changed: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" 'ordinary merge unexpectedly used bug-bot base guard'
+  assert_no_grep 'fm-pr-merge: forge submission attempted' "$case_dir/stderr" 'ordinary caller emitted a bug-bot forge-attempt result'
+  [ "$(sort -u "$case_dir/github-hosts")" = enterprise.invalid ] || fail 'ordinary caller lost its selected GitHub host'
+  pass 'ordinary merge behavior is unchanged without bug-bot environment'
+}
+
+test_automerge_pins_canonical_github_host() {
+  local case_dir head
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case automerge-canonical-host)
+  prepare_automerge_case "$case_dir" "$head"
+  touch "$case_dir/require-canonical-host"
+  GH_HOST=enterprise.invalid run_automerge_case "$case_dir" "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "automerge did not pin GitHub.com: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" 'canonical-host automerge did not reach forge submission'
+  [ "$(sort -u "$case_dir/github-hosts")" = github.com ] || fail 'automerge GitHub calls did not all use the canonical host'
+  pass 'bug-bot automerge pins GitHub.com without changing ordinary callers'
+}
+
+test_automerge_config_snapshot_keeps_required_checks() {
+  local case_dir head rc
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case automerge-config-snapshot)
+  prepare_automerge_case "$case_dir" "$head"
+  jq '.checks=["ci","integration"]' "$case_dir/home/config/merge-gate.json" > "$case_dir/config.tmp"
+  mv "$case_dir/config.tmp" "$case_dir/home/config/merge-gate.json"
+  cp "$case_dir/home/config/merge-gate.json" "$case_dir/original-config.json"
+  jq --arg head "$head" '.total_count=2 | .check_runs += [{"id":2,"name":"integration","head_sha":$head,"status":"completed","conclusion":"neutral","app":{"id":42}}]' "$case_dir/github-runs.json" > "$case_dir/runs.tmp"
+  mv "$case_dir/runs.tmp" "$case_dir/github-runs.json"
+  cat > "$case_dir/fakebin/shasum" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = "$FM_TEST_CASE/home/config/merge-gate.json" ] && [ -e "$FM_TEST_CASE/restore-config-on-live-hash" ]; then
+    cp "$FM_TEST_CASE/original-config.json" "$arg"
+    rm "$FM_TEST_CASE/restore-config-on-live-hash"
+  fi
+done
+"$FM_TEST_REAL_SHASUM" "$@"
+for arg in "$@"; do
+  case "${arg##*/}" in
+    fm-merge-config.*)
+      if [ -e "$FM_TEST_CASE/swap-config-on-snapshot-hash" ]; then
+        "$FM_TEST_REAL_JQ" '.checks=["ci"]' "$FM_TEST_CASE/home/config/merge-gate.json" > "$FM_TEST_CASE/config.tmp"
+        mv "$FM_TEST_CASE/config.tmp" "$FM_TEST_CASE/home/config/merge-gate.json"
+        mv "$FM_TEST_CASE/swap-config-on-snapshot-hash" "$FM_TEST_CASE/restore-config-on-live-hash"
+      fi ;;
+  esac
+done
+SH
+  chmod +x "$case_dir/fakebin/shasum"
+  touch "$case_dir/swap-config-on-snapshot-hash"
+  set +e
+  run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'transient config must not hide neutral integration check'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'transient config reached forge submission'
+  [ ! -e "$case_dir/swap-config-on-snapshot-hash" ] || fail 'config swap hook did not run'
+  pass 'automerge uses the hashed config snapshot for required checks'
+}
+
+test_automerge_switch_off_during_helper_preflight_refuses() {
+  local case_dir head rc
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case automerge-switch-off)
+  prepare_automerge_case "$case_dir" "$head"
+  touch "$case_dir/automerge-off-after-view"
+  set +e
+  run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'automerge off during preflight must refuse'
+  assert_grep 'automerge switch changed before forge submission' "$case_dir/stderr" \
+    "automerge switch refusal must name the reason: $(cat "$case_dir/stderr")"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'automerge switch off must prevent forge submission'
+  pass 'automerge switch off during helper preflight refuses before forge submission'
+}
+
+test_automerge_record_change_during_helper_preflight_refuses() {
+  local case_dir head rc
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case automerge-record-change)
+  prepare_automerge_case "$case_dir" "$head"
+  touch "$case_dir/automerge-record-after-view"
+  set +e
+  run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'automerge record change during preflight must refuse'
+  assert_grep 'merge record changed before forge submission' "$case_dir/stderr" \
+    'automerge record refusal must name the reason'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'automerge record change must prevent forge submission'
+  pass 'automerge record change during helper preflight refuses before forge submission'
+}
+
+test_automerge_verification_proof_boundary() {
+  local case_dir head empty_diff state proj gate att_tmp att_hash att_path rc
+  head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  empty_diff='sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+
+  setup_pr_merge_proof() {
+    local d=$1
+    prepare_automerge_case "$d" "$head"
+    state="$d/runner-state"
+    proj="$d/project"
+    gate="$d/gatebin/ak-gate.mjs"
+    mkdir -p "$state/attestations" "$state/evidence" "$proj" "$d/gatebin"
+    chmod 700 "$state" "$state/attestations" "$state/evidence"
+    chmod 755 "$d/gatebin"
+    cat > "$gate" <<'JS'
+import fs from "node:fs";
+import path from "node:path";
+const args = process.argv.slice(2);
+const evDir = args[args.indexOf("--dir") + 1];
+const caseDir = path.dirname(path.dirname(evDir));
+if (fs.existsSync(path.join(caseDir, "proof-gate-refuse"))) {
+  process.stdout.write(JSON.stringify({run_id: "ak-run-1", outcome: "refused", reasons: [{code: "unattested-verifier"}]}));
+  process.exit(1);
+}
+process.stdout.write(fs.readFileSync(path.join(caseDir, "ak-decision.json"), "utf8"));
+process.exit(0);
+JS
+    chmod 644 "$gate"
+    att_tmp="$d/att.tmp.json"
+    cat > "$att_tmp" <<JSON
+{"schema":"runner-verifier-attestation","schema_version":3,"provenance":"supervisor-readback-bubblewrap-v3","oracle_hash":"sha256:1111111111111111111111111111111111111111111111111111111111111111","id":"att-1","run_id":"ak-run-1","receipt_id":"rcpt-1","check":"paired-check","verifier_seat":"seat-verifier","implementer_seat":"seat-impl","build_implementer_seats":["seat-impl"],"excluded_lineage":["seat-impl"],"source_revision":{"revision":"$head","diff_hash":"$empty_diff"},"exit_status":0,"recorded_by":"ak runner run-verify","structured_result":{"required":["setup","reproduction","neighbor"],"status":"passed"}}
+JSON
+    att_hash=$(shasum -a 256 "$att_tmp" | awk '{print $1}')
+    att_path="$state/attestations/${att_hash}.json"
+    mv "$att_tmp" "$att_path"
+    cat > "$d/ak-decision.json" <<JSON
+{"run_id":"ak-run-1","transition":"ship","head":{"revision":"$head","diff_hash":"$empty_diff"},"outcome":"allowed","reasons":[],"inputs":{"phase":["verify"],"evidence":[{"id":"rcpt-1","schema":"verification","hash":"sha256:4444444444444444444444444444444444444444444444444444444444444444"}],"admitted":[{"id":"rcpt-1","schema":"verification","hash":"sha256:4444444444444444444444444444444444444444444444444444444444444444"}]}}
+JSON
+    jq --arg st "$state" --arg g "$gate" --arg p "$proj" \
+      '.verification_proof={mode:"both",state_dir:$st,ak_gate:$g,project_dir:$p,require_protected_bubblewrap:true}' \
+      "$d/home/config/merge-gate.json" > "$d/cfg.tmp"
+    mv "$d/cfg.tmp" "$d/home/config/merge-gate.json"
+    jq --arg pf "$att_path" --arg ph "$att_hash" \
+      '.proof_attestation=$pf | .proof_attestation_sha256=$ph | .proof_run_id="ak-run-1"' \
+      "$d/home/data/bug-bot/handoff/merge/TKT-1.json" > "$d/rec.tmp"
+    mv "$d/rec.tmp" "$d/home/data/bug-bot/handoff/merge/TKT-1.json"
+  }
+
+  case_dir=$(make_case automerge-proof-pass)
+  setup_pr_merge_proof "$case_dir"
+  : > "$case_dir/attempt-marker"
+  FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256="$(shasum -a 256 "$gate" | awk '{print $1}')" \
+    FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE="$case_dir/attempt-marker" \
+    run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "valid proof-gated automerge should merge: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" 'valid proof-gated automerge did not reach forge submission'
+  [ "$(cat "$case_dir/attempt-marker")" = attempted ] || fail 'private attempt marker was not written'
+
+  case_dir=$(make_case automerge-proof-gate-hash-mismatch)
+  setup_pr_merge_proof "$case_dir"
+  : > "$case_dir/attempt-marker"
+  set +e
+  FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256=0000000000000000000000000000000000000000000000000000000000000000 \
+    FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE="$case_dir/attempt-marker" \
+    run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'changed proof gate hash must refuse before forge submission'
+  assert_grep 'verification proof gate script changed before merge' "$case_dir/stderr" \
+    "changed proof gate hash refusal must name the reason: $(cat "$case_dir/stderr")"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'changed proof gate hash reached forge submission'
+  [ -z "$(cat "$case_dir/attempt-marker")" ] || fail 'refused pre-submit must not write attempt marker'
+
+  case_dir=$(make_case automerge-proof-omitted-env)
+  setup_pr_merge_proof "$case_dir"
+  set +e
+  run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'omitting proof env vars under proof-gated config must refuse'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'omitted proof env reached forge submission'
+
+  case_dir=$(make_case automerge-proof-tampered-att)
+  setup_pr_merge_proof "$case_dir"
+  printf ' ' >> "$att_path"
+  set +e
+  FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256="$(shasum -a 256 "$gate" | awk '{print $1}')" \
+    run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'tampered proof attestation must refuse before forge submission'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'tampered proof attestation reached forge submission'
+
+  case_dir=$(make_case automerge-proof-ak-gate-refused)
+  setup_pr_merge_proof "$case_dir"
+  touch "$case_dir/proof-gate-refuse"
+  set +e
+  FM_PR_MERGE_AUTOMERGE_PROOF_FILE="$att_path" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_SHA256="$att_hash" \
+    FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID=ak-run-1 \
+    FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256="$(shasum -a 256 "$gate" | awk '{print $1}')" \
+    run_automerge_case "$case_dir" "$head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'refused ak-gate proof must refuse before forge submission'
+  assert_no_grep 'pr merge' "$case_dir/gh.log" 'refused ak-gate proof reached forge submission'
+
+  case_dir=$(make_case automerge-proof-non-github-refused)
+  prepare_automerge_case "$case_dir" "$head"
+  set +e
+  FM_PR_MERGE_AUTOMERGE_SWITCH="$case_dir/home/data/bug-bot/handoff/automerge" \
+    FM_PR_MERGE_AUTOMERGE_EXPECTED=green \
+    run_pr_merge "$case_dir" task-x1 "$MR_URL" --expected-head "$MR_HEAD" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" 'bug-bot automerge on non-GitHub URL must refuse'
+  assert_grep 'bug-bot automerge requires github.com' "$case_dir/stderr" \
+    "non-GitHub automerge refusal must name github.com: $(cat "$case_dir/stderr")"
+  pass 'automerge helper enforces verification_proof bindings before forge submission'
+}
+
 test_expected_head_mismatch_refuses_before_merge() {
   local case_dir rc old new
   old=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -3125,6 +3680,25 @@ test_covered_repository_needs_an_approved_review_at_the_expected_head() {
   assert_logged_gh_merge "$case_dir" 221 example/repo --squash
   assert_grep "merge-review: approved head=$head" "$case_dir/stderr" \
     "merge-review-approved: the merge did not report the review verdict it relied on"
+
+  # Approved at the exact head, but no exact-head non-author review file was
+  # saved: the two-model approval never stands in for that file.
+  url=https://github.com/example/repo/pull/225
+  case_dir=$(make_case merge-review-approved-no-file)
+  head=$(seed_merge_review "$case_dir" "$url" APPROVE)
+  assert_grep "merge-review: approved head=$head" "$case_dir/review.out" \
+    "merge-review-approved-no-file: the seeded review did not approve: $(cat "$case_dir/review.err")"
+  add_gh_mocks "$case_dir" "$head"
+  : > "$case_dir/gh-axi.log"
+  : > "$case_dir/gh.log"
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "merge-review-approved-no-file: an approved two-model review without a review file must refuse"
+  assert_grep 'no exact-head non-author review file exists' "$case_dir/stderr" \
+    "merge-review-approved-no-file: the refusal did not name the missing review file: $(cat "$case_dir/stderr")"
+  [ ! -s "$case_dir/gh.log" ] && [ ! -s "$case_dir/gh-axi.log" ] \
+    || fail "merge-review-approved-no-file: the forge was called without a review file"
 
   # No --expected-head: nothing names the reviewed commit, so nothing is read.
   url=https://github.com/example/repo/pull/222
@@ -3727,108 +4301,6 @@ test_secondmate_without_parent_binding_is_loud() {
   pass "a secondmate home that cannot report upward says so instead of merging in silence"
 }
 
-test_github_behind_update_refuses_concurrent_head_change() {
-  local case_dir rc scenario old_head raced_head updated_head actual_head
-  old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  raced_head=cccccccccccccccccccccccccccccccccccccccc
-  updated_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  for scenario in no-pin expected-pin; do
-    case_dir=$(make_case "github-behind-concurrent-$scenario")
-    add_gh_mocks "$case_dir" "$old_head"
-    jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
-    mv "$case_dir/view.tmp" "$case_dir/github-view.json"
-    jq --arg head "$updated_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
-      "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-    printf '%s\n' "$raced_head" > "$case_dir/github-head-after-view"
-    printf '%s\n' "$updated_head" > "$case_dir/github-head-after-update"
-    set -- --update-branch
-    [ "$scenario" != expected-pin ] || set -- "$@" --expected-head "$old_head"
-    set +e
-    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6189 "$@" \
-      > "$case_dir/stdout" 2> "$case_dir/stderr"
-    rc=$?
-    set -e
-    actual_head=$(cat "$case_dir/github-server-head")
-    [ "$actual_head" = "$raced_head" ] \
-      || fail "github-behind-concurrent-$scenario: unchecked replacement head was changed to $actual_head; expected $raced_head"
-    expect_code 1 "$rc" "github-behind-concurrent-$scenario: a concurrent push must refuse"
-    assert_grep 'HTTP 422' "$case_dir/stderr" \
-      "github-behind-concurrent-$scenario: refusal must surface the head-mismatch response"
-    assert_absent "$case_dir/github-update-done" \
-      "github-behind-concurrent-$scenario: the rejected update changed the source branch"
-    assert_no_grep 'pr merge' "$case_dir/gh.log" \
-      "github-behind-concurrent-$scenario: merged after the head mismatch"
-    [ "$(grep -c '/pulls/6189/update-branch' "$case_dir/gh.log")" -eq 1 ] \
-      || fail "github-behind-concurrent-$scenario: must make one bound request without retrying the replacement head"
-    assert_grep "api --method PUT repos/example/repo/pulls/6189/update-branch -f expected_head_sha=$old_head" \
-      "$case_dir/gh.log" "github-behind-concurrent-$scenario: update did not name the preflight head"
-  done
-  pass "fm-pr-merge refuses a concurrent source-head change before updating, with or without --expected-head"
-}
-
-test_github_updated_head_other_refusals_stop_waiting() {
-  local case_dir rc blocker waiting visibility visible_head reason reads advice violations=''
-  local old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  local new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  for visibility in updated delayed; do
-    visible_head=$new_head
-    [ "$visibility" != delayed ] || visible_head=$old_head
-    for blocker in draft closed conflict required-source; do
-      for waiting in pending missing; do
-        case_dir=$(make_case "github-behind-blocker-$visibility-$blocker-$waiting")
-        add_gh_mocks "$case_dir" "$old_head"
-        write_github_required "$case_dir" ruleset:ci
-        jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
-        mv "$case_dir/view.tmp" "$case_dir/github-view.json"
-        jq --arg head "$visible_head" --arg waiting "$waiting" --arg blocker "$blocker" '
-          .mergeStateStatus = "CLEAN" | .headRefOid = $head |
-          .statusCheckRollup = (if $waiting == "pending" then
-            [{"__typename":"CheckRun","name":"ci","status":"IN_PROGRESS","conclusion":null}]
-          else [] end) |
-          if $blocker == "draft" then .isDraft = true
-          elif $blocker == "closed" then .state = "CLOSED"
-          elif $blocker == "conflict" then .mergeable = "CONFLICTING" | .mergeStateStatus = "DIRTY"
-          else . end' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-        printf '%s\n' "$visible_head" > "$case_dir/github-head-after-update"
-        case "$blocker" in
-          draft) reason='the pull request is a draft' ;;
-          closed) reason='state is "CLOSED", not open' ;;
-          conflict) reason='mergeStateStatus is DIRTY' ;;
-          required-source)
-            reason='the branch protection summary for base branch main could not be read'
-            printf '%s\n' 'HTTP 502: required-check source unavailable' > "$case_dir/github-branch-fail-after-update"
-            ;;
-        esac
-        set +e
-        FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=1 \
-          run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6190 --update-branch \
-          > "$case_dir/stdout" 2> "$case_dir/stderr"
-        rc=$?
-        set -e
-        expect_code 1 "$rc" "$visibility-$blocker-$waiting: the updated head must refuse"
-        assert_grep "$reason" "$case_dir/stderr" "$visibility-$blocker-$waiting: missing the actual refusal reason"
-        assert_no_grep 'pr merge' "$case_dir/gh.log" "$visibility-$blocker-$waiting: merged despite a blocker"
-        assert_absent "$case_dir/state/.control-task-x1.lock" "$visibility-$blocker-$waiting: task control lock remained held"
-        assert_absent "$case_dir/state/.afk-contract.lock" "$visibility-$blocker-$waiting: away-authority lock remained held"
-        [ "$(grep -c '/pulls/6190/update-branch' "$case_dir/gh.log")" -eq 1 ] \
-          || fail "$visibility-$blocker-$waiting: the update request was repeated"
-        reads=$(grep -c 'statusCheckRollup' "$case_dir/gh.log")
-        advice=false
-        if grep -q 'checks are not ready\|once its checks pass' "$case_dir/stderr"; then advice=true; fi
-        printf 'observation: visibility=%s blocker=%s waiting=%s preflight_reads=%s retry_advice=%s\n' \
-          "$visibility" "$blocker" "$waiting" "$reads" "$advice"
-        # Collect every masking combination before reporting a regression failure.
-        [ "$reads" -eq 2 ] || violations="$violations $visibility-$blocker-$waiting retried after the blocker;"
-        [ "$advice" = false ] || violations="$violations $visibility-$blocker-$waiting suggested waiting for checks;"
-      done
-    done
-  done
-  [ -z "$violations" ] || fail "$violations"
-  pass "fm-pr-merge immediately refuses draft, closed, conflicting, or unreadable updated heads despite pending or missing checks"
-}
-
-test_github_updated_head_other_refusals_stop_waiting
-test_github_behind_update_refuses_concurrent_head_change
 test_github_zero_exit_queue_required_refuses_with_exact_retry
 test_github_closed_unqueued_outcome_omits_retry_flags
 test_github_agreeing_queue_rules_keep_retry_guidance
@@ -4071,10 +4543,10 @@ test_backend_override_bypasses_unreadable_user_config() {
   pass "fm-pr-merge honors a backend override over an unreadable user configuration"
 }
 
-test_github_behind_update_requires_opt_in_and_passing_guards() {
+test_github_behind_branch_is_never_updated() {
   local case_dir rc scenario head
   head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  for scenario in no-consent red draft unreadable-authority away-queue; do
+  for scenario in no-consent consent red draft unreadable-authority away-queue; do
     case_dir=$(make_case "github-behind-guard-$scenario")
     add_gh_mocks "$case_dir" "$head"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
@@ -4112,258 +4584,14 @@ test_github_behind_update_requires_opt_in_and_passing_guards() {
       "github-behind-guard-$scenario: a refused merge reached the forge"
     [ "$(cat "$case_dir/github-head")" = "$head" ] \
       || fail "github-behind-guard-$scenario: the source head changed"
-    if [ "$scenario" = no-consent ]; then
-      assert_grep 'requires explicit --update-branch consent' "$case_dir/stderr" \
-        "github-behind-guard-no-consent: refusal did not explain the opt-in"
-    fi
+    case "$scenario" in
+      no-consent | consent)
+        assert_grep 'update the branch, save a review file for the new head, then merge' "$case_dir/stderr" \
+          "github-behind-guard-$scenario: the refusal did not say to review the updated head before merging: $(cat "$case_dir/stderr")"
+        ;;
+    esac
   done
-  pass "fm-pr-merge updates behind branches only with explicit opt-in after all guards pass"
-}
-
-test_github_behind_update_keeps_expected_head_pin() {
-  local case_dir rc scenario expected old_head new_head
-  old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  for scenario in initial-mismatch updated-mismatch; do
-    case_dir=$(make_case "github-behind-expected-$scenario")
-    add_gh_mocks "$case_dir" "$old_head"
-    jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
-    mv "$case_dir/view.tmp" "$case_dir/github-view.json"
-    jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
-      "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-    printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-    expected=$old_head
-    [ "$scenario" != initial-mismatch ] || expected=cccccccccccccccccccccccccccccccccccccccc
-    set +e
-    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6188 \
-      --update-branch --expected-head "$expected" \
-      > "$case_dir/stdout" 2> "$case_dir/stderr"
-    rc=$?
-    set -e
-    expect_code 1 "$rc" "github-behind-expected-$scenario: a mismatched head must refuse"
-    assert_grep "not the expected head $expected" "$case_dir/stderr" \
-      "github-behind-expected-$scenario: refusal must retain the caller's head pin"
-    assert_no_grep 'pr merge' "$case_dir/gh.log" \
-      "github-behind-expected-$scenario: merged a head the caller did not pin"
-    if [ "$scenario" = initial-mismatch ]; then
-      assert_no_grep '/update-branch' "$case_dir/gh.log" \
-        "github-behind-expected-$scenario: updated before the caller's head matched"
-      [ "$(cat "$case_dir/github-head")" = "$old_head" ] \
-        || fail "github-behind-expected-$scenario: changed the unapproved source head"
-    else
-      assert_grep "api --method PUT repos/example/repo/pulls/6188/update-branch -f expected_head_sha=$old_head" "$case_dir/gh.log" \
-        "github-behind-expected-$scenario: explicit consent should permit the update"
-      [ "$(cat "$case_dir/github-head")" = "$new_head" ] \
-        || fail "github-behind-expected-$scenario: the consented update did not advance"
-    fi
-  done
-  pass "fm-pr-merge retains --expected-head before and after a consented behind-branch update"
-}
-
-test_github_updated_head_failure_refuses_without_waiting_for_pending() {
-  local case_dir rc kind old_head new_head
-  old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  for kind in check-run status-context; do
-    case_dir=$(make_case "github-behind-failed-and-pending-$kind")
-    add_gh_mocks "$case_dir" "$old_head"
-    jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
-    mv "$case_dir/view.tmp" "$case_dir/github-view.json"
-    jq --arg head "$new_head" --arg kind "$kind" '
-      .mergeStateStatus = "CLEAN" | .headRefOid = $head |
-      .statusCheckRollup = (if $kind == "check-run" then
-        [{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"FAILURE"},
-         {"__typename":"CheckRun","name":"slow","status":"IN_PROGRESS","conclusion":null}]
-      else
-        [{"__typename":"StatusContext","context":"ci","state":"FAILURE"},
-         {"__typename":"StatusContext","context":"slow","state":"PENDING"}]
-      end)' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-    printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-    set +e
-    FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=1 \
-      run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6185 --update-branch \
-      > "$case_dir/stdout" 2> "$case_dir/stderr"
-    rc=$?
-    set -e
-    expect_code 1 "$rc" "github-behind-failed-and-pending-$kind: a failed check must refuse"
-    assert_grep "check 'ci' is not green" "$case_dir/stderr" \
-      "github-behind-failed-and-pending-$kind: refusal did not name the failure"
-    assert_no_grep 'checks are not ready' "$case_dir/stderr" \
-      "github-behind-failed-and-pending-$kind: refusal obscured failure with a timeout"
-    [ "$(grep -c 'statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
-      || fail "github-behind-failed-and-pending-$kind: retried after a known failure"
-    assert_no_grep 'pr merge' "$case_dir/gh.log" \
-      "github-behind-failed-and-pending-$kind: merged the failed head"
-  done
-  pass "fm-pr-merge refuses failed updated checks immediately while other checks are pending"
-}
-
-test_github_behind_updates_and_rechecks_before_merge() {
-  local case_dir rc old_head new_head
-  old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  case_dir=$(make_case github-behind-green)
-  add_gh_mocks "$case_dir" "$old_head"
-  write_github_required "$case_dir" classic:ci
-  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
-  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
-    "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6178 --update-branch -- --merge \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-behind-green: green updated head should merge: $(cat "$case_dir/stderr")"
-  assert_grep "api --method PUT repos/example/repo/pulls/6178/update-branch -f expected_head_sha=$old_head" "$case_dir/gh.log" \
-    "github-behind-green: the branch was not updated"
-  assert_logged_gh_merge "$case_dir" 6178 example/repo --merge
-  grep -qxF "pr_head=$new_head" "$case_dir/meta-at-merge" \
-    || fail "github-behind-green: the updated head was not recorded before the merge"
-
-  case_dir=$(make_case github-behind-delayed-head)
-  add_gh_mocks "$case_dir" "$old_head"
-  write_github_required "$case_dir" classic:ci
-  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
-  mv "$case_dir/view.tmp" "$case_dir/github-view.json"
-  cp "$case_dir/github-view.json" "$case_dir/github-view-after-update.json"
-  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
-    "$case_dir/github-view.json" > "$case_dir/github-view-after-update-final.json"
-  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-  FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=1 \
-    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6178 --update-branch -- --merge \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-behind-delayed-head: the old visible head should be awaited: $(cat "$case_dir/stderr")"
-  [ "$(grep -c 'statusCheckRollup' "$case_dir/gh.log")" -eq 3 ] \
-    || fail "github-behind-delayed-head: did not wait for the new head"
-  assert_grep "--match-head-commit $new_head" "$case_dir/gh.log" \
-    "github-behind-delayed-head: did not merge the verified new head"
-  grep -qxF "pr_head=$new_head" "$case_dir/meta-at-merge" \
-    || fail "github-behind-delayed-head: the updated head was not recorded before merging"
-
-  case_dir=$(make_case github-behind-pending-after-update)
-  add_gh_mocks "$case_dir" "$old_head"
-  write_github_required "$case_dir" classic:ci
-  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
-  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head | .statusCheckRollup[0].status = "IN_PROGRESS" | .statusCheckRollup[0].conclusion = null' \
-    "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  jq '.statusCheckRollup[0].status = "COMPLETED" | .statusCheckRollup[0].conclusion = "SUCCESS"' \
-    "$case_dir/github-view-after-update.json" > "$case_dir/github-view-after-update-final.json"
-  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6180 --update-branch -- --merge \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-behind-pending-after-update: pending new check should be awaited: $(cat "$case_dir/stderr")"
-  assert_logged_gh_merge "$case_dir" 6180 example/repo --merge
-
-  case_dir=$(make_case github-behind-red-after-update)
-  add_gh_mocks "$case_dir" "$old_head"
-  write_github_required "$case_dir" classic:ci
-  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
-  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head | .statusCheckRollup[0].conclusion = "FAILURE"' \
-    "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-
-  set +e
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6179 --update-branch -- --merge \
-    > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-  expect_code 1 "$rc" "github-behind-red-after-update: failed new check must refuse"
-  assert_grep "api --method PUT repos/example/repo/pulls/6179/update-branch -f expected_head_sha=$old_head" "$case_dir/gh.log" \
-    "github-behind-red-after-update: the branch was not updated"
-  assert_grep "check 'ci' is not green" "$case_dir/stderr" \
-    "github-behind-red-after-update: the failed new check was not named"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    "github-behind-red-after-update: the failed updated head was merged"
-  grep -qxF "pr_head=$new_head" "$case_dir/state/task-x1.meta" \
-    || fail "github-behind-red-after-update: the updated head was not recorded"
-  case_dir=$(make_case github-behind-default-squash)
-  add_gh_mocks "$case_dir" "$old_head"
-  write_github_required "$case_dir" classic:ci
-  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
-  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
-    "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6181 --update-branch \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-behind-default-squash: default method should update and merge: $(cat "$case_dir/stderr")"
-  assert_grep "api --method PUT repos/example/repo/pulls/6181/update-branch -f expected_head_sha=$old_head" "$case_dir/gh.log" \
-    "github-behind-default-squash: the branch was not updated"
-  assert_logged_gh_merge "$case_dir" 6181 example/repo --squash
-
-  case_dir=$(make_case github-behind-unknown-after-update)
-  add_gh_mocks "$case_dir" "$old_head"
-  write_github_required "$case_dir" classic:ci
-  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
-  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head | .mergeable = "UNKNOWN"' \
-    "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  jq '.mergeable = "MERGEABLE"' "$case_dir/github-view-after-update.json" \
-    > "$case_dir/github-view-after-update-final.json"
-  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6182 --update-branch -- --squash \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-behind-unknown-after-update: transient UNKNOWN should be awaited: $(cat "$case_dir/stderr")"
-  assert_logged_gh_merge "$case_dir" 6182 example/repo --squash
-
-  case_dir=$(make_case github-behind-unknown-after-waived-red)
-  add_gh_mocks "$case_dir" "$old_head"
-  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
-  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head | .mergeable = "UNKNOWN" | .statusCheckRollup[0].conclusion = "FAILURE"' \
-    "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  jq '.mergeable = "MERGEABLE"' "$case_dir/github-view-after-update.json" \
-    > "$case_dir/github-view-after-update-final.json"
-  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6186 --update-branch --allow-red ci -- --squash \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "github-behind-unknown-after-waived-red: UNKNOWN beside a waived failure should be awaited: $(cat "$case_dir/stderr")"
-  assert_logged_gh_merge "$case_dir" 6186 example/repo --squash
-
-  case_dir=$(make_case github-behind-unreadable-after-update)
-  add_gh_mocks "$case_dir" "$old_head"
-  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
-  printf '[]\n' > "$case_dir/github-view-after-update.json"
-  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-  set +e
-  FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=0 \
-    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6187 --update-branch -- --merge \
-    > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-  expect_code 1 "$rc" "github-behind-unreadable-after-update: an unreadable updated state must refuse"
-  assert_grep 'could not read the GitHub pull request state' "$case_dir/stderr" \
-    "github-behind-unreadable-after-update: the read failure was not reported"
-  assert_no_grep 'head moved again' "$case_dir/stderr" \
-    "github-behind-unreadable-after-update: a read failure was reported as a head change"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    "github-behind-unreadable-after-update: an unverified head was merged"
-
-  case_dir=$(make_case github-behind-pending-cap)
-  add_gh_mocks "$case_dir" "$old_head"
-  write_github_required "$case_dir" classic:ci
-  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  mv "$case_dir/github-view-after-update.json" "$case_dir/github-view.json"
-  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head | .statusCheckRollup[0].status = "IN_PROGRESS" | .statusCheckRollup[0].conclusion = null' \
-    "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
-  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
-  set +e
-  FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=1 \
-    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6183 --update-branch -- --merge \
-    > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-  expect_code 1 "$rc" "github-behind-pending-cap: checks still pending past the cap must stop"
-  assert_grep "api --method PUT repos/example/repo/pulls/6183/update-branch -f expected_head_sha=$old_head" "$case_dir/gh.log" \
-    "github-behind-pending-cap: the branch was not updated"
-  assert_grep "was updated to $new_head but its checks are not ready; run the merge again once its checks pass" "$case_dir/stderr" \
-    "github-behind-pending-cap: the stop message was not printed"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    "github-behind-pending-cap: an unverified head was merged"
-  pass "fm-pr-merge updates a green behind branch and merges only after the new head is green"
+  pass "fm-pr-merge never updates a behind branch, even with --update-branch, and says the new head needs a review file"
 }
 
 test_github_red_checks_refuse_and_allow_red_waives_named() {
@@ -5821,10 +6049,7 @@ test_unreadable_user_backend_config_refuses_the_merge
 test_untraversable_user_backend_config_directory_refuses_the_merge
 test_absent_user_backend_config_directory_and_backlog_still_merge
 test_backend_override_bypasses_unreadable_user_config
-test_github_behind_update_requires_opt_in_and_passing_guards
-test_github_behind_update_keeps_expected_head_pin
-test_github_updated_head_failure_refuses_without_waiting_for_pending
-test_github_behind_updates_and_rechecks_before_merge
+test_github_behind_branch_is_never_updated
 test_github_red_checks_refuse_and_allow_red_waives_named
 test_github_draft_or_unreadable_draft_state_refuses
 test_superseded_failed_check_run_no_longer_refuses
@@ -5866,6 +6091,13 @@ test_allow_missing_refused_on_forgejo
 test_allow_no_pipeline_merges_only_a_null_head_pipeline
 test_allow_no_pipeline_is_attended_only_and_gitlab_only
 test_expected_head_matching_reaches_each_forge
+test_automerge_helper_boundary_refuses_stale_evidence
+test_automerge_boundary_does_not_change_ordinary_merge
+test_automerge_pins_canonical_github_host
+test_automerge_config_snapshot_keeps_required_checks
+test_automerge_switch_off_during_helper_preflight_refuses
+test_automerge_record_change_during_helper_preflight_refuses
+test_automerge_verification_proof_boundary
 test_expected_head_mismatch_refuses_before_merge
 test_expected_head_push_after_verify_is_refused_by_the_forge
 test_expected_head_later_preflight_does_not_adopt_a_new_head
@@ -5875,3 +6107,4 @@ test_covered_repository_needs_an_approved_review_at_the_expected_head
 test_merge_review_gate_applies_only_where_configured
 test_review_scope_tracks_the_live_merge_base
 test_other_forges_bind_reviews_to_the_live_diff_base
+test_merge_needs_an_exact_head_non_author_review

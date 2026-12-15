@@ -2,18 +2,33 @@
 # Shared verified-handoff contract. Callers source session-lock-lib and wake-lib.
 # Pending claim: state/.handoff-pending JSON version=1, nonce, handoff, sha256,
 # predecessor_pid/start, deadline (Unix seconds), successor (the launcher's
-# runtime choice and quota verdict, informational). Only the owning predecessor
-# creates it. The successor reads the document and calls fm-handoff-ack.sh.
+# runtime choice and quota verdict, informational), successor_backend,
+# successor_harness, and predecessor_backend/predecessor_terminal (the
+# predecessor's own endpoint, or null). Only the owning predecessor creates it.
+# For orca:codex it holds .lock.acquire through launch and binds
+# successor_endpoint={terminal,pty,incarnation,pid,start} before releasing it.
+# The endpoint names the local, connected, writable Codex terminal in this
+# home and its one native Codex session process instance; a Node npm shim is
+# not a second session, and unrelated short-lived descendants need not survive.
+# A nonce-bound successor with a trusted Codex session id must revalidate the
+# full binding before using it as its terminal and lock anchor, even when its
+# tool shell descends from a shared daemon outside that terminal's ancestry.
+# Missing, replaced, ambiguous, conflicting, or unreadable proof refuses.
+# The successor reads the document and calls fm-handoff-ack.sh.
 # Ack: data/handoff-ack-<nonce>.json version=1, nonce, harness_pid, fm_lock_pid,
-# harness_start, terminal_handle, sha256. fm_lock_pid is the proposed anchor;
+# harness_start, terminal_handle, sha256, plus the claim's handoff and
+# predecessor fields for the predecessor's self-exit (bin/fm-handoff-close.sh). fm_lock_pid is the proposed anchor;
 # it becomes authoritative only after fm-lock.sh validates it under .lock.acquire
-# and .fm-lease-command.lock and replaces the predecessor. An ack alone never
-# clears the Stop gate. Expired/nonmatching claims cannot transfer a live lock.
+# and .fm-lease-command.lock and replaces the predecessor. Endpoint publication
+# must name a supported backend and the ack's terminal before ownership commits;
+# failed publication rolls back the transfer. An ack alone never clears the
+# Stop gate. Expired/nonmatching claims cannot transfer a live lock.
 # The completed state/.handoff-successor carries pid, nonce, handoff, sha256,
 # and the same informational successor line.
 #
 # Watchdog wire format (stdout and append-only state/handoff-events.log):
-# HANDOFF v1 ts=<epoch> event=<handoff_started|handoff_retry|handoff_ack|handoff_failed|handoff_reject>
+# HANDOFF v1 ts=<epoch> event=<handoff_started|handoff_retry|handoff_ack|handoff_failed|handoff_reject|
+#   predecessor_closed|predecessor_close_failed|predecessor_close_refused>
 #   nonce=<hex-or-none> attempt=<0|1|2> pid=<digits-or-0> handle=<safe-token-or-none> reason=<safe-token>
 # Each event is ONE line, fields in that order; no prose or paths on the wire.
 # reason=lock_held_unbound (always nonce=none) is a refused session during a
@@ -31,6 +46,10 @@
 # handoff_ack reason=lock_transferred is a verified transfer from a live
 # predecessor; reason=stale_takeover means the predecessor was proven dead and
 # the successor took the lock through the ordinary stale-owner path.
+# The predecessor_* events follow a lock_transferred ack: at most one per
+# handoff, from the predecessor's own self-exit, with pid=<predecessor pid> and
+# handle=<backend>:<terminal>; bin/fm-handoff-close.sh owns their reasons, and
+# predecessor_closed reason=self_exit names that path.
 #
 # Launch failure: state/.handoff-launch-failed is one line,
 #   at=<epoch> pid=<predecessor-pid> nonce=<hex-or-none> attempt=<0|1|2> reason=<safe-token>
@@ -64,12 +83,58 @@ fm_handoff_endpoint_handle() {
   printf '%s' "$target"
 }
 
-fm_handoff_event() { # <event> <nonce> <attempt> <pid> <handle> <reason>
-  local line handle=$5 nonce=$2 pid=$4
+# fm_handoff_pid_ident <pid>: a 64-hex digest of the process's identity, its
+# start time plus its full command line (fm_pid_identity in fm-wake-lib.sh,
+# which the caller has sourced). A reused pid gives another digest, so the pid
+# alone never stands for the process that once held it.
+fm_handoff_pid_ident() {
+  local identity
+  identity=$(fm_pid_identity "$1" 2>/dev/null) && [ -n "$identity" ] || return 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s\n' "$identity" | sha256sum | awk '{print $1}'
+  else
+    printf '%s\n' "$identity" | shasum -a 256 | awk '{print $1}'
+  fi
+}
+
+fm_handoff_orca_successor() {
+  local nonce=${FM_HANDOFF_NONCE:-} claim="$STATE/.handoff-pending" endpoint live anchor context
+  [ -n "$nonce" ] || return 1
+  [ -f "$claim" ] && [ ! -L "$claim" ] || return 2
+  context=$(jq -er '[(.successor_backend // ""), (.successor_harness // "")] | join(":")' "$claim") || return 2
+  [ "$context" = orca:codex ] || return 1
+  case "$nonce" in *[!a-f0-9]*) return 2 ;; esac
+  fm_handoff_claim_live "$nonce" || return 2
+  fm_session_lock_trusted_codex_session_id >/dev/null || return 2
+  endpoint=$(jq -ce '.successor_endpoint | select(type == "object")' "$claim") || return 2
+  local terminal
+  terminal=$(printf '%s' "$endpoint" | jq -er '.terminal | select(type == "string" and test("^[A-Za-z0-9_.:%-]+$"))') || return 2
+  [ -z "${ORCA_TERMINAL_HANDLE:-}" ] || [ "$ORCA_TERMINAL_HANDLE" = "$terminal" ] || return 2
+  fm_supervisor_load_backend && fm_backend_source orca || return 2
+  live=$(fm_backend_orca_handoff_terminal "$terminal" "$FM_HOME") || return 2
+  jq -en --argjson expected "$endpoint" --argjson live "$live" '$expected == $live' >/dev/null || return 2
+  anchor=$(printf '%s' "$live" | jq -er .pid) || return 2
+  fm_handoff_claim_live "$nonce" || return 2
+  printf '%s\t%s' "$terminal" "$anchor"
+}
+
+fm_handoff_anchor_pid() {
+  local proof rc=0
+  proof=$(fm_handoff_orca_successor) || rc=$?
+  case "$rc" in
+    0) printf '%s\n' "${proof#*$'\t'}" ;;
+    1) fm_session_lock_anchor_pid ;;
+    *) return 1 ;;
+  esac
+}
+
+fm_handoff_event() { # <event> <nonce> <attempt> <pid> <handle> <reason> [<ident>]
+  local line handle=$5 nonce=$2 pid=$4 ident=${7:-}
   case "$handle" in ''|*[!A-Za-z0-9_.:%-]*) handle=none ;; esac
   case "$nonce" in ''|*[!a-f0-9]*) nonce=none ;; esac
   case "$pid" in ''|*[!0-9]*) pid=0 ;; esac
   line="HANDOFF v1 ts=$(date +%s) event=$1 nonce=$nonce attempt=$3 pid=$pid handle=$handle reason=$6"
+  case "$ident" in '' | *[!a-f0-9]*) ;; *) line="$line ident=$ident" ;; esac
   printf '%s\n' "$line" >> "$STATE/handoff-events.log"
   printf '%s\n' "$line"
 }

@@ -71,13 +71,13 @@ CONTINUE_LINE=${FM_GUARD_CONTINUE_LINE:-This is a supervision warning only; the 
 STALE_BANNER_MARKER="$STATE/.guard-watcher-stale-banner"
 
 # shellcheck source=bin/fm-wake-lib.sh
-. "$SCRIPT_DIR/fm-wake-lib.sh"
+declare -F fm_watcher_supervision_verdict >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-tangle-lib.sh
-. "$SCRIPT_DIR/fm-tangle-lib.sh"
+declare -F fm_primary_tangle_branch >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-tangle-lib.sh"
 # shellcheck source=bin/fm-supervision-lib.sh
-. "$SCRIPT_DIR/fm-supervision-lib.sh"
+declare -F fm_supervision_status >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-supervision-lib.sh"
 # shellcheck source=bin/fm-lease-lib.sh
-. "$SCRIPT_DIR/fm-lease-lib.sh"
+declare -F fm_lease_actor >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-lease-lib.sh"
 
 # The current actor (fm_lease_actor is the one owner of that identity); a
 # malformed value is a wiring bug elsewhere, so the guard just warns as main.
@@ -223,6 +223,7 @@ fm_guard_clear_stale_banner() {
   rm -f "$STALE_BANNER_MARKER" 2>/dev/null || true
 }
 
+fm_guard_main() {
 # Worktree-tangle alarm, checked FIRST and independent of in-flight tasks: the
 # firstmate PRIMARY checkout (FM_ROOT) must stay on its default branch. If a
 # crewmate's branch/commits landed here instead of in its own isolated worktree,
@@ -267,7 +268,7 @@ if [ "$needed" = false ]; then
   # work or X-mode need + stale combination is a fresh episode even if the
   # beacon is still absent with the same key string.
   [ "$READ_ONLY" -eq 1 ] || fm_guard_clear_stale_banner
-  exit 0
+  return 0
 fi
 
 # Count only the rows this actor could actually present or retire, so the
@@ -387,4 +388,10 @@ if "$queue_pending"; then
 elif "$queue_branch_held"; then
   echo "NOTICE: wake rows held by the live supervision branch - it presents and acknowledges them; do not drain them from here." >&2
 fi
-exit 0
+return 0
+}
+
+if [ "${FM_GUARD_LIB_ONLY:-0}" != 1 ]; then
+  fm_guard_main
+  exit $?
+fi

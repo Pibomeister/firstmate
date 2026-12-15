@@ -286,7 +286,8 @@ write_task_meta() {
     "worktree=$dir/wt" \
     "project=$dir/project" \
     "kind=ship" \
-    "mode=no-mistakes"
+    "mode=no-mistakes" \
+    "${FM_TEST_AUTHOR_META[@]}"
 }
 
 # Extra "field=value" arguments are written before pr=, because
@@ -314,9 +315,15 @@ run_check_entry() {
     "$PR_CHECK" "$@"
 }
 
+# Every merge needs an exact-head non-author review (bin/fm-review-file-lib.sh),
+# so a merge case saves one at the stand-in forge's head unless it opts out.
 run_merge_entry() {
-  local dir=$1
+  local dir=$1 head=${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}
   shift
+  if [ -z "${FM_TEST_NO_REVIEW_FILE:-}" ] && [ "$#" -ge 2 ] && [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+    FM_CONFIG_OVERRIDE="$dir/home/config" \
+      fm_test_review_file "$dir/home" "$2" "$head" --meta="$dir/home/state/$1.meta" > /dev/null 2>&1 || true
+  fi
   FM_ROOT_OVERRIDE="$dir/root" FM_HOME="$dir/home" FM_CONFIG_OVERRIDE="$dir/home/config" \
     FM_TEST_GUARD_LOG="$dir/guard.log" FM_TEST_GH_LOG="$dir/gh.log" \
     FM_TEST_GH_AXI_LOG="$dir/gh-axi.log" FM_TEST_GLAB_LOG="$dir/glab.log" \
@@ -1082,7 +1089,8 @@ SH
       "worktree=$dir/wt" \
       "project=$dir/project" \
       'kind=ship' \
-      'mode=no-mistakes'
+      'mode=no-mistakes' \
+      "${FM_TEST_AUTHOR_META[@]}"
     cat > "$dir/fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -1401,12 +1409,20 @@ test_static_poll_contract() {
     || fail "could not prepare authenticated watcher poll"
   fm_pr_poll_publish_prepared || fail "could not publish authenticated watcher poll"
   rm -f "$dir/home/state/.last-check"
+  # An entry for a task that no longer exists: the sweep's closeout run drops it.
+  printf 'merged_at=1\n' > "$dir/home/state/task-gone.closeout-due"
   set +e
   FM_TEST_GH_STATE=MERGED run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err"
   rc=$?
   set -e
   [ "$rc" -eq 0 ] || fail "watcher did not surface merged poll"
   [ "$(grep -c '^check: .*: merged$' "$dir/watch.out")" -eq 1 ] || fail "watcher did not convert merged output into exactly one wake"
+  assert_present "$dir/home/state/task-a.closeout-due" "the merge did not queue the task's closeout"
+  for _ in $(seq 1 200); do
+    [ -e "$dir/home/state/task-gone.closeout-due" ] || break
+    sleep 0.1
+  done
+  assert_absent "$dir/home/state/task-gone.closeout-due" "the sweep did not run the queued closeouts"
   pass "static poll is silent except for one merged line and remains watcher-bounded"
 }
 
@@ -3586,7 +3602,8 @@ test_teardown_cannot_race_authority_consumption() {
     "project=$dir/project" \
     'kind=ship' \
     'mode=no-mistakes' \
-    'yolo=on'
+    'yolo=on' \
+    "${FM_TEST_AUTHOR_META[@]}"
   write_away_record "$dir"
   run_check_entry "$dir" task-a "$url" >/dev/null 2> "$dir/seed.err" \
     || fail "teardown race: could not arm the merge poll"
@@ -3633,6 +3650,10 @@ test_authority_retirement_preserves_replacement() {
   run_check_entry "$dir" task-a "$url_a" >/dev/null 2> "$dir/seed.err" \
     || fail "replacement: could not arm the original poll"
   queue_merge "$dir" "$url_a"
+  # The replacement's merge runs outside run_merge_entry, so it saves its own
+  # exact-head non-author review.
+  fm_test_review_file "$dir/home" "$url_b" 0123456789abcdef0123456789abcdef01234567 \
+    --meta="$state/task-a.meta" > /dev/null
   # The replacement runs inside the watcher, whose environment names the real
   # firstmate root, so restore the fixture root every other arming here uses.
   cat > "$dir/replace-authority.sh" <<SH

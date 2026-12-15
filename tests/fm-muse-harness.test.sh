@@ -83,8 +83,12 @@ case "$*" in
   # A relaunch must read an agent-free pane before it may send another launch.
   # Unset, this stays the historical display-message answer.
   *"#{pane_current_command}"*) printf '%s\n' "${FM_FAKE_PANE_COMMAND:-firstmate}"; exit 0 ;;
+  *"#{pane_pid}"*) printf '4242426\n'; exit 0 ;;
+  *"#{cursor_y}"*) printf '1\n'; exit 0 ;;
+  *"#{cursor_x}"*) printf '7\n'; exit 0 ;;
 esac
 window_file="$(dirname "$0")/.spawn-window"
+probe_file="$(dirname "$0")/.relaunch-probe"
 case "${1:-}" in
   show-environment)
     [ "${FM_FAKE_WORKER_META_KEY:-}" = present ] || exit 1
@@ -92,6 +96,20 @@ case "${1:-}" in
     exit 0
     ;;
   display-message) printf 'firstmate\n'; exit 0 ;;
+  capture-pane)
+    if [ -f "$probe_file" ]; then cat "$probe_file"; exit 0; fi
+    end=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -E) end=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    case "$end" in
+      ''|*[!0-9]*) ;;
+      *) printf '%s\n' '% '; exit 0 ;;
+    esac
+    exit 0 ;;
   list-windows) [ ! -s "$window_file" ] || cat "$window_file"; exit 0 ;;
   new-window)
     name=
@@ -105,32 +123,65 @@ case "${1:-}" in
   kill-window) : > "$window_file"; exit 0 ;;
   has-session|new-session) exit 0 ;;
   send-keys)
-    prev=
-    for arg in "$@"; do
-      if [ "$prev" = -l ]; then
-        case "$arg" in
-          ". '"*"'")
-            staged=${arg#". '"}
-            staged=${staged%"'"}
-            [ ! -f "$staged" ] || arg=$(cat "$staged")
-            ;;
-        esac
-        printf '%s\n' "$arg" >> "$FM_FAKE_LAUNCH_LOG"
-        if [ "${FM_FAKE_EXECUTE_MUSE_LAUNCH:-}" = 1 ]; then
-          case "$arg" in
-            *"$FM_FAKE_MUSE_EXECUTABLE"*) (cd "$FM_FAKE_PANE_PATH" && bash -c "$arg") ;;
-          esac
-        fi
-        break
-      fi
-      prev=$arg
+    shift
+    literal=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -t) shift 2 ;;
+        -l) literal=1; shift ;;
+        *) break ;;
+      esac
     done
+    arg=${1:-}
+    case "$arg" in C-u|Enter) rm -f "$probe_file" ;; esac
+    if [ "$literal" = 1 ]; then
+      printf '%s\n' "$arg" > "$probe_file"
+      case "$arg" in ': #__fm_relaunch_clear_'*) exit 0 ;; esac
+      case "$arg" in
+        ". '"*"'")
+          staged=${arg#". '"}
+          staged=${staged%"'"}
+          [ ! -f "$staged" ] || arg=$(cat "$staged")
+          ;;
+      esac
+      printf '%s\n' "$arg" >> "$FM_FAKE_LAUNCH_LOG"
+      if [ "${FM_FAKE_EXECUTE_MUSE_LAUNCH:-}" = 1 ]; then
+        case "$arg" in
+          *"$FM_FAKE_MUSE_EXECUTABLE"*) (cd "$FM_FAKE_PANE_PATH" && bash -c "$arg") ;;
+        esac
+      fi
+    fi
     exit 0
     ;;
 esac
 exit 0
 SH
   chmod +x "$fakebin/tmux"
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  '-p 4242426 -o comm=') printf -- '-zsh\n' ;;
+  '-ww -p 4242426 -o args=') printf -- '-zsh\n' ;;
+  '-p 4242426 -o pgid=') printf '4242426\n' ;;
+  '-p 4242426 -o stat=') printf 'Ss\n' ;;
+  '-p 4242426 -o tpgid=') printf '4242426\n' ;;
+  *) exec /bin/ps "$@" ;;
+esac
+SH
+  cat > "$fakebin/pgrep" <<'SH'
+#!/usr/bin/env bash
+case "$*" in '-g 4242426') printf '4242426\n' ;; *) exec /usr/bin/pgrep "$@" ;; esac
+SH
+  cat > "$fakebin/bashenv" <<SH
+kill() {
+  if [ "\${1:-}" = -INT ] && [ "\${2:-}" = 4242426 ]; then
+    rm -f "$fakebin/.relaunch-probe"
+    return 0
+  fi
+  builtin kill "\$@"
+}
+SH
+  chmod +x "$fakebin/ps" "$fakebin/pgrep"
   # Preserve the platform shell's signature; macOS kills copied system binaries.
   ln -s "$(command -v bash)" "$fakebin/muse-bin-test-version"
   cat > "$fakebin/muse" <<'SH'
@@ -184,7 +235,7 @@ run_muse_spawn_cmd() {  # <home> <proj> <wt> <fakebin> <spawn args...>
     META_API_KEY="${FM_TEST_MUSE_KEY-test-key}" \
     XDG_CONFIG_HOME="${FM_TEST_MUSE_CONFIG_HOME-$home/xdgconfig}" \
     XDG_DATA_HOME="${FM_TEST_MUSE_DATA_HOME-$home/xdgdata}" \
-    PATH="$fakebin:$PATH" \
+    PATH="$fakebin:$PATH" BASH_ENV="$fakebin/bashenv" \
     "$SPAWN" "$@" 2>&1
 }
 

@@ -163,6 +163,207 @@ test_timed_fold_is_incremental() {
   pass "quiet polls reuse the timed fold and only new status bytes are folded"
 }
 
+
+test_p0_incremental_deadlines() {
+  reset_case
+  printf 'priority=0\nkind=ship\nwindow=test:worker\n' > "$STATE/worker.meta"
+  printf 'blocked [at=1000]: credentials missing\n' > "$STATE/worker.status"
+  P0_BLOCKER_ALARMS=
+  export FM_OPEN_DECISIONS_READ_PROBE="$TMP_ROOT/p0-fold.reads"
+  : > "$FM_OPEN_DECISIONS_READ_PROBE"
+  FM_WATCH_NOW=1599 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 0 ] || fail 'keyless blocker alarmed early'
+  FM_WATCH_NOW=1600 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 1 ] || fail 'due keyless blocker did not alarm'
+  FM_WATCH_NOW=1700 p0_blocker_alarm test:worker worker
+  printf 'resolved [key=default] [at=1800]: answered\nblocked [at=2000]: credentials missing\n' >> "$STATE/worker.status"
+  FM_WATCH_NOW=2599 p0_blocker_alarm test:worker worker
+  FM_WATCH_NOW=2600 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 2 ] || fail 'reopened keyless blocker did not get its own deadline'
+  printf 'done [at=2700]: finished\n' >> "$STATE/worker.status"
+  FM_WATCH_NOW=2800 p0_blocker_alarm test:worker worker
+  printf 'needs-decision [key=region] [at=2900]: choose\n' >> "$STATE/worker.status"
+  FM_WATCH_NOW=3600 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 2 ] || fail 'an ineligible blocker scan queued an alarm'
+  [ "$(wc -l < "$FM_OPEN_DECISIONS_READ_PROBE" | tr -d ' ')" = 4 ] \
+    || fail 'unchanged P0 scans reread status history'
+  unset FM_OPEN_DECISIONS_READ_PROBE
+  pass 'incremental P0 scans alarm only due unsurfaced blockers, including keyless reopens'
+}
+
+test_p0_keyed_note_updates_keep_first_opening() {
+  reset_case
+  printf 'priority=0\nkind=ship\nwindow=test:worker\n' > "$STATE/worker.meta"
+  printf 'blocked [key=key] [at=1000]: attempt one\n' > "$STATE/worker.status"
+  FM_WATCH_NOW=1500 p0_blocker_alarm test:worker worker
+  printf 'blocked [key=key] [at=1500]: attempt two\n' >> "$STATE/worker.status"
+  FM_WATCH_NOW=1599 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 0 ] || fail 'updated blocker alarmed early'
+  FM_WATCH_NOW=1600 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 1 ] || fail 'note update restarted the unresolved keyed opening age'
+  grep -F 'open for 600s: blocked [key=key] [at=1500]: attempt two' "$FM_WAKE_QUEUE" >/dev/null \
+    || fail 'alarm did not retain opening age and show the latest blocker text'
+  printf 'blocked [key=key] [at=1700]: attempt three\n' >> "$STATE/worker.status"
+  FM_WATCH_NOW=1800 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 1 ] || fail 'a note update republished an already surfaced opening'
+  pass 'unresolved keyed blocker age and once-only alarm survive note updates'
+}
+
+test_p0_keyless_repeats_keep_first_opening() {
+  reset_case
+  printf 'priority=0\nkind=ship\nwindow=test:worker\n' > "$STATE/worker.meta"
+  printf 'blocked [at=1000]: need\tcredentials\n' > "$STATE/worker.status"
+  FM_WATCH_NOW=1500 p0_blocker_alarm test:worker worker
+  printf 'blocked [at=1500]: need\tcredentials\n' >> "$STATE/worker.status"
+  FM_WATCH_NOW=1599 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 0 ] || fail 'repeated keyless blocker alarmed early'
+  FM_WATCH_NOW=1600 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 1 ] || fail 'keyless repeat restarted the opening age'
+  grep -F 'open for 600s: blocked [at=1500]: need credentials)' "$FM_WAKE_QUEUE" >/dev/null \
+    || fail 'keyless repeat did not keep the age and latest declaration'
+  printf 'blocked [at=1700]: need\tcredentials\n' >> "$STATE/worker.status"
+  FM_WATCH_NOW=1800 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 1 ] || fail 'keyless repeat republished an already surfaced opening'
+  pass 'keyless repeats keep their original age and declaration text'
+}
+
+test_p0_alarm_keeps_captured_declarations() {
+  local declaration detail reopen_key
+  for declaration in \
+    'blocked [key=key] [at=1000]: original' \
+    'blocked [at=1000]: original' \
+    'blocked [key=key] [at=bad]: original' \
+    'blocked [key=key] [at=2000]: original'; do
+    reset_case
+    printf 'priority=0\nkind=ship\nwindow=test:worker\n' > "$STATE/worker.meta"
+    printf '%s\nblocked [key=sibling] [at=900]: original sibling\n' "$declaration" > "$STATE/worker.status"
+    reopen_key=key
+    detail='P0 blocker open for 600s'
+    case "$declaration" in
+      'blocked [at=1000]'*) reopen_key=default ;;
+      *'[at=bad]'*) detail='P0 blocker opening timestamp missing or malformed' ;;
+      *'[at=2000]'*) detail='P0 blocker opening timestamp is in the future' ;;
+    esac
+    (
+      eval "snapshot_saved_$(declare -f fm_watch_now)"
+      fm_watch_now() {
+        snapshot_saved_fm_watch_now "$@"
+        printf 'resolved [key=%s] [at=1600]: answered\nblocked [key=%s] [at=1600]: reopened\nblocked [key=sibling] [at=1600]: updated sibling\n' \
+          "$reopen_key" "$reopen_key" >> "$STATE/worker.status"
+      }
+      FM_WATCH_NOW=1600 p0_blocker_alarm test:worker worker
+    ) || fail 'concurrent reopen alarm failed'
+    [ "$(count_wakes)" = 2 ] || fail 'captured blockers did not each alarm'
+    grep -F "$detail: $declaration)" "$FM_WAKE_QUEUE" >/dev/null \
+      || fail 'alarm mixed opening age with a later declaration'
+    grep -F 'open for 700s: blocked [key=sibling] [at=900]: original sibling)' "$FM_WAKE_QUEUE" >/dev/null \
+      || fail 'sibling alarm read a declaration after the captured fold'
+    FM_WATCH_NOW=1700 p0_blocker_alarm test:worker worker
+    [ "$(count_wakes)" = 2 ] || fail 'reopen inherited the previous opening deadline'
+    FM_WATCH_NOW=2200 p0_blocker_alarm test:worker worker
+    [ "$(count_wakes)" = 3 ] || fail 'captured alarm marked the later opening as surfaced'
+    grep -F "open for 600s: blocked [key=$reopen_key] [at=1600]: reopened)" "$FM_WAKE_QUEUE" >/dev/null \
+      || fail 'reopened blocker did not surface its own age and declaration'
+    FM_WATCH_NOW=2300 p0_blocker_alarm test:worker worker
+    [ "$(count_wakes)" = 3 ] || fail 'captured opening alarm repeated'
+  done
+  pass 'P0 alarms keep captured declarations and give concurrent reopens separate deadlines'
+}
+
+test_p0_old_cursor_rebuilds_declarations() {
+  reset_case
+  printf 'priority=0\nkind=ship\nwindow=test:worker\n' > "$STATE/worker.meta"
+  printf 'blocked [key=key] [at=1000]: original\n' > "$STATE/worker.status"
+  printf 'version=%s:ship:timed-all2\noffset=%s\nident=%s\nkey\tblocked\t1000\t-\told-opening\toriginal\n' \
+    "$FM_OPEN_DECISIONS_FOLD_VERSION" "$(_fm_status_file_size "$STATE/worker.status")" \
+    "$(_fm_open_decisions_file_ident "$STATE/worker.status")" > "$STATE/.worker.open-decisions-cursor.timed-all"
+  FM_WATCH_NOW=1600 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 1 ] || fail 'old cursor prevented a due blocker alarm'
+  grep -F 'open for 600s: blocked [key=key] [at=1000]: original)' "$FM_WAKE_QUEUE" >/dev/null \
+    || fail 'old cursor note was presented as an exact declaration'
+  pass 'P0 alarms rebuild older persisted cursors before presenting declarations'
+}
+
+test_p0_once_only_survives_endpoint_replacement() {
+  reset_case
+  printf 'priority=0\nkind=ship\nwindow=test:worker-a\n' > "$STATE/worker.meta"
+  printf 'blocked [key=key] [at=1000]: deployment key missing\n' > "$STATE/worker.status"
+  FM_WATCH_NOW=1600 p0_blocker_alarm test:worker-a worker
+  [ "$(count_wakes)" = 1 ] || fail 'due blocker did not alarm on its first endpoint'
+  printf 'priority=0\nkind=ship\nwindow=test:worker-b\n' > "$STATE/worker.meta"
+  FM_WATCH_NOW=1700 p0_blocker_alarm test:worker-b worker
+  [ "$(count_wakes)" = 1 ] || fail 'a replacement endpoint re-alarmed the same blocker opening'
+  printf 'resolved [key=key] [at=1800]: answered\nblocked [key=key] [at=2000]: deployment key missing\n' >> "$STATE/worker.status"
+  FM_WATCH_NOW=2600 p0_blocker_alarm test:worker-b worker
+  [ "$(count_wakes)" = 2 ] || fail 'a new opening on the replacement endpoint did not alarm'
+  pass 'a replacement endpoint keeps the task once-only alarm and still alarms a new opening'
+}
+test_p0_marker_survives_unreadable_status() {
+  reset_case
+  printf 'priority=0\nkind=ship\nwindow=test:worker\n' > "$STATE/worker.meta"
+  printf 'blocked [key=key] [at=1000]: deployment key missing\n' > "$STATE/worker.status"
+  FM_WATCH_NOW=1600 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 1 ] || fail 'due blocker did not alarm'
+  chmod 000 "$STATE/worker.status"
+  if [ -r "$STATE/worker.status" ]; then
+    chmod 644 "$STATE/worker.status"
+    pass 'skipped: this user can read a mode-000 file, so the status log cannot be made unreadable'
+    return 0
+  fi
+  FM_WATCH_NOW=1700 p0_blocker_alarm test:worker worker
+  chmod 644 "$STATE/worker.status"
+  FM_WATCH_NOW=1800 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 1 ] || fail 'a momentarily unreadable status log re-alarmed the same opening'
+  rm -f "$STATE/worker.status"
+  FM_WATCH_NOW=1900 p0_blocker_alarm test:worker worker
+  [ ! -e "$STATE/.p0-blocker-surfaced-worker" ] || fail 'an absent status log kept the surfaced marker'
+  pass 'an unreadable status log keeps the once-only marker; an absent one clears it'
+}
+test_p0_marker_survives_status_read_failure() {
+  local fail_reader="$TMP_ROOT/p0-failing-reader"
+  printf '#!/bin/sh\nexit 1\n' > "$fail_reader"
+  chmod +x "$fail_reader"
+  reset_case
+  printf 'priority=0\nkind=ship\nwindow=test:worker\n' > "$STATE/worker.meta"
+  printf 'blocked [key=key] [at=1000]: deployment key missing\n' > "$STATE/worker.status"
+  FM_WATCH_NOW=1600 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 1 ] || fail 'due blocker did not alarm'
+  rm -f "$STATE"/.worker.open-decisions-cursor*
+  ( FM_STATUS_IDENTITY_READER="$fail_reader" FM_WATCH_NOW=1700 p0_blocker_alarm test:worker worker ) 2>/dev/null || true
+  [ -e "$STATE/.p0-blocker-surfaced-worker" ] || fail 'a failed status identity read with no cursor dropped the surfaced marker'
+  printf 'not a cursor\n' > "$STATE/.worker.open-decisions-cursor.timed-all"
+  ( FM_STATUS_SPAN_READER="$fail_reader" FM_WATCH_NOW=1750 p0_blocker_alarm test:worker worker ) 2>/dev/null || true
+  [ -e "$STATE/.p0-blocker-surfaced-worker" ] || fail 'a failed status span read with an invalid cursor dropped the surfaced marker'
+  FM_WATCH_NOW=1800 p0_blocker_alarm test:worker worker
+  [ "$(count_wakes)" = 1 ] || fail 'a failed status read re-alarmed the same opening'
+  pass 'a status log read failure with no trusted cursor keeps the once-only marker'
+}
+test_p0_invalid_opening_time_is_explicit_and_reopens() {
+  local declaration diagnostic
+  for declaration in \
+    'blocked [key=key]: need key' \
+    'blocked [key=key] [at=<epoch>]: need key' \
+    'blocked [key=key] [at=10:30]: need key' \
+    'blocked [key=key] [at=2000]: need key'; do
+    reset_case
+    printf 'priority=0\nkind=ship\nwindow=test:worker\n' > "$STATE/worker.meta"
+    printf '%s\n' "$declaration" > "$STATE/worker.status"
+    FM_WATCH_NOW=1600 p0_blocker_alarm test:worker worker
+    [ "$(count_wakes)" = 1 ] || fail "invalid opening time silently suppressed the alarm: $declaration"
+    diagnostic='P0 blocker opening timestamp missing or malformed'
+    case "$declaration" in *'[at=2000]'*) diagnostic='P0 blocker opening timestamp is in the future' ;; esac
+    grep -F "$diagnostic: $declaration" "$FM_WAKE_QUEUE" >/dev/null \
+      || fail 'invalid opening did not surface explicitly with exact declaration text'
+    grep -F 'open for ' "$FM_WAKE_QUEUE" >/dev/null && fail 'invalid opening invented an elapsed time'
+    FM_WATCH_NOW=1700 p0_blocker_alarm test:worker worker
+    [ "$(count_wakes)" = 1 ] || fail 'unchanged invalid opening repeated'
+    printf 'resolved [key=key] [at=1800]: answered\n%s\n' "$declaration" >> "$STATE/worker.status"
+    FM_WATCH_NOW=1900 p0_blocker_alarm test:worker worker
+    [ "$(count_wakes)" = 2 ] || fail 'identical malformed reopen was mistaken for its resolved predecessor'
+  done
+  pass 'invalid timestamps surface explicitly once per opening without invented ages'
+}
+
 test_invalid_settings() {
   reset_case
   touch "$CONFIG/open-decision-reminders"
@@ -182,8 +383,10 @@ test_timed_cursor_retirement() {
   touch "$CONFIG/open-decision-reminders"
   printf 'blocked [at=1000] [key=api]: help\n' > "$STATE/worker.status"
   open_decision_reminder_tick 1200
+  status_open_decisions_incremental "$STATE/worker.status" '' timed-all >/dev/null
   status_retire_presentation_task "$STATE" worker
   [ ! -e "$STATE/.worker.open-decisions-cursor.timed" ] || fail "task retirement left its timed cursor"
+  [ ! -e "$STATE/.worker.open-decisions-cursor.timed-all" ] || fail "task retirement left its timed-all cursor"
   open_decision_reminder_tick 1600
   [ "$(count_wakes)" = 1 ] || fail "retired task kept generating reminders"
   pass "task retirement removes the timed cursor and ends reminders"
@@ -645,6 +848,254 @@ test_gate_council_status_read_failure_keeps_ruling() {
   pass 'a status log read failure with no trusted cursor counts as open and keeps the ruling'
 }
 
+test_away_age_scan_refreshes_beacon() {
+  local age
+  reset_case
+  printf 'needs-decision [at=1000] [key=api]: choose\n' > "$STATE/worker.status"
+  printf 'working [at=1001]: busy\n' > "$STATE/idle.status"
+  FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+  # A scan that is genuinely progressing must not read as a stale watcher:
+  # age the beacon past guard grace, then run one away decision scan.
+  touch "$STATE/.last-watcher-beat"
+  perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  FM_AWAY_DECISION_OVERDUE_SECS=60 FM_WEDGE_ALARM_CHANNEL=off away_decision_age_tick 1100
+  age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+  [ "$age" -lt 300 ] \
+    || fail "the away decision scan left the liveness beacon ${age}s old (guard grace is 300s)"
+  pass 'the away decision scan refreshes the liveness beacon at completed status folds'
+}
+
+test_away_gate_council_scan_refreshes_beacon() {
+  local dir="$FM_HOME/data/worker/gate-council-nm-r1-review-1000" age
+  gate_council_setup
+  FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+  touch "$STATE/.last-watcher-beat"
+  perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  away_gate_council_tick 4600
+  age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+  [ "$age" -lt 300 ] \
+    || fail "the away gate council scan left the liveness beacon ${age}s old (guard grace is 300s)"
+  gate_council_wait_exit "$dir"
+  pass 'the away gate council scan refreshes the liveness beacon at completed status folds'
+}
+
+test_away_scans_refresh_after_final_fold() (
+  local scan age
+  eval "beacon_saved_$(declare -f status_open_decisions_incremental)"
+  status_open_decisions_incremental() {
+    beacon_saved_status_open_decisions_incremental "$@" || return 1
+    perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  }
+  for scan in age council; do
+    gate_council_setup
+    FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+    touch "$STATE/.last-watcher-beat"
+    case "$scan" in
+      age) FM_AWAY_DECISION_OVERDUE_SECS=3600 away_decision_age_tick 4599 ;;
+      council) away_gate_council_tick 4599 ;;
+    esac
+    age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+    [ "$age" -lt 300 ] \
+      || fail "the $scan scan did not refresh after its final fold returned (${age}s old)"
+    [ ! -e "$STATE/.away-decision-age-claims" ] && [ ! -e "$STATE/.away-gate-council-claims" ] \
+      || fail "the $scan scan acted on a decision below its age threshold"
+  done
+  pass 'both away scans refresh after the final status fold returns without a due decision'
+)
+
+test_away_claim_scans_refresh_between_records() (
+  local scan task claims age dir
+  eval "claim_saved_$(declare -f status_open_decisions_incremental)"
+  status_open_decisions_incremental() {
+    local age
+    age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+    [ "$age" -lt 300 ] || {
+      printf 'stale beacon before next claim fold: %ss\n' "$age" >&2
+      return 1
+    }
+    claim_saved_status_open_decisions_incremental "$@" || return 1
+    perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  }
+  for scan in retry council; do
+    reset_case
+    claims="$STATE/.claim-scan"
+    for task in a b c d; do
+      printf 'needs-decision [at=1000] [key=api]: choose\nresolved [at=1001] [key=api]: answered\n' \
+        > "$STATE/$task.status"
+      case "$scan" in
+        retry) printf '%s\tapi\t1000\t1\tpage-pending\t1000\n' "$task" >> "$claims" ;;
+        council)
+          dir="$TMP_ROOT/claim-council-$task"
+          mkdir -p "$dir"
+          printf '0\n' > "$dir/exit"
+          printf '%s\tapi\t1000\trunning\t1000\t%s\n' "$task" "$dir" >> "$claims"
+          ;;
+      esac
+    done
+    touch "$STATE/.last-watcher-beat"
+    case "$scan" in
+      retry) away_decision_retry_page "$claims" 9000 ;;
+      council) gate_council_surface "$claims" 9000 ;;
+    esac
+    age=$(perl -e 'print time - (stat $ARGV[0])[9]' "$STATE/.last-watcher-beat")
+    [ "$age" -lt 300 ] || fail "the $scan claim scan left its final completed fold stale"
+    [ "$(count_wakes)" = 0 ] || fail "the $scan claim scan surfaced a resolved decision"
+    case "$scan" in
+      retry) [ "$(wc -l < "$claims" | tr -d ' ')" = 4 ] || fail 'resolved retries were paged' ;;
+      council) [ "$(grep -c $'\tgate-closed\t' "$claims")" = 4 ] || fail 'closed councils were lost' ;;
+    esac
+  done
+  pass 'retry and council-result scans refresh between resolved records and after the final fold'
+)
+
+test_away_claim_scan_blocked_fold_does_not_beat() (
+  local scan claims marker release pid i before during dir
+  eval "blocked_claim_saved_$(declare -f status_open_decisions_incremental)"
+  status_open_decisions_incremental() {
+    local release_signal
+    perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+    touch "$marker"
+    read -r release_signal < "$release"
+    blocked_claim_saved_status_open_decisions_incremental "$@"
+  }
+  for scan in retry council; do
+    reset_case
+    claims="$STATE/.claim-scan"
+    marker="$TMP_ROOT/blocked-claim-$scan"
+    release="$TMP_ROOT/claim-fold-release-$scan"
+    mkfifo "$release"
+    printf 'needs-decision [at=1000] [key=api]: choose\nresolved [at=1001] [key=api]: answered\n' \
+      > "$STATE/worker.status"
+    case "$scan" in
+      retry) printf 'worker\tapi\t1000\t1\tpage-pending\t1000\n' > "$claims" ;;
+      council)
+        dir="$TMP_ROOT/blocked-claim-council-run"
+        mkdir -p "$dir"
+        printf '0\n' > "$dir/exit"
+        printf 'worker\tapi\t1000\trunning\t1000\t%s\n' "$dir" > "$claims"
+        ;;
+    esac
+    touch "$STATE/.last-watcher-beat"
+    case "$scan" in
+      retry) away_decision_retry_page "$claims" 9000 & ;;
+      council) gate_council_surface "$claims" 9000 & ;;
+    esac
+    pid=$!
+    i=0
+    while [ "$i" -lt 200 ] && [ ! -e "$marker" ]; do sleep 0.1; i=$((i + 1)); done
+    [ -e "$marker" ] || {
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      fail "the $scan claim fold never started"
+    }
+    before=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
+    sleep 1
+    during=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
+    printf 'continue\n' > "$release"
+    wait "$pid" || fail "the $scan claim scan failed after its fold returned"
+    [ "$before" = "$during" ] || fail "the blocked $scan fold refreshed the beacon"
+  done
+  pass 'retry and council-result scans do not refresh while a status fold is in flight'
+)
+
+test_real_watcher_records_truthful_away_stage() {
+  local dir="$TMP_ROOT/away-stage" marker="$TMP_ROOT/away-stage-page"
+  local pid i=0 stage_line stage
+  mkdir -p "$dir/state" "$dir/config"
+  fm_test_track_watcher_state "$dir/state"
+  printf 'needs-decision [at=1000] [key=api]: choose\n' > "$dir/state/worker.status"
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_WATCH_NOW=1100 FM_WATCH_ONCE=1 FM_AWAY_DECISION_OVERDUE_SECS=60 \
+    FM_WEDGE_ALARM_CHANNEL="command:touch $marker; sleep 3" \
+    bash "$ROOT/bin/fm-watch.sh" > "$dir/out" 2> "$dir/err" &
+  pid=$!
+  while [ "$i" -lt 200 ] && [ ! -e "$marker" ]; do sleep 0.1; i=$((i + 1)); done
+  [ -e "$marker" ] || {
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail "the watcher never paged the overdue away decision: $(cat "$dir/err")"
+  }
+  # The page is still in flight inside the away decision scan, so the recorded
+  # stage must name that scan, not the stall-watch tick that precedes it.
+  stage_line=$(cat "$dir/state/.watcher-stage" 2>/dev/null || true)
+  stage=${stage_line##*$'\t'}
+  [ "$stage" = away-decision-age ] \
+    || fail "the overdue-decision page ran under stage '${stage:-none}' instead of away-decision-age"
+  wait "$pid" || fail "the single-cycle watcher exited unsuccessfully: $(cat "$dir/err")"
+  grep -F $'worker\tapi\t1000\t' "$dir/state/.away-decision-age-claims" 2>/dev/null | grep -qF page-sent \
+    || fail 'the truthful away stage lost the captain page itself'
+  pass 'a real watcher records a truthful away-decision-age stage while paging the captain'
+}
+
+test_away_page_in_flight_does_not_beat_beacon() {
+  local marker="$TMP_ROOT/away-page-in-flight" tick_pid i=0 before during
+  reset_case
+  printf 'needs-decision [at=1000] [key=api]: choose\n' > "$STATE/worker.status"
+  FM_AFK_MODE=away bash "$ROOT/bin/fm-afk-contract.sh" enter --words 'away test' >/dev/null
+  touch "$STATE/.last-watcher-beat"
+  export FM_AWAY_DECISION_OVERDUE_SECS=60
+  export FM_WEDGE_ALARM_CHANNEL="command:touch $marker; sleep 6"
+  away_decision_age_tick 1100 &
+  tick_pid=$!
+  while [ "$i" -lt 200 ] && [ ! -e "$marker" ]; do sleep 0.1; i=$((i + 1)); done
+  [ -e "$marker" ] || {
+    kill "$tick_pid" 2>/dev/null || true
+    wait "$tick_pid" 2>/dev/null || true
+    fail 'the away decision scan never reached its captain page'
+  }
+  before=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
+  sleep 3
+  during=$(perl -e 'my @s = stat $ARGV[0]; print $s[9]' "$STATE/.last-watcher-beat")
+  if [ "$before" != "$during" ]; then
+    kill "$tick_pid" 2>/dev/null || true
+    wait "$tick_pid" 2>/dev/null || true
+    fail 'the liveness beacon was refreshed while the captain page was still in flight'
+  fi
+  wait "$tick_pid" || fail 'the away decision scan failed after its captain page completed'
+  unset FM_AWAY_DECISION_OVERDUE_SECS FM_WEDGE_ALARM_CHANNEL
+  grep -F $'worker\tapi\t1000\t' "$STATE/.away-decision-age-claims" 2>/dev/null | grep -qF page-sent \
+    || fail 'the slow captain page never completed its claim record'
+  pass 'a captain page in flight does not refresh the beacon, and its scan still completes'
+}
+
+test_beacon_and_stage_enforce_lock_ownership_and_refuse_symlinks() {
+  local outside="$TMP_ROOT/outside-beacon-target" before after stage_before stage_after
+  reset_case
+  # 1. Superseded watcher (lock pid belongs to another watcher) must neither beat nor clobber stage.
+  mkdir -p "$STATE/.watch.lock"
+  printf '999999\n' > "$STATE/.watch.lock/pid"
+  touch "$STATE/.last-watcher-beat"
+  perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$STATE/.last-watcher-beat"
+  before=$(perl -e 'print((stat $ARGV[0])[9])' "$STATE/.last-watcher-beat")
+  printf '999999\t1000\tstall-watch\n' > "$STATE/.watcher-stage"
+  stage_before=$(cat "$STATE/.watcher-stage")
+  WATCHER_PID="$$" WATCH_LOCK="$STATE/.watch.lock" watch_record_progress_beat
+  WATCHER_PID="$$" WATCH_LOCK="$STATE/.watch.lock" watch_stage away-decision-age
+  after=$(perl -e 'print((stat $ARGV[0])[9])' "$STATE/.last-watcher-beat")
+  stage_after=$(cat "$STATE/.watcher-stage")
+  [ "$before" = "$after" ] || fail "superseded watcher refreshed foreign beacon ($before -> $after)"
+  [ "$stage_before" = "$stage_after" ] || fail "superseded watcher clobbered foreign stage ($stage_after)"
+
+  # 2. Symlinks at .last-watcher-beat and .watcher-stage are refused without following or failing caller.
+  printf '%s\n' "$$" > "$STATE/.watch.lock/pid"
+  rm -f "$STATE/.last-watcher-beat" "$STATE/.watcher-stage"
+  printf 'orig\n' > "$outside"
+  perl -e 'my $t = time - 400; utime $t, $t, $ARGV[0]' "$outside"
+  before=$(perl -e 'print((stat $ARGV[0])[9])' "$outside")
+  ln -s "$outside" "$STATE/.last-watcher-beat"
+  ln -s "$outside" "$STATE/.watcher-stage"
+  WATCHER_PID="$$" WATCH_LOCK="$STATE/.watch.lock" watch_record_progress_beat \
+    || fail 'watch_record_progress_beat exited non-zero on symlinked beacon'
+  WATCHER_PID="$$" WATCH_LOCK="$STATE/.watch.lock" watch_stage away-decision-age \
+    || fail 'watch_stage exited non-zero on symlinked stage'
+  after=$(perl -e 'print((stat $ARGV[0])[9])' "$outside")
+  [ "$before" = "$after" ] || fail "watch_record_progress_beat followed symlink to outside target ($before -> $after)"
+  [ "$(cat "$outside")" = orig ] || fail 'watch_stage overwrote symlink target'
+  pass 'beacon and stage helpers enforce lock ownership and refuse symlinks without failing callers'
+}
+
 test_invalid_gate_council_config_keeps_watcher_running() {
   local dir="$TMP_ROOT/invalid-gate-council"
   mkdir -p "$dir/state" "$dir/config"
@@ -665,9 +1116,19 @@ test_invalid_gate_council_config_keeps_watcher_running() {
   pass 'real watcher logs an invalid gate council config, skips the council, and keeps running'
 }
 
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit
+fi
+
 fm_test_run test_disabled test_oldest_and_backoff test_numeric_keys_are_distinct \
   test_numeric_tasks_are_distinct test_resolution_and_reopen \
   test_wait_exemptions test_unknown_times_and_keyless test_timed_fold_is_incremental \
+  test_p0_incremental_deadlines test_p0_keyless_repeats_keep_first_opening \
+  test_p0_alarm_keeps_captured_declarations test_p0_old_cursor_rebuilds_declarations \
+  test_p0_keyed_note_updates_keep_first_opening test_p0_once_only_survives_endpoint_replacement \
+  test_p0_marker_survives_unreadable_status test_p0_marker_survives_status_read_failure \
+  test_p0_invalid_opening_time_is_explicit_and_reopens \
   test_invalid_settings test_timed_cursor_retirement test_watcher_loop \
   test_away_age_route test_away_age_page_and_staleness \
   test_away_confirmation_change_keeps_decision_open test_interrupted_claim_retries_page \
@@ -678,4 +1139,9 @@ fm_test_run test_disabled test_oldest_and_backoff test_numeric_keys_are_distinct
   test_gate_council_refuses_findings_outside_task_data test_gate_council_hold_lookup_failure_counts_as_held \
   test_gate_council_held_task_does_not_block_other_task \
   test_gate_council_unreadable_status_keeps_ruling test_gate_council_status_read_failure_keeps_ruling \
-  test_invalid_gate_council_config_keeps_watcher_running
+  test_invalid_gate_council_config_keeps_watcher_running \
+  test_away_age_scan_refreshes_beacon test_away_gate_council_scan_refreshes_beacon \
+  test_away_scans_refresh_after_final_fold \
+  test_away_claim_scans_refresh_between_records test_away_claim_scan_blocked_fold_does_not_beat \
+  test_real_watcher_records_truthful_away_stage test_away_page_in_flight_does_not_beat_beacon \
+  test_beacon_and_stage_enforce_lock_ownership_and_refuse_symlinks

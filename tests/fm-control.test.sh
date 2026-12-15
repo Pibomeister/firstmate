@@ -24,7 +24,7 @@ set -u
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-control-lib.sh"
 # shellcheck source=/dev/null
-. "$ROOT/bin/fm-marker-lib.sh"
+. "$ROOT/bin/fm-operational-input.sh"
 
 CONTROL="$ROOT/bin/fm-control.sh"
 SEND="$ROOT/bin/fm-send.sh"
@@ -609,6 +609,14 @@ test_backend_key_capability_matrix() {
     && fail "Orca must not claim composer clear without a verified harness identity"
   fm_control_backend_supports_key orca Escape droid || fail "Orca Droid must deliver Escape"
   fm_control_backend_supports_key orca C-u droid || fail "Orca Droid must clear its composer"
+  fm_control_backend_supports_key orca Escape droid term-1 "" \
+    && fail "Orca Droid with an empty label must not claim Escape"
+  fm_control_backend_supports_key orca C-u droid term-1 "" \
+    && fail "Orca Droid with an empty label must not claim composer clear"
+  fm_control_backend_supports_key orca Escape droid term-1 \
+    && fail "Orca Droid with an omitted label must not claim Escape"
+  fm_control_backend_supports_key orca Escape droid term-1 fm-x \
+    && fail "Orca Droid without a sourced recorded-identity check must not claim Escape"
   fm_control_backend_supports_key orca C-c || fail "orca should deliver C-c"
   fm_control_backend_supports_key orca Enter || fail "orca should deliver Enter"
   pass "fm-control-lib: the backend key matrix matches each adapter's real send-key surface"
@@ -689,6 +697,60 @@ test_orca_droid_interrupt_refuses_when_the_visible_pane_cannot_be_read() {
     fail "a failed Droid viewport must not send into the terminal: $(cat "$dir/fake/orca.log")"
   fi
   pass "fm-control interrupt: Orca Droid capture failure refuses without sending keys"
+}
+
+test_droid_secondmate_relaunch_refuses_before_stopping() {
+  local dir out rc before
+  dir=$(new_case droid-secondmate-relaunch)
+  add_task "$dir" t1 claude secondmate
+  printf '%s\n' t1 > "$dir/wt-t1/.fm-secondmate-home"
+  alive_as "$dir" claude
+  before=$(cat "$dir/home/state/t1.meta")
+  out=$(FM_DROID_SECONDMATE_ORCA=1 run_control "$dir" t1 relaunch --harness droid --model kimi-k3); rc=$?
+  expect_code 1 "$rc" "Droid replacement on tmux should refuse"$'\n'"$out"
+  assert_contains "$out" "Droid secondmate wake admission requires Orca" "refusal should identify the unsupported route"
+  [ -z "$(literals "$dir")" ] && [ ! -s "$dir/fake/keys" ] ||
+    fail "a refused Droid replacement must send the prior mate nothing"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "the prior mate must remain running"
+  [ "$(cat "$dir/home/state/t1.meta")" = "$before" ] || fail "the prior mate's record must remain unchanged"
+  [ ! -e "$dir/home/state/t1.control-relaunch" ] || fail "refusal must open no replacement transaction"
+  pass "fm-control relaunch: an unsupported Droid route leaves the prior mate running and registered"
+}
+
+test_orca_droid_secondmate_relaunch_preflight_refuses_before_stopping() {
+  local dir out rc before
+  dir=$(new_case orca-droid-secondmate-preflight)
+  add_task "$dir" t1 droid secondmate orca "term-1"
+  printf '%s\n' t1 > "$dir/wt-t1/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$dir/home" > "$dir/wt-t1/.fm-secondmate-parent"
+  {
+    sed 's|^window=.*|window=fm-t1|' "$dir/home/state/t1.meta"
+    echo "terminal=term-1"
+    echo "orca_worktree_id=wt-1::$dir/wt-t1"
+    echo "home=$dir/wt-t1"
+    echo "busy_gen=gen-original"
+    echo "spawn_gen=gen-original"
+    echo "orca_wake_incarnation=inc-original"
+    echo "orca_wake_process=proc-original"
+  } > "$dir/home/state/t1.meta.new"
+  mv "$dir/home/state/t1.meta.new" "$dir/home/state/t1.meta"
+  cat > "$dir/fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_FAKE_DIR/orca.log"
+exit 1
+SH
+  chmod +x "$dir/fakebin/orca"
+  # The operator disabled Droid hooks, so the replacement could never acknowledge.
+  mkdir -p "$dir/wt-t1/.factory"
+  printf '{"hooksDisabled": true}\n' > "$dir/wt-t1/.factory/settings.json"
+  before=$(cat "$dir/home/state/t1.meta")
+  out=$(FM_DROID_SECONDMATE_ORCA=1 run_control "$dir" t1 relaunch --harness droid --model kimi-k3.1-pro); rc=$?
+  expect_code 1 "$rc" "a Droid secondmate replacement that fails preflight should refuse"$'\n'"$out"
+  assert_contains "$out" "hooks are disabled" "refusal should name the failed admission input"
+  [ ! -s "$dir/fake/orca.log" ] || fail "a refused replacement must not reach the live Orca terminal"
+  [ "$(cat "$dir/home/state/t1.meta")" = "$before" ] || fail "the prior mate's record and delivery binding must remain unchanged"
+  [ ! -e "$dir/home/state/t1.control-relaunch" ] || fail "refusal must open no replacement transaction"
+  pass "fm-control relaunch: a failed Droid secondmate preflight leaves the prior mate registered and untouched"
 }
 
 test_orca_droid_relaunch_refuses_a_non_droid_replacement_before_stopping() {
@@ -2034,6 +2096,8 @@ test_backend_key_capability_matrix
 test_harness_kind_capability
 test_orca_refuses_an_escape_harness_interrupt
 test_orca_droid_interrupt_refuses_when_the_visible_pane_cannot_be_read
+test_droid_secondmate_relaunch_refuses_before_stopping
+test_orca_droid_secondmate_relaunch_preflight_refuses_before_stopping
 test_orca_droid_relaunch_refuses_a_non_droid_replacement_before_stopping
 test_orca_droid_second_exit_is_idempotent
 test_orca_droid_exit_then_relaunch_is_admitted

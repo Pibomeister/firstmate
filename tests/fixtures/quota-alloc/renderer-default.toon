@@ -1,0 +1,15 @@
+bin: quota-axi
+description: Report local agent-provider quota windows for routing-aware agents
+generatedAt: "2030-01-01T00:00:00.000Z"
+quota[4]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  claude,all_models,64,-0.3798,projected_exhaustion,established,seven_day,"2030-01-06T00:00:00.000Z"
+  codex,all_models,47,-0.2383,projected_exhaustion,established,weekly,"2030-01-05T00:00:00.000Z"
+  agy,gemini,88,0.4102,through_reset,established,gemini_weekly,"2030-01-08T00:00:00.000Z"
+  zai,tools,100,unknown,unknown,unknown,mcp_month,"2030-02-01T00:00:00.000Z"
+exhaustion[2]{provider,scope,usableRunwaySeconds,projectedExhaustedAt,limitingWindowId}:
+  claude,all_models,298906,"2030-01-04T12:00:00.000Z",seven_day
+  codex,all_models,10365,"2030-01-01T03:00:00.000Z",five_hour
+attention[1]{provider,scope,kind,detail,remedy}:
+  zai,tools,unmeasurable,mcp_month blocks runway + spendPriority,none
+help[1]:
+  Run `quota-axi --full` for windows, pace, reserve, and account evidence

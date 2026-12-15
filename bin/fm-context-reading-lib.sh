@@ -72,12 +72,16 @@ fm_context_window_for_session() {  # <home> <session-id>
   local home=$1 session=$2 line rec_session rec_at
   if [ -n "$session" ] && [ -f "$home/state/compact-point" ]; then
     IFS= read -r line < "$home/state/compact-point" || [ -n "$line" ] || line=''
-    rec_session=$(printf '%s\n' "$line" | sed -En 's/^session=([^ ]*) compact_at=[0-9]+ at=[0-9]*( reset=[a-z]+( cycle=[0-9]+)?)?$/\1/p')
-    rec_at=$(printf '%s\n' "$line" | sed -En 's/^session=[^ ]* compact_at=([1-9][0-9]*) at=[0-9]*( reset=[a-z]+( cycle=[0-9]+)?)?$/\1/p')
-    if [ -n "$rec_at" ] && [ "$rec_session" = "$session" ]; then
-      printf '%s\n' "$rec_at"
-      return 0
-    fi
+    case "$line" in
+      "session=$session "*)
+        rec_session=$(printf '%s\n' "$line" | sed -En 's/^session=([^ ]*) compact_at=[0-9]+ at=[0-9]*( reset=[a-z]+( cycle=[0-9]+)?)?$/\1/p')
+        rec_at=$(printf '%s\n' "$line" | sed -En 's/^session=[^ ]* compact_at=([1-9][0-9]*) at=[0-9]*( reset=[a-z]+( cycle=[0-9]+)?)?$/\1/p')
+        if [ -n "$rec_at" ] && [ "$rec_session" = "$session" ]; then
+          printf '%s\n' "$rec_at"
+          return 0
+        fi
+        ;;
+    esac
   fi
   _fm_context_config_value "$home/config/handoff-trigger" compact-at-tokens
 }
@@ -101,24 +105,26 @@ fm_context_reset_for_session() {  # <home> <session-id>
   [ -z "$reset" ] || printf '%s\n' "$reset"
 }
 
-fm_context_derived_percent() {  # <transcript> <window-tokens>
-  local transcript=$1 window=$2 used left
+fm_context_derived_percent() {  # <transcript> <window-tokens> [preloaded-used]
+  local transcript=$1 window=$2 used=${3:-} left
   case "$window" in '' | 0* | *[!0-9]*) return 1 ;; esac
-  [ -n "$transcript" ] || return 1
-  used=$(fm_warm_compact_context_tokens "$transcript") || return 1
+  if [ -z "$used" ]; then
+    [ -n "$transcript" ] || return 1
+    used=$(fm_warm_compact_context_tokens "$transcript") || return 1
+  fi
   case "$used" in '' | *[!0-9]*) return 1 ;; esac
   left=$(((window - used) * 100 / window))
   [ "$left" -ge 0 ] || left=0
   printf '%s\n' "$left"
 }
 
-fm_context_reading() {  # <home> <session-id> <transcript> <pane-text-file>
-  local home=$1 session=$2 transcript=$3 pane=$4 footer='' derived='' window owner=none flag=- bound gap
+fm_context_reading() {  # <home> <session-id> <transcript> <pane-text-file> [preloaded-used]
+  local home=$1 session=$2 transcript=$3 pane=$4 pre_used=${5:-} footer='' derived='' window owner=none flag=- bound gap
   if [ -n "$pane" ] && [ -r "$pane" ]; then
     footer=$(LC_ALL=C fm_context_footer_percent_from_text < "$pane") || footer=''
   fi
   window=$(fm_context_window_for_session "$home" "$session") || window=''
-  [ -z "$window" ] || derived=$(fm_context_derived_percent "$transcript" "$window") || derived=''
+  [ -z "$window" ] || derived=$(fm_context_derived_percent "$transcript" "$window" "$pre_used") || derived=''
   if [ -n "$derived" ]; then owner=derived; elif [ -n "$footer" ]; then owner=footer; fi
   if bound=$(_fm_context_config_value "$home/config/context-reading" disagreement-points zero-ok); then
     flag=0

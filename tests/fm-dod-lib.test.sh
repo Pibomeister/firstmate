@@ -466,6 +466,65 @@ EOF
   pass "promotion keeps a scout's recorded base branch and refuses local-only for it"
 }
 
+# Line number of the first line of <file> containing the fixed string <text>, or empty.
+first_line_with() {  # <file> <text>
+  grep -nF -- "$2" "$1" | head -1 | cut -d: -f1
+}
+
+# When a lane's diagnosis splits a bug into a second PR, the PR-based Definition
+# of done makes that lane close or link the earlier open PR for the same report
+# and record which, before its ready report, so no original is left open and
+# unmentioned. Review-server shapes and local-only carry no such rule.
+test_pr_based_dod_carries_split_original_rule() {
+  local spec mode forge out rule_at done_at
+  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
+  local note='`note [at=<epoch>]: split from <original url>'
+  for spec in direct-PR:none direct-PR:forgejo no-mistakes:none no-mistakes:forgejo; do
+    mode=${spec%%:*}
+    forge=${spec#*:}
+    out="$TMP_ROOT/dod-split-$mode-$forge.md"
+    fm_dod_block "$mode" dod-split-task fm/dod-split-task "$forge" > "$out" || fail "$spec: DoD did not render"
+    assert_grep 'If your diagnosis split the reported bug' "$out" "$spec: DoD lacks the split rule"
+    assert_grep 'no forge search is required' "$out" "$spec: the split rule does not say which original it covers"
+    assert_grep 'only when your PR fully replaces it and it is this task' "$out" "$spec: the split rule lacks the close condition"
+    assert_grep 'Otherwise link the two' "$out" "$spec: the split rule lacks the link alternative"
+    # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
+    assert_grep "$note closed|linked\`" "$out" "$spec: the split rule lacks the note shape"
+    [ "$(grep -cF 'If your diagnosis split the reported bug' "$out")" = 1 ] \
+      || fail "$spec: the split rule is not rendered exactly once"
+    rule_at=$(first_line_with "$out" 'If your diagnosis split the reported bug')
+    done_at=$(first_line_with "$out" 'Then append `done [at=<epoch>]: PR {url}')
+    [ -n "$done_at" ] && [ "$rule_at" -lt "$done_at" ] \
+      || fail "$spec: the split rule is not placed before the ready done instruction"
+  done
+
+  out="$TMP_ROOT/dod-split-manual.md"
+  fm_dod_block no-mistakes dod-split-task fm/dod-split-task none '' '' manual > "$out" \
+    || fail "pr=manual: DoD did not render"
+  [ "$(grep -cF 'If your diagnosis split the reported bug' "$out")" = 1 ] \
+    || fail "pr=manual: the split rule is not rendered exactly once"
+  assert_grep 'link it through your own PR body' "$out" "pr=manual: the split rule does not link through the PR body"
+  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
+  assert_grep "$note linked\`" "$out" "pr=manual: the split rule lacks the note shape"
+  assert_no_grep 'Otherwise link the two' "$out" "pr=manual: the split rule asks for comments the block forbids"
+  assert_grep 'Never post a comment or review' "$out" "pr=manual: the no-comment rule was lost"
+  rule_at=$(first_line_with "$out" 'If your diagnosis split the reported bug')
+  done_at=$(first_line_with "$out" 'Then append `done [at=<epoch>]: PR {url}')
+  [ -n "$done_at" ] && [ "$rule_at" -lt "$done_at" ] \
+    || fail "pr=manual: the split rule is not placed before the ready done instruction"
+
+  for spec in local-only:none direct-PR:gerrit no-mistakes:gerrit direct-PR:external; do
+    mode=${spec%%:*}
+    forge=${spec#*:}
+    out="$TMP_ROOT/dod-split-$mode-$forge.md"
+    CONFIG=$EXT_CFG fm_dod_block "$mode" dod-split-task fm/dod-split-task "$forge" > "$out" \
+      || fail "$spec: DoD did not render"
+    assert_no_grep 'split from <original url>' "$out" "$spec: a non-PR shape carries the split rule"
+    assert_no_grep 'If your diagnosis split the reported bug' "$out" "$spec: a non-PR shape carries the split rule's opening"
+  done
+  pass "PR-based DoD makes a split lane close or link the original PR before its ready report"
+}
+
 test_scout_done_is_not_gated
 test_unpushed_ship_done_is_refused
 test_no_mistakes_prevalidation_done_is_not_gated
@@ -613,6 +672,7 @@ test_external_review_done_with_backup_needs_the_copy() {
 test_external_forge_is_direct_pr_only
 test_external_rule_one_forbids_every_task_push
 test_external_dod_renders_the_adapter
+test_pr_based_dod_carries_split_original_rule
 test_external_review_done_without_backup_is_accepted_on_the_url
 test_external_review_done_with_backup_needs_the_copy
 

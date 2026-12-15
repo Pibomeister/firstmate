@@ -165,7 +165,7 @@ test_doorbell_is_a_shell_noop() {
 }
 
 test_doorbell_rejects_terminal_controls() {
-  local dir state task rec doorbell control label log marker rc
+  local dir state task rec doorbell control label log marker rc reason
   dir="$TMP_ROOT/control-path"
   state="$dir/state"
   marker="$dir/marker"
@@ -188,11 +188,64 @@ test_doorbell_rejects_terminal_controls() {
     PATH="$dir/fakebin:$PATH" FM_SEND_LOG="$log" \
       inbox_lib "$state" fm_task_inbox_ring tmux sess:fm-t1 "$rec" fm-t1 || rc=$?
     [ "$rc" = 2 ] || fail "a rejected $label inbox name should return send-failed status 2, got $rc"
+    reason=$(PATH="$dir/fakebin:$PATH" FM_SEND_LOG="$log" FM_STATE_OVERRIDE="$state" bash -c '
+      . "$1"; fm_task_inbox_ring tmux sess:fm-t1 "$2" fm-t1; printf "%s" "$FM_TASK_INBOX_RING_REASON"
+    ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$rec")
+    [ "$reason" = "doorbell line refused for an unprintable inbox name" ] \
+      || fail "a rejected $label inbox name should name why, got '$reason'"
     [ ! -s "$log" ] || fail "a $label inbox name reached send-keys:"$'\n'"$(cat "$log")"
     [ ! -e "$marker" ] || fail "a $label inbox name executed its crafted command"
     [ -f "$rec" ] || fail "rejecting a $label inbox name removed the durable record"
   done
   pass "inbox: terminal-control inbox names are rejected without typing"
+}
+
+# A submit the backend refuses returns 2 with its stderr as the reason, so a
+# caller's "did not reach" names the refusal instead of discarding it; a rung
+# or skipped doorbell carries no reason.
+test_ring_names_a_refused_submit() {
+  local dir state rec out
+  dir="$TMP_ROOT/ring-submit-refused"
+  state="$dir/state"
+  mkdir -p "$state"
+  make_watch_stubs "$dir" >/dev/null
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  # shellcheck disable=SC2016 # Positional parameters belong to the child.
+  out=$(PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_AGENT=claude bash -c '
+    . "$1"
+    fm_backend_send_text_submit() {
+      printf "error: blocked on a prompt: permission\n\n  second line\n" >&2
+      return 1
+    }
+    rc=0
+    fm_task_inbox_ring tmux sess:fm-t1 "$2" fm-t1 || rc=$?
+    printf "%s|%s" "$rc" "$FM_TASK_INBOX_RING_REASON"
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$rec")
+  [ "$out" = "2|submit failed: error: blocked on a prompt: permission;   second line" ] \
+    || fail "a refused submit should return 2 naming its stderr, got '$out'"
+  # shellcheck disable=SC2016 # Positional parameters belong to the child.
+  out=$(PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_AGENT=claude bash -c '
+    . "$1"
+    rc=0
+    fm_task_inbox_ring tmux sess:fm-t1 "$2" fm-t1 || rc=$?
+    printf "%s|%s" "$rc" "$FM_TASK_INBOX_RING_REASON"
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$rec")
+  [ "$out" = "0|" ] || fail "a rung doorbell should carry no reason, got '$out'"
+  # A composer already holding our own doorbell is submitted with Enter alone;
+  # a refused Enter names its stderr too.
+  # shellcheck disable=SC2016 # Positional parameters belong to the child.
+  out=$(PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_AGENT=claude bash -c '
+    . "$1"
+    fm_task_inbox_composer_holds() { return 0; }
+    fm_backend_send_key() { printf "no such pane\n" >&2; return 1; }
+    rc=0
+    fm_task_inbox_ring tmux sess:fm-t1 "$2" fm-t1 || rc=$?
+    printf "%s|%s" "$rc" "$FM_TASK_INBOX_RING_REASON"
+  ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$rec")
+  [ "$out" = "2|Enter failed: no such pane" ] \
+    || fail "a refused Enter on a held doorbell should return 2 naming its stderr, got '$out'"
+  [ -f "$rec" ] || fail "a refused submit must leave the durable record in place"
+  pass "inbox: a refused submit or Enter names its reason and a rung doorbell carries none"
 }
 
 # fm_task_inbox_ring against a backend whose agent classifies dead or missing:
@@ -231,58 +284,6 @@ test_ring_skips_dead_agent() {
   [ "$rc" = 0 ] || fail "an endpoint the classifier cannot see should still be rung, got $rc"
   grep -qF 'Firstmate instruction waiting' "$log" || fail "an unclassifiable endpoint did not receive the doorbell"
   pass "inbox: the ring skips dead or missing endpoints and still rings live or unclassifiable endpoints"
-}
-
-# A fake tmux whose pane is a Claude-style composer that keeps its content in
-# FM_FAKE_COMPOSER: literal input appends to it, capture renders it wrapped
-# between rules, and Enter submits it (logged as SUBMIT) unless
-# FM_FAKE_DROP_ENTERS still holds a count of Enters to swallow.
-make_composer_stub() {  # <dir>
-  mkdir -p "$1/fakebin"
-  cat > "$1/fakebin/tmux" <<'SH'
-#!/usr/bin/env bash
-set -u
-case "${1:-}" in
-  send-keys)
-    shift
-    literal=0
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        -t) shift 2 ;;
-        -l) literal=1; shift ;;
-        *) break ;;
-      esac
-    done
-    if [ "$literal" = 1 ]; then
-      printf '%s' "$1" >> "$FM_FAKE_COMPOSER"
-    elif [ "${1:-}" = Enter ]; then
-      drops=$(cat "$FM_FAKE_DROP_ENTERS" 2>/dev/null || echo 0)
-      if [ "$drops" -gt 0 ]; then
-        echo $((drops - 1)) > "$FM_FAKE_DROP_ENTERS"
-      elif [ -s "$FM_FAKE_COMPOSER" ]; then
-        printf 'SUBMIT: %s\n' "$(cat "$FM_FAKE_COMPOSER")" >> "$FM_SEND_LOG"
-        : > "$FM_FAKE_COMPOSER"
-      fi
-    fi
-    exit 0 ;;
-  display-message)
-    case "$*" in *cursor_y*) printf '2\n'; exit 0 ;; esac
-    printf 'fakepane\n'; exit 0 ;;
-  capture-pane)
-    rule=$(printf '─%.0s' $(seq 64))
-    printf '● done\n%s\n' "$rule"
-    if [ -s "$FM_FAKE_COMPOSER" ]; then
-      fold -w 60 "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
-    else
-      printf '❯ \n'
-    fi
-    printf '%s\n  ? for shortcuts\n' "$rule"
-    exit 0 ;;
-  list-windows) printf 'fm-t1\n'; exit 0 ;;
-esac
-exit 0
-SH
-  chmod +x "$1/fakebin/tmux"
 }
 
 # The stuck-doorbell deadlock: a doorbell whose Enter never landed sits in the
@@ -1940,6 +1941,7 @@ SH
 test_write_is_durable_and_exact
 test_doorbell_is_a_shell_noop
 test_doorbell_rejects_terminal_controls
+test_ring_names_a_refused_submit
 test_ring_skips_dead_agent
 test_ring_submits_its_own_stuck_doorbell
 test_ring_submits_repeated_own_doorbells_only

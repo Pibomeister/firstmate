@@ -6255,6 +6255,69 @@ branch_sync:
   pass "an unanswered daemon probe leaves a live rebased run bound"
 }
 
+# A composing pass hands its crew reads one shared daemon answer through
+# FM_CREW_STATE_NM_DAEMON_OVERRIDE. A fresh answer for this read's own
+# no-mistakes home replaces the probe; an absent, stale, future, foreign-home or
+# misnamed file - or no override at all - falls back to probing, and only an
+# answered up or down is shared with the reads after it.
+test_shared_daemon_answer_override() {
+  local probe d rebased out shared now expected probes lines
+  for probe in fresh-down fresh-up absent stale future foreign misnamed unset unanswered; do
+    reset_fakes
+    d=$(new_case "shared-daemon-$probe")
+    make_repo_on_branch "$d/wt" fm/feat-shared
+    rebased=$(make_rebased_head "$d/wt")
+    make_fakebin "$d" >/dev/null
+    fm_write_meta "$d/state/feat-shared.meta" "window=fm:fm-feat-shared" "worktree=$d/wt" "kind=ship" "harness=claude"
+    printf 'failed: earlier run failed\n' > "$d/state/feat-shared.status"
+    FM_FAKE_RUN_HEAD=$rebased
+    FM_FAKE_AXI_STATUS="$(run_running fm/feat-shared)
+branch_sync:
+  state: synced"
+    FM_FAKE_DAEMON_PROBE_LOG="$d/probes"
+    : > "$d/probes"
+    mkdir -p "$d/pass"
+    shared="$d/pass/nm-daemon-answer"
+    now=$(date +%s)
+    : > "$shared"
+    expected=working
+    probes=1
+    case "$probe" in
+      fresh-down)
+        printf '%s down nm_home=%s\n' "$now" "$NM_HOME" > "$shared"
+        expected=failed; probes=0 ;;
+      fresh-up)
+        printf '%s up nm_home=%s\n' "$now" "$NM_HOME" > "$shared"
+        FM_FAKE_DAEMON_DOWN=1; probes=0 ;;
+      absent) rm -f "$shared" ;;
+      stale) printf '%s down nm_home=%s\n' "$((now - 600))" "$NM_HOME" > "$shared" ;;
+      future) printf '%s down nm_home=%s\n' "$((now + 600))" "$NM_HOME" > "$shared" ;;
+      foreign) printf '%s down nm_home=%s\n' "$now" "$TMP_ROOT/another-home" > "$shared" ;;
+      misnamed)
+        rm -f "$shared"
+        shared="$d/pass/daemon-answer"
+        printf '%s down nm_home=%s\n' "$now" "$NM_HOME" > "$shared" ;;
+      unset) shared= ;;
+      unanswered) FM_FAKE_DAEMON_TIMEOUT=1 ;;
+    esac
+    arm_idle_record "$d/state" feat-shared
+    out=$(FM_CREW_STATE_NM_DAEMON_OVERRIDE="$shared" run_crew_state "$d" feat-shared)
+    assert_contains "$out" "state: $expected" "$probe: the shared answer decides live-run attribution"
+    lines=$(wc -l < "$d/probes" | tr -d ' ')
+    [ "$lines" = "$probes" ] || fail "$probe: expected $probes daemon probe(s), saw $lines"
+    case "$probe" in
+      absent)
+        [ ! -e "$d/pass/nm-daemon-answer" ] || fail "absent: the read created the shared answer file" ;;
+      stale|future|foreign)
+        grep -q "^[0-9][0-9]* up nm_home=$NM_HOME\$" "$shared" \
+          || fail "$probe: the fresh probe answer was not shared: $(cat "$shared")" ;;
+      unanswered)
+        [ ! -s "$shared" ] || fail "unanswered: a timed-out probe was shared: $(cat "$shared")" ;;
+    esac
+    pass "shared daemon answer: $probe"
+  done
+}
+
 # The coarse ledger row sits at this worktree's own head, so the head rule has
 # already proven its identity and exempts it from the dead-instrument verdict:
 # a dead daemon does not change what a head-tied row says about this crew.
@@ -7746,16 +7809,17 @@ test_status_snapshot_foreign_branch_unknown_status_falls_back_to_cli() {
   mkdir -p "$NM_HOME"
   init_full_nm_sqlite "$NM_HOME/state.sqlite" "$d/wt" "$head"
 
-  # A newer row on another branch of the same repository carries handed_off,
-  # a status the snapshot vocabulary does not record. The crew's own branch
-  # row stays a known running gate. The whole snapshot still has to give way.
+  # A newer row on another branch of the same repository carries a status the
+  # snapshot vocabulary does not record. The crew's own branch row stays a
+  # known running gate. The whole snapshot still has to give way and never
+  # persist the rejected capture to disk.
   python3 - "$NM_HOME/state.sqlite" "$head" <<'PY'
 import sqlite3, sys
 db_path, head = sys.argv[1:]
 with sqlite3.connect(db_path) as db:
     db.execute(
         "INSERT INTO runs (id, repo_id, branch, head_sha, status, pr_url, gates_json, error, awaiting_agent_since, created_at) "
-        "VALUES ('01M7FOREIGNHANDEDOFF000001', 'repo-1', 'fm/va11-s7-auto-away', ?, 'handed_off', '', '', '', 0, 1775000500)",
+        "VALUES ('01M7FOREIGNUNKNOWN00000001', 'repo-1', 'fm/va11-s7-auto-away', ?, 'future_unknown_status', '', '', '', 0, 1775000500)",
         (head,),
     )
 PY
@@ -7774,6 +7838,7 @@ head: $head"
   out=$(run_crew_state "$d" snap-foreign-unknown)
   after=$(git hash-object "$NM_HOME/state.sqlite")
   [ "$before" = "$after" ] || fail "foreign-branch unknown-status fallback modified state.sqlite"
+  [ ! -f "$d/state/.nm-status-snapshot.json" ] || fail "rejected unknown-status capture was written to snapshot cache"
   assert_contains "$out" "state: working" "unknown run status on another branch falls back to the CLI"
   assert_contains "$out" "run: 01M7FOREIGNFALLBACK0000001" "CLI fallback supplies the run id when any branch has an unknown status"
   assert_not_contains "$out" "run: 01M7SNAPSHOTA0000000000001" "an unknown status on another branch does not keep the snapshot run"
@@ -7796,7 +7861,7 @@ test_status_snapshot_own_branch_unknown_status_falls_back_to_cli() {
   python3 - "$NM_HOME/state.sqlite" <<'PY'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("UPDATE runs SET status = 'handed_off', awaiting_agent_since = 0 WHERE id = '01M7SNAPSHOTA0000000000001'")
+    db.execute("UPDATE runs SET status = 'future_unknown_status', awaiting_agent_since = 0 WHERE id = '01M7SNAPSHOTA0000000000001'")
 PY
 
   FM_FAKE_AXI_HOME="repo: $d/wt
@@ -7813,9 +7878,139 @@ head: $head"
   out=$(run_crew_state "$d" snap-own-unknown)
   after=$(git hash-object "$NM_HOME/state.sqlite")
   [ "$before" = "$after" ] || fail "own-branch unknown-status fallback modified state.sqlite"
+  [ ! -f "$d/state/.nm-status-snapshot.json" ] || fail "rejected own-branch unknown-status capture was written to snapshot cache"
   assert_contains "$out" "state: working" "unknown run status on crew's own branch falls back to CLI"
   assert_contains "$out" "run: 01M7OWNBRANCHFALLBACK00001" "CLI fallback supplies the run id when crew's own branch has unknown status"
   pass "an unknown status on the crew's own branch rejects the snapshot and falls back to the CLI"
+}
+
+test_status_snapshot_handed_off_status_supported() {
+  local d=$TMP_ROOT/snap-handed-off head out
+  reset_fakes
+  mkdir -p "$d/state"
+  make_repo_on_branch "$d/wt" fm/ship-a
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/snap-handed-off.meta" "window=fm:fm-snap-handed-off" "worktree=$d/wt" "kind=ship"
+  head=$(git -C "$d/wt" rev-parse HEAD)
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  init_full_nm_sqlite "$NM_HOME/state.sqlite" "$d/wt" "$head"
+
+  cat > "$d/fakebin/no-mistakes" <<'EOF'
+#!/usr/bin/env bash
+echo "unexpected-cli-call: $*" >> "${FM_NM_CLI_LOG}"
+exit 99
+EOF
+  chmod +x "$d/fakebin/no-mistakes"
+  export FM_NM_CLI_LOG="$d/nm-cli.log"
+  FM_NM_SNAPSHOT_TTL=60
+  export FM_NM_SNAPSHOT_TTL
+
+  # Case A: handed_off on another branch does not disqualify the snapshot.
+  python3 - "$NM_HOME/state.sqlite" "$head" <<'PY'
+import sqlite3, sys
+db_path, head = sys.argv[1:]
+with sqlite3.connect(db_path) as db:
+    db.execute(
+        "INSERT INTO runs (id, repo_id, branch, head_sha, status, pr_url, gates_json, error, awaiting_agent_since, created_at) "
+        "VALUES ('01M7FOREIGNHANDEDOFF000001', 'repo-1', 'fm/other-branch', ?, 'handed_off', 'https://github.com/example/repo/pull/9', '', '', 0, 1775000500)",
+        (head,),
+    )
+PY
+  out=$(run_crew_state "$d" snap-handed-off)
+  [ ! -e "$d/nm-cli.log" ] || fail "foreign handed_off row triggered CLI fallback: $(cat "$d/nm-cli.log")"
+  assert_contains "$out" "state: parked" "foreign handed_off row preserves snapshot parked state"
+  assert_contains "$out" "run: 01M7SNAPSHOTA0000000000001" "foreign handed_off row keeps selected run"
+
+  # Case B: handed_off as the branch's newest run reports terminal handed-off without CLI fallback.
+  rm -f "$d/state/.nm-status-snapshot.json"
+  python3 - "$NM_HOME/state.sqlite" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE runs SET status = 'handed_off', awaiting_agent_since = 0 WHERE id = '01M7SNAPSHOTA0000000000001'")
+    db.execute("UPDATE step_results SET status = 'completed', findings_json = '' WHERE run_id = '01M7SNAPSHOTA0000000000001'")
+PY
+  out=$(run_crew_state "$d" snap-handed-off)
+  [ ! -e "$d/nm-cli.log" ] || fail "own-branch handed_off row triggered CLI fallback: $(cat "$d/nm-cli.log")"
+  assert_contains "$out" "state: unknown" "handed_off run reports unknown verdict"
+  assert_contains "$out" "run handed off: no verdict" "handed_off run reports explicit handed-off detail"
+  assert_contains "$out" "run: 01M7SNAPSHOTA0000000000001" "handed_off run retains its run id"
+
+  # Case C: an older handed_off run on the same branch does not block selecting a newer running run.
+  rm -f "$d/state/.nm-status-snapshot.json"
+  python3 - "$NM_HOME/state.sqlite" "$head" <<'PY'
+import sqlite3, sys
+db_path, head = sys.argv[1:]
+with sqlite3.connect(db_path) as db:
+    db.execute(
+        "INSERT INTO runs (id, repo_id, branch, head_sha, status, pr_url, gates_json, error, awaiting_agent_since, created_at) "
+        "VALUES ('01M7NEWERRUNNING0000000001', 'repo-1', 'fm/ship-a', ?, 'running', '', '', '', 0, 1775000900)",
+        (head,),
+    )
+    db.execute(
+        "INSERT INTO step_results (run_id, step_name, step_order, status, duration_ms, findings_json, log_path, last_activity_at, last_activity, override_reason, skip_reason) "
+        "VALUES ('01M7NEWERRUNNING0000000001', 'test', 1, 'running', 0, '', '', 1775000900, 'running', '', '')"
+    )
+PY
+  out=$(run_crew_state "$d" snap-handed-off)
+  [ ! -e "$d/nm-cli.log" ] || fail "older handed_off history triggered CLI fallback: $(cat "$d/nm-cli.log")"
+  assert_contains "$out" "state: working" "newer running run over handed_off history reports working"
+  assert_contains "$out" "run: 01M7NEWERRUNNING0000000001" "newer running run is selected over older handed_off row"
+  unset FM_NM_CLI_LOG FM_NM_SNAPSHOT_TTL
+  pass "handed_off runs are supported end-to-end in the SQLite snapshot without CLI fallback"
+}
+
+test_status_snapshot_resolve_git_layout_non_bare_linked_and_subdir() {
+  local d=$TMP_ROOT/snap-git-layout main_wt linked_wt head out
+  reset_fakes
+  mkdir -p "$d/state"
+  make_repo_on_branch "$d/main-repo" main
+  main_wt=$(cd "$d/main-repo" && pwd -P)
+  git -C "$main_wt" worktree add -q -b fm/ship-a "$d/linked-wt"
+  linked_wt=$(cd "$d/linked-wt" && pwd -P)
+  mkdir -p "$linked_wt/nested/sub"
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/snap-layout.meta" "window=fm:fm-snap-layout" "worktree=$linked_wt" "kind=ship"
+  head=$(git -C "$linked_wt" rev-parse HEAD)
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  init_full_nm_sqlite "$NM_HOME/state.sqlite" "$main_wt" "$head"
+
+  cat > "$d/fakebin/no-mistakes" <<'EOF'
+#!/usr/bin/env bash
+echo "unexpected-cli-call: $*" >> "${FM_NM_CLI_LOG}"
+exit 99
+EOF
+  chmod +x "$d/fakebin/no-mistakes"
+  export FM_NM_CLI_LOG="$d/nm-cli.log"
+  FM_NM_SNAPSHOT_TTL=60
+  export FM_NM_SNAPSHOT_TTL
+
+  # Non-bare linked worktree (commondir resolves to <main>/.git) binds without worktree_dir.
+  out=$(run_crew_state "$d" snap-layout)
+  [ ! -e "$d/nm-cli.log" ] || fail "non-bare linked worktree fell back to CLI: $(cat "$d/nm-cli.log")"
+  assert_contains "$out" "state: parked" "non-bare linked worktree resolves main checkout via pure-Python git layout"
+  assert_contains "$out" "run: 01M7SNAPSHOTA0000000000001" "non-bare linked worktree selects expected run"
+
+  # Nested subdirectory inside the linked worktree resolves the same repo.
+  out=$(bash -c '
+    . "$1/bin/fm-nm-run-lib.sh"
+    fm_nm_snapshot_load_worktree "$2" fm/ship-a 10 50 "$3" || exit 1
+    printf "%s\n" "$NM_SNAPSHOT_SELECTED_ID"
+  ' _ "$ROOT" "$linked_wt/nested/sub" "$d/state/.nm-status-snapshot.json") \
+    || fail "snapshot loader failed from nested subdirectory of linked worktree"
+  assert_equals "01M7SNAPSHOTA0000000000001" "$out" "nested subdirectory resolves linked worktree repo"
+
+  # Relative gitdir path in .git file still resolves main checkout.
+  printf 'gitdir: ../main-repo/.git/worktrees/linked-wt\n' > "$linked_wt/.git"
+  rm -f "$d/state/.nm-status-snapshot.json"
+  out=$(run_crew_state "$d" snap-layout)
+  [ ! -e "$d/nm-cli.log" ] || fail "relative gitdir linked worktree fell back to CLI: $(cat "$d/nm-cli.log")"
+  assert_contains "$out" "state: parked" "relative gitdir resolves main checkout via pure-Python git layout"
+  unset FM_NM_CLI_LOG FM_NM_SNAPSHOT_TTL
+  pass "pure-Python resolve_git_layout binds non-bare linked worktrees, nested subdirs, and relative gitdir files"
 }
 
 if [ "$#" -gt 0 ]; then
@@ -8046,6 +8241,7 @@ test_coarse_head_tied_row_is_exempt_even_when_the_record_head_diverged
 test_unrecognised_ledger_word_keeps_the_ordinary_supersede_note
 test_daemon_probe_requires_positive_running_answer
 test_unanswered_daemon_probe_does_not_suppress_live_run
+test_shared_daemon_answer_override
 test_coarse_live_row_is_exempt_from_the_dead_daemon_verdict
 test_coarse_live_row_keeps_the_original_supersede_note
 test_coarse_live_rebased_row_is_not_attributed
@@ -8075,5 +8271,7 @@ test_status_snapshot_concurrent_writers_preserve_all_repos
 test_status_snapshot_linked_worktree_distinct_main_checkout
 test_status_snapshot_foreign_branch_unknown_status_falls_back_to_cli
 test_status_snapshot_own_branch_unknown_status_falls_back_to_cli
+test_status_snapshot_handed_off_status_supported
+test_status_snapshot_resolve_git_layout_non_bare_linked_and_subdir
 
 echo "all fm-crew-state tests passed"

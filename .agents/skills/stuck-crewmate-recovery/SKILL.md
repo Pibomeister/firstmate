@@ -56,8 +56,8 @@ If the worktree or ownership cannot be reconciled safely, leave all state intact
 ## A live crewmate claiming the pipeline is dead
 
 This is the inverse of the dead-endpoint case above: the worker is alive and the pipeline it declares dead usually is too.
-A drive call blocks until the next gate or outcome, far longer than a harness lets one command run, and the daemon accepts a response immediately and runs the round in the background.
-So a crewmate's timed-out, killed, or errored drive call leaves it waiting on a read it never got, and the "the daemon is gone" conclusion it draws from that is a guess, not evidence.
+A drive call blocks until the next gate or outcome, far longer than a harness lets one command run, and its `--wait` budget can also expire before the response is sent.
+So a crewmate's timed-out, killed, or errored drive call is not evidence the daemon died, and the "the daemon is gone" conclusion it draws from that is a guess; the run's state shows whether its response was taken or is still owed.
 
 Read the two authoritative sources yourself before believing the claim:
 
@@ -66,6 +66,7 @@ Read the two authoritative sources yourself before believing the claim:
 
 A refused connection or missing socket from `daemon status` is positive daemon-down evidence and must be escalated even if the persisted run record still says running or fixing; that record can be stale after the daemon exits.
 Otherwise, if the run is still running or fixing with recent activity, the claim is wrong: steer the crewmate to reattach with `no-mistakes axi run` from its own worktree, which is safe and idempotent while the run still matches its `HEAD`, and tell it a timeout is not daemon death.
+If the run is still parked at the same gate and round, the response was never taken: steer the crewmate to answer that gate again with `no-mistakes axi respond`, not only to reattach.
 Nothing reaches the captain in that case.
 
 Never restart, stop, or update the shared daemon on a crewmate's claim.

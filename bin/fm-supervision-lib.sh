@@ -12,9 +12,11 @@
 # live watcher process means per supervision model. The status fields here retain
 # the beacon-age details used in their messages.
 
+_FM_SUP_UNAME_S=${_FM_SUP_UNAME_S:-$(uname -s)}
+
 # Portable mtime; Linux stat lacks -f, macOS stat lacks -c.
 fm_sup_stat_mtime() {
-  if [ "$(uname)" = Darwin ]; then
+  if [ "$_FM_SUP_UNAME_S" = Darwin ]; then
     /usr/bin/stat -f %m "$1" 2>/dev/null
   else
     stat -c %Y "$1" 2>/dev/null
@@ -96,7 +98,13 @@ fm_supervision_status() {
   if [ -e "$beat" ]; then
     m=$(fm_sup_stat_mtime "$beat")
     if [ -n "$m" ]; then
-      age=$(( $(date +%s) - m ))
+      local now_s
+      if declare -F fm_epoch_seconds_to >/dev/null 2>&1; then
+        fm_epoch_seconds_to now_s
+      else
+        now_s=$(date +%s)
+      fi
+      age=$(( now_s - m ))
       FM_SUP_BEACON_DESC="${age}s ago"
       [ "$age" -lt "$grace" ] && FM_SUP_WATCHER_FRESH=true
     else

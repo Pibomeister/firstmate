@@ -68,11 +68,16 @@
 #
 # Refuses, and writes nothing, when: the goal id is not [A-Za-z0-9._-]+; a
 # required flag is missing, empty, or only space after tab and newline folding;
-# `--task` or `--reason` is only a late mark, which that event would drop; a flag
-# value starts with `-`; an argument is unknown;
+# an optional flag (`--project`, `--note`) is passed blank; a flag does not
+# belong to the subcommand; `--task` or `--reason` is only a late mark, which
+# that event would drop; a flag value starts with `-`; an argument is unknown;
+# FM_DISPATCH_NOW is not a whole number;
 # FM_DISPATCH_SLA_MINUTES is not a whole number and the subcommand reads the SLA
 # (`dispatched`, `queued`, `blocked`, `overdue`; `received`, `open`, and `show` do not); or
 # `dispatched`/`queued`/`blocked` names a goal with no `received` line (all exit 1).
+# Mutating subcommands serialize ledger reads and appends under
+# <state>/.dispatch-log.lock so concurrent `received` or first-final writes
+# cannot duplicate intake or double-judge lateness.
 # An unknown subcommand prints this usage and exits 2. `received` for an id
 # already in the ledger exits 4, so a retry can tell "already logged" from a
 # mistake.
@@ -93,6 +98,7 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 LOG="$STATE/dispatch-log.tsv"
+LOCK="$STATE/.dispatch-log.lock"
 SLA_MIN="${FM_DISPATCH_SLA_MINUTES:-15}"
 
 usage() {
@@ -104,7 +110,29 @@ fail() {
   exit 1
 }
 
-now_epoch() { printf '%s\n' "${FM_DISPATCH_NOW:-$(date +%s)}"; }
+acquire_lock() {
+  local lib="$SCRIPT_DIR/fm-wake-lib.sh"
+  [ -r "$lib" ] || fail "missing lock library: $lib"
+  mkdir -p "$STATE" || fail "cannot create state directory: $STATE"
+  [ -w "$STATE" ] || fail "state directory is not writable: $STATE"
+  if [ -e "$LOCK" ] && [ ! -d "$LOCK" ] && [ ! -L "$LOCK" ]; then
+    fail "dispatch-log lock path is not a directory: $LOCK"
+  fi
+  # shellcheck source=bin/fm-wake-lib.sh
+  FM_ROOT_OVERRIDE="$FM_ROOT" FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" . "$lib"
+  trap 'fm_lock_release "$LOCK"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  fm_state_lock_acquire "$LOCK" || fail "cannot acquire dispatch-log lock"
+}
+
+now_epoch() {
+  local epoch=${FM_DISPATCH_NOW:-$(date +%s)}
+  case "$epoch" in
+    ''|*[!0-9]*) fail "FM_DISPATCH_NOW must be a whole number" ;;
+  esac
+  printf '%s\n' "$((10#$epoch))"
+}
 
 iso_of() {
   date -u -r "$1" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "@$1" '+%Y-%m-%dT%H:%M:%SZ'
@@ -145,12 +173,17 @@ append() {  # <epoch> <event> <goal-id> <detail>
 resolve() {  # <event> <goal-id> <detail>: append a resolution, marking lateness
   local sla epoch received judged age late='' detail
   sla=$(sla_seconds)
-  [ -n "$(latest_event "$2")" ] || fail "goal $2 has no received line"
   epoch=$(now_epoch)
   detail=$(strip_late "$3")
+  acquire_lock
+  [ -n "$(latest_event "$2")" ] || fail "goal $2 has no received line"
   judged=$(awk -F '\t' -v g="$2" '$4 == g && ($3 == "dispatched" || $3 == "blocked") { print "yes"; exit }' "$LOG")
   if [ "$1" != queued ] && [ -z "$judged" ]; then
     received=$(awk -F '\t' -v g="$2" '$4 == g && $3 == "received" { print $2; exit }' "$LOG")
+    case "$received" in
+      ''|*[!0-9]*) fail "goal $2 has no received line" ;;
+    esac
+    received=$((10#$received))
     age=$((epoch - received))
     [ "$age" -le "$sla" ] || late=" late=$((age / 60))m"
   fi
@@ -177,42 +210,48 @@ case "$cmd" in
 esac
 
 summary='' project='' task='' note='' reason='' from='' to=''
+seen_summary=0 seen_project=0 seen_task=0 seen_note=0 seen_reason=0 seen_from=0 seen_to=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --summary)
       [ $# -ge 2 ] || fail "--summary needs a value"
       case "$2" in -*) fail "--summary value looks like a flag: $2" ;; esac
       summary=$2
+      seen_summary=1
       shift 2
       ;;
     --project)
       [ $# -ge 2 ] || fail "--project needs a value"
       case "$2" in -*) fail "--project value looks like a flag: $2" ;; esac
       project=$2
+      seen_project=1
       shift 2
       ;;
     --task)
       [ $# -ge 2 ] || fail "--task needs a value"
       case "$2" in -*) fail "--task value looks like a flag: $2" ;; esac
       task=$2
+      seen_task=1
       shift 2
       ;;
     --note)
       [ $# -ge 2 ] || fail "--note needs a value"
       case "$2" in -*) fail "--note value looks like a flag: $2" ;; esac
       note=$2
+      seen_note=1
       shift 2
       ;;
     --from|--to)
       [ $# -ge 2 ] || fail "$1 needs a value"
       case "$2" in -*) fail "$1 value looks like a flag: $2" ;; esac
-      if [ "$1" = --from ]; then from=$2; else to=$2; fi
+      if [ "$1" = --from ]; then from=$2; seen_from=1; else to=$2; seen_to=1; fi
       shift 2
       ;;
     --reason)
       [ $# -ge 2 ] || fail "--reason needs a value"
       case "$2" in -*) fail "--reason value looks like a flag: $2" ;; esac
       reason=$2
+      seen_reason=1
       shift 2
       ;;
     *) fail "unknown argument: $1" ;;
@@ -221,14 +260,41 @@ done
 
 case "$cmd" in
   received)
+    [ "$seen_task" -eq 0 ] && [ "$seen_note" -eq 0 ] && [ "$seen_reason" -eq 0 ] && [ "$seen_from" -eq 0 ] && [ "$seen_to" -eq 0 ] \
+      || fail "received only accepts --summary and --project"
+    [ "$seen_project" -eq 0 ] || has_text "$project" || fail "--project must not be blank"
+    ;;
+  dispatched)
+    [ "$seen_summary" -eq 0 ] && [ "$seen_project" -eq 0 ] && [ "$seen_reason" -eq 0 ] && [ "$seen_from" -eq 0 ] && [ "$seen_to" -eq 0 ] \
+      || fail "dispatched only accepts --task and --note"
+    [ "$seen_note" -eq 0 ] || has_text "$note" || fail "--note must not be blank"
+    ;;
+  queued|blocked)
+    [ "$seen_summary" -eq 0 ] && [ "$seen_project" -eq 0 ] && [ "$seen_task" -eq 0 ] && [ "$seen_note" -eq 0 ] && [ "$seen_from" -eq 0 ] && [ "$seen_to" -eq 0 ] \
+      || fail "$cmd only accepts --reason"
+    ;;
+  failover|failover-skip)
+    [ "$seen_summary" -eq 0 ] && [ "$seen_project" -eq 0 ] && [ "$seen_note" -eq 0 ] \
+      || fail "$cmd only accepts --task, --from, --to, and --reason"
+    ;;
+  overdue|open|show)
+    [ "$seen_summary" -eq 0 ] && [ "$seen_project" -eq 0 ] && [ "$seen_task" -eq 0 ] && [ "$seen_note" -eq 0 ] && [ "$seen_reason" -eq 0 ] && [ "$seen_from" -eq 0 ] && [ "$seen_to" -eq 0 ] \
+      || fail "$cmd accepts no flags"
+    ;;
+esac
+
+case "$cmd" in
+  received)
     has_text "$summary" || fail "received needs --summary"
+    epoch=$(now_epoch)
+    acquire_lock
     if [ -n "$(latest_event "$goal")" ]; then
       printf 'fm-dispatch-log: goal %s is already in the ledger\n' "$goal" >&2
       exit 4
     fi
     detail="summary=$summary"
     [ -z "$project" ] || detail="project=$project $detail"
-    append "$(now_epoch)" received "$goal" "$detail"
+    append "$epoch" received "$goal" "$detail"
     ;;
   dispatched)
     has_text "$(strip_late "$task")" || fail "dispatched needs --task"
@@ -243,12 +309,14 @@ case "$cmd" in
     done
     has_text "$reason" || fail 'failover needs --reason'
     [ "$cmd" != failover ] || case "$reason" in *[!A-Za-z0-9._:/@-]*) fail 'failover reason must be one token' ;; esac
+    epoch=$(now_epoch)
+    acquire_lock
     goal=''
     if [ -f "$LOG" ]; then
       goal=$(awk -F '\t' -v t="$task" '$3 == "dispatched" { split($5, w, " "); if (w[1] == "task=" t) g = $4 } END { print g }' "$LOG")
     fi
     [ -n "$goal" ] || goal=$task
-    append "$(now_epoch)" "$cmd" "$goal" "task=$task from=$from to=$to reason=$reason"
+    append "$epoch" "$cmd" "$goal" "task=$task from=$from to=$to reason=$reason"
     ;;
   queued|blocked)
     has_text "$(strip_late "$reason")" || fail "$cmd needs --reason"
@@ -266,7 +334,7 @@ case "$cmd" in
         if (match($5, / late=[0-9]+m$/)) { late[$4] = substr($5, RSTART + 6, RLENGTH - 6); lev[$4] = $3 }
       }
       $3 == "queued" && ($4 in final) { start[$4] = $2 }
-      $3 == "received" { start[$4] = $2; iso[$4] = $1; det[$4] = $5; order[++n] = $4 }
+      $3 == "received" { if (!($4 in seen)) { seen[$4] = 1; order[++n] = $4 }; start[$4] = $2; iso[$4] = $1; det[$4] = $5 }
       { ev[$4] = $3 }
       END {
         for (i = 1; i <= n; i++) {
@@ -289,7 +357,7 @@ case "$cmd" in
     [ -f "$LOG" ] || exit 0
     awk -F '\t' '
       $3 == "failover" || $3 == "failover-skip" { next }
-      $3 == "received" { iso[$4] = $1; det[$4] = $5; order[++n] = $4 }
+      $3 == "received" { if (!($4 in seen)) { seen[$4] = 1; order[++n] = $4 }; iso[$4] = $1; det[$4] = $5 }
       { ev[$4] = $3; at[$4] = $1; last[$4] = $5 }
       END {
         for (i = 1; i <= n; i++) {

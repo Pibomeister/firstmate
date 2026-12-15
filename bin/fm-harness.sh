@@ -75,19 +75,75 @@
 # no known harness refuses (exit 2, nothing on stdout) instead of resolving.
 # Outside the branch actor the pin is ignored, and the evidence-only ancestry
 # verbs never consult it.
-set -u
+if [ "${FM_HARNESS_LIB_ONLY:-0}" != 1 ]; then
+  set -u
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
-FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
-CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+  FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+  CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+fi
 
 # shellcheck source=bin/fm-cursor-lib.sh
-. "$SCRIPT_DIR/fm-cursor-lib.sh"
+declare -F fm_cursor_process_matches >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-cursor-lib.sh"
 # shellcheck source=bin/fm-gemini-lib.sh
-. "$SCRIPT_DIR/fm-gemini-lib.sh"
+declare -F fm_gemini_path_is_gemini >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-gemini-lib.sh"
 # shellcheck source=bin/fm-hermes-process-lib.sh
-. "${SCRIPT_DIR:-/}/fm-hermes-process-lib.sh"
+declare -F fm_hermes_process_matches >/dev/null 2>&1 || . "${SCRIPT_DIR:-/}/fm-hermes-process-lib.sh"
+
+_FM_HARNESS_USE_PROC_STAT=''
+_fm_harness_init_proc_stat() {
+  [ -z "$_FM_HARNESS_USE_PROC_STAT" ] || return 0
+  _FM_HARNESS_USE_PROC_STAT=0
+  if [ -z "${FM_PROC_ROOT_OVERRIDE:-}" ] && [ -r "/proc/$$/stat" ]; then
+    local ps_bin
+    ps_bin=$(command -v ps 2>/dev/null || true)
+    case "$ps_bin" in
+      /usr/bin/ps|/bin/ps) _FM_HARNESS_USE_PROC_STAT=1 ;;
+    esac
+  fi
+}
+
+_fm_harness_basename_var() {  # <path> -> sets _FM_H_BASE
+  local p=$1
+  while [ "$p" != / ] && [ "${p%/}" != "$p" ]; do
+    p=${p%/}
+  done
+  _FM_H_BASE=${p##*/}
+}
+
+_fm_harness_read_proc_stat() {  # <pid> -> sets _FM_H_COMM and _FM_H_PPID
+  local pid=$1 stat_line after_open tail _state _rest
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$pid/stat" ] || return 1
+  IFS= read -r stat_line < "/proc/$pid/stat" 2>/dev/null || return 1
+  case "$stat_line" in
+    *'('*') '*) ;;
+    *) return 1 ;;
+  esac
+  after_open=${stat_line#*\(}
+  _FM_H_COMM=${after_open%\)*}
+  tail=${stat_line##*\) }
+  read -r _state _FM_H_PPID _rest <<EOF
+$tail
+EOF
+  [ -n "$_FM_H_PPID" ]
+}
+
+_fm_harness_read_proc_args() {  # <pid> -> sets _FM_H_ARGS
+  local pid=$1 tok out=''
+  _FM_H_ARGS=''
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  while IFS= read -r -d '' tok; do
+    if [ -n "$out" ]; then out="$out $tok"; else out=$tok; fi
+  done < "/proc/$pid/cmdline"
+  if [ -n "$tok" ]; then
+    if [ -n "$out" ]; then out="$out $tok"; else out=$tok; fi
+  fi
+  _FM_H_ARGS=$out
+  return 0
+}
 
 # Print the harness named by a verified environment marker, or nothing when no
 # marker is present. Markers only report what the environment CLAIMS; detect_own
@@ -175,11 +231,20 @@ harness_marker() {
 # precedence above can demand real process evidence before trusting FM_OMP_HARNESS.
 ancestry_names_omp() {
   local pid=$$ comm
+  _fm_harness_init_proc_stat
   for _ in 1 2 3 4 5 6 7 8; do
-    comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
-    [ "$(basename -- "$comm")" = omp ] && return 0
-    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
-    [ -n "$pid" ] && [ "$pid" -gt 1 ] || return 1
+    if [ "$_FM_HARNESS_USE_PROC_STAT" = 1 ] && _fm_harness_read_proc_stat "$pid"; then
+      comm=$_FM_H_COMM
+      pid=$_FM_H_PPID
+    else
+      comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
+      pid=$(ps -o ppid= -p "$pid" 2>/dev/null)
+      pid=${pid//[[:space:]]/}
+    fi
+    _fm_harness_basename_var "$comm"
+    [ "$_FM_H_BASE" = omp ] && return 0
+    case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+    [ "$pid" -gt 1 ] || return 1
   done
   return 1
 }
@@ -192,24 +257,61 @@ ancestry_names_omp() {
 #          script path it was handed. This is the weakest inference in this file
 #          (any node process holding a harness-shaped path matches it), so it is
 #          used only when no marker is present.
-harness_process_verdict() {  # <pid>
-  local pid=$1 comm args argv0
-  comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 0
-  argv0=$(fm_cursor_argv0_for_pid "$pid" "$comm" 2>/dev/null || true)
-  if fm_cursor_process_matches "$comm" '' "$argv0"; then
-    echo "comm cursor"
-    return
+harness_process_verdict() {  # <pid> [precomputed-comm]
+  local pid=$1 comm=${2-} args='' argv0='' base base_clean proc_root
+  _fm_harness_init_proc_stat
+  if [ "$#" -lt 2 ]; then
+    if [ "$_FM_HARNESS_USE_PROC_STAT" = 1 ] && _fm_harness_read_proc_stat "$pid"; then
+      comm=$_FM_H_COMM
+    else
+      comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 0
+    fi
   fi
+  _fm_harness_basename_var "$comm"
+  base=$_FM_H_BASE
+  base_clean=${base#-}
+  case "$base_clean" in
+    cursor-agent)
+      echo "comm cursor"
+      return
+      ;;
+    ''|agent|MainThread|node|node-*|node[0-9]*|python|python[0-9]*|python[0-9].[0-9]*)
+      proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
+      if [ -r "$proc_root/$pid/cmdline" ]; then
+        IFS= read -r -d '' argv0 < "$proc_root/$pid/cmdline" || true
+      fi
+      if [ -z "$argv0" ]; then
+        if [ -n "$comm" ]; then
+          argv0=$comm
+        else
+          argv0=$(fm_cursor_argv0_for_pid "$pid" "$comm" 2>/dev/null || true)
+        fi
+      fi
+      if fm_cursor_process_matches "$comm" '' "$argv0"; then
+        echo "comm cursor"
+        return
+      fi
+      ;;
+    *)
+      case "$comm" in
+        */*)
+          if fm_cursor_path_is_cursor "$comm"; then
+            echo "comm cursor"
+            return
+          fi
+          ;;
+      esac
+      ;;
+  esac
   if fm_gemini_path_is_gemini "$comm"; then
     echo "comm gemini"
     return
   fi
-  args=$(ps -o args= -p "$pid" 2>/dev/null) || args=
-  if fm_hermes_process_matches "$args" "$pid"; then
+  if fm_hermes_process_matches '' "$pid"; then
     echo "comm hermes"
     return
   fi
-  case "$(basename -- "$comm")" in
+  case "$base" in
     # gemini precedes claude here for the same precedence reason as the
     # marker layer above, so a gemini worker under a claude primary is never
     # read as claude. This arm covers a natively-named gemini binary only.
@@ -299,7 +401,11 @@ harness_process_verdict() {  # <pid>
     kiro-cli) echo "comm kiro"; return ;;
     node*|python*)
       # Bare interpreter: match the harness name in its script path.
-      args=$(ps -o args= -p "$pid" 2>/dev/null)
+      if [ "$_FM_HARNESS_USE_PROC_STAT" = 1 ] && _fm_harness_read_proc_args "$pid"; then
+        args=$_FM_H_ARGS
+      else
+        args=$(ps -o args= -p "$pid" 2>/dev/null) || args=
+      fi
       if fm_gemini_args_are_gemini "$args"; then
         echo "args gemini"
         return
@@ -318,11 +424,20 @@ harness_process_verdict() {  # <pid>
 # nothing when the walk finds none. The nearest match wins, so a worker nested
 # inside another harness resolves to its own harness.
 harness_ancestry() {  # [<pid>]
-  local pid=${1:-$$} verdict
+  local pid=${1:-$$} verdict next_pid
+  _fm_harness_init_proc_stat
   for _ in 1 2 3 4 5 6 7 8; do
-    verdict=$(harness_process_verdict "$pid")
-    [ -z "$verdict" ] || { echo "$verdict"; return; }
-    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    if [ "$_FM_HARNESS_USE_PROC_STAT" = 1 ] && _fm_harness_read_proc_stat "$pid"; then
+      next_pid=$_FM_H_PPID
+      verdict=$(harness_process_verdict "$pid" "$_FM_H_COMM")
+      [ -z "$verdict" ] || { echo "$verdict"; return; }
+      pid=$next_pid
+    else
+      verdict=$(harness_process_verdict "$pid")
+      [ -z "$verdict" ] || { echo "$verdict"; return; }
+      pid=$(ps -o ppid= -p "$pid" 2>/dev/null)
+      pid=${pid//[[:space:]]/}
+    fi
     # Stop only once the walk has EXAMINED the top of the chain. Inside a PID
     # namespace the harness itself is pid 1 - a container, or the `codex sandbox`
     # this boundary was proven in - so breaking as soon as the next pid is 1
@@ -760,6 +875,7 @@ validate_native_effort() {
   return 0
 }
 
+if [ "${FM_HARNESS_LIB_ONLY:-0}" != 1 ]; then
 case "${1:-}" in
   validate-native-effort) shift; validate_native_effort "$@" ;;
   process)
@@ -795,3 +911,4 @@ case "${1:-}" in
   secondmate-effort) resolve_secondmate_effort "${2:-}" ;;
   *) detect_own ;;
 esac
+fi

@@ -226,6 +226,40 @@ test_agy_composer_reads_its_own_prompt_row_and_idle_footer() {
   pass "fm-composer-lib: the agy composer reads empty, pending, and unknown exactly"
 }
 
+test_agy_composer_solarized_blue_glyph_and_auto_mode_placeholder() {
+  # Sanitized AGY 1.5.22 Herdr Solarized rows (2026-12-02): Solarized Blue
+  # prompt glyph, base01 placeholder/footer, optional rewind hint. No
+  # transcript rows from the live captures are reproduced.
+  local esc rule blue idle_footer busy_footer rewind empty_row auto_row typed_row screen out agy_idle
+  esc=$(printf '\033')
+  rule=$(printf '%.0s─' $(seq 1 54))
+  blue="${esc}[38;2;38;139;210m"
+  agy_idle=$(printf 'agy\tidle')
+  idle_footer="${esc}[0m${esc}[38;2;101;123;131m? for shortcuts${esc}[0m           ${esc}[0m${esc}[38;2;203;75;22mauto${esc}[0m${esc}[38;2;101;123;131m · Gemini 4 Neon · xhigh${esc}[0m"
+  busy_footer="${esc}[0m${esc}[38;2;101;123;131mesc to cancel${esc}[0m"
+  rewind="${esc}[0m${esc}[38;2;101;123;131m  press esc again to rewind${esc}[0m"
+  empty_row="${esc}[0m${blue}>${esc}[0m"
+  auto_row="${esc}[0m${blue}>${esc}[0m ${esc}[0m${esc}[38;2;101;123;131mAuto mode: edits & safe commands auto-approved (...${esc}[0m"
+  typed_row="${esc}[0m${blue}>${esc}[0m fix the login bug"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$empty_row" "$rule" "$idle_footer")
+  out=$(fm_composer_classify_screen "$AGY_CAPS_HERDR" "$screen" '' "$agy_idle")
+  [ "$out" = empty ] || fail "a Solarized Blue empty agy prompt must read empty, got '$out'"
+  out=$(fm_composer_classify_screen $'styled=0\ncursor=0\nidentity=1' "$screen" '' "$agy_idle")
+  [ "$out" = empty ] || fail "a Solarized Blue empty agy prompt must read empty unstyled, got '$out'"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s\n%s' "$rule" "$auto_row" "$rule" "$rewind" "$idle_footer")
+  out=$(fm_composer_classify_screen "$AGY_CAPS_HERDR" "$screen" '' "$agy_idle")
+  [ "$out" = empty ] || fail "an agy auto-mode placeholder with rewind hint must read empty, got '$out'"
+  out=$(fm_composer_classify_screen $'styled=0\ncursor=0\nidentity=1' "$screen" '' "$agy_idle")
+  [ "$out" = empty ] || fail "an agy auto-mode placeholder must read empty unstyled, got '$out'"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$typed_row" "$rule" "$idle_footer")
+  out=$(fm_composer_classify_screen "$AGY_CAPS_HERDR" "$screen" '' "$agy_idle")
+  [ "$out" = pending ] || fail "typed text after a Solarized Blue agy glyph must read pending, got '$out'"
+  screen=$(printf 'transcript\n%s\n%s\n%s\n%s' "$rule" "$empty_row" "$rule" "$busy_footer")
+  out=$(fm_composer_classify_screen "$AGY_CAPS_HERDR" "$screen" '' "$agy_idle")
+  [ "$out" = unknown ] || fail "a busy agy footer must stay unknown, got '$out'"
+  pass "fm-composer-lib: the agy Solarized glyph and auto-mode placeholder read empty, typed stays pending"
+}
+
 test_agy_tmux_identity_names_the_agy_process() {
   local dir fakebin out
   dir="$TMP_ROOT/agy-identity"; mkdir -p "$dir"
@@ -552,6 +586,7 @@ case "$*" in
   *"#{pane_pid}"*) printf '4242426\n'; exit 0 ;;
   *"#{pane_tty}"*) exit 0 ;;
   *"#{cursor_y}"*) printf '1\n'; exit 0 ;;
+  *"#{cursor_x}"*) printf '7\n'; exit 0 ;;
 esac
 case "${1:-}" in
   display-message) printf 'firstmate\n'; exit 0 ;;
@@ -593,6 +628,7 @@ case "${1:-}" in
       prev=$arg
     done
     if [ -n "$literal" ]; then
+      printf '%s\n' "$literal" > "$FM_FAKE_AGY_STATE.relaunch-probe"
       case "$literal" in
         ". '"*"'") staged=${literal#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || literal=$(cat "$staged") ;;
       esac
@@ -605,6 +641,9 @@ case "${1:-}" in
       esac
       exit 0
     fi
+    case " $* " in
+      *' C-u '*|*' Enter '*) rm -f "$FM_FAKE_AGY_STATE.relaunch-probe" ;;
+    esac
     case " $* " in
       *' Enter '*)
         case "$state" in
@@ -631,6 +670,10 @@ case "${1:-}" in
     exit 0
     ;;
   capture-pane)
+    if [ -f "$FM_FAKE_AGY_STATE.relaunch-probe" ]; then
+      cat "$FM_FAKE_AGY_STATE.relaunch-probe"
+      exit 0
+    fi
     if [ "${FM_FAKE_AGY_FAIL:-}" = signal ] && [ "$state" = busy ]; then
       parent=$PPID
       spawn_pid=
@@ -643,6 +686,17 @@ case "${1:-}" in
       [ -z "$spawn_pid" ] || kill -TERM "$spawn_pid"
       exit 1
     fi
+    end=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -E) end=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    case "$end" in
+      ''|*[!0-9]*) ;;
+      *) printf '%s\n' '$ '; exit 0 ;;
+    esac
     fake_screen; exit 0 ;;
 esac
 exit 0
@@ -652,6 +706,10 @@ SH
 #!/usr/bin/env bash
 case "$*" in
   '-p 4242426 -o comm=') printf -- '-bash\n' ;;
+  '-ww -p 4242426 -o args=') printf -- '-bash\n' ;;
+  '-p 4242426 -o pgid=') printf '4242426\n' ;;
+  '-p 4242426 -o stat=') printf 'Ss\n' ;;
+  '-p 4242426 -o tpgid=') printf '4242426\n' ;;
   '-axo pid=,ppid=,comm=')
     case "$(cat "$FM_FAKE_AGY_STATE" 2>/dev/null)" in
       herdr-dead-progress|herdr-dead-bg) printf '100 1 bash\n' ;;
@@ -662,6 +720,20 @@ case "$*" in
 esac
 SH
   chmod +x "$fakebin/ps"
+  cat > "$fakebin/pgrep" <<'SH'
+#!/usr/bin/env bash
+case "$*" in '-g 4242426') printf '4242426\n' ;; *) exec /usr/bin/pgrep "$@" ;; esac
+SH
+  chmod +x "$fakebin/pgrep"
+  cat > "$fakebin/bashenv" <<'SH'
+kill() {
+  if [ "${1:-}" = -INT ] && [ "${2:-}" = 4242426 ]; then
+    [ -z "${FM_FAKE_AGY_STATE:-}" ] || rm -f "$FM_FAKE_AGY_STATE.relaunch-probe"
+    return 0
+  fi
+  builtin kill "$@"
+}
+SH
   cat > "$fakebin/agy" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -773,6 +845,7 @@ run_agy_spawn() {
     HERDR_PANE_ID='' HERDR_SESSION='' HERDR_ENV='' HERDR_SOCKET_PATH='' \
     FM_FAKE_ENDPOINT_POOL="${FM_FAKE_ENDPOINT_POOL:-}" FM_FAKE_PROJECT="$proj" \
     FM_AGY_READY_POLLS=4 FM_AGY_POLL_INTERVAL=0 FM_AGY_MODELS_TIMEOUT="$models_timeout" \
+    BASH_ENV="$fakebin/bashenv" \
     PATH="$fakebin:$BASE_PATH" \
     "$SPAWN" "${spawn_args[@]}" "$@" 2>&1
 }
@@ -2014,6 +2087,7 @@ test_agy_control_mechanics_are_the_verified_ones
 test_agy_busy_tail_needs_the_pinned_status_row
 test_agy_busy_signatures_are_harness_scoped
 test_agy_composer_reads_its_own_prompt_row_and_idle_footer
+test_agy_composer_solarized_blue_glyph_and_auto_mode_placeholder
 test_agy_tmux_identity_names_the_agy_process
 test_agy_classify_reports_unknown_when_the_marker_scrolls_out
 test_agy_tmux_names_the_native_binary_an_agent

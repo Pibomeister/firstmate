@@ -123,9 +123,12 @@ note_change() { changed="${changed:+$changed; }$1"; }
 clean() { [ -z "$(g status --porcelain --untracked-files=all 2>&1)" ]; }
 network_git() { fm_nm_bounded "$wt" "$NM_TIMEOUT" git "$@"; }
 advertised() {
-  local out
+  local out pub
   out=$(network_git ls-remote --heads origin "refs/heads/$branch" 2>/dev/null) || return 1
-  printf '%s\n' "$out" | awk 'NR == 1 { print $1 }'
+  pub=$(REF="refs/heads/$branch" awk -F '\t' '$2 == ENVIRON["REF"] { print $1; exit }' <<< "$out")
+  case "$pub" in ''|*[!0123456789abcdef]*) return 0 ;; esac
+  [ "${#pub}" -eq 40 ] || [ "${#pub}" -eq 64 ] || return 0
+  printf '%s\n' "$pub"
 }
 
 monitoring_only() {  # <rc-3 result>
@@ -140,8 +143,15 @@ monitoring_only() {  # <rc-3 result>
   finish 3 "$1" pipeline-active
 }
 
+# Native sync can invoke Git in the gate repository. Let those Git calls
+# use repository hook policy, free of the caller's command-scope overrides.
+nm_sync() (
+  unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+  fm_nm_run_bounded "$wt" "$NM_TIMEOUT" "$@"
+)
+
 nm_check() {
-  v_out=$(fm_nm_run_bounded "$wt" "$NM_TIMEOUT" axi sync --check 2>&1)
+  v_out=$(nm_sync axi sync --check 2>&1)
   v_state=$(fm_nm_branch_sync_state "$v_out")
   v_safety=$(fm_nm_strip_quotes "$(fm_nm_field "$v_out" safety)")
   v_code=$(fm_nm_branch_sync_nested "$v_out" next_action code)
@@ -213,7 +223,7 @@ make_archive() {  # <kind> <commit>
 
 run_fixed() {  # <no-mistakes args...>
   local out rc
-  out=$(fm_nm_run_bounded "$wt" "$NM_TIMEOUT" "$@" 2>&1)
+  out=$(nm_sync "$@" 2>&1)
   rc=$?
   printf '%s\n' "$out"
   [ "$rc" -eq 0 ] || refuse "\`no-mistakes $*\` failed (exit $rc)"
@@ -267,7 +277,7 @@ else
   fetched=$(g rev-parse -q --verify "refs/remotes/origin/$branch^{commit}")
   pub=$(advertised) || refuse "could not read origin $branch (network failure or ${NM_TIMEOUT}s timeout)"
 fi
-[ "$pub" = "$fetched" ] || refuse "origin advertises $branch at $pub but the fetch produced ${fetched:-nothing}"
+[ -n "$pub" ] && [ "$pub" = "$fetched" ] || refuse "origin advertises $branch at ${pub:-nothing} but the fetch produced ${fetched:-nothing}"
 
 local_head=$(g rev-parse -q --verify "refs/heads/$branch^{commit}")
 if [ -z "$cur" ]; then
