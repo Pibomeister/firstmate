@@ -37,14 +37,21 @@ watch_start() {  # <state> <fakebin> <out> [NAME=value...]
     FM_SECONDMATE_LIVENESS_SECS=99999999 "$@" "$ROOT/bin/fm-watch.sh" > "$out" &
 }
 
-# 0 once <pid>'s beacon has been touched <count> more times while it stays alive.
-wait_beats() {  # <state> <pid> <count> <max-ticks>
-  local beat="$1/.last-watcher-beat" n=0 i=0
-  while [ "$n" -lt "$3" ]; do
-    rm -f "$beat"
-    while [ ! -e "$beat" ]; do
-      kill -0 "$2" 2>/dev/null || return 1
-      [ "$i" -lt "$4" ] || return 1
+# 0 once <pid> finishes <count> more polls while it stays alive.
+# Waits on state/.watcher-cycle rather than beacon recreation: stage entries
+# refresh .last-watcher-beat mid-poll, before recovery-marker or poll end.
+wait_cycles() {  # <state> <pid> <count> <max-ticks>
+  local state=$1 pid=$2 need=$3 max_ticks=$4 start now n=0 i=0
+  while [ "$n" -lt "$need" ]; do
+    start=$(cat "$state/.watcher-cycle" 2>/dev/null || true)
+    case "$start" in ''|*[!0-9]*) start=0 ;; esac
+    now=$start
+    while [ "$now" -le "$start" ]; do
+      kill -0 "$pid" 2>/dev/null || return 1
+      [ "$i" -lt "$max_ticks" ] || return 1
+      now=$(cat "$state/.watcher-cycle" 2>/dev/null || true)
+      case "$now" in ''|*[!0-9]*) now=0 ;; esac
+      [ "$now" -gt "$start" ] && break
       sleep 0.1
       i=$((i + 1))
     done
@@ -220,14 +227,14 @@ test_watcher_diagnostic_records_stay_complete_during_updates() {
 }
 
 test_watcher_defers_work_behind_a_held_wake_queue_lock() {
-  local dir state fakebin out holder holder_pid watcher i d_owner d_first d_name d_holder s_pid s_epoch s_stage
+  local dir state fakebin out holder holder_pid watcher i beat_m beat_age=999 d_owner d_first d_name d_holder s_pid s_epoch s_stage
   dir=$(make_case wake-lock-held)
   state="$dir/state"
   fakebin="$dir/fakebin"
   out="$dir/watch.out"
-  # The holder takes the queue lock after the watcher's first beat and, while
-  # holding it, queues a process-event result the watcher will try to surface.
-  # The watcher takes the same lock on its own beats, so the holder retries
+  # The holder takes the queue lock after one finished poll and, while holding
+  # it, queues a process-event result the watcher will try to surface.
+  # The watcher takes the same lock during its own poll, so the holder retries
   # briefly instead of giving up when it lands inside one of them.
   holder="$dir/fm-fake-queue-holder.sh"
   # shellcheck disable=SC2016 # expanded by the holder script
@@ -237,13 +244,31 @@ test_watcher_defers_work_behind_a_held_wake_queue_lock() {
   chmod +x "$holder"
   watch_start "$state" "$fakebin" "$out" FM_WATCH_HANDLING_SUCCESSOR=1 FM_WAKE_QUEUE_LOCK_WAIT=2 FM_WATCHER_STALL_BOUND=600
   watcher=$!
-  wait_beats "$state" "$watcher" 1 300 || fail "the watcher did not complete a first cycle: $(cat "$out")"
+  FIXTURE_PIDS="$FIXTURE_PIDS $watcher"
+  # A finished poll, not a beacon touch: stage touches land before the lock wait.
+  wait_cycles "$state" "$watcher" 1 600 || fail "the watcher did not complete a first cycle: $(cat "$out")"
   "$holder" "$ROOT/bin/fm-wake-lib.sh" "$state" "$state/.wake-queue.lock" &
   holder_pid=$!
-  FIXTURE_PIDS="$FIXTURE_PIDS $holder_pid $watcher"
+  FIXTURE_PIDS="$FIXTURE_PIDS $holder_pid"
   for i in $(seq 1 50); do [ "$(cat "$state/.wake-queue.lock/pid" 2>/dev/null)" = "$holder_pid" ] && break; sleep 0.1; done
-  wait_beats "$state" "$watcher" 2 600 \
-    || fail "the watcher stopped beating while a live process held its wake-queue lock: $(cat "$out")"
+  for i in $(seq 1 600); do
+    kill -0 "$watcher" 2>/dev/null || fail "the watcher exited while a live process held its wake-queue lock: $(cat "$out")"
+    [ -f "$state/.watcher-deferral.wake-queue" ] && break
+    sleep 0.1
+  done
+  [ -f "$state/.watcher-deferral.wake-queue" ] \
+    || fail "the watcher left no deferral record while the lock was held; triage: $(tail -5 "$state/.watch-triage.log" 2>/dev/null); queue: $(cat "$state/.wake-queue" 2>/dev/null); lock pid: $(cat "$state/.wake-queue.lock/pid" 2>/dev/null) holder $holder_pid; out: $(cat "$out")"
+  # Wait for the deferred poll to finish (including recovery-marker deferral)
+  # before releasing the lock, so the next poll gives process-events first
+  # refusal instead of releasing the lock mid-poll into resurface_after_downtime.
+  wait_cycles "$state" "$watcher" 1 600 \
+    || fail "the watcher stopped completing polls while a live process held its wake-queue lock: $(cat "$out")"
+  if [ -e "$state/.last-watcher-beat" ]; then
+    beat_m=$(stat -c %Y "$state/.last-watcher-beat" 2>/dev/null || stat -f %m "$state/.last-watcher-beat")
+    beat_age=$(( $(date +%s) - beat_m ))
+  fi
+  [ "$beat_age" -le 5 ] \
+    || fail "the watcher beacon went stale (${beat_age}s) while a live process held its wake-queue lock: $(cat "$out")"
   grep -q 'deferred wake-queue' "$state/.watch-triage.log" 2>/dev/null \
     || fail "the watcher did not record deferring its wake-queue work; triage: $(tail -5 "$state/.watch-triage.log" 2>/dev/null); queue: $(cat "$state/.wake-queue" 2>/dev/null); lock pid: $(cat "$state/.wake-queue.lock/pid" 2>/dev/null) holder $holder_pid; out: $(cat "$out")"
   [ -f "$state/.watcher-deferral.wake-queue" ] || fail "the watcher left no deferral record for the guard to report"

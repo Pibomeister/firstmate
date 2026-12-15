@@ -28,6 +28,7 @@ Exit status:
 """
 
 import json
+import os
 import socket
 import sys
 import time
@@ -83,42 +84,60 @@ def main(argv):
     else:
         return 2
 
+    prev_cwd = None
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(CONNECT_TIMEOUT)
-        sock.connect(socket_path)
+        parent, name = os.path.split(socket_path)
+        if parent and name and len(os.fsencode(socket_path)) >= 100:
+            try:
+                prev_cwd = os.getcwd()
+            except OSError:
+                prev_cwd = None
+            os.chdir(parent)
+            sock.connect(name)
+        else:
+            sock.connect(socket_path)
     except OSError:
+        sock.close()
         return 2
+    finally:
+        if prev_cwd is not None:
+            try:
+                os.chdir(prev_cwd)
+            except OSError:
+                pass
 
-    try:
-        sock.sendall(
-            (json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8")
-        )
-    except OSError:
-        return 3
+    with sock:
+        try:
+            sock.sendall(
+                (json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8")
+            )
+        except OSError:
+            return 3
 
-    line = _read_line(sock, time.monotonic() + RESPONSE_TIMEOUT)
-    if line is None:
-        return 3
-    try:
-        response = json.loads(line.decode("utf-8", "replace"))
-    except ValueError:
-        return 4
-    if not isinstance(response, dict):
-        return 4
-    result = response.get("result")
-    if (
-        response.get("id") != REQUEST_ID
-        or response.get("error") is not None
-        or not isinstance(result, dict)
-        or result.get("type") not in ("agent_view", "ok")
-    ):
-        return 4
-    if action == "set" and result.get("type") == "agent_view":
-        if result.get("active") is not True:
+        line = _read_line(sock, time.monotonic() + RESPONSE_TIMEOUT)
+        if line is None:
+            return 3
+        try:
+            response = json.loads(line.decode("utf-8", "replace"))
+        except ValueError:
             return 4
-    sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
-    return 0
+        if not isinstance(response, dict):
+            return 4
+        result = response.get("result")
+        if (
+            response.get("id") != REQUEST_ID
+            or response.get("error") is not None
+            or not isinstance(result, dict)
+            or result.get("type") not in ("agent_view", "ok")
+        ):
+            return 4
+        if action == "set" and result.get("type") == "agent_view":
+            if result.get("active") is not True:
+                return 4
+        sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
+        return 0
 
 
 if __name__ == "__main__":

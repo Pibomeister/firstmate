@@ -179,7 +179,8 @@ SH
 # (the primary seats disagree), veto (the veto seat chose the other option),
 # veto-unavailable (the veto seat gave no answer), unavailable (a primary seat
 # gave no answer), late (an approving record, then the exit status of a call
-# stopped at its time limit), refused, or usage. No model is called.
+# stopped at its time limit), approve-missing-veto (an approving record without
+# the veto seat), refused, or usage. No model is called.
 write_ak_stub() {  # <fakebin>
   cat > "$1/ak" <<'SH'
 #!/usr/bin/env bash
@@ -214,8 +215,8 @@ record() {  # <outcome> <choice-json> <card-json> <primary-choices-json> [veto-c
     --argjson veto "${5:-false}" --arg asked "${5+yes}" '
     {schema: "council-record", schema_version: 1, at: "2026-01-01T00:00:00.000Z", card: $card,
      payload: {sha256: "0", bytes: 0, context: []},
-     seats: (($primary | map({role: "primary", choice: .})) +
-       (if $asked == "yes" then [{role: "veto", choice: $veto}] else [] end)),
+     seats: (($primary | to_entries | map({role: "primary", seat: ("primary-" + ((.key + 1) | tostring)), choice: .value})) +
+       (if $asked == "yes" then [{role: "veto", seat: "veto", choice: $veto}] else [] end)),
      outcome: $outcome, choice: $choice,
      causes: [], grants: [], note: "This record grants no authority."}' > "$out"
   printf 'council %s: %s\n' "$1" "$out"
@@ -230,6 +231,7 @@ case "$(cat "$stub/ak.outcome" 2>/dev/null || echo approve)" in
   veto-unavailable) record escalate null "$(cat "$card")" "[$yes, $yes]" null; exit 1 ;;
   unavailable) record escalate null "$(cat "$card")" "[$yes, null]"; exit 1 ;;
   late) record approve "$yes" "$(cat "$card")" "[$yes, $yes]" "$yes"; exit 124 ;;
+  approve-missing-veto) record approve "$yes" "$(cat "$card")" "[$yes, $yes]" ;;
   refused) record refused null "$(jq '{id}' "$card")" '[]'; exit 1 ;;
   *) echo "stand-in ak: usage" >&2; exit 2 ;;
 esac
@@ -2015,7 +2017,8 @@ next_head() {  # <line>
 # ---- Converging review (config/merge-review ak=) ---------------------------
 # These cases run the real agent-kit ak, because ak review owns the rule:
 # FM_TEST_AK names it, or the vendored .cursor/bin/ak when it has the review
-# command. A host with neither skips them by name.
+# command. A host with neither skips them by name unless FM_TEST_REQUIRE_AK=1
+# is set, which fails closed instead of skipping.
 converge_ak() {
   local ak=${FM_TEST_AK:-$ROOT/.cursor/bin/ak}
   [ -x "$ak" ] || return 1
@@ -2027,6 +2030,15 @@ CONVERGE_AK=$(converge_ak) || CONVERGE_AK=
 
 converge_skip() {  # <case>
   [ -z "$CONVERGE_AK" ] || return 1
+  case "${FM_TEST_REQUIRE_AK:-0}" in
+    0 | '') ;;
+    1)
+      fail "$1: FM_TEST_REQUIRE_AK=1 requires a review-capable ak (set FM_TEST_AK)"
+      ;;
+    *)
+      fail "$1: invalid FM_TEST_REQUIRE_AK=${FM_TEST_REQUIRE_AK} (expected 0 or 1)"
+      ;;
+  esac
   pass "SKIP: $1 (no ak with the review command; set FM_TEST_AK)"
 }
 
@@ -3526,6 +3538,109 @@ test_a_tie_goes_to_the_agentkit_council_and_its_edge_case_ruling_defers() {
   pass "a tie goes once to the AgentKit council, and its edge-case ruling defers the finding"
 }
 
+test_a_stored_council_approval_requires_all_three_seat_votes() {
+  local rc=0 store valid variant filter
+  tie_rounds tie-seat-votes
+  split_reviews
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "tie-seat-votes: round 3 before follow-up"
+  run_supervisor followup "$PR_URL" --head "$HEAD_SHA" --finding F1 --ref 'https://example.invalid/issues/380' \
+    || fail "tie-seat-votes: follow-up was refused ($(cat "$CASE/stderr"))"
+
+  # 1. Valid stored approval (2 distinct primary seats + 1 distinct veto seat,
+  #    all edge-case, matching card) is accepted.
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 0 "$rc" "tie-seat-votes: valid stored approval ($(cat "$CASE/stdout"))"
+  assert_grep "merge-review: approved" "$CASE/stdout" "tie-seat-votes: valid approval was not approved"
+  assert_grep " deferred=F1 " "$CASE/stdout" "tie-seat-votes: valid approval did not defer F1"
+
+  store=$(store_dir)
+  valid="$CASE/tie.F1.1.valid.json"
+  cp "$store/tie.F1.1.record.json" "$valid" \
+    || fail "tie-seat-votes: stored council record is missing"
+
+  # 2-5. Any damaged approval that omits the veto, disagrees on any seat, has
+  #      wrong seat arity, duplicates seat names, or holds malformed/non-object
+  #      seat data must fail closed and leave the tie pending even with a
+  #      recorded follow-up.
+  while IFS='|' read -r variant filter; do
+    [ -n "$variant" ] || continue
+    jq "$filter" "$valid" > "$store/tie.F1.1.record.json" \
+      || fail "tie-seat-votes ($variant): could not build damaged record"
+    rc=0
+    run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+    expect_code 1 "$rc" "tie-seat-votes ($variant): damaged approval must not approve ($(cat "$CASE/stdout"))"
+    assert_grep "merge-review: incomplete" "$CASE/stdout" "tie-seat-votes ($variant): expected incomplete ($(cat "$CASE/stdout"))"
+    assert_no_grep " deferred=" "$CASE/stdout" "tie-seat-votes ($variant): damaged approval still deferred F1"
+    assert_grep "waits for a seat or the tie-break council" "$CASE/stdout" "tie-seat-votes ($variant): tie wait not reported"
+  done <<'EOF'
+missing-veto|.seats |= map(select(.role != "veto"))
+veto-regression|(.seats[] | select(.role == "veto")).choice = "regression"
+veto-unavailable|(.seats[] | select(.role == "veto")).choice = null
+veto-other-choice|(.seats[] | select(.role == "veto")).choice = "defer"
+one-primary|.seats |= [.[] | select(.role == "veto")] + [[.[] | select(.role == "primary")][0]]
+three-primaries|.seats += [{role: "primary", seat: "primary-3", choice: "edge-case"}]
+two-vetoes|.seats += [{role: "veto", seat: "veto-2", choice: "edge-case"}]
+extra-role|.seats += [{role: "observer", seat: "observer-1", choice: "edge-case"}]
+primary-regression|.seats[0].choice = "regression"
+primary-unavailable|.seats[1].choice = null
+duplicate-primary-seat|.seats[1].seat = .seats[0].seat
+duplicate-veto-seat|(.seats[] | select(.role == "veto")).seat = .seats[0].seat
+trailing-newline-duplicate-seat|.seats[1].seat = (.seats[0].seat + "\n")
+control-char-seat|.seats[0].seat = "primary-1\u001b"
+missing-one-seat-name|del(.seats[0].seat)
+empty-seat-name|.seats[0].seat = ""
+blank-seat-name|.seats[0].seat = "   "
+missing-all-seat-names|.seats |= map(del(.seat))
+seats-missing|del(.seats)
+seats-null|.seats = null
+seats-object|.seats = {"a": .seats[0], "b": .seats[1], "c": .seats[2]}
+non-object-entry|.seats[2] = "veto"
+malformed-seat-missing-choice|del(.seats[2].choice)
+EOF
+
+  # Two concatenated JSON records (damaged + valid) must also fail closed.
+  jq 'del(.seats)' "$valid" > "$store/tie.F1.1.record.json"
+  cat "$valid" >> "$store/tie.F1.1.record.json"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$HEAD_SHA" || rc=$?
+  expect_code 1 "$rc" "tie-seat-votes (concatenated): must not approve ($(cat "$CASE/stdout"))"
+  assert_grep "merge-review: incomplete" "$CASE/stdout" "tie-seat-votes (concatenated): expected incomplete"
+  assert_no_grep " deferred=" "$CASE/stdout" "tie-seat-votes (concatenated): still deferred F1"
+
+  # Leave a damaged approval in place and confirm the next run asks the council
+  # again, stores a fresh valid record, and approves with the existing follow-up.
+  jq '.seats |= map(select(.role != "veto"))' "$valid" > "$store/tie.F1.1.record.json"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "tie-seat-votes: rerun after damaged approval ($(cat "$CASE/stdout"))"
+  assert_equals 2 "$(council_calls)" "tie-seat-votes: rerun did not ask the council again"
+  assert_grep "merge-review: approved" "$CASE/stdout" "tie-seat-votes: rerun did not approve after fresh council record"
+  assert_present "$store/tie.F1.2.record.json" "tie-seat-votes: fresh council record was not stored"
+
+  # A live council call that returns an approve record without a veto seat on
+  # exit 0 must be refused as failed, stay pending, and ask again on rerun.
+  tie_rounds tie-live-missing-veto
+  split_reviews
+  printf 'approve-missing-veto\n' > "$STUB/ak.outcome"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "tie-live-missing-veto: damaged approve from ak"
+  assert_grep "merge-review: incomplete" "$CASE/stdout" "tie-live-missing-veto: expected incomplete ($(cat "$CASE/stdout"))"
+  assert_no_grep " deferred=" "$CASE/stdout" "tie-live-missing-veto: damaged live approval deferred F1"
+  assert_grep "waits for a seat or the tie-break council" "$CASE/stdout" "tie-live-missing-veto: tie wait not reported"
+  store=$(store_dir)
+  assert_absent "$store/tie.F1.1.record.json" "tie-live-missing-veto: damaged record must not be stored as accepted"
+  printf 'approve\n' > "$STUB/ak.outcome"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "tie-live-missing-veto: rerun before follow-up"
+  assert_equals 2 "$(council_calls)" "tie-live-missing-veto: rerun did not ask the council again"
+  assert_grep " deferred=F1 " "$CASE/stdout" "tie-live-missing-veto: valid rerun did not defer F1"
+  pass "a stored council approval counts only when two distinct primary seats and one distinct veto seat all chose edge-case"
+}
+
 test_a_council_that_does_not_defer_a_tie_leaves_it_open_and_is_not_asked_again() {
   local rc outcome
   for outcome in decline escalate veto veto-unavailable; do
@@ -3970,6 +4085,443 @@ test_a_review_a_stopped_run_left_with_no_receipt_reaches_the_next_round() {
   pass "a review a stopped run left with no receipt is read by the next round, and what it holds stays open"
 }
 
+test_file_id() {  # <path>
+  stat -c '%d:%i' -- "$1" 2>/dev/null || stat -f '%d:%i' -- "$1" 2>/dev/null
+}
+
+test_a_rerun_with_an_unbound_review_keeps_its_round_and_prior_findings() {
+  local rc=0 h0 h1 h2 pr h1_store round_id prior_id
+  make_case unbound-rerun "${TWO_SEATS[@]}"
+  set_review claude \
+    'FINDING NEW | BLOCKING | none | feature.txt:1 | The reader breaks on the first line.' \
+    'VERDICT: BLOCK @HEAD@'
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-rerun: round 1 at H0"
+  h0=$HEAD_SHA
+
+  next_head 'second head'
+  h1=$HEAD_SHA
+  set_review claude \
+    'FINDING F1 | BLOCKING | none | feature.txt:1 | The reader still breaks.' \
+    'FINDING NEW | BLOCKING | none | feature.txt:2 | The writer drops the last line.' \
+    'VERDICT: BLOCK @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-rerun: round 2 at H1"
+
+  # Simulate a run at H1 that stopped after storing claude's review and before
+  # storing its receipt, its finding id, or any other seat's review.
+  h1_store=$(store_dir)
+  pr=$(dirname "$h1_store")
+  rm "$h1_store/$CLAUDE_SEAT.receipt" "$h1_store/$AGY_SEAT".*
+  awk -F'\t' -v h="$h1" '$2 != h' "$pr/ids" > "$pr/ids.tmp" && mv "$pr/ids.tmp" "$pr/ids"
+  cp "$h1_store/round" "$CASE/h1.round.orig"
+  cp "$h1_store/prior.md" "$CASE/h1.prior.orig"
+  round_id=$(test_file_id "$h1_store/round")
+  prior_id=$(test_file_id "$h1_store/prior.md")
+  [ -n "$round_id" ] && [ -n "$prior_id" ] || fail "unbound-rerun: stat failed to read file ids"
+
+  # Rerun at H1 while agy fails: H1 keeps the exact round and prior.md files
+  # in place rather than deleting and rewriting them.
+  echo fail > "$STUB/agy.mode"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-rerun: rerun at H1"
+  assert_equals "$round_id" "$(test_file_id "$h1_store/round")" \
+    "unbound-rerun: rerun replaced H1/round instead of keeping it"
+  assert_equals "$prior_id" "$(test_file_id "$h1_store/prior.md")" \
+    "unbound-rerun: rerun replaced H1/prior.md instead of keeping it"
+  cmp -s "$CASE/h1.round.orig" "$h1_store/round" || fail "unbound-rerun: H1/round contents changed"
+  cmp -s "$CASE/h1.prior.orig" "$h1_store/prior.md" || fail "unbound-rerun: H1/prior.md contents changed"
+
+  # At H2, two plain approvals must see both F1 (from H0) and F2 (from H1's
+  # stopped review) and must not approve.
+  echo approve > "$STUB/agy.mode"
+  rm -f "$STUB/claude.review" "$STUB/agy.review"
+  next_head 'third head'
+  h2=$HEAD_SHA
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-rerun: round 3 at H2 with plain approvals ($(cat "$CASE/stdout"))"
+  assert_no_grep "merge-review: approved" "$CASE/stdout" \
+    "unbound-rerun: H2 approved without ruling on F1 or H1's unbound finding"
+  assert_grep "round=3" "$(store_dir)/round" "unbound-rerun: H2 is not round 3"
+  assert_grep "previous=$h1" "$(store_dir)/round" "unbound-rerun: H2 does not name H1 as previous"
+  assert_match "^F1 | open | none | feature.txt:1 | The reader breaks on the first line.$" "$STUB/agy.prior" \
+    "unbound-rerun: H2 did not carry F1 from H0"
+  assert_match "^F2 | open | none | feature.txt:2 | The writer drops the last line.$" "$STUB/agy.prior" \
+    "unbound-rerun: H2 did not carry F2 from H1's unbound review"
+
+  # Even after H2 has run, rerunning H1 keeps H1's original round=2 and prior.md
+  # rather than moving H1 after H2.
+  HEAD_SHA=$h1
+  echo fail > "$STUB/agy.mode"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-rerun: second rerun at H1 after H2"
+  assert_equals "$round_id" "$(test_file_id "$h1_store/round")" \
+    "unbound-rerun: later rerun replaced H1/round"
+  assert_grep "round=2" "$h1_store/round" "unbound-rerun: H1 lost round=2 after H2"
+  assert_grep "previous=$h0" "$h1_store/round" "unbound-rerun: H1 lost previous=$h0 after H2"
+  [ -n "$h2" ] || fail "unbound-rerun: H2 sha empty"
+  pass "a rerun at a head with an unbound review keeps its round and prior findings intact"
+}
+
+test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed() {
+  local rc=0 h0 h1 pr h0_store h1_store calls_before
+  make_case unbound-no-round "${TWO_SEATS[@]}"
+  set_review claude \
+    'FINDING NEW | BLOCKING | none | feature.txt:1 | The reader breaks on the first line.' \
+    'VERDICT: BLOCK @HEAD@'
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-no-round: round 1 at H0"
+  h0=$HEAD_SHA
+  h0_store=$(store_dir)
+
+  next_head 'second head'
+  h1=$HEAD_SHA
+  set_review claude \
+    'FINDING F1 | BLOCKING | none | feature.txt:1 | The reader still breaks.' \
+    'FINDING NEW | BLOCKING | none | feature.txt:2 | The writer drops the last line.' \
+    'VERDICT: BLOCK @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-no-round: round 2 at H1"
+
+  # Damage H1 so it holds only an unbound review with no round or prior.md.
+  h1_store=$(store_dir)
+  pr=$(dirname "$h1_store")
+  cp "$h1_store/round" "$CASE/h1.round.saved"
+  cp "$h1_store/prior.md" "$CASE/h1.prior.saved"
+  cp "$h1_store/$CLAUDE_SEAT.review.md" "$CASE/h1.review.saved"
+  cp "$h1_store/$CLAUDE_SEAT.receipt" "$CASE/h1.receipt.saved"
+  rm "$h1_store/$CLAUDE_SEAT.receipt" "$h1_store/$AGY_SEAT".* "$h1_store/round" "$h1_store/prior.md"
+  awk -F'\t' -v h="$h1" '$2 != h' "$pr/ids" > "$pr/ids.tmp" && mv "$pr/ids.tmp" "$pr/ids"
+
+  # At H2, two plain approvals must stop with cannot read every finding of the
+  # previous round instead of approving with empty prior findings.
+  rm -f "$STUB/claude.review" "$STUB/agy.review"
+  next_head 'third head'
+  calls_before=$(calls claude)
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after H1 lost round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 refusal did not report unreadable previous round ($(cat "$CASE/stderr"))"
+  assert_absent "$(store_dir)/round" "unbound-no-round: refused H2 wrote round"
+  assert_absent "$(store_dir)/prior.md" "unbound-no-round: refused H2 wrote prior.md"
+  assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: refused H2 called a reviewer"
+
+  # Restoring H1/round while H1/prior.md is still missing must also fail closed.
+  cp "$CASE/h1.round.saved" "$h1_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after H1 lost prior.md ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 refusal did not report missing prior.md ($(cat "$CASE/stderr"))"
+  assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: H2 called a reviewer with missing H1/prior.md"
+
+  # A symlinked H1/round must also fail closed.
+  rm "$h1_store/round"
+  ln -s "$h0_store/round" "$h1_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1/round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 refusal did not reject symlinked H1/round ($(cat "$CASE/stderr"))"
+  assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: H2 called a reviewer with symlinked H1/round"
+
+  # Inconsistent round/previous pairs (round=2 with previous=none, or round=1
+  # with a stray prior.md) must also fail closed.
+  rm "$h1_store/round"
+  printf 'round=2\nprevious=none\n' > "$h1_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with inconsistent round=2 previous=none"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject inconsistent round=2 previous=none ($(cat "$CASE/stderr"))"
+  printf 'round=1\nprevious=none\n' > "$h1_store/round"
+  printf 'F1 | open | none | feature.txt:1 | stray\n' > "$h1_store/prior.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with round=1 and stray prior.md"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject stray prior.md on round=1 ($(cat "$CASE/stderr"))"
+
+  # A truncated/corrupted receipt (or one carrying prior_sha256= without round=)
+  # with missing H1/round must not be misclassified as a legacy pre-rounds head:
+  # both H2 and rerun at H1 fail closed.
+  local saved_h2=$HEAD_SHA
+  rm -f "$h1_store/round" "$h1_store/prior.md"
+  printf 'format=corrupted\n' > "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after corrupted receipt and missing H1/round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject corrupted receipt without round ($(cat "$CASE/stderr"))"
+  HEAD_SHA=$h1
+  rc=0
+  run_at_head || rc=$?
+  HEAD_SHA=$saved_h2
+  expect_code 2 "$rc" "unbound-no-round: rerun at H1 with corrupted receipt and missing round"
+  assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over corrupted receipt"
+
+  # Receipt truncated right after review_sha256= (before prompt/diff/round).
+  sed '/^review_sha256=/q' "$CASE/h1.receipt.saved" > "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after receipt truncated after review_sha256="
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject truncated receipt ($(cat "$CASE/stderr"))"
+  HEAD_SHA=$h1
+  rc=0
+  run_at_head || rc=$?
+  HEAD_SHA=$saved_h2
+  expect_code 2 "$rc" "unbound-no-round: rerun at H1 with receipt truncated after review_sha256="
+  assert_absent "$h1_store/round" "unbound-no-round: rerun synthesized round over truncated receipt"
+
+  # Receipt missing round= while still carrying prior_sha256=.
+  grep -v '^round=' "$CASE/h1.receipt.saved" > "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after receipt with prior_sha256= and no round="
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 did not reject prior_sha256= without round= ($(cat "$CASE/stderr"))"
+
+  # A corrupted/truncated receipt WITH intact H1/round and H1/prior.md must
+  # also fail H2 closed instead of dropping H1's findings.
+  cp "$CASE/h1.round.saved" "$h1_store/round"
+  cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  printf 'format=corrupted\n' > "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 after corrupted receipt with intact H1/round"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 dropped findings on corrupted receipt with intact round ($(cat "$CASE/stderr"))"
+  rm -f "$h1_store/round" "$h1_store/prior.md"
+
+  # An unreadable (chmod 000) round-bearing receipt with missing or intact
+  # H1/round must fail closed (non-root only, since UID 0 bypasses mode 000).
+  cp "$h0_store/$CLAUDE_SEAT.receipt" "$h1_store/$CLAUDE_SEAT.receipt"
+  if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$h1_store/$CLAUDE_SEAT.receipt"
+    rc=0
+    run_at_head || rc=$?
+    expect_code 2 "$rc" "unbound-no-round: H2 after unreadable receipt and missing H1/round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+    assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+      "unbound-no-round: H2 did not reject unreadable receipt without round ($(cat "$CASE/stderr"))"
+    assert_equals "$calls_before" "$(calls claude)" "unbound-no-round: H2 called a reviewer after unreadable receipt"
+    HEAD_SHA=$h1
+    rc=0
+    run_at_head || rc=$?
+    chmod 0644 "$h1_store/$CLAUDE_SEAT.receipt"
+    HEAD_SHA=$saved_h2
+    expect_code 2 "$rc" "unbound-no-round: rerun at H1 with unreadable receipt and missing round"
+    assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over unreadable receipt"
+
+    # A chmod 000 receipt even WITH intact H1/round and H1/prior.md must still fail H2 closed.
+    cp "$CASE/h1.round.saved" "$h1_store/round"
+    cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+    chmod 000 "$h1_store/$CLAUDE_SEAT.receipt"
+    rc=0
+    run_at_head || rc=$?
+    chmod 0644 "$h1_store/$CLAUDE_SEAT.receipt"
+    expect_code 2 "$rc" "unbound-no-round: H2 with unreadable receipt and intact H1/round"
+    assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+      "unbound-no-round: H2 did not fail closed on unreadable receipt with intact round ($(cat "$CASE/stderr"))"
+  else
+    cp "$CASE/h1.round.saved" "$h1_store/round"
+    cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  fi
+
+  # A symlinked receipt (with and without H1/round) must fail H2 closed rather
+  # than silently skipping H1.
+  rm "$h1_store/$CLAUDE_SEAT.receipt"
+  ln -s "$h0_store/$CLAUDE_SEAT.receipt" "$h1_store/$CLAUDE_SEAT.receipt"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 receipt and intact round"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped H1 with symlinked receipt ($(cat "$CASE/stderr"))"
+  rm "$h1_store/round" "$h1_store/prior.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 receipt and missing round"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped H1 with symlinked receipt and missing round ($(cat "$CASE/stderr"))"
+
+  # A symlinked unbound review.md must fail both H2 and a rerun at H1 closed.
+  rm "$h1_store/$CLAUDE_SEAT.receipt" "$h1_store/$CLAUDE_SEAT.review.md"
+  ln -s "$CASE/h1.review.saved" "$h1_store/$CLAUDE_SEAT.review.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 review.md"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped H1 with symlinked review.md ($(cat "$CASE/stderr"))"
+  HEAD_SHA=$h1
+  rc=0
+  run_at_head || rc=$?
+  HEAD_SHA=$saved_h2
+  expect_code 2 "$rc" "unbound-no-round: rerun at H1 with symlinked review.md and missing round"
+  assert_absent "$h1_store/round" "unbound-no-round: rerun at H1 synthesized round over symlinked review.md"
+
+  # A chmod 000 or symlinked previous head store directory must fail H2 closed.
+  rm "$h1_store/$CLAUDE_SEAT.review.md"
+  cp "$CASE/h1.review.saved" "$h1_store/$CLAUDE_SEAT.review.md"
+  cp "$CASE/h1.round.saved" "$h1_store/round"
+  cp "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$h1_store"
+    rc=0
+    run_at_head || rc=$?
+    chmod 0755 "$h1_store"
+    expect_code 2 "$rc" "unbound-no-round: H2 with unreadable H1 store directory"
+    assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+      "unbound-no-round: H2 skipped unreadable H1 store directory ($(cat "$CASE/stderr"))"
+  fi
+  mv "$h1_store" "$CASE/h1-store-moved"
+  ln -s "$CASE/h1-store-moved" "$h1_store"
+  rc=0
+  run_at_head || rc=$?
+  rm "$h1_store"
+  mv "$CASE/h1-store-moved" "$h1_store"
+  expect_code 2 "$rc" "unbound-no-round: H2 with symlinked H1 store directory"
+  assert_grep "cannot read every finding of the previous round" "$CASE/stderr" \
+    "unbound-no-round: H2 skipped symlinked H1 store directory ($(cat "$CASE/stderr"))"
+  pass "a new round whose previous head holds an unbound review without valid round records fails closed"
+}
+
+test_unbound_review_with_missing_round_refuses_rerun_and_clean_head_still_updates() {
+  local rc=0 h0 h1 h2 h0_store h1_store calls_before
+  # 1. Rerun at H1 with unbound review + missing/symlinked round or prior.md fails closed.
+  make_case unbound-damaged-rerun "${TWO_SEATS[@]}"
+  set_review claude \
+    'FINDING NEW | BLOCKING | none | feature.txt:1 | The reader breaks on the first line.' \
+    'VERDICT: BLOCK @HEAD@'
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-damaged-rerun: round 1 at H0"
+  h0=$HEAD_SHA
+  h0_store=$(store_dir)
+
+  next_head 'second head'
+  h1=$HEAD_SHA
+  set_review claude \
+    'FINDING F1 | BLOCKING | none | feature.txt:1 | The reader still breaks.' \
+    'VERDICT: BLOCK @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "unbound-damaged-rerun: round 2 at H1"
+  h1_store=$(store_dir)
+  cp "$h1_store/round" "$CASE/h1.round.saved"
+  cp "$h1_store/prior.md" "$CASE/h1.prior.saved"
+  rm "$h1_store/$CLAUDE_SEAT.receipt" "$h1_store/$AGY_SEAT".* "$h1_store/round"
+
+  calls_before=$(calls agy)
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-damaged-rerun: rerun at H1 without round ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "the review round record at $h1_store/round is unreadable" "$CASE/stderr" \
+    "unbound-damaged-rerun: unexpected error ($(cat "$CASE/stderr"))"
+  assert_absent "$h1_store/round" "unbound-damaged-rerun: rerun synthesized H1/round over unbound review"
+  assert_equals "$calls_before" "$(calls agy)" "unbound-damaged-rerun: rerun called agy without H1/round"
+
+  # Symlinked round on unbound-review H1 also fails closed.
+  ln -s "$h0_store/round" "$h1_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-damaged-rerun: rerun at H1 with symlinked round"
+  assert_equals "$calls_before" "$(calls agy)" "unbound-damaged-rerun: rerun called agy with symlinked round"
+
+  # Valid round with missing prior.md on unbound-review H1 also fails closed.
+  rm "$h1_store/round" "$h1_store/prior.md"
+  cp "$CASE/h1.round.saved" "$h1_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-damaged-rerun: rerun at H1 with missing prior.md"
+  assert_equals "$calls_before" "$(calls agy)" "unbound-damaged-rerun: rerun called agy with missing prior.md"
+
+  # Symlinked prior.md on unbound-review H1 also fails closed.
+  ln -s "$CASE/h1.prior.saved" "$h1_store/prior.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "unbound-damaged-rerun: rerun at H1 with symlinked prior.md"
+  assert_equals "$calls_before" "$(calls agy)" "unbound-damaged-rerun: rerun called agy with symlinked prior.md"
+
+  # 2. A clean rerun at a head with NO receipt and NO unbound review still updates
+  # its round and prior.md normally when another head reviewed in between.
+  make_case clean-rerun-updates "${TWO_SEATS[@]}"
+  set_review claude \
+    'FINDING NEW | BLOCKING | none | feature.txt:1 | The reader breaks on the first line.' \
+    'VERDICT: BLOCK @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "clean-rerun-updates: round 1 at H0"
+  h0=$HEAD_SHA
+
+  next_head 'failed second head'
+  h1=$HEAD_SHA
+  echo fail > "$STUB/claude.mode"
+  echo fail > "$STUB/agy.mode"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "clean-rerun-updates: all-failed run at H1"
+  h1_store=$(store_dir)
+  assert_grep "round=2" "$h1_store/round" "clean-rerun-updates: failed H1 did not write round=2"
+  assert_grep "previous=$h0" "$h1_store/round" "clean-rerun-updates: failed H1 did not name H0"
+
+  echo approve > "$STUB/claude.mode"
+  echo approve > "$STUB/agy.mode"
+  next_head 'reviewed third head'
+  h2=$HEAD_SHA
+  set_review claude \
+    'FINDING F1 | BLOCKING | none | feature.txt:1 | Still broken.' \
+    'FINDING NEW | BLOCKING | none | feature.txt:2 | Second defect.' \
+    'VERDICT: BLOCK @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 1 "$rc" "clean-rerun-updates: round 2 at H2"
+  assert_grep "round=2" "$(store_dir)/round" "clean-rerun-updates: H2 is not round 2 after failed H1"
+
+  # Retrying H1 (which has no receipt and no unbound review) now advances H1 to
+  # round 3 with previous=H2 and both F1 and F2 in prior.md.
+  HEAD_SHA=$h1
+  set_review claude \
+    'FINDING F1 | RESOLVED | none | feature.txt:1 | Fixed.' \
+    'FINDING F2 | RESOLVED | none | feature.txt:2 | Fixed.' \
+    'VERDICT: APPROVE @HEAD@'
+  set_review agy \
+    'FINDING F1 | RESOLVED | none | feature.txt:1 | Fixed.' \
+    'FINDING F2 | RESOLVED | none | feature.txt:2 | Fixed.' \
+    'VERDICT: APPROVE @HEAD@'
+  rc=0
+  run_at_head || rc=$?
+  expect_code 0 "$rc" "clean-rerun-updates: clean rerun at H1 ($(cat "$CASE/stdout" "$CASE/stderr"))"
+  assert_grep "round=3" "$h1_store/round" "clean-rerun-updates: clean rerun at H1 did not update to round 3"
+  assert_grep "previous=$h2" "$h1_store/round" "clean-rerun-updates: clean rerun at H1 did not update previous to H2"
+  assert_match "^F1 | open | " "$h1_store/prior.md" "clean-rerun-updates: H1/prior.md missing F1"
+  assert_match "^F2 | open | " "$h1_store/prior.md" "clean-rerun-updates: H1/prior.md missing F2"
+
+  # 3. On a clean head (no receipt, no unbound review), a symlink-to-directory
+  # at prior.md or round must fail closed without writing into the target dir.
+  next_head 'symlink target head'
+  local sym_store sym_target
+  sym_store=$(store_dir)
+  sym_target="$CASE/outside-target"
+  mkdir -p "$sym_store" "$sym_target"
+  ln -s "$sym_target" "$sym_store/prior.md"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "clean-rerun-updates: symlink-to-dir prior.md must fail closed"
+  assert_absent "$sym_target/prior.new" "clean-rerun-updates: mv wrote prior.new into symlink target directory"
+  rm "$sym_store/prior.md"
+  ln -s "$sym_target" "$sym_store/round"
+  rc=0
+  run_at_head || rc=$?
+  expect_code 2 "$rc" "clean-rerun-updates: symlink-to-dir round must fail closed"
+  assert_absent "$sym_target/round.new" "clean-rerun-updates: mv wrote round.new into symlink target directory"
+  pass "damaged unbound-review reruns fail closed while clean heads with no review still update round records"
+}
+
 
 test_a_run_lock_with_no_owner_yet_is_read_as_held() {
   local rc=0 pr calls_before
@@ -4255,9 +4807,9 @@ test_converge_a_new_finding_without_a_repro_is_filed_not_blocking() {
   pass "after round 1 a new finding without a reproduction is filed as a follow-up, and no single seat vetoes"
 }
 
-test_converge_a_reproduced_new_finding_blocks() {
+test_converge_a_reproduced_blocking_severity_new_finding_blocks() {
   local rc=0 store
-  converge_skip 'converge: reproduced new finding' && return 0
+  converge_skip 'converge: reproduced blocking-severity new finding' && return 0
   converge_case converge-repro
   printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
   run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
@@ -4267,12 +4819,34 @@ test_converge_a_reproduced_new_finding_blocks() {
   printf '%s\n' "$FINDING_P1" 'REPRO-BEGIN' '[ ! -f feature.txt ]' 'REPRO-END' > "$STUB/agy.extra"
   rc=0
   run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
-  expect_code 1 "$rc" "converge repro: a closure round with a reproduced finding"
-  assert_grep "merge-review: blocked head=$HEAD_SHA" "$CASE/stdout" "converge repro: the reproduced finding did not block ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  expect_code 1 "$rc" "converge repro: a closure round with a reproduced P1 finding"
+  assert_grep "merge-review: blocked head=$HEAD_SHA" "$CASE/stdout" "converge repro: the reproduced P1 finding did not block ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
   store=$(store_dir)
   assert_present "$(find "$store/evidence" -path "$store/evidence/F1.*/result" 2>/dev/null | head -n 1)" "converge repro: the reproduction evidence is missing"
   assert_grep 'comes with a reproduction that fails at the head and passes at the merge base' "$STUB/agy.prompt" "converge repro: the closure prompt did not offer a blocking reproduction"
-  pass "a new finding whose reproduction fails at the head and passes at the merge base blocks"
+
+  # Subject to ak's severity rule: a reproduced P2 finding stays a follow-up and does not block.
+  converge_case converge-repro-p2
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "converge repro P2: round 1 ($(cat "$CASE/stderr"))"
+  converge_next_head 'a second change'
+  echo block > "$STUB/agy.mode"
+  printf '%s\n' \
+    'FINDING: P2 | correctness | introduced | feature.txt:1 | reader-edge | feature.txt edge case.' \
+    'REPRO-BEGIN' '[ ! -f feature.txt ]' 'REPRO-END' > "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "converge repro P2: a closure round with a reproduced P2 finding ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_no_grep 'merge-review: blocked' "$CASE/stdout" "converge repro P2: a P2 finding blocked despite ak's severity rule ($(cat "$CASE/stdout"))"
+  assert_grep ' action=file-follow-ups ' "$CASE/stdout" "converge repro P2: the P2 finding was not filed as a follow-up ($(cat "$CASE/stdout"))"
+  store=$(store_dir)
+  assert_present "$(find "$store/evidence" -path "$store/evidence/F1.*/result" 2>/dev/null | head -n 1)" \
+    "converge repro P2: the reproduction did not run or store evidence"
+  assert_grep '"kind":"evidence"' "$(ledger_file)" "converge repro P2: reproduction evidence missing from ledger"
+  assert_grep '"base_exit":0' "$(ledger_file)" "converge repro P2: ledger evidence did not record base_exit=0"
+  pass "a new finding with an introduced reproduction blocks subject to ak's severity rule (P1 blocks, P2 is filed)"
 }
 
 test_converge_a_green_sibling_reproduction_keeps_the_introduced_one() {
@@ -4576,13 +5150,282 @@ test_converge_relative_home_and_parser_hardening() {
   pass "converging review supports relative FM_HOME, ignores REPRO-BEGIN when off or unterminated, rejects dot paths, and fails closed on conflicting closure votes"
 }
 
+test_converge_require_ak_fails_closed_without_review_capable_ak() {
+  local rc=0 dir ak_no_review ak_with_review detected
+  dir="$TMP_ROOT/require-ak"
+  mkdir -p "$dir"
+  ak_no_review="$dir/ak-no-review"
+  cat > "$ak_no_review" <<'SH'
+#!/bin/sh
+echo "Usage: ak doctor [--json]" >&2
+exit 2
+SH
+  chmod +x "$ak_no_review"
+  ak_with_review="$dir/ak-with-review"
+  cat > "$ak_with_review" <<'SH'
+#!/bin/sh
+echo "usage: ak review ledger add --ledger <ledger.jsonl> --event <file|->" >&2
+exit 2
+SH
+  chmod +x "$ak_with_review"
+
+  rc=0
+  detected=$(FM_TEST_AK="$ak_no_review" converge_ak) || rc=$?
+  [ "$rc" -ne 0 ] || fail "require-ak: converge_ak accepted an ak without review ($detected)"
+
+  rc=0
+  ( CONVERGE_AK='' FM_TEST_REQUIRE_AK=1 converge_skip 'probe case' ) > "$dir/req.out" 2> "$dir/req.err" || rc=$?
+  expect_code 1 "$rc" "require-ak: FM_TEST_REQUIRE_AK=1 must fail closed without review-capable ak"
+  assert_no_grep 'SKIP:' "$dir/req.out" "require-ak: FM_TEST_REQUIRE_AK=1 emitted SKIP"
+  assert_grep 'FM_TEST_REQUIRE_AK=1 requires a review-capable ak' "$dir/req.err" "require-ak: failure message did not name FM_TEST_REQUIRE_AK=1"
+
+  rc=0
+  ( CONVERGE_AK='' FM_TEST_REQUIRE_AK=yes converge_skip 'probe case' ) > "$dir/bad.out" 2> "$dir/bad.err" || rc=$?
+  expect_code 1 "$rc" "require-ak: invalid FM_TEST_REQUIRE_AK value must fail closed"
+  assert_no_grep 'SKIP:' "$dir/bad.out" "require-ak: invalid FM_TEST_REQUIRE_AK emitted SKIP"
+  assert_grep 'invalid FM_TEST_REQUIRE_AK=yes' "$dir/bad.err" "require-ak: invalid value error mismatch"
+
+  rc=0
+  ( CONVERGE_AK='' FM_TEST_REQUIRE_AK=0 converge_skip 'probe case' ) > "$dir/skip.out" 2> "$dir/skip.err" || rc=$?
+  expect_code 0 "$rc" "require-ak: default mode without FM_TEST_REQUIRE_AK=1 must skip"
+  assert_grep 'ok - SKIP: probe case ' "$dir/skip.out" "require-ak: default skip output mismatch"
+
+  rc=0
+  detected=$(FM_TEST_AK="$ak_with_review" converge_ak) || rc=$?
+  expect_code 0 "$rc" "require-ak: converge_ak rejected a review-capable ak"
+  assert_equals "$ak_with_review" "$detected" "require-ak: converge_ak returned unexpected path"
+  rc=0
+  ( CONVERGE_AK="$ak_with_review" FM_TEST_REQUIRE_AK=1 converge_skip 'probe case' ) > "$dir/have.out" 2> "$dir/have.err" || rc=$?
+  expect_code 1 "$rc" "require-ak: converge_skip must return 1 (do not skip) when review-capable ak is present"
+  [ ! -s "$dir/have.out" ] && [ ! -s "$dir/have.err" ] \
+    || fail "require-ak: converge_skip printed unexpected output when ak is present"
+  pass "FM_TEST_REQUIRE_AK=1 turns a missing review-capable ak into a failure while preserving default skip"
+}
+
+test_converge_repro_releases_ledger_lock_and_rechecks_state() {
+  local rc=0 bg_pid i store head1 head2 head3 store2
+  converge_skip 'converge: reproduction releases ledger lock and rechecks state' && return 0
+
+  # 1. Concurrent author respond and followup both succeed while verify-finding
+  #    is still in flight, and the closure round records all events cleanly.
+  converge_case converge-repro-concurrent-respond
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  echo block > "$STUB/claude.mode"
+  printf '%s\n%s\n' \
+    "$FINDING_P1" \
+    'FINDING: P2 | correctness | introduced | feature.txt:3 | minor-note | feature.txt minor note.' > "$STUB/claude.extra"
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 1 "$rc" "repro-lock respond: round 1 ($(cat "$CASE/stderr"))"
+
+  converge_next_head 'fix attempt with new repro'
+  rm -f "$STUB/claude.extra"
+  echo not-addressed > "$STUB/claude.close"
+  echo block > "$STUB/agy.mode"
+  cat > "$STUB/agy.extra" <<EOF
+FINDING: P1 | correctness | introduced | feature.txt:2 | new-repro-break | feature.txt breaks a second reader.
+REPRO-BEGIN
+if [ -f feature.txt ]; then
+  : > "$CASE/repro.started"
+  i=0
+  while [ ! -f "$CASE/repro.gate" ] && [ "\$i" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done
+  exit 1
+fi
+exit 0
+REPRO-END
+EOF
+
+  (
+    FM_HOME="$HOME_DIR" FM_ROOT_OVERRIDE="$ROOT" FM_TASK_ID=review-w1 \
+      FM_TEST_REVIEW_STUB="$STUB" PATH="$FAKEBIN:$PATH" \
+      "$MERGE_REVIEW" run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" \
+      > "$CASE/bg.stdout" 2> "$CASE/bg.stderr"
+  ) &
+  bg_pid=$!
+
+  i=0
+  while [ ! -f "$CASE/repro.started" ] && [ "$i" -lt 600 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if [ ! -f "$CASE/repro.started" ]; then
+    : > "$CASE/repro.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock respond: reproduction never started ($(cat "$CASE/bg.stderr"))"
+  fi
+
+  rc=0
+  run_review respond "$PR_URL" --finding F1 --response dispute --claim unsupported --reason 'concurrent author response' || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    : > "$CASE/repro.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock respond: concurrent respond failed while reproduction ran (rc=$rc: $(cat "$CASE/stderr"))"
+  fi
+  rc=0
+  run_review followup "$PR_URL" --finding F2 --ref https://github.com/example/repo/issues/42 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    : > "$CASE/repro.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock respond: concurrent followup failed while reproduction ran (rc=$rc: $(cat "$CASE/stderr"))"
+  fi
+  if ! kill -0 "$bg_pid" 2>/dev/null; then
+    : > "$CASE/repro.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock respond: background run finished before repro.gate was released (respond/followup waited for timeout)"
+  fi
+  : > "$CASE/repro.gate"
+
+  rc=0
+  wait "$bg_pid" || rc=$?
+  expect_code 1 "$rc" "repro-lock respond: background closure run exited unexpectedly ($(cat "$CASE/bg.stdout") $(cat "$CASE/bg.stderr"))"
+  assert_grep "merge-review: blocked head=$HEAD_SHA" "$CASE/bg.stdout" "repro-lock respond: closure run did not finish blocked ($(cat "$CASE/bg.stdout"))"
+  assert_grep '"kind":"response"' "$(ledger_file)" "repro-lock respond: concurrent response missing from ledger"
+  assert_grep '"kind":"followup"' "$(ledger_file)" "repro-lock respond: concurrent followup missing from ledger"
+  assert_grep '"kind":"evidence"' "$(ledger_file)" "repro-lock respond: reproduction evidence missing from ledger"
+  assert_grep '"kind":"round-close"' <(tail -n 1 "$(ledger_file)") "repro-lock respond: closure round left open"
+  store=$(store_dir)
+  assert_present "$(find "$store/evidence" -path "$store/evidence/F3.*/result" 2>/dev/null | head -n 1)" \
+    "repro-lock respond: stored evidence for F3 is missing"
+
+  # 2. If another head records in the ledger while reproductions run, the stale
+  #    run fails closed after re-acquiring the lock and cleans up uncommitted evidence.
+  converge_case converge-repro-concurrent-head
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  rc=0
+  run_review run "$PR_URL" --head "$HEAD_SHA" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "repro-lock race: round 1 ($(cat "$CASE/stderr"))"
+
+  converge_next_head 'head 2 under slow repro'
+  head2=$HEAD_SHA
+  converge_next_head 'head 3 races ahead'
+  head3=$HEAD_SHA
+
+  echo block > "$STUB/agy.mode"
+  cat > "$STUB/agy.extra" <<EOF
+$FINDING_P1
+REPRO-BEGIN
+if [ -f feature.txt ]; then
+  : > "$CASE/race.started"
+  i=0
+  while [ ! -f "$CASE/race.gate" ] && [ "\$i" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done
+  exit 1
+fi
+exit 0
+REPRO-END
+EOF
+
+  (
+    FM_HOME="$HOME_DIR" FM_ROOT_OVERRIDE="$ROOT" FM_TASK_ID=review-w2 \
+      FM_TEST_REVIEW_STUB="$STUB" PATH="$FAKEBIN:$PATH" \
+      "$MERGE_REVIEW" run "$PR_URL" --head "$head2" --repo "$REPO" \
+      > "$CASE/bg2.stdout" 2> "$CASE/bg2.stderr"
+  ) &
+  bg_pid=$!
+
+  i=0
+  while [ ! -f "$CASE/race.started" ] && [ "$i" -lt 600 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if [ ! -f "$CASE/race.started" ]; then
+    : > "$CASE/race.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock race: head2 reproduction never started ($(cat "$CASE/bg2.stderr"))"
+  fi
+
+  rm -f "$STUB/agy.mode" "$STUB/agy.extra"
+  rc=0
+  run_review run "$PR_URL" --head "$head3" --repo "$REPO" || rc=$?
+  : > "$CASE/race.gate"
+  expect_code 0 "$rc" "repro-lock race: concurrent head3 run failed while head2 reproduction ran ($(cat "$CASE/stdout") $(cat "$CASE/stderr"))"
+  assert_grep "merge-review: approved head=$head3 " "$CASE/stdout" "repro-lock race: head3 did not approve ($(cat "$CASE/stdout"))"
+
+  rc=0
+  wait "$bg_pid" || rc=$?
+  expect_code 2 "$rc" "repro-lock race: stale head2 must fail closed after head3 recorded ($(cat "$CASE/bg2.stdout") $(cat "$CASE/bg2.stderr"))"
+  assert_grep 'another head was recorded in the review ledger while reproductions ran' "$CASE/bg2.stderr" \
+    "repro-lock race: stale head2 did not explain the ledger race ($(cat "$CASE/bg2.stderr"))"
+  store2="$HOME_DIR/data/merge-review/github/github.com/example/repo/7/$head2"
+  assert_absent "$store2/ledger.bind" "repro-lock race: stale head2 wrote ledger.bind"
+  assert_absent "$store2/evidence" "repro-lock race: stale head2 left orphaned evidence behind"
+  rc=0
+  run_supervisor check "$PR_URL" --head "$head3" || rc=$?
+  expect_code 0 "$rc" "repro-lock race: head3 check broke after stale head2 exited ($(cat "$CASE/stdout"))"
+
+  # 3. If the ledger advances its round/row count at the same covered_head while
+  #    reproductions run, post_meta catches the mismatch and cleans up evidence.
+  converge_case converge-repro-meta-change
+  printf 'repro=on\n' >> "$HOME_DIR/config/merge-review"
+  head1=$HEAD_SHA
+  rc=0
+  run_review run "$PR_URL" --head "$head1" --repo "$REPO" || rc=$?
+  expect_code 0 "$rc" "repro-lock meta: round 1 ($(cat "$CASE/stderr"))"
+
+  converge_next_head 'head 2 under meta race'
+  head2=$HEAD_SHA
+  echo block > "$STUB/agy.mode"
+  cat > "$STUB/agy.extra" <<EOF
+$FINDING_P1
+REPRO-BEGIN
+if [ -f feature.txt ]; then
+  : > "$CASE/meta.started"
+  i=0
+  while [ ! -f "$CASE/meta.gate" ] && [ "\$i" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done
+  exit 1
+fi
+exit 0
+REPRO-END
+EOF
+
+  (
+    FM_HOME="$HOME_DIR" FM_ROOT_OVERRIDE="$ROOT" FM_TASK_ID=review-w3 \
+      FM_TEST_REVIEW_STUB="$STUB" PATH="$FAKEBIN:$PATH" \
+      "$MERGE_REVIEW" run "$PR_URL" --head "$head2" --repo "$REPO" \
+      > "$CASE/bg3.stdout" 2> "$CASE/bg3.stderr"
+  ) &
+  bg_pid=$!
+
+  i=0
+  while [ ! -f "$CASE/meta.started" ] && [ "$i" -lt 600 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if [ ! -f "$CASE/meta.started" ]; then
+    : > "$CASE/meta.gate"
+    wait "$bg_pid" 2>/dev/null || true
+    fail "repro-lock meta: head2 reproduction never started ($(cat "$CASE/bg3.stderr"))"
+  fi
+
+  # Append a same-head round directly to the ledger so covered_head stays head1
+  # and open_head stays empty, while round and row count advance.
+  jq -n --arg h "$head1" '[
+    {kind: "round-open", head: $h},
+    {kind: "verdict", seat: "anthropic-claude-claude-test-1", word: "approve"},
+    {kind: "finding", seat: "anthropic-claude-claude-test-1", severity: "P2", category: "correctness", origin: "introduced", file: "feature.txt", line: 1, cause_key: "concurrent-row", text: "Row added while repro ran."},
+    {kind: "round-close"}
+  ]' > "$CASE/meta-add.json"
+  rc=0
+  ( cd / && "$CONVERGE_AK" review ledger add --ledger "$(ledger_file)" --event "$CASE/meta-add.json" >/dev/null 2>"$CASE/meta-add.err" ) || rc=$?
+  : > "$CASE/meta.gate"
+  expect_code 0 "$rc" "repro-lock meta: direct ledger add failed ($(cat "$CASE/meta-add.err"))"
+
+  rc=0
+  wait "$bg_pid" || rc=$?
+  expect_code 2 "$rc" "repro-lock meta: stale head2 must fail closed when ledger counters change ($(cat "$CASE/bg3.stdout") $(cat "$CASE/bg3.stderr"))"
+  assert_grep 'the review ledger changed while reproductions ran' "$CASE/bg3.stderr" \
+    "repro-lock meta: stale head2 did not report the ledger counter change ($(cat "$CASE/bg3.stderr"))"
+  store2="$HOME_DIR/data/merge-review/github/github.com/example/repo/7/$head2"
+  assert_absent "$store2/ledger.bind" "repro-lock meta: stale head2 wrote ledger.bind"
+  assert_absent "$store2/evidence" "repro-lock meta: stale head2 left orphaned evidence behind"
+  pass "reproductions run outside the ledger lock so concurrent respond and followup succeed, while raced heads and counter changes fail closed and clean up uncommitted evidence"
+}
+
 fm_test_run \
   test_converge_full_round_records_the_ledger_and_approves \
   test_converge_a_near_miss_category_is_dropped_not_recorded \
   test_converge_a_finding_in_a_path_with_a_space_blocks \
   test_converge_fix_only_round_closes_a_blocking_finding \
   test_converge_a_new_finding_without_a_repro_is_filed_not_blocking \
-  test_converge_a_reproduced_new_finding_blocks \
+  test_converge_a_reproduced_blocking_severity_new_finding_blocks \
   test_converge_a_green_sibling_reproduction_keeps_the_introduced_one \
   test_converge_a_red_at_both_reproduction_does_not_block \
   test_converge_a_red_at_both_security_reproduction_still_blocks \
@@ -4595,6 +5438,8 @@ fm_test_run \
   test_converge_new_scope_records_and_approves \
   test_converge_always_block_and_disputed_rows_accept_both_seats_closure \
   test_converge_relative_home_and_parser_hardening \
+  test_converge_require_ak_fails_closed_without_review_capable_ak \
+  test_converge_repro_releases_ledger_lock_and_rechecks_state \
   test_verify_finding_red_at_head_and_green_at_base_is_introduced_evidence \
   test_verify_finding_red_at_both_is_classified_red_at_both \
   test_verify_finding_red_at_both_on_a_script_the_head_adds \
@@ -4692,6 +5537,7 @@ fm_test_run \
   test_a_round_waits_for_a_running_head_that_is_not_in_the_ledger_yet \
   test_a_rerun_never_writes_the_stored_delta_in_place \
   test_a_tie_goes_to_the_agentkit_council_and_its_edge_case_ruling_defers \
+  test_a_stored_council_approval_requires_all_three_seat_votes \
   test_a_council_that_does_not_defer_a_tie_leaves_it_open_and_is_not_asked_again \
   test_a_council_call_with_no_answer_leaves_the_tie_waiting_and_a_rerun_asks_again \
   test_the_council_is_not_asked_past_a_class_a_block_verdict_or_a_single_ruling \
@@ -4703,6 +5549,9 @@ fm_test_run \
   test_an_edge_case_line_keeps_a_review_with_a_form_defect \
   test_a_review_with_a_form_defect_puts_no_new_finding_to_a_vote \
   test_a_review_a_stopped_run_left_with_no_receipt_reaches_the_next_round \
+  test_a_rerun_with_an_unbound_review_keeps_its_round_and_prior_findings \
+  test_a_previous_head_with_an_unbound_review_and_no_round_fails_closed \
+  test_unbound_review_with_missing_round_refuses_rerun_and_clean_head_still_updates \
   test_a_run_lock_with_no_owner_yet_is_read_as_held \
   test_a_finding_a_stopped_run_left_without_an_id_reaches_the_next_round \
   test_a_council_answer_counts_only_while_the_roster_is_configured \
