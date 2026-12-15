@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>] [--ak-grant <file>]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>] [--ak-grant <file>]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--priority <0-4>] [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>] [--ak-grant <file>]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--priority <0-4>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--claim <token>] [--ak-grant <file>]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -302,19 +302,42 @@
 #   lease and claim, with a warning to preserve the work before manual return.
 #   A failed return also retains the claim. tests/fm-agy-harness.test.sh covers
 #   unpublished cleanup and preservation, including staged and untracked work.
+#   --priority records the backlog priority selected at intake for a fresh ship
+#   or scout.
+#   Where the tasks-axi backlog gate applies, omission for a prioritized row or
+#   disagreement with that row is refused before launch and before any capacity
+#   admission, so that diagnostic is never masked by a deferral.
+#   bin/fm-backlog-transition-lib.sh owns commit-time priority reconciliation
+#   when the row changes while the endpoint starts, including rewrite failures.
+#   When automatic backlog enforcement does not apply (including a manual
+#   backend), --priority is the caller's explicit intake authority and is not
+#   presented as row-verified.
+#   Every explicit priority 0-4 preempts; this is not restricted to P0 or P1.
+#   A prioritized fresh worker is admitted past an exhausted project-capacity
+#   declaration, the lane-cap and load-ceiling deferral, or away spend cap
+#   without stopping an existing lane, and
+#   priority= is recorded in task metadata so supervision can apply its
+#   priority-specific contract.
+#   Relaunch preserves that recorded priority and refuses --priority overrides.
+#   It never bypasses disk, backend, isolation, task token-budget, or other
+#   safety gates.
 #   Project capacity: when this machine declares how many workers a project
 #   admits at once (config/project-capacity; bin/fm-project-capacity-lib.sh owns
-#   the declaration, what holds a place, and the race argument), a fresh ship or
-#   scout spawn counts the places already held while holding that same
+#   the declaration, what holds a place, and the race argument), an ordinary
+#   fresh ship or scout spawn counts the places already held under the shared
 #   project-identity lock - taken on every backend whenever the declaration caps
 #   any project, Orca included, because an uncapped clone's worker still holds a
 #   place for a capped clone of the same origin - and holds it through metadata
 #   publication. A spawn that finds
 #   every place held prints one `deferred:` line and exits 75 before any brief
 #   render, endpoint, worktree, record, or backlog move exists, so the task stays
-#   exactly as queued as it was; an unreadable declaration refuses with exit 1.
+#   exactly as queued as it was, unless this fresh spawn carries an explicit
+#   priority; an unreadable declaration refuses with exit 1.
 #   Lane capacity admission runs bin/fm-capacity.sh's --spawn-gate verdict at
-#   the lane-capacity gate below, with the same exit-75 deferral.
+#   the lane-capacity gate below, with the same exit-75 deferral, except an
+#   explicit priority, which is admitted past that deferral too.
+#   The verdict still runs for prioritized spawns; any status other than 0 or
+#   75 refuses with exit 1, including unreadable lane or load-relief limits.
 #   A batch reports such a pair as `batch: DEFERRED` and exits 75 when nothing
 #   else failed. A relaunch and a --secondmate spawn are never counted against
 #   capacity.
@@ -470,7 +493,7 @@
 # Batch dispatch: pass one or more `id=repo` pairs instead of a single <id> <project>, e.g.
 #     fm-spawn.sh fix-a-k3=projects/foo add-b-q7=projects/bar [--scout]
 #   Each pair re-execs this script in single-task mode, so the single path stays the only
-#   source of truth; shared --scout/--harness/--model/--effort/--backend/--mode/--yolo
+#   source of truth; shared --scout/--harness/--model/--effort/--backend/--mode/--yolo/--priority
 #   applies to every pair. A ship batch therefore carries one delivery contract, and each
 #   pair still checks it against its own brief; a batch spanning modes is two invocations.
 #   If config/crew-dispatch.json exists, shared --harness is required for crewmate
@@ -1086,6 +1109,8 @@ fi
 . "$SCRIPT_DIR/fm-ff-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-worktree-allocator.sh
+. "$SCRIPT_DIR/fm-worktree-allocator.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
 fm_backlog_directory_present "$STATE" "state directory" || {
@@ -1145,6 +1170,7 @@ DISPATCH_OVERRIDE=
 BACKEND_ARG=
 MODE=
 YOLO=
+PRIORITY=
 BRANCH_PREFIX=fm/
 TRACEPARENT_ARG=
 HARNESS_SET=0
@@ -1155,6 +1181,7 @@ HERMES_PROFILE_SET=0
 BACKEND_SET=0
 MODE_SET=0
 YOLO_SET=0
+PRIORITY_SET=0
 BRANCH_PREFIX_SET=0
 BASE_BRANCH=
 BASE_BRANCH_SET=0
@@ -1165,6 +1192,7 @@ AK_GRANT_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
+PROVIDER_FAILOVER=0
 RELAUNCH=0
 PR_BRANCH=
 PR_BRANCH_SET=0
@@ -1234,6 +1262,10 @@ for a in "$@"; do
     yolo)
       YOLO=$a
       YOLO_SET=1
+      ;;
+    priority)
+      PRIORITY=$a
+      PRIORITY_SET=1
       ;;
     branch-prefix)
       BRANCH_PREFIX=$a
@@ -1324,6 +1356,11 @@ for a in "$@"; do
     YOLO=${a#--yolo=}
     YOLO_SET=1
     ;;
+  --priority) want_value=priority ;;
+  --priority=*)
+    PRIORITY=${a#--priority=}
+    PRIORITY_SET=1
+    ;;
   --branch-prefix) want_value="branch-prefix" ;;
   --branch-prefix=*)
     BRANCH_PREFIX=${a#--branch-prefix=}
@@ -1363,6 +1400,9 @@ for a in "$@"; do
   --account=*)
     ACCOUNT_ARG=${a#--account=}
     ACCOUNT_SET=1
+    ;;
+  --provider-failover)
+    PROVIDER_FAILOVER=1
     ;;
   *) POS+=("$a") ;;
   esac
@@ -1417,6 +1457,10 @@ fi
   echo "error: --yolo requires a non-empty value" >&2
   exit 1
 }
+[ "$PRIORITY_SET" -eq 0 ] || case "$PRIORITY" in
+  [0-4]) ;;
+  *) echo "error: --priority must be one of 0, 1, 2, 3, 4" >&2; exit 1 ;;
+esac
 [ "$UPSTREAM_CONSENT_SET" -eq 0 ] || [ -n "$UPSTREAM_CONSENT" ] || {
   echo "error: --upstream-consent requires a non-empty <host>/<owner>/<repo> value" >&2
   exit 1
@@ -1433,8 +1477,16 @@ fi
   echo "error: --account requires a non-empty value" >&2
   exit 1
 }
-# A secondmate, local or remote, launches on its own per-mate pin, so --account
-# is refused here, before the remote route could ignore it.
+# A secondmate launches on its own per-mate pin, so --account is refused here,
+# before the remote route could ignore it. The one exception is a local
+# relaunch authorized by --provider-failover (enforced after KIND is loaded
+# from the relaunch record), where bin/fm-control.sh moves a refused mate to
+# another declared config/claude-accounts entry for that launch only; the pin
+# file is never edited, so a later relaunch without --account re-reads it.
+[ "$PROVIDER_FAILOVER" -eq 0 ] || [ "$RELAUNCH" -eq 1 ] || {
+  echo "error: --provider-failover is allowed only with --relaunch" >&2
+  exit 2
+}
 [ "$ACCOUNT_SET" -eq 0 ] || [ "$KIND" != secondmate ] || {
   echo "error: --account applies to ships and scouts; secondmate ${POS[0]:-} launches on its own config/secondmate-accounts/<id>/claude-account pin" >&2
   exit 1
@@ -1479,6 +1531,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
   }
   [ "$YOLO_SET" -eq 0 ] || {
     echo "error: --relaunch reuses the task's recorded yolo posture; --yolo cannot override it" >&2
+    exit 1
+  }
+  [ "$PRIORITY_SET" -eq 0 ] || {
+    echo "error: --relaunch reuses the task's recorded priority; --priority cannot override it" >&2
     exit 1
   }
   [ "$BRANCH_PREFIX_SET" -eq 0 ] || {
@@ -1567,6 +1623,10 @@ else
     }
     [ "$UPSTREAM_CONSENT_SET" -eq 0 ] || {
       echo "error: --upstream-consent applies only to ship spawns; a scout publishes nothing and a secondmate records no delivery contract" >&2
+      exit 1
+    }
+    [ "$KIND" != secondmate ] || [ "$PRIORITY_SET" -eq 0 ] || {
+      echo "error: --priority applies only to fresh ships and scouts; a secondmate is not a backlog task" >&2
       exit 1
     }
   fi
@@ -1962,6 +2022,9 @@ SPAWN_META_TMP=
 SPAWN_META_LOCK=
 SPAWN_META_LOCK_HELD=0
 SPAWN_META_PUBLISH_STARTED=0
+TMUX_RELAUNCH_PRIOR_META_TMP=
+TMUX_RELAUNCH_PRIOR_STOP_TMP=
+TMUX_RELAUNCH_PRESERVE_SNAPSHOT=0
 SPAWN_FRESH_COMMIT_PENDING=0
 SPAWN_PRIOR_META=
 SPAWN_TASK_SET_LOCK=
@@ -1982,6 +2045,10 @@ LANE_GRANT=
 LANE_GATE=
 LANE_GATE_SHA256=
 LANE_ADAPTER=
+WORKTREE_ALLOCATOR=treehouse
+SPAWN_WORKTRUNK_PATH=
+RELAUNCH_WORKTRUNK_PATH=
+SPAWN_WORKTRUNK_COPY_IGNORED=0
 SPAWN_FRESH_ENDPOINT_OPENED=0
 SPAWN_FRESH_WIRING_PENDING=0
 SPAWN_TASK_TMP_CREATED=0
@@ -2084,6 +2151,22 @@ spawn_orca_reclaim_launch_file() {
 
 spawn_abort_cleanup() {
   local status=$?
+  local t3_release_hint="run 'treehouse return --force ${WT:-}' from ${PROJ_ABS:-}"
+  local t3_custody="the leased worktree ${WT:-} stays leased"
+  if [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
+    t3_release_hint="recover the recorded Worktrunk allocation at $SPAWN_WORKTRUNK_PATH"
+    t3_custody="the Worktrunk checkout $SPAWN_WORKTRUNK_PATH is retained"
+  fi
+  # Once a launch may have run, preserve the record and its checkout even if
+  # a later backlog operation fails or the endpoint disappears.
+  if [ -n "$SPAWN_WORKTRUNK_PATH" ] && [ "$SPAWN_LAUNCH_SENT" = 1 ]; then
+    SPAWN_FRESH_COMMIT_PENDING=0
+    HERDR_PROJECTION_ABORT_CLEANUP=0
+  fi
+  if [ "$TMUX_RELAUNCH_PRESERVE_SNAPSHOT" != 1 ]; then
+    [ -z "$TMUX_RELAUNCH_PRIOR_META_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_META_TMP"
+    [ -z "$TMUX_RELAUNCH_PRIOR_STOP_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_STOP_TMP"
+  fi
   if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ] &&
     [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
     [ -n "$SPAWN_META_TMP" ] &&
@@ -2193,19 +2276,20 @@ spawn_abort_cleanup() {
     T3CODE_HOME_ENV=0
     if [ "$T3CODE_LEASED" = 1 ]; then
       T3CODE_LEASED=0
-      echo "warning: the T3 thread launch for $ID did not report an outcome; the leased worktree $WT stays leased until any thread T3 bound to it is found in T3 Code and archived, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      echo "warning: the T3 thread launch for $ID did not report an outcome; $t3_custody until any thread T3 bound to it is found in T3 Code and archived, then $t3_release_hint" >&2
     else
       echo "warning: the T3 thread launch for $ID did not report an outcome; find and archive any thread it left in T3 Code, then remove the $PROJ_ABS/config/t3code-token link this spawn added, before reusing its home" >&2
     fi
   elif [ "$T3CODE_ABORT_CLEANUP" = 1 ]; then
     T3CODE_ABORT_CLEANUP=0
     if ! fm_backend_kill t3code "$T"; then
+      [ -z "$SPAWN_WORKTRUNK_PATH" ] || SPAWN_FRESH_COMMIT_PENDING=0
       T3CODE_HOME_ENV=0
       if [ "$T3CODE_LEASED" = 1 ]; then
         T3CODE_LEASED=0
         local t3_env_files="$WT/.claude/settings.local.json"
         [ "$T3CODE_CLAUDE_CHANNEL_WRITTEN" != 1 ] || t3_env_files="$t3_env_files and $WT/CLAUDE.local.md"
-        echo "warning: could not stop and archive T3 thread $T for $ID, so the leased worktree $WT stays leased; archive the thread in T3 Code, undo the T3 environment this spawn wrote with '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $WT' and by removing $t3_env_files, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+        echo "warning: could not stop and archive T3 thread $T for $ID, so $t3_custody; archive the thread in T3 Code, undo the T3 environment this spawn wrote with '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $WT' and by removing $t3_env_files, then $t3_release_hint" >&2
       else
         echo "warning: could not stop and archive T3 thread $T for $ID; archive it in T3 Code, then remove the T3 environment this spawn wrote into $PROJ_ABS: run '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $PROJ_ABS', remove the keys FM_T3CODE_ENV_KEYS lists, and FM_T3CODE_ENV_KEYS itself, from its .claude/settings.local.json, and remove its config/t3code-token link" >&2
       fi
@@ -2225,10 +2309,16 @@ spawn_abort_cleanup() {
     if ! "$SCRIPT_DIR/fm-t3code-codex-env.sh" cleanup "$WT" \
       || [ -e "$WT/.claude/settings.local.json" ] \
       || { [ "$T3CODE_CLAUDE_CHANNEL_WRITTEN" = 1 ] && [ -e "$WT/CLAUDE.local.md" ]; }; then
-      echo "warning: could not remove the T3 environment files this spawn wrote into $WT for $ID, so it stays leased; remove them, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      echo "warning: could not remove the T3 environment files this spawn wrote into $WT for $ID, so $t3_custody; remove them, then $t3_release_hint" >&2
     else
-      (cd "$PROJ_ABS" && treehouse return --force "$WT") >/dev/null 2>&1 \
-        || echo "warning: could not return the leased worktree $WT for $ID; run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      if [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
+        { [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
+          fm_worktrunk_remove "$PROJ_ABS" "$WT" "$ID" "$FM_HOME"; } ||
+          echo "warning: Worktrunk checkout $WT is retained for $ID" >&2
+      else
+        (cd "$PROJ_ABS" && treehouse return --force "$WT") >/dev/null 2>&1 \
+          || echo "warning: could not return the leased worktree $WT for $ID; run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      fi
     fi
   fi
   if [ "$SPAWN_TASK_LOCK_HELD" = 1 ]; then
@@ -2255,7 +2345,8 @@ spawn_abort_cleanup() {
   # follows the custody contract in the header, independently of endpoint close.
   # Once a launch was delivered into an endpoint still open, a worker may be
   # running there, so its wiring and task files stay for the operator.
-  if [ "$status" -ne 0 ] && { [ "${HARNESS:-}" = polytoken ] || [ "${HARNESS:-}" = agy ]; } &&
+  if [ "$status" -ne 0 ] && { [ "${HARNESS:-}" = polytoken ] || [ "${HARNESS:-}" = agy ] ||
+      { [ -n "$SPAWN_WORKTRUNK_PATH" ] && [ "$BACKEND" != t3code ]; }; } &&
     { [ "$SPAWN_FRESH_ENDPOINT_OPENED" = 1 ] || [ "$SPAWN_FRESH_WIRING_PENDING" = 1 ] ||
       [ "$SPAWN_TASK_TMP_CREATED" = 1 ] || [ -n "$SPAWN_STAGED_LAUNCH_FILE" ]; } &&
     [ "$RELAUNCH" -eq 0 ] &&
@@ -2296,6 +2387,15 @@ spawn_abort_cleanup() {
       else
         echo "warning: another spawn of $ID holds its spawn lock; leaving its $HARNESS wiring, temp root, and staged launch file in place" >&2
       fi
+    fi
+  fi
+  if [ "$status" -ne 0 ] && [ -n "$SPAWN_WORKTRUNK_PATH" ] && [ "$BACKEND" != t3code ] &&
+    [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    if [ "$SPAWN_LAUNCH_SENT" = 0 ] && { [ -z "${T:-}" ] || [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; } &&
+      fm_worktrunk_remove "$PROJ_ABS" "$SPAWN_WORKTRUNK_PATH" "$ID" "$FM_HOME"; then
+      :
+    else
+      echo "warning: Worktrunk checkout $SPAWN_WORKTRUNK_PATH is retained for $ID; inspect it before cleanup" >&2
     fi
   fi
   # A durable Herdr lease outlives the pane, unlike the process lease the
@@ -2513,6 +2613,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   # spanning several modes is two invocations rather than a silent mixed dispatch.
   [ "$MODE_SET" -eq 0 ] || shared_args+=(--mode "$MODE")
   [ "$YOLO_SET" -eq 0 ] || shared_args+=(--yolo "$YOLO")
+  [ "$PRIORITY_SET" -eq 0 ] || shared_args+=(--priority "$PRIORITY")
   [ "$BRANCH_PREFIX_SET" -eq 0 ] || shared_args+=(--branch-prefix "$BRANCH_PREFIX")
   [ "$BASE_BRANCH_SET" -eq 0 ] || shared_args+=(--base-branch "$BASE_BRANCH")
   [ "$PR_BRANCH_SET" -eq 0 ] || shared_args+=(--pr-branch "$PR_BRANCH")
@@ -2599,8 +2700,8 @@ fi
 # this same entrypoint), so only a fresh spawn refuses the branch actor
 # (contract: bin/fm-lease-lib.sh; no-op in homes without a branch actor). While
 # the away-posture record exists main is parked and a fresh spawn of queued
-# work relocates to the branch, under the record's spend cap below - the same
-# cap main meets in that posture. Queued means a dispatchable backlog item:
+# work relocates to the branch, under the same admission contract below that
+# main meets in that posture. Queued means a dispatchable backlog item:
 # one already queued at entry, or one the branch filed itself because the
 # captain's away words explicitly call for that work (its backlog note cites
 # the words); filing the item the captain asked for is not inventing work.
@@ -2613,6 +2714,7 @@ spawn_refuse_if_away_spend_cap() {
   local cap live
   [ "$RELAUNCH" -ne 1 ] || return 0
   [ "$KIND" != secondmate ] || return 0
+  [ "$PRIORITY_SET" -eq 0 ] || return 0
   [ -f "$STATE/.afk-contract" ] || return 0
   FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" validate >/dev/null 2>&1 || return 0
   [ "$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = away ] || return 0
@@ -2637,9 +2739,10 @@ spawn_refuse_if_away_spend_cap() {
 # spends as attended: bin/fm-afk-contract.sh mode), a fresh ordinary spawn
 # refuses for BOTH actors once this home already holds that many ordinary task
 # records, counted by that script's own `live-workers`, which is also the count
-# its entry records as the cap. A relaunch replaces a worker that already
-# counts, and a secondmate is a persistent home rather than spend, so both are
-# exempt. Checked before any endpoint, worktree, or record
+# its entry records as the cap. A prioritized order is the explicit preemption
+# lane and does not wait for those ordinary workers to finish. A relaunch
+# replaces a worker that already counts, and a secondmate is a persistent home
+# rather than spend, so all three are exempt. Checked before any endpoint, worktree, or record
 # exists, so a refusal costs nothing to unwind; rechecked after the task-set
 # lock so two fresh spawns cannot both publish from a stale count.
 spawn_refuse_if_away_spend_cap
@@ -2797,8 +2900,28 @@ resolve_orca_launch_env_source() {
 # an agy task will later move to herdr/tmux. Refuse the unsupported backends
 # at backend selection so a --secondmate spawn never proceeds into home
 # mutation or a later "no firstmate home" error on cmux, paseo, orca, or tern.
+spawn_secondmate_candidate_harness() {
+  local h=${HARNESS_ARG:-${POS[2]:-${POS[1]:-}}}
+  case "$h" in
+    claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|droid|polytoken|cortex|kiro|hermes)
+      printf '%s\n' "$h"; return 0 ;;
+  esac
+  if [ -f "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    fm_meta_get "$STATE/$ID.meta" harness
+    return 0
+  fi
+  awk 'NF { print $1; exit }' "$CONFIG/secondmate-harness" 2>/dev/null || true
+}
+
 spawn_backend_secondmate_guard() {  # <backend>
   if [ "$KIND" = secondmate ]; then
+    # Droid secondmates have one narrow Orca route. Other backends get the
+    # shared wake admission diagnostic before any secondmate home changes; the
+    # full Orca preflight runs once the candidate home is resolved.
+    if [ "$(spawn_secondmate_candidate_harness)" = droid ]; then
+      [ "$1" = orca ] && return 0
+      fm_control_droid_secondmate_admit "$1" "$KIND" droid || return 1
+    fi
     case "$1" in
       orca|cmux|paseo|tern|hc)
         echo "error: backend=$1 does not support --secondmate spawns yet" >&2
@@ -2903,6 +3026,20 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: --relaunch refused after locking: $FM_BACKLOG_TRANSITION_ERROR" >&2
     exit 1
   }
+  # Fail fast on unauthorized secondmate --account relaunches regardless of
+  # whether the recorded endpoint is alive, dead, or missing.
+  if [ "$ACCOUNT_SET" -eq 1 ] && [ "$(fm_meta_get "$RELAUNCH_META" kind)" = secondmate ]; then
+    if [ "$PROVIDER_FAILOVER" -ne 1 ]; then
+      echo "error: --account for a secondmate is allowed only with --relaunch --provider-failover" >&2
+      exit 2
+    fi
+    recorded_tx=$(fm_meta_get "$RELAUNCH_META" control_relaunch_tx)
+    if [ -z "${FM_CONTROL_RELAUNCH_TX:-}" ] \
+       || [ "$recorded_tx" != "$FM_CONTROL_RELAUNCH_TX" ]; then
+      echo "error: --account for a secondmate is allowed only through fm-control relaunch --provider-failover" >&2
+      exit 2
+    fi
+  fi
   fm_backend_validate_task_endpoint "$RELAUNCH_META" "$ID" || exit 1
   BACKEND=$FM_BACKEND_VALIDATED_BACKEND
   RELAUNCH_TARGET=$FM_BACKEND_VALIDATED_TARGET
@@ -2915,6 +3052,8 @@ if [ "$RELAUNCH" -eq 1 ]; then
   # its endpoint is gone. bin/fm-control-lib.sh also owns the recovery-grade
   # classifier capability table and the fm_control_agent_state read below.
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
+  fm_control_droid_secondmate_admit "$BACKEND" "$(fm_meta_get "$RELAUNCH_META" kind)" \
+    "${HARNESS_ARG:-$RELAUNCH_PRIOR_HARNESS}" "$(fm_meta_get "$RELAUNCH_META" home)" || exit 1
   fm_control_backend_state_verified "$BACKEND" || {
     echo "error: backend '$BACKEND' has no recovery-grade agent-state classifier, so a relaunch cannot prove the previous agent exited; refusing rather than risking two agents in one endpoint" >&2
     exit 1
@@ -3157,15 +3296,16 @@ FACTS
   }
   # Gone-secondmate recovery has one owner per path: --secondmate for the
   # liveness sweep and same-pin restart, and fm-control relaunch that named
-  # --harness or --model (which sets FM_CONTROL_RELAUNCH_TX and stamps the
-  # same token on the record) for a proven-gone quota or control-plane
-  # replace. Direct --relaunch of a gone secondmate is refused so those two
-  # cannot both mint a window. The env var alone is not enough.
+  # --harness, --model, or --provider-failover (which sets
+  # FM_CONTROL_RELAUNCH_TX and stamps the same token on the record) for a
+  # proven-gone quota, provider-failover, or control-plane replace. Direct
+  # --relaunch of a gone secondmate is refused so those two cannot both mint a
+  # window. The env var alone is not enough.
   if [ "$RELAUNCH_REBIND" -eq 1 ] && [ "$KIND" = secondmate ]; then
     recorded_tx=$(fm_meta_get "$RELAUNCH_META" control_relaunch_tx)
     if [ -z "${FM_CONTROL_RELAUNCH_TX:-}" ] \
        || [ "$recorded_tx" != "$FM_CONTROL_RELAUNCH_TX" ]; then
-      echo "error: --relaunch of a gone secondmate is refused except through fm-control relaunch that named --harness or --model on a proven-gone endpoint; recover it with --secondmate" >&2
+      echo "error: --relaunch of a gone secondmate is refused except through fm-control relaunch that named --harness, --model, or --provider-failover on a proven-gone endpoint; recover it with --secondmate" >&2
       exit 4
     fi
   fi
@@ -3912,7 +4052,14 @@ fi
 # kiro has none either: this task verified only crewmate-side launch, busy state,
 # interrupt, exit, and resume on the V2 engine, and docs/supervision-protocols/
 # carries no kiro wake protocol (kiro-cli 2.21.4).
-if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = droid ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ]; }; then
+# Non-Orca Droid secondmates refuse here; the Orca preflight needs the resolved
+# home and runs where the home is validated, before any home or endpoint change.
+[ "$BACKEND" = orca ] || fm_control_droid_secondmate_admit "$BACKEND" "$KIND" "$HARNESS" || exit 1
+if [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ] && [ "$HARNESS" != droid ]; then
+  echo "error: backend=orca supports --secondmate spawns only for the droid harness; the resolved secondmate harness is $HARNESS" >&2
+  exit 1
+fi
+if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ]; }; then
   if [ "$HARNESS" = muse ]; then
     echo "error: $HARNESS cannot run a secondmate; its secondmate integration remains unverified. Select a harness verified for secondmates." >&2
   else
@@ -3957,11 +4104,15 @@ fi
 # came from config/backend or runtime detection instead moves this one task
 # to the first verified backend whose tools are present, herdr before tmux,
 # and says so; the task record names where it runs.
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
+  WORKTREE_ALLOCATOR=$(fm_worktree_allocator "$CONFIG") || exit 1
+fi
 agy_fallback_backend() {
   local candidate tool
   for candidate in herdr tmux; do
     # shellcheck disable=SC2046 # required-tools is a space-separated word list
     for tool in $(fm_backend_required_tools "$candidate"); do
+      [ "$tool" != treehouse ] || continue
       command -v "$tool" >/dev/null 2>&1 || continue 2
     done
     if [ "$candidate" = herdr ]; then
@@ -4010,9 +4161,6 @@ if [ "$HARNESS" = agy ] && [ "$(uname -s 2>/dev/null)" = Darwin ] \
   exit 1
 fi
 if [ "$HARNESS" = agy ]; then
-  if [ "$RELAUNCH" -eq 0 ]; then
-    fm_treehouse_require_agy_custody || exit 1
-  fi
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -4288,6 +4436,18 @@ RAW_COMMAND=
 [ "$RAW_LAUNCH" = 0 ] || RAW_COMMAND=$ARG3
 WORKER_ACCOUNT_MATE=
 [ "$KIND" != secondmate ] || WORKER_ACCOUNT_MATE=$ID
+if [ "$KIND" = secondmate ] && [ "$ACCOUNT_SET" -eq 1 ]; then
+  if [ "$RELAUNCH" -ne 1 ] || [ "$PROVIDER_FAILOVER" -ne 1 ]; then
+    echo "error: --account for a secondmate is allowed only with --relaunch --provider-failover" >&2
+    exit 2
+  fi
+  recorded_tx=$(fm_meta_get "$RELAUNCH_META" control_relaunch_tx)
+  if [ -z "${FM_CONTROL_RELAUNCH_TX:-}" ] \
+     || [ "$recorded_tx" != "$FM_CONTROL_RELAUNCH_TX" ]; then
+    echo "error: --account for a secondmate is allowed only through fm-control relaunch --provider-failover" >&2
+    exit 2
+  fi
+fi
 # A declared Claude account list (config/claude-accounts) needs the entry this
 # launch spends: --account on a fresh spawn, and on a relaunch that flag or
 # else the account the task already records.
@@ -4951,6 +5111,13 @@ if [ "$KIND" = secondmate ]; then
     exit 1
   }
   PROJ_ABS=$(validate_firstmate_home_for_spawn "$ID" "$FIRSTMATE_HOME")
+  if fm_worktrunk_managed_path "$PROJ_ABS" ||
+    { [ "$RELAUNCH" -eq 1 ] && [ "$(fm_meta_get "$RELAUNCH_META" worktree_allocator)" = worktrunk ]; }; then
+    fm_worktrunk_require_owner "$FM_ROOT" "$PROJ_ABS" "$ID" "$FM_HOME" || {
+      echo "error: cannot verify Worktrunk ownership for $ID at $PROJ_ABS; refusing to launch" >&2
+      exit 1
+    }
+  fi
   if [ -e "$DATA/secondmates.md" ] || [ -L "$DATA/secondmates.md" ]; then
     if ! secondmate_registry_validate_bindings "$DATA/secondmates.md" resolve_path "$ID" "$FIRSTMATE_HOME"; then
       echo "error: $SECONDMATE_REGISTRY_ERROR" >&2
@@ -4959,6 +5126,7 @@ if [ "$KIND" = secondmate ]; then
     SECONDMATE_PROJECTS=$SECONDMATE_REGISTRY_MATCH_PROJECTS
   fi
   WT="$PROJ_ABS"
+  fm_control_droid_secondmate_admit "$BACKEND" "$KIND" "$HARNESS" "$PROJ_ABS" || exit 1
   # Local-HEAD sync: before launch, fast-forward this secondmate's worktree to the
   # PRIMARY checkout's current default-branch commit, so a freshly spawned or
   # recovery-respawned secondmate always runs the primary's version (AGENTS.md
@@ -5024,8 +5192,10 @@ fi
 # declaration, what holds a place, and why this is race-safe). A fresh worker
 # for a project whose declared capacity is already held is deferred here, before
 # any brief render, endpoint, worktree, record, or backlog move exists, so the
-# deferral leaves the task exactly as queued as it was. A relaunch replaces a
-# worker that already holds a place, and a secondmate is not a worker.
+# deferral leaves the task exactly as queued as it was. A prioritized order is
+# the deliberate exception: it adds its own worker without stopping any holder.
+# A relaunch replaces a worker that already holds a place, and a secondmate is
+# not a worker.
 SPAWN_PROJECT_CAPACITY=
 SPAWN_PROJECT_CAPACITY_ANY=
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
@@ -5072,7 +5242,50 @@ if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" != secondmate ] &&
     exit 1
   }
 fi
-if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
+if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" != secondmate ] &&
+  { [ "$(fm_meta_get "$RELAUNCH_META" worktree_allocator)" = worktrunk ] ||
+    fm_worktrunk_managed_path "$RELAUNCH_WT"; }; then
+  fm_worktrunk_require_owner "$PROJ_ABS" "$RELAUNCH_WT" "$ID" "$FM_HOME" || {
+    echo "error: cannot verify Worktrunk ownership for $ID at $RELAUNCH_WT; refusing to relaunch" >&2
+    exit 1
+  }
+  RELAUNCH_WORKTRUNK_PATH=$RELAUNCH_WT
+fi
+# Backlog row probe and priority validation (bin/fm-backlog-transition-lib.sh),
+# ahead of the capacity admissions so a missing or mismatched --priority is
+# reported as such rather than masked by a deferral that leaves it looking
+# queued. The rest of the backlog preflight runs further below.
+BACKLOG_TRANSITION=0
+BACKLOG_ROW_STATE=
+BACKLOG_ROW_PRIORITY=
+if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
+  BACKLOG_TRANSITION=1
+  if fm_backlog_row_probe "$DATA" "$ID"; then
+    BACKLOG_ROW_STATE=$FM_BACKLOG_ROW_STATE
+    BACKLOG_ROW_PRIORITY=$FM_BACKLOG_ROW_PRIORITY
+  elif [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then
+    echo "error: task $ID has no backlog item in this home, so dispatching it would leave a worker no record owns; add it first (bin/fm-tasks-axi.sh add $ID '<title>' --kind $KIND) and re-run" >&2
+    exit 1
+  else
+    echo "error: task $ID's backlog item could not be read before dispatch ($FM_BACKLOG_ROW_ERROR)" >&2
+    exit 1
+  fi
+  if [ "$RELAUNCH" -eq 0 ] && [ "$PRIORITY_SET" -eq 0 ] && [ -n "$BACKLOG_ROW_PRIORITY" ]; then
+    echo "error: task $ID has backlog priority $BACKLOG_ROW_PRIORITY; pass --priority $BACKLOG_ROW_PRIORITY so its dedicated worker cannot wait behind ordinary lanes" >&2
+    exit 1
+  fi
+  if [ "$RELAUNCH" -eq 0 ] && [ "$PRIORITY_SET" -eq 1 ] && [ "$PRIORITY" != "$BACKLOG_ROW_PRIORITY" ]; then
+    echo "error: task $ID priority mismatch: its backlog row is ${BACKLOG_ROW_PRIORITY:--}, but this spawn passed --priority $PRIORITY" >&2
+    exit 1
+  fi
+else
+  BACKLOG_GATE_STATUS=$?
+  if [ "$BACKLOG_GATE_STATUS" -eq 2 ]; then
+    echo "error: task $ID cannot be dispatched because its backlog data directory is inaccessible: $DATA ($FM_BACKLOG_TRANSITION_ERROR)" >&2
+    exit 1
+  fi
+fi
+if [ -n "$SPAWN_PROJECT_CAPACITY" ] && [ "$PRIORITY_SET" -eq 0 ]; then
   if ! fm_project_capacity_occupants "$SPAWN_TREEHOUSE_PROJECT_LOCK" "$PROJ_ABS" "$STATE" "$ID"; then
     echo "error: spawn refused: project $(basename "$PROJ_ABS") declares a capacity of $SPAWN_PROJECT_CAPACITY, but this machine's task records cannot all be read to count it ($FM_PROJECT_CAPACITY_ERROR)" >&2
     exit 1
@@ -5094,14 +5307,25 @@ fi
 # task stays queued; exit 75 is that deferral and exit 1 its unreadable-config
 # refusal. With config/lane-capacity absent the verdict admits and nothing
 # changes. A relaunch and a secondmate spawn are never gated here.
+# An explicit --priority is admitted past the exit-75 deferral, as it is past
+# project capacity, and stops no live lane; it still refuses on exit 1, because
+# an unreadable limit is not permission.
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
   lane_admit_rc=0
-  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate "$ID" || lane_admit_rc=$?
+  lane_admit_msg=$( { FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate "$ID" 2>&1 1>&3 3>&-; } 3>&1) || lane_admit_rc=$?
   case "$lane_admit_rc" in
-    0) ;;
-    75) exit 75 ;;
+    0) [ -z "$lane_admit_msg" ] || printf '%s\n' "$lane_admit_msg" >&2 ;;
+    75)
+      if [ "$PRIORITY_SET" -eq 1 ]; then
+        echo "note: explicit --priority $PRIORITY admitted past the lane capacity deferral" >&2
+      else
+        printf '%s\n' "$lane_admit_msg" >&2
+        exit 75
+      fi
+      ;;
     *)
+      [ -z "$lane_admit_msg" ] || printf '%s\n' "$lane_admit_msg" >&2
       echo "error: spawn refused: lane capacity admission failed (fm-capacity.sh --spawn-gate exited $lane_admit_rc); fix config/lane-capacity or config/load-relief, as its message above names, so the captain's worker limits are known" >&2
       exit 1
       ;;
@@ -5155,6 +5379,18 @@ elif [ "$AK_GRANT_SET" -eq 1 ]; then
   echo "error: --ak-grant applies only to a fresh ship or scout spawn" >&2
   exit 1
 fi
+# An admitted lane reservation is the granted Treehouse checkout. Resolve the
+# effective allocator before checking its dependencies or creating another copy.
+if [ -n "$LANE_RESERVED_WT" ]; then
+  WORKTREE_ALLOCATOR=treehouse
+fi
+if [ "$HARNESS" = agy ] && [ "$RELAUNCH" -eq 0 ] && [ "$WORKTREE_ALLOCATOR" = treehouse ]; then
+  fm_treehouse_require_agy_custody || exit 1
+fi
+if [ "$WORKTREE_ALLOCATOR" = worktrunk ] && [ "$BACKEND" != orca ]; then
+  fm_worktrunk_dependencies >/dev/null || exit 1
+  [ ! -f "$CONFIG/worktrunk-copy-ignored" ] || SPAWN_WORKTRUNK_COPY_IGNORED=1
+fi
 spawn_claim_transition() {
   [ "$KIND" != secondmate ] || return 0
   if [ "$RELAUNCH" -eq 1 ]; then
@@ -5204,6 +5440,18 @@ brief_source_branches() {  # <brief>
   awk '/^# / { setup = ($0 == "# Setup") } setup && sub(/^Source branch: /, "") { print; n++ } END { exit !n }' "$1"
 }
 
+# Scope Git hook suppression to preparation of the proven managed copy.
+# The per-task guard, release, and standalone user commands keep their policy.
+spawn_prepare_checkout() { # <worktree> <command> [args...]
+  local checkout=$1
+  shift
+  if [ "$checkout" = "$SPAWN_WORKTRUNK_PATH" ] || [ "$checkout" = "$RELAUNCH_WORKTRUNK_PATH" ]; then
+    GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'core.hooksPath'='/dev/null'" "$@"
+  else
+    "$@"
+  fi
+}
+
 # Continuation launch: bin/fm-pr-resync.sh replaces the base refresh and must settle.
 spawn_pr_resync() {  # <worktree> <branch>
   local out rc=0 was_detached=0
@@ -5249,7 +5497,7 @@ relaunch_pr_resync() {
     echo "error: could not read origin's $BRANCH for relaunching $ID (git ls-remote exited $rc, bounded to 120s); refusing to relaunch from an unverified head" >&2
     return 1
   }
-  out=$("$FM_ROOT/bin/fm-pr-resync.sh" "$ID" "$RELAUNCH_WT" "$BRANCH" --refuse-diverged 2>&1) || rc=$?
+  out=$(spawn_prepare_checkout "$RELAUNCH_WT" "$FM_ROOT/bin/fm-pr-resync.sh" "$ID" "$RELAUNCH_WT" "$BRANCH" --refuse-diverged 2>&1) || rc=$?
   printf '%s\n' "$out" >&2
   case "$rc" in
     0) return 0 ;;
@@ -5996,24 +6244,13 @@ herdr_projection_existing_meta_allows_flat() { # <meta>
   esac
 }
 
-# Backlog preflight (bin/fm-backlog-transition-lib.sh). This spawn is about to
+# Backlog preflight, continued from the row probe above the capacity
+# admissions (bin/fm-backlog-transition-lib.sh). This spawn is about to
 # become the sole owner of the row's In-flight transition, so prove the row is
 # transitionable BEFORE any endpoint, worktree, or record exists: a refusal here
 # costs nothing to unwind, while the same refusal after publication would strand
 # a live pane. The authoritative mutation still runs under the meta lock below.
-BACKLOG_TRANSITION=0
-BACKLOG_ROW_STATE=
-if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
-  BACKLOG_TRANSITION=1
-  if fm_backlog_row_probe "$DATA" "$ID"; then
-    BACKLOG_ROW_STATE=$FM_BACKLOG_ROW_STATE
-  elif [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then
-    echo "error: task $ID has no backlog item in this home, so dispatching it would leave a worker no record owns; add it first (bin/fm-tasks-axi.sh add $ID '<title>' --kind $KIND) and re-run" >&2
-    exit 1
-  else
-    echo "error: task $ID's backlog item could not be read before dispatch ($FM_BACKLOG_ROW_ERROR)" >&2
-    exit 1
-  fi
+if [ "$BACKLOG_TRANSITION" = 1 ]; then
   spawn_preflight_actor=$(fm_lease_actor) || exit "$FM_LEASE_REFUSE_EXIT"
   if [ "$RELAUNCH" -ne 1 ] && [ "$spawn_preflight_actor" = branch ] && fm_lease_away_relocated; then
     if [ "$BACKLOG_ROW_STATE" != "queued no no" ]; then
@@ -6027,12 +6264,6 @@ if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
     fi
   elif ! fm_backlog_row_dispatchable "$BACKLOG_ROW_STATE"; then
     echo "error: this home's backlog item $ID is not dispatchable in state $BACKLOG_ROW_STATE; refusing before creating its endpoint or local copy" >&2
-    exit 1
-  fi
-else
-  BACKLOG_GATE_STATUS=$?
-  if [ "$BACKLOG_GATE_STATUS" -eq 2 ]; then
-    echo "error: task $ID cannot be dispatched because its backlog data directory is inaccessible: $DATA ($FM_BACKLOG_TRANSITION_ERROR)" >&2
     exit 1
   fi
 fi
@@ -6051,6 +6282,12 @@ fi
 # durable fence through an uncertain failure, even if spawn cleanup removes meta.
 spawn_claim_transition begin || exit 1
 W="fm-$ID"
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
+  [ "$WORKTREE_ALLOCATOR" = worktrunk ] && [ "$BACKEND" != orca ] && [ "$BACKEND" != t3code ]; then
+  WT=$(fm_worktrunk_allocate "$PROJ_ABS" "$ID" "$FM_HOME" "$SPAWN_WORKTRUNK_COPY_IGNORED") || exit 1
+  SPAWN_WORKTRUNK_PATH=$WT
+  validate_spawn_worktree "Worktrunk" "$WT"
+fi
 if [ "$RELAUNCH" -eq 1 ]; then
   # A secondmate's home already resolved WT above through the same validation a
   # fresh secondmate spawn uses; every other kind takes the recorded worktree.
@@ -6516,6 +6753,18 @@ EOF
     T="$HC_SES:$HC_TERMINAL"
     ;;
   orca)
+    if [ "$KIND" = secondmate ]; then
+      # Droid secondmate route: one terminal anchored to the already seeded
+      # home. No worktree is created, so no abort path may remove the home.
+      ORCA_WORKTREE_ID=$(fm_backend_orca_home_worktree "$PROJ_ABS") || exit 1
+      ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W") || exit 1
+      [ -n "$ORCA_TERMINAL" ] || {
+        echo "error: orca did not return a terminal handle for $W" >&2
+        exit 1
+      }
+      ORCA_REBIND_ABORT_CLOSE=1
+      T="$ORCA_TERMINAL"
+    else
     set +e
     ORCA_WT_RAW=$(fm_backend_orca_worktree_create "$PROJ_ABS" "$W")
     ORCA_WT_STATUS=$?
@@ -6540,6 +6789,7 @@ EOF
       ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W") || exit 1
     fi
     T="$ORCA_TERMINAL"
+    fi
     ;;
   t3code)
     # Validate the project policy before the first T3 or Treehouse mutation;
@@ -6583,20 +6833,30 @@ EOF
       # A durable lease (bin/fm-home-seed.sh's pattern): there is no pane to run
       # the interactive `treehouse get` in, and a slot a live T3 thread points at
       # must never be handed on while that thread could re-create it.
-      WT=$(cd "$PROJ_ABS" && treehouse get --lease --lease-holder "$ID") || {
-        echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS" >&2
-        exit 1
-      }
-      [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
-      validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+      if [ "$WORKTREE_ALLOCATOR" = worktrunk ]; then
+        WT=$(fm_worktrunk_allocate "$PROJ_ABS" "$ID" "$FM_HOME" "$SPAWN_WORKTRUNK_COPY_IGNORED") || exit 1
+        SPAWN_WORKTRUNK_PATH=$WT
+        validate_spawn_worktree "Worktrunk" "$WT"
+      else
+        WT=$(cd "$PROJ_ABS" && treehouse get --lease --lease-holder "$ID") || {
+          echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS" >&2
+          exit 1
+        }
+        [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
+        validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+      fi
       T3CODE_LEASED=1
       if [ "$PR_BRANCH_SET" -eq 1 ]; then
-        spawn_pr_resync "$WT" "$PR_BRANCH" || exit 1
+        spawn_prepare_checkout "$WT" spawn_pr_resync "$WT" "$PR_BRANCH" || exit 1
       else
-        freshen_spawn_worktree_base "$WT" "${FROM_BRANCH:-$BASE_BRANCH}" "$PROJ_ABS" "$MODE" || {
+        spawn_prepare_checkout "$WT" freshen_spawn_worktree_base "$WT" "${FROM_BRANCH:-$BASE_BRANCH}" "$PROJ_ABS" "$MODE" || {
           if [ "$?" -eq 2 ]; then
             T3CODE_LEASED=0
-            echo "error: $WT stays leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS" >&2
+            if [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
+              echo "error: Worktrunk checkout $WT is retained for $ID; inspect it before cleanup" >&2
+            else
+              echo "error: $WT stays leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS" >&2
+            fi
           fi
           exit 1
         }
@@ -6615,7 +6875,8 @@ EOF
   # Orca and the Herdr projection own their own abort cleanup above; every other
   # endpoint a fresh AGY or polytoken spawn opened is closed by spawn_abort_cleanup when
   # the spawn ends with no record before its launch is delivered.
-  if { [ "$HARNESS" = polytoken ] || [ "$HARNESS" = agy ]; } &&
+  if { [ "$HARNESS" = polytoken ] || [ "$HARNESS" = agy ] ||
+    { [ -n "$SPAWN_WORKTRUNK_PATH" ] && [ "$BACKEND" != t3code ]; }; } &&
     [ "$BACKEND" != orca ] && [ "${HERDR_PROJECTED:-0}" -ne 1 ]; then
     SPAWN_FRESH_ENDPOINT_OPENED=1
   fi
@@ -7620,7 +7881,7 @@ elif [ "$RELAUNCH" -eq 1 ]; then
     fi
   fi
   [ "$KIND" = secondmate ] || validate_spawn_worktree "relaunch" "$T"
-elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
+elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ] && [ -z "$SPAWN_WORKTRUNK_PATH" ]; then
   # A t3code slot was leased and validated in its target branch above.
   if [ -n "$LANE_RESERVED_WT" ]; then
     # The lane preflight already leased, claimed and verified this copy, and
@@ -7732,21 +7993,28 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != t3code 
       }
       git -C "$WT" switch --quiet --detach || exit 1
     fi
-    spawn_pr_resync "$WT" "$PR_BRANCH" || exit 1
+    spawn_prepare_checkout "$WT" spawn_pr_resync "$WT" "$PR_BRANCH" || exit 1
   else
-    freshen_spawn_worktree_base "$WT" "${FROM_BRANCH:-$BASE_BRANCH}" "$PROJ_ABS" "$MODE" || exit 1
+    spawn_prepare_checkout "$WT" freshen_spawn_worktree_base "$WT" "${FROM_BRANCH:-$BASE_BRANCH}" "$PROJ_ABS" "$MODE" || exit 1
   fi
 fi
 
-# A tmux relaunch reuses the pane its old agent ran in. Wait for that pane's
-# shell to hold the foreground and clear its line before the first text this
-# launch types, so neither the cd below nor the exports and the launch command
-# can land in the old agent or join leftover input.
+# A tmux relaunch reuses the pane its old agent ran in (or adopts a freshly
+# re-created pane on rebind). Wait for that pane's shell to hold the foreground
+# and clear its line before the first text this launch types, so neither the cd
+# below nor the exports and the launch command can land in a foreground child
+# or join leftover input, and an early refusal leaves the task record untouched.
 if [ "$BACKEND" = tmux ] && [ "$RELAUNCH" -eq 1 ]; then
-  fm_backend_tmux_prepare_relaunch "$T" || {
-    echo "error: tmux pane $T did not reach a clean shell prompt before relaunch" >&2
+  tmux_guard_mode='prepare'
+  [ "$RELAUNCH_REBIND" -eq 0 ] || tmux_guard_mode='wait-only'
+  if ! fm_backend_tmux_prepare_relaunch "$T" "$tmux_guard_mode"; then
+    if [ "$RELAUNCH_REBIND" -eq 0 ]; then
+      echo "error: tmux pane $T did not reach a clean shell prompt before relaunch" >&2
+    else
+      echo "error: re-created tmux pane $T did not reach a clean shell prompt before relaunch" >&2
+    fi
     exit 1
-  }
+  fi
 fi
 
 # Re-assert the durable task copy after either treehouse acquisition or endpoint
@@ -8125,14 +8393,11 @@ BUSY_GEN=
     j_submit=$(json_escape "$busy_cmd_prefix busy $busy_suffix --event user-prompt-submit 2>/dev/null || true")
     j_stopfail=$(json_escape "$busy_cmd_prefix idle $busy_suffix --event stop-failure 2>/dev/null || true")
     j_sessionend=$(json_escape "$busy_cmd_prefix idle $busy_suffix --event session-end 2>/dev/null || true")
-    # A ship or scout also records a provider refusal (429, usage limit,
-    # billing) from the same StopFailure payload for the watcher's provider
-    # failover (bin/fm-failover.sh hook).
-    stopfail_extra=
-    if [ "$KIND" != secondmate ]; then
-      j_failover=$(json_escape "$(shell_quote "$FM_ROOT/bin/fm-failover.sh") hook $(shell_quote "$ID") --gen $(shell_quote "$BUSY_GEN") --state $(shell_quote "$STATE_REAL") 2>/dev/null || true")
-      stopfail_extra=",{\"type\":\"command\",\"command\":\"$j_failover\"}"
-    fi
+    # Every Claude task, a secondmate included, also records a provider
+    # refusal (429, usage limit, billing) from the same StopFailure payload for
+    # the watcher's provider failover (bin/fm-failover.sh hook).
+    j_failover=$(json_escape "$(shell_quote "$FM_ROOT/bin/fm-failover.sh") hook $(shell_quote "$ID") --gen $(shell_quote "$BUSY_GEN") --state $(shell_quote "$STATE_REAL") 2>/dev/null || true")
+    stopfail_extra=",{\"type\":\"command\",\"command\":\"$j_failover\"}"
     stop_entry=
     if [ "$KIND" = secondmate ] && grep -qF '.fm-busy-stop' "$WT/bin/fm-turnend-guard.sh" 2>/dev/null; then
       {
@@ -9048,7 +9313,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= -v budget_owned="${SPAWN_BUDGET_RECORD:+1}" '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch ak_grant ak_gate ak_gate_sha256 ak_adapter upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
+      split("window endpoint_task_id worktree worktree_allocator project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch ak_grant ak_gate ak_gate_sha256 ak_adapter upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal orca_wake_incarnation orca_wake_process cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential tmux_socket tmux_server_pid tmux_server_identity tmux_window_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
       if (budget_owned) {
         split("budget_inclusive_hard budget_inclusive_stop budget_fresh_hard budget_fresh_stop budget_launch_at budget_worktree budget_log_root budget_launch_marker budget_launch_fingerprint budget_prior_inclusive budget_prior_fresh budget_started_at", budgets, " ")
@@ -9063,6 +9328,9 @@ preserve_relaunch_meta() {
   [ -z "$TMUX_RECORD" ] || printf '%s\n' "$TMUX_RECORD"
   echo "endpoint_task_id=$ID"
   echo "worktree=$WT"
+  if fm_worktrunk_managed_path "$WT"; then
+    echo "worktree_allocator=worktrunk"
+  fi
   echo "project=$PROJ_ABS"
   echo "harness=$HARNESS"
   if [ "$RAW_LAUNCH" = 0 ]; then
@@ -9072,6 +9340,7 @@ preserve_relaunch_meta() {
     esac
   fi
   echo "kind=$KIND"
+  [ "$PRIORITY_SET" -eq 0 ] || echo "priority=$PRIORITY"
   [ -z "$MODE" ] || echo "mode=$MODE"
   [ -z "$YOLO" ] || echo "yolo=$YOLO"
   [ -z "${BRANCH:-}" ] || echo "branch=$BRANCH"
@@ -9249,6 +9518,16 @@ spawn_report_preserved_state() {
 }
 
 if [ "$RELAUNCH" -eq 1 ]; then
+  if [ "$BACKEND" = tmux ]; then
+    # Snapshot the prior record so a late foreground child can refuse launch
+    # and restore it under the task's meta lock.
+    TMUX_RELAUNCH_PRIOR_META_TMP="$STATE/.$ID.meta.pre-tmux-guard.${BASHPID:-$$}"
+    cp -p -- "$STATE/$ID.meta" "$TMUX_RELAUNCH_PRIOR_META_TMP" || exit 1
+    if [ -e "$STATE/.crew-stopped-$ID" ]; then
+      TMUX_RELAUNCH_PRIOR_STOP_TMP="$STATE/.$ID.stopped.pre-tmux-guard.${BASHPID:-$$}"
+      cp -p -- "$STATE/.crew-stopped-$ID" "$TMUX_RELAUNCH_PRIOR_STOP_TMP" || exit 1
+    fi
+  fi
   SPAWN_META_PUBLISH_STARTED=1
   if ! fm_backlog_atomic_transition publish "$SPAWN_META_TMP" "$STATE/$ID.meta" "task record" "$STATE"; then
     echo "error: replacement task record for $ID could not be published ($FM_BACKLOG_TRANSITION_ERROR)" >&2
@@ -9257,8 +9536,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_REPLACEMENT_PENDING=0
   SPAWN_META_PUBLISH_STARTED=0
   SPAWN_META_TMP=
-  rm -f -- "$STATE_REAL/$ID.droid-session-end" ||
-    echo "warning: could not retire the prior Droid stop marker of $ID; it names a retired generation, so it proves nothing about the replacement" >&2
+  if [ "$BACKEND" != tmux ]; then
+    rm -f -- "$STATE_REAL/$ID.droid-session-end" ||
+      echo "warning: could not retire the prior Droid stop marker of $ID; it names a retired generation, so it proves nothing about the replacement" >&2
+  fi
 fi
 # A published replacement or fresh record ends any deliberate stop that
 # `fm-control.sh <id> exit` recorded, so the watcher's automatic relaunch
@@ -9888,6 +10169,7 @@ if [ "$BACKEND" = t3code ]; then
   SPAWN_LAUNCH_SENT=1
   fm_backend_t3code_turn_start "$T" "$T3CODE_BRIEF_TEXT" "$T3CODE_MODEL_SELECTION" || {
     if [ "$?" -ne 7 ]; then
+      [ -z "$SPAWN_WORKTRUNK_PATH" ] || SPAWN_LAUNCH_SENT=0
       echo "error: T3 refused the launch turn for $ID on thread $T; inspect the thread in T3 Code" >&2
       exit 1
     fi
@@ -9966,11 +10248,40 @@ else
     # keep an errexit pane shell open in both cases.
     LAUNCH_SOURCE_TEXT="if [ -e $(shell_quote "$LAUNCH_FILE") ]; then $LAUNCH_SOURCE_TEXT || true; else echo 'error: private launch file was already removed; refusing worker launch' >&2; fi"
   fi
+  if [ "$BACKEND" = tmux ] && [ "$RELAUNCH" -eq 1 ]; then
+    tmux_guard_mode='no-wait'
+    [ "$RELAUNCH_REBIND" -eq 0 ] || tmux_guard_mode='wait-only'
+    if ! fm_backend_tmux_prepare_relaunch "$T" "$tmux_guard_mode"; then
+      RELAUNCH_REPLACEMENT_PENDING=1
+      TMUX_RELAUNCH_PRESERVE_SNAPSHOT=1
+      tmux_stop_restored=0
+      if [ -z "$TMUX_RELAUNCH_PRIOR_STOP_TMP" ]; then
+        tmux_stop_restored=1
+      elif cp -p -- "$TMUX_RELAUNCH_PRIOR_STOP_TMP" "$STATE/.crew-stopped-$ID"; then
+        tmux_stop_restored=1
+      else
+        echo "warning: could not restore the prior intentional-stop marker for $ID; inspect $TMUX_RELAUNCH_PRIOR_STOP_TMP" >&2
+      fi
+      if ! fm_backlog_atomic_transition publish "$TMUX_RELAUNCH_PRIOR_META_TMP" "$STATE/$ID.meta" "task record" "$STATE"; then
+        echo "error: tmux relaunch refused and prior task record could not be restored ($FM_BACKLOG_TRANSITION_ERROR); inspect $TMUX_RELAUNCH_PRIOR_META_TMP" >&2
+      else
+        rm -f -- "$TMUX_RELAUNCH_PRIOR_META_TMP"
+        TMUX_RELAUNCH_PRIOR_META_TMP=
+        [ "$tmux_stop_restored" = 1 ] && TMUX_RELAUNCH_PRESERVE_SNAPSHOT=0
+      fi
+      echo "error: tmux pane $T left its clean shell prompt before launch delivery" >&2
+      exit 1
+    fi
+    rm -f -- "$STATE_REAL/$ID.droid-session-end" ||
+      echo "warning: could not retire the prior Droid stop marker of $ID; it names a retired generation, so it proves nothing about the replacement" >&2
+  fi
   if ! spawn_send_literal "$T" "$LAUNCH_SOURCE_TEXT"; then
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
     exit 1
   fi
-  sleep 0.3
+  if [ "$BACKEND" != tmux ] || [ "$RELAUNCH" -ne 1 ]; then
+    sleep 0.3
+  fi
   if [ "${HERDR_PROJECTED:-0}" -eq 1 ]; then
     HERDR_PROJECTION_ABORT_CLEANUP=0
     spawn_herdr_presentation_order_lock_release
@@ -9978,6 +10289,12 @@ else
   if ! spawn_send_key "$T" Enter; then
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
     exit 1
+  fi
+  if [ "$BACKEND" = tmux ] && [ "$RELAUNCH" -eq 1 ]; then
+    [ -z "$TMUX_RELAUNCH_PRIOR_META_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_META_TMP"
+    [ -z "$TMUX_RELAUNCH_PRIOR_STOP_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_STOP_TMP"
+    TMUX_RELAUNCH_PRIOR_META_TMP=
+    TMUX_RELAUNCH_PRIOR_STOP_TMP=
   fi
   if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
     spawn_orca_wait_launch_consumed
@@ -10088,6 +10405,21 @@ if [ "$HARNESS" = droid ] && [ "$RAW_LAUNCH" -eq 0 ]; then
     droid_spawn_fail "$DROID_READY_FAILURE_DETAIL"
     exit 1
   fi
+  # A Droid secondmate is ready for wake delivery only after this generation's
+  # own Stop hook acknowledges and its Orca terminal and process are bound to
+  # the record. On failure the replacement never becomes deliverable; the
+  # endpoint closes through the ordinary failure path while the home and its
+  # pending wakes stay in place for recovery.
+  if [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ]; then
+    if [ "$SPAWN_META_LOCK_HELD" = 1 ]; then
+      fm_lock_release "$SPAWN_META_LOCK" || exit 1
+      SPAWN_META_LOCK_HELD=0
+    fi
+    if ! "$SCRIPT_DIR/fm-droid-supervision.sh" publish "$STATE_REAL" "$ID"; then
+      droid_spawn_fail "Droid secondmate $ID did not complete its wake readiness handshake"
+      exit 1
+    fi
+  fi
 fi
 # polytoken's gate is semantic and scoped to the canonical template: a raw
 # launch command never carries the generated wiring's flags, so it is gated
@@ -10149,9 +10481,11 @@ else
 fi
 if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
   if [ "$RELAUNCH" -eq 0 ]; then
-    if [ "$HARNESS" = agy ]; then
+    if [ "$HARNESS" = agy ] || [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
       SPAWN_FRESH_COMMIT_PENDING=0
-      echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its AGY record and worktree are preserved for recovery" >&2
+      preserved_record="AGY record"
+      [ -z "$SPAWN_WORKTRUNK_PATH" ] || preserved_record="Worktrunk task record"
+      echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its $preserved_record and worktree are preserved for recovery" >&2
     elif spawn_fresh_commit_rollback; then
       echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its record was removed so no worker is left that the backlog does not own - close out endpoint $T and local copy $WT by hand, then re-run the spawn" >&2
     else

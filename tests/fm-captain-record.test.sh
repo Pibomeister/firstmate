@@ -152,9 +152,9 @@ test_daemon_heartbeat_updates_the_record_but_not_the_terminal() {
     "$home/state/heartbeat.json" >/dev/null || fail "the daemon heartbeat should name the lock session after the lock write"
   scan "$home" 20 >/dev/null
   assert_equals "$sid $((BASE + 20))" "$(field "$home" session) $(field "$home" checked_at)" \
-    "a daemon-written heartbeat naming the lock session updates the record"
+    "the pass still refreshes session and checked_at from the lock"
   assert_equals "tmux $pane" "$(terminal "$home")" "a daemon-written heartbeat never changes the recorded terminal"
-  pass "a daemon-written lock-session heartbeat updates the record and leaves the terminal unchanged"
+  pass "a daemon-written lock-session heartbeat leaves the recorded terminal unchanged"
 }
 
 test_foreign_writer_heartbeat_never_changes_the_terminal() {
@@ -174,7 +174,7 @@ test_foreign_writer_heartbeat_never_changes_the_terminal() {
     "$home/state/heartbeat.json" >/dev/null || fail "the foreign heartbeat should name a known writer that is not the owner"
   scan "$home" 20 >/dev/null
   assert_equals "$sid $((BASE + 20))" "$(field "$home" session) $(field "$home" checked_at)" \
-    "a foreign-written heartbeat naming the lock session updates the record"
+    "the pass still refreshes session and checked_at from the lock"
   assert_equals "tmux $pane" "$(terminal "$home")" "a known writer that is not the owner never changes the recorded terminal"
   pass "a lock-session heartbeat from a known non-owner writer leaves the terminal unchanged"
 }
@@ -222,6 +222,67 @@ test_parent_record_wins_during_a_mismatch() {
   assert_equals "tmux:$META_PANE" "$(endpoint_of "$out" "$MATE")" "during a mismatch the pass reads the parent's endpoint"
   assert_equals "tmux $META_PANE" "$(terminal "$MATE")" "during a mismatch the parent record wins"
   pass "during a mismatch the parent record wins"
+}
+
+test_child_heartbeat_older_than_the_lock_is_not_compared() {
+  local stale out
+  make_pair "$TMP_ROOT/child-older"
+  stale=$(new_pane)
+  # The child's own session id, written by its owner, but before the lock write.
+  heartbeat "$MATE" "$stale" "$MATE_SID" "$((LOCK_AT - 50))" owner
+  out=$(scan "$PARENT" 10)
+  assert_equals "tmux:$META_PANE" "$(endpoint_of "$out" "$MATE")" "a child heartbeat older than the lock write is not compared"
+  assert_not_contains "$out" "tmux:$stale" "the stale pane is never read"
+  assert_equals "" "$(field "$MATE" backend)$(field "$MATE" target)" "the record's terminal stays unproven"
+  pass "HB-20: a child heartbeat older than the lock write yields no endpoint mismatch"
+}
+
+test_child_heartbeat_from_a_daemon_writer_is_not_compared() {
+  local detached out
+  make_pair "$TMP_ROOT/child-daemon"
+  detached=$(new_pane)
+  # The child's own session id, after the lock write, but written outside the owner.
+  heartbeat "$MATE" "$detached" "$MATE_SID" "$((BASE + 5))" daemon
+  jq -e --arg s "$MATE_SID" --argjson at "$LOCK_AT" \
+    '.primary.session.trusted_id == $s and .generated_epoch >= $at and .primary.writer.anchor_pid.unknown == true' \
+    "$MATE/state/heartbeat.json" >/dev/null || fail "the child daemon heartbeat should name the lock session after the lock write"
+  out=$(scan "$PARENT" 10)
+  assert_equals "tmux:$META_PANE" "$(endpoint_of "$out" "$MATE")" "a child heartbeat from a daemon writer is not compared"
+  assert_not_contains "$out" "tmux:$detached" "the daemon's pane is never read"
+  assert_equals "" "$(field "$MATE" backend)$(field "$MATE" target)" "the record's terminal stays unproven"
+  pass "HB-20: a child heartbeat from a daemon writer yields no endpoint mismatch"
+}
+
+test_child_heartbeat_from_a_foreign_writer_is_not_compared() {
+  local foreign out
+  make_pair "$TMP_ROOT/child-foreign"
+  foreign=$(new_pane)
+  # The child's own session id, after the lock write, from a live writer outside the owner.
+  heartbeat "$MATE" "$foreign" "$MATE_SID" "$((BASE + 5))" foreign
+  jq -e --arg s "$MATE_SID" --argjson at "$LOCK_AT" --argjson lp "$(cat "$MATE/lockpid")" \
+    '.primary.session.trusted_id == $s and .generated_epoch >= $at
+      and (.primary.writer.anchor_pid | type) == "number"
+      and .primary.writer.anchor_pid != $lp and .primary.writer.session_id != $s' \
+    "$MATE/state/heartbeat.json" >/dev/null || fail "the child foreign heartbeat should name a known writer outside the owner"
+  out=$(scan "$PARENT" 10)
+  assert_equals "tmux:$META_PANE" "$(endpoint_of "$out" "$MATE")" "a child heartbeat from a foreign writer is not compared"
+  assert_not_contains "$out" "tmux:$foreign" "the foreign writer's pane is never read"
+  assert_equals "" "$(field "$MATE" backend)$(field "$MATE" target)" "the record's terminal stays unproven"
+  pass "HB-20: a child heartbeat from a foreign writer yields no endpoint mismatch"
+}
+
+test_child_heartbeat_with_non_numeric_epoch_is_not_compared() {
+  local bad out
+  make_pair "$TMP_ROOT/child-bad-epoch"
+  bad=$(new_pane)
+  heartbeat "$MATE" "$bad" "$MATE_SID" "$((BASE + 5))" owner
+  jq '.generated_epoch = "not-a-number"' "$MATE/state/heartbeat.json" > "$MATE/state/heartbeat.tmp" \
+    && mv "$MATE/state/heartbeat.tmp" "$MATE/state/heartbeat.json"
+  out=$(scan "$PARENT" 10)
+  assert_equals "tmux:$META_PANE" "$(endpoint_of "$out" "$MATE")" "a child heartbeat with a non-numeric generated_epoch is not compared"
+  assert_not_contains "$out" "tmux:$bad" "the pane from a non-numeric-epoch heartbeat is never read"
+  assert_equals "" "$(field "$MATE" backend)$(field "$MATE" target)" "the record's terminal stays unproven"
+  pass "HB-20: a child heartbeat with a non-numeric generated_epoch fails closed"
 }
 
 test_lock_sidecar_names_the_successor_pane() {
@@ -283,6 +344,10 @@ fm_test_run \
   test_current_session_child_heartbeat_names_a_new_pane \
   test_prior_session_child_heartbeat_yields_no_mismatch \
   test_parent_record_wins_during_a_mismatch \
+  test_child_heartbeat_older_than_the_lock_is_not_compared \
+  test_child_heartbeat_from_a_daemon_writer_is_not_compared \
+  test_child_heartbeat_from_a_foreign_writer_is_not_compared \
+  test_child_heartbeat_with_non_numeric_epoch_is_not_compared \
   test_lock_sidecar_names_the_successor_pane \
   test_symlink_worktree_still_names_the_successor_pane \
   test_unknown_lock_endpoint_is_not_an_address
