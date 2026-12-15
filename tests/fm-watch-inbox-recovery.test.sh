@@ -639,7 +639,7 @@ SH
   gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$state" mate --state idle --source droid-hook --event stop)
   secondmate_wake_stall_tick || true
   [ ! -s "$home/sends" ] || fail "unregistered hook generation delivered"
-  sed -i "s/spawn_gen=g1/spawn_gen=g2/;s/terminal=term-1/terminal=term-2/;s/incarnation=i1/incarnation=i2/;s/busy_gen=$previous/busy_gen=$gen/" "$state/mate.meta"
+  sed -i.bak "s/spawn_gen=g1/spawn_gen=g2/;s/terminal=term-1/terminal=term-2/;s/incarnation=i1/incarnation=i2/;s/busy_gen=$previous/busy_gen=$gen/" "$state/mate.meta"
   secondmate_wake_stall_tick || true
   [ ! -s "$home/sends" ] || fail "old terminal incarnation accepted"
   OBSERVED_INCAR=i2 OBSERVED_AGENT=unreadable
@@ -656,7 +656,7 @@ SH
   mv "$home/arm-seed" "$state/mate.busy-state"
   bash "$ROOT/bin/fm-busy-event.sh" apply "$state" mate idle --gen "$gen" --source droid-hook --event stop >/dev/null ||
     fail "fixture hook event did not advance the armed sequence"
-  sed -i 's/^orca_wake_process=/orca_wake_process=stale-/' "$state/mate.meta"
+  sed -i.bak 's/^orca_wake_process=/orca_wake_process=stale-/' "$state/mate.meta"
   # An undeliverable wake must not hold the lifecycle lock across its checks.
   LOCK_LOG="$home/locks"
   : > "$LOCK_LOG"
@@ -666,7 +666,7 @@ SH
   secondmate_wake_stall_tick || fail "stale process did not defer"
   [ ! -s "$home/sends" ] || fail "a different process received a wake"
   if grep -q 'control-mate' "$LOCK_LOG"; then fail "an undeliverable wake took the lifecycle lock"; fi
-  sed -i 's/^orca_wake_process=stale-/orca_wake_process=/' "$state/mate.meta"
+  sed -i.bak 's/^orca_wake_process=stale-/orca_wake_process=/' "$state/mate.meta"
   TRANSPORT_AVAILABLE=no
   secondmate_wake_stall_tick || fail "transport failure did not leave the wake pending"
   [ ! -s "$home/sends" ] || fail "suppressed delivery reached the endpoint"
@@ -698,7 +698,7 @@ SH
   [ "$(cat "$home/sends")" = $'term-2\nterm-2' ] || fail "new wake did not ring once after acknowledgement"
   cp "$child/state/.wake-queue" "$home/expected-row"
   gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$state" mate --state idle --source droid-hook --event stop)
-  sed -i "s/spawn_gen=g2/spawn_gen=g3/;s/terminal=term-2/terminal=term-3/;s/incarnation=i2/incarnation=i3/;s/^busy_gen=.*/busy_gen=$gen/" "$state/mate.meta"
+  sed -i.bak "s/spawn_gen=g2/spawn_gen=g3/;s/terminal=term-2/terminal=term-3/;s/incarnation=i2/incarnation=i3/;s/^busy_gen=.*/busy_gen=$gen/" "$state/mate.meta"
   OBSERVED_INCAR=i3
   bash "$ROOT/bin/fm-busy-event.sh" apply "$state" mate idle --gen "$gen" --source droid-hook --event stop >/dev/null ||
     fail "replacement hook event did not advance the armed sequence"
@@ -713,6 +713,20 @@ SH
   FM_HOME="$child" FM_STATE_OVERRIDE="$child/state" bash "$ROOT/bin/fm-wake-drain.sh" --ack-through "$seq" --recovery-generation "$gen" >/dev/null 2>&1 ||
     fail "replacement could not acknowledge the already-rung wake"
   [ ! -s "$child/state/.wake-queue" ] || fail "acknowledged wake persisted"
+  rec=$(fm_task_inbox_write "$state" mate "review the release notes") || fail "ordinary Droid steer failed"
+  FM_TASK_INBOX_GRACE_SECS=600 secondmate_wake_stall_tick || fail "ordinary Droid wake failed"
+  if grep -qF '[key=unread-steer-' "$state/mate.status" 2>/dev/null; then fail "Droid blocker filed during grace or for fire-and-forget"; fi
+  age_by "$rec" 120
+  FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "Droid escalation failed"
+  FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "duplicate Droid poll failed"
+  [ "$(cat "$home/sends")" = $'term-2\nterm-2\nterm-3\nterm-3' ] || fail "Droid sent more than once for the same queue row"
+  [ "$(grep -cF 'blocked [key=unread-steer-002]' "$state/mate.status")" = 1 ] || fail "expected one Droid blocker"
+  _fm_wake_require_classify || fail "status reader unavailable"
+  assert_contains "$(status_open_decisions "$state/mate.status")" 'review the release notes' "Droid blocker lost the steer"
+  mv "$rec" "$inbox/handled/"
+  secondmate_wake_stall_tick || fail "Droid acknowledgement failed"
+  grep -qF 'resolved [key=unread-steer-002]' "$state/mate.status" || fail "Droid acknowledgement missing"
+  [ -z "$(status_open_decisions "$state/mate.status")" ] || fail "Droid acknowledgement left the blocker open"
   pass "Droid watcher binds parent ingress, leaves a busy or stale target alone and reconciles the same wake through replacement acknowledgement"
 )
 test_droid_wake_reconciles_parent_mail

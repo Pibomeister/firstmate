@@ -162,14 +162,32 @@ FM_CLASSIFY_EVENT_WINDOW_LINES=200
 # This is an event read; status_current_line below reconciles open decisions.
 last_status_line() {  # <status-file> [<previous-event-var>]
   local f=$1 scan=''
-  [ -f "$f" ] && [ -r "$f" ] || return 0
-  if [ "$#" -gt 1 ]; then
-    scan=$(_fm_status_event_scan < "$f") || :
-  elif ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_event_scan); then
-    scan=$(_fm_status_event_scan < "$f") || :
+  if [ "$#" -eq 1 ]; then
+    _fm_latest_status_event "$f"
+    return
   fi
-  [ "$#" -lt 2 ] || printf -v "$2" '%s' "${scan%%$'\n'*}"
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  scan=$(_fm_status_event_scan < "$f") || :
+  printf -v "$2" '%s' "${scan%%$'\n'*}"
   printf '%s\n' "${scan##*$'\n'}"
+}
+
+_fm_latest_status_event() {
+  local f=$1 scan=''
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  if ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_event_scan "${2:-}"); then
+    scan=$(_fm_status_event_scan "${2:-}" < "$f") || :
+  fi
+  printf '%s\n' "${scan##*$'\n'}"
+}
+
+_fm_status_is_unread_steer() {
+  local verb key
+  case "$1" in *'[key=unread-steer-'*) ;; *) return 1 ;; esac
+  status_line_verb "$1" verb
+  case "$verb" in blocked|"${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}") ;; *) return 1 ;; esac
+  _fm_decision_key_into key "$1" || return 1
+  case "$key" in unread-steer-*) return 0 ;; *) return 1 ;; esac
 }
 
 # The last status event whose decision key is not <key>, read over the same
@@ -276,6 +294,7 @@ _fm_status_event_scan() {
   local line last='' prev='' fallback='' legacy_re
   legacy_re="^[[:space:]]*(${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT})"
   while IFS= read -r line || [ -n "$line" ]; do
+    if [ "${1:-}" = worker ] && _fm_status_is_unread_steer "$line"; then continue; fi
     case "$line" in *[![:space:]]*) fallback=$line ;; *) continue ;; esac
     _fm_status_line_is_event "$line" "$legacy_re" && { prev=$last; last=$line; }
   done
@@ -410,17 +429,14 @@ status_is_paused_or_captain_held() {  # <status-line>
 # resolved events widens the read to the whole file.
 status_declared_wait_line() {  # <status-file>
   local f=$1 last verb resolve legacy_re
-  last=$(last_status_line "$f")
+  last=$(_fm_latest_status_event "$f" worker)
   if status_is_paused_or_captain_held "$last"; then
     printf '%s\n' "$last"
     return 0
   fi
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   status_line_verb "$last" verb
-  case "$last" in
-    'blocked [key=unread-steer-'*|'resolved [key=unread-steer-'*) ;;
-    *) [ "$verb" = "$resolve" ] || return 0 ;;
-  esac
+  [ "$verb" = "$resolve" ] || return 0
   legacy_re="^[[:space:]]*(${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT})"
   tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null \
     | _fm_status_declared_wait_scan "$resolve" "$legacy_re" \
@@ -443,12 +459,8 @@ _fm_status_declared_wait_scan() {  # <resolve-verb> <legacy-captain-re>
     line=${lines[i]}
     case "$line" in *[![:space:]]*) ;; *) continue ;; esac
     _fm_status_line_is_event "$line" "$legacy_re" || continue
-    case "$line" in 'blocked [key=unread-steer-'*|'resolved [key=unread-steer-'*) continue ;; esac
+    _fm_status_is_unread_steer "$line" && continue
     status_line_verb "$line" verb
-    if [ "$verb" = "${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}" ]; then
-      [ "$keys" != $'\n' ] || printf '%s\n' "$line"
-      return 0
-    fi
     case "$verb" in
       "$resolve") ;;
       "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}") ;;
@@ -1291,7 +1303,7 @@ EOF
 # worker's own next line, or its next busy turn, end the wait.
 status_worker_open_wait_verb() {  # <status-file>
   local f=$1 last verb key own
-  last=$(last_status_line "$f")
+  last=$(_fm_latest_status_event "$f" worker)
   [ -n "$last" ] || return 1
   status_line_verb "$last" verb
   case "$verb" in blocked|needs-decision) ;; *) return 1 ;; esac

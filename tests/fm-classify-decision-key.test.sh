@@ -671,3 +671,21 @@ test_unread_steer_key_is_not_an_own_decision_or_worker_wait() {
 }
 
 test_unread_steer_key_is_not_an_own_decision_or_worker_wait
+
+test_unread_steer_preserves_worker_wait() {
+  local f verb FM_CLASSIFY_RESOLVE_VERB=answered FM_CLASSIFY_EVENT_WINDOW_LINES=1
+  f="$(case_dir unread-wait)/task.status"
+  for verb in blocked needs-decision; do
+    printf '%s [key=dependency]: waiting\nblocked [at=2] [key=unread-steer-001]: read this\n' "$verb" > "$f"
+    assert_equals "$verb" "$(status_worker_open_wait_verb "$f")" "unread steer masked worker wait"
+    printf 'answered [key=unread-steer-001] [at=3]: acknowledged\n' >> "$f"
+    assert_equals "$verb" "$(status_worker_wait_verb "$f")" "acknowledgement masked worker wait"
+    printf 'working: resumed\n' >> "$f"
+    [ -z "$(status_worker_open_wait_verb "$f")" ] || fail "worker progress did not end the wait"
+  done
+  printf 'paused: waiting\nblocked [key=unread-steer-001]: read this\nanswered [key=unread-steer-001]: acknowledged\nanswered [key=other]: ok\n' > "$f"
+  assert_equals 'paused: waiting' "$(status_declared_wait_line "$f")" "unread bookkeeping interrupted the pause scan"
+  pass "unread steer events preserve worker waits until worker progress"
+}
+
+test_unread_steer_preserves_worker_wait

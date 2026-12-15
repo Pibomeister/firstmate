@@ -1260,7 +1260,16 @@ fm_task_inbox_file_blocker() {  # <state-dir> <task-id> <record-path>
     fm_lock_release "$lock"
     return 1
   fi
-  open_set=$(status_open_decisions "$statusf" 2>/dev/null || true)
+  if [ ! -e "$statusf" ] && [ ! -L "$statusf" ] && [ ! -s "$open_file" ]; then
+    if ! { : >> "$statusf"; } 2>/dev/null; then
+      fm_lock_release "$lock"
+      return 1
+    fi
+  fi
+  if ! open_set=$(status_open_decisions_incremental "$statusf" '' '' strict); then
+    fm_lock_release "$lock"
+    return 1
+  fi
   if _fm_open_set_has "$open_set" "$key"; then
     { printf '%s\n' "$base" >> "$open_file"; } 2>/dev/null || status=1
     fm_lock_release "$lock"
@@ -1268,12 +1277,6 @@ fm_task_inbox_file_blocker() {  # <state-dir> <task-id> <record-path>
   fi
   text=$(fm_task_inbox_blocker_text "$rec")
   line="blocked [key=$key]: unread steer $base: $text"
-  if [ ! -e "$statusf" ]; then
-    if ! { : >> "$statusf"; } 2>/dev/null; then
-      fm_lock_release "$lock"
-      return 1
-    fi
-  fi
   fm_wake_status_append_self_announced "$state" "$statusf" "$line" || append_rc=$?
   if [ "$append_rc" -eq 2 ]; then
     fm_lock_release "$lock"
@@ -1302,7 +1305,10 @@ fm_task_inbox_close_acked_blockers() {  # <state-dir> <task-id>
     return 1
   fi
   statusf="$state/$task.status"
-  open_set=$(status_open_decisions "$statusf" 2>/dev/null || true)
+  if ! open_set=$(status_open_decisions_incremental "$statusf" '' '' strict); then
+    fm_lock_release "$lock"
+    return 1
+  fi
   while IFS= read -r base || [ -n "$base" ]; do
     case "$base" in *.msg) ;; *) continue ;; esac
     case $'\n'"$seen"$'\n' in *$'\n'"$base"$'\n'*) continue ;; esac
@@ -1312,14 +1318,9 @@ fm_task_inbox_close_acked_blockers() {  # <state-dir> <task-id>
     else
       key=$(fm_task_inbox_blocker_key "$base") || continue
       if _fm_open_set_has "$open_set" "$key"; then
-        if [ -L "$statusf" ]; then
-          remaining+="$base"$'\n'
-          rc=1
-          continue
-        fi
         append_rc=0
         fm_wake_status_append_self_announced "$state" "$statusf" \
-          "resolved [key=$key]: unread steer $base acknowledged" || append_rc=$?
+          "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT} [key=$key]: unread steer $base acknowledged" || append_rc=$?
         if [ "$append_rc" -eq 2 ]; then
           remaining+="$base"$'\n'
           rc=1

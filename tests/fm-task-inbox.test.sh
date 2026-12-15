@@ -2354,3 +2354,26 @@ test_unread_steer_blocker_refuses_symlink_status_without_dropping_wake() {
 test_default_rering_once_files_blocker_with_unread_text_and_closes_on_ack
 test_dead_pane_escalation_files_blocker_with_unread_text_and_closes_on_ack
 test_unread_steer_blocker_refuses_symlink_status_without_dropping_wake
+
+test_ack_waits_for_status_recovery() {
+  local dir state rec f
+  local -x FM_CLASSIFY_RESOLVE_VERB=answered
+  dir=$(setup_watch_case ack-status)
+  state="$dir/state"
+  f="$state/t1.status"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "check release")
+  inbox_lib "$state" fm_task_inbox_file_blocker "$state" t1 "$rec" || fail "missing initial blocker"
+  mv "$rec" "$state/t1.inbox/handled/"
+  mv "$f" "$dir/original"
+  inbox_lib "$state" fm_task_inbox_close_acked_blockers "$state" t1 && fail "accepted missing status"
+  ln -s "$dir/original" "$f"
+  inbox_lib "$state" fm_task_inbox_close_acked_blockers "$state" t1 && fail "accepted symlink status"
+  rm "$f"
+  mv "$dir/original" "$f"
+  inbox_lib "$state" fm_task_inbox_close_acked_blockers "$state" t1 || fail "restored status did not close"
+  grep -qF 'answered [key=unread-steer-001]' "$f" || fail "configured acknowledgement missing"
+  [ -z "$(inbox_open_decisions status_open_decisions "$f")" ] || fail "restored blocker still open"
+  pass "acknowledgement survives an unavailable status log and uses the configured verb"
+}
+
+test_ack_waits_for_status_recovery

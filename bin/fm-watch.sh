@@ -1083,12 +1083,12 @@ inbox_steer_check() {  # <window> <task>
     fm_run_timed "$WATCH_HELPER_BUDGET" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
       bash -c '. "$1/fm-classify-lib.sh" && . "$1/fm-task-inbox-lib.sh" && fm_task_inbox_receipts_sync "$2" "$3"' \
       _ "$SCRIPT_DIR" "$STATE" "$task" 2>/dev/null || true
-  [ ! -s "$STATE/$task.inbox/.blocker-open" ] ||
-    fm_task_inbox_close_acked_blockers "$STATE" "$task" || true
   if [ "$(fm_meta_get "$STATE/$task.meta" kind)" = secondmate ] &&
     [ "$(fm_meta_get "$STATE/$task.meta" harness)" = droid ]; then
     return 0
   fi
+  [ ! -s "$STATE/$task.inbox/.blocker-open" ] ||
+    fm_task_inbox_close_acked_blockers "$STATE" "$task" || true
   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
   verb=${action%% *}
   [ "$verb" != quiet ] || return 0
@@ -1671,13 +1671,26 @@ droid_secondmate_ring_ready() { # <task> <home>
 # same row again.
 droid_secondmate_wake_tick() ( # <task> <watcher-pid>
   local task=$1 delivery_owner_pid=$2 meta="$STATE/$1.meta" control="$STATE/.control-$1.lock"
-  local meta_lock home inbox rec row marker proof target verdict tmp
+  local meta_lock home inbox rec row marker proof target verdict tmp grace ceiling age records
   [ "$(cat "$STATE/.watch.lock/pid" 2>/dev/null)" = "$delivery_owner_pid" ] || return 0
   fm_watcher_lock_matches_pid "$STATE" "$WATCH_PATH" "$delivery_owner_pid" "$FM_HOME" || return 0
   home=$(droid_secondmate_enrolled_home "$task") || return 0
   inbox="$STATE/$task.inbox"
   droid_secondmate_child_watch_ensure "$home"
-  rec=$(fm_task_inbox_records_in "$inbox" | sed -n '1p')
+  fm_task_inbox_close_acked_blockers "$STATE" "$task" || true
+  grace=$(fm_task_inbox_grace_secs)
+  ceiling=$(fm_task_inbox_secondmate_escalate_secs)
+  records=$(fm_task_inbox_records_in "$inbox")
+  while IFS= read -r rec; do
+    rec="$inbox/$rec"
+    [ -f "$rec" ] && [ ! -L "$rec" ] || continue
+    [ "$(sed -n '1p' "$rec")" = schema=fm-task-inbox.v1 ] || continue
+    fm_task_inbox_is_fire_and_forget "$rec" && continue
+    age=$(fm_path_age "$rec")
+    [ "$age" -ge "$grace" ] || [ "$age" -ge "$ceiling" ] || continue
+    inbox_steer_file_blocker "$task" "$rec" || true
+  done <<< "$records"
+  rec=${records%%$'\n'*}
   [ -z "$rec" ] || droid_secondmate_parent_ingress "$home/state" "$inbox/$rec" || return 1
   droid_secondmate_ring_ready "$task" "$home" || return 0
   fm_lock_try_acquire "$control" || return 0
