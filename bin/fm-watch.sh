@@ -134,15 +134,34 @@
 #                          never an automatic interrupt, signal, or restart of
 #                          the worker or its tool process. A proven-gone
 #                          endpoint takes the dead-record path above instead.
+#                          At escalation time a T3 Code thread whose shared
+#                          classification still reads running resets the timer
+#                          while its latest turn boundary is under
+#                          BUSY_TURN_MAX_SECS old (wedge_defer_t3code_running).
 #   stale: <window> (declared pause on a parked run - ...)
 #                          a worker's own `paused:` line still stands while its
 #                          no-mistakes run is parked on an ask-user finding;
 #                          surfaced at once, in both postures, and the worker is
 #                          rung through its steering inbox (parked_gate_notice)
-#                          At escalation time a T3 Code thread whose shared
-#                          classification still reads running resets the timer
-#                          while its latest turn boundary is under
-#                          BUSY_TURN_MAX_SECS old (wedge_defer_t3code_running).
+#   stale: <window> (P0 blocker open for <seconds>s: <exact status line>)
+#                          a priority=0 worker has an open blocker aged at least
+#                          ten minutes in the canonical status fold; emitted once
+#                          per opening even if unrelated events or pane changes
+#                          occur, and collected for every worker before other
+#                          wake-producing work on each supervision cycle.
+#                          Keyed blockers retain their first unresolved opening
+#                          time across note updates; keyless same-note repeats
+#                          retain theirs too. Missing/malformed or future opening
+#                          timestamps surface immediately as explicit P0 blocker
+#                          timestamp diagnostics without claiming an elapsed age.
+#                          Resolving another key does not close them. Opening
+#                          event identities preserve once-only delivery across
+#                          note updates and distinguish identical reopens, and
+#                          delivery is recorded per task, so a recovered worker
+#                          on a new endpoint is not re-alarmed for an opening.
+#                          The incremental fold avoids rereading unchanged logs;
+#                          declaration text comes from that same fold.
+#                          Independent of open-decision reminders.
 #   stale: <window> (unread firstmate instruction: ...)
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
@@ -402,6 +421,8 @@ esac
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
 . "$SCRIPT_DIR/fm-busy-lib.sh"
+# shellcheck source=bin/fm-droid-supervision.sh
+. "$SCRIPT_DIR/fm-droid-supervision.sh"
 # shellcheck source=bin/fm-watchdog-lib.sh
 . "$SCRIPT_DIR/fm-watchdog-lib.sh"
 # shellcheck source=bin/fm-failover-lib.sh
@@ -593,6 +614,10 @@ TURNEND_CHURN_ABSORB_SECS=${FM_TURNEND_CHURN_ABSORB_SECS:-900}  # longest a task
 # wake) and never double-triages - and never runs the costly provably-working read,
 # except the bounded one parked_gate_away_read spends on an idle `paused:` pane.
 STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-300}  # idle secs before a provably-working stale escalates as a possible wedge
+# P0 work has an additional wall-clock blocker guarantee independent of ordinary
+# quiet-pane timing. This is intentionally fixed at ten minutes: ordinary work
+# keeps the existing STALE_ESCALATE_SECS ladder and gains no second timer.
+P0_BLOCKER_SECS=600
 # Hard wall-clock bound on that away-posture parked-gate read, so a no-mistakes
 # that stops answering costs a poll at most this long (parked_gate_away_read).
 PARKED_GATE_READ_TIMEOUT=${FM_PARKED_GATE_READ_TIMEOUT:-}
@@ -674,7 +699,7 @@ CREW_RELAUNCH_WINDOW_SECS=${FM_CREW_RELAUNCH_WINDOW_SECS:-}
 case "$CREW_RELAUNCH_WINDOW_SECS" in ''|*[!0-9]*|0) CREW_RELAUNCH_WINDOW_SECS=3600 ;; esac
 CREW_RELAUNCH_TIMEOUT=${FM_CREW_RELAUNCH_TIMEOUT:-}
 case "$CREW_RELAUNCH_TIMEOUT" in ''|*[!0-9]*|0) CREW_RELAUNCH_TIMEOUT=300 ;; esac
-# Provider failover of an idle ship or scout (provider_failover_check): the
+# Provider failover of an idle ship, scout, or mate (provider_failover_check): the
 # wall-clock bound on one whole bin/fm-failover.sh worker call, every runtime
 # it tries included (FM_FAILOVER_WATCH_TIMEOUT), on each relaunch inside it
 # (FM_FAILOVER_WATCH_RELAUNCH_TIMEOUT), and the earlier deadline fm-failover.sh
@@ -739,6 +764,78 @@ captain_held_silenced() {  # <status-line>
 
 hash_pane() {
   if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum | cut -d' ' -f1; fi
+}
+
+p0_blocker_alarm() {  # <window> <task>
+  local win=$1 task=$2 meta statusf last opened now age marker scope reason read_rc=0
+  local open key verb until opening surfaced scopes='' detail
+  [ -n "$task" ] || return 0
+  meta="$STATE/$task.meta"
+  [ "$(fm_meta_get "$meta" priority 2>/dev/null || true)" = 0 ] || return 0
+  statusf="$STATE/$task.status"
+  # Keyed by task, not endpoint: recovery can give the task a new terminal
+  # while keeping its status log, and that must not re-alarm a surfaced opening.
+  marker="$STATE/.p0-blocker-surfaced-$task"
+  if [ ! -e "$statusf" ] && [ ! -L "$statusf" ]; then
+    rm -f "$marker"
+    return 0
+  fi
+  # A status log that exists but cannot be read right now proves nothing about
+  # its openings, so the marker stays; dropping it would re-alarm them later.
+  # The strict read reports a failed stat or span read the same way, instead of
+  # an empty open set when no trusted cursor exists.
+  if [ ! -f "$statusf" ] || [ ! -r "$statusf" ] || [ -L "$statusf" ]; then
+    return 0
+  fi
+  open=$(status_open_decisions_incremental "$statusf" '' timed-all strict) || read_rc=$?
+  case "$read_rc" in
+    0) ;;
+    3) return 0 ;;
+    *) exit 1 ;;
+  esac
+  surfaced=$(cat "$marker" 2>/dev/null || true)
+  fm_watch_now now
+  while IFS=$'\t' read -r key verb opened until opening last; do
+    [ "$verb" = blocked ] || continue
+    scope="$key:$opening"
+    case "$surfaced" in
+      "$scope"|"$scope"$'\n'*|*$'\n'"$scope"|*$'\n'"$scope"$'\n'*)
+        scopes="${scopes:+$scopes
+}$scope"
+        continue
+        ;;
+    esac
+    case "$opened" in
+      ''|unknown|*[!0-9]*) detail='P0 blocker opening timestamp missing or malformed' ;;
+      *)
+        if [ "$opened" -gt "$now" ]; then
+          detail='P0 blocker opening timestamp is in the future'
+        else
+          age=$((now - opened))
+          [ "$age" -ge "$P0_BLOCKER_SECS" ] || continue
+          detail="P0 blocker open for ${age}s"
+        fi
+        ;;
+    esac
+    [ -n "$last" ] || continue
+    reason="stale: $win ($detail: $last)"
+    fm_wake_append stale "$win" "$reason" || exit 1
+    scopes="${scopes:+$scopes
+}$scope"
+    P0_BLOCKER_ALARMS="${P0_BLOCKER_ALARMS:+$P0_BLOCKER_ALARMS
+}$reason"
+  done <<EOF
+$open
+EOF
+  if [ -n "$scopes" ]; then
+    { printf '%s' "$scopes" > "$marker.tmp.$$" && mv -f "$marker.tmp.$$" "$marker"; } || {
+      rm -f "$marker.tmp.$$"
+      echo "error: P0 blocker wakes were queued for $task but their once-only marker could not be written" >&2
+      exit 1
+    }
+  else
+    rm -f "$marker"
+  fi
 }
 
 # window_is_busy: 0 when the semantic busy-state contract (bin/fm-busy-lib.sh)
@@ -978,6 +1075,10 @@ inbox_steer_check() {  # <window> <task>
     fm_run_timed "$WATCH_HELPER_BUDGET" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
       bash -c '. "$1/fm-classify-lib.sh" && . "$1/fm-task-inbox-lib.sh" && fm_task_inbox_receipts_sync "$2" "$3"' \
       _ "$SCRIPT_DIR" "$STATE" "$task" 2>/dev/null || true
+  if [ "$(fm_meta_get "$STATE/$task.meta" kind)" = secondmate ] &&
+    [ "$(fm_meta_get "$STATE/$task.meta" harness)" = droid ]; then
+    return 0
+  fi
   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
   verb=${action%% *}
   [ "$verb" != quiet ] || return 0
@@ -1433,6 +1534,157 @@ secondmate_ring_to_drain() {  # <task> <window>
   fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")"
 }
 
+# Mirror one original parent inbox record into the child queue while holding its
+# normal publication lock. Read and acknowledge the mail through the original
+# inbox, then acknowledge its wake with the normal drain cutoff.
+droid_secondmate_parent_ingress() { # <child-state> <original-record>
+  local STATE=$1 record=$2 key FM_WAKE_QUEUE="$1/.wake-queue" FM_WAKE_QUEUE_LOCK="$1/.wake-queue.lock" status=0
+  [ -f "$record" ] && [ ! -L "$record" ] || return 0
+  [ "$(sed -n '1p' "$record")" = schema=fm-task-inbox.v1 ] || return 0
+  key="parent-mail:${record##*/}"
+  [ ! -L "$FM_WAKE_QUEUE" ] && [ ! -L "$STATE/.wake-queue.seq" ] && [ ! -L "$STATE/.watcher-down" ] || return 1
+  fm_lock_try_acquire "$FM_WAKE_QUEUE_LOCK" || return 0
+  if [ -f "$record" ] && [ ! -L "$record" ] &&
+    ! fm_wake_queued_carries_locked check "$key" 'check: parent mail '; then
+    fm_wake_append_locked check "$key" "check: parent mail ${record##*/} is waiting in the bound steering inbox" || status=$?
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return "$status"
+}
+
+# bin/fm-droid-supervision.sh owns the process identity and hook acknowledgement
+# shared with launch publication. A failed read keeps wakes pending.
+droid_secondmate_process_identity() { # <pty-id>
+  fm_droid_process_identity "$1"
+}
+
+droid_secondmate_hook_ack() { # <task> <busy-generation>
+  fm_droid_hook_ack "$STATE" "$1" "$2"
+}
+
+# One supervisor-owned watcher per enrolled Droid home. The mate never arms
+# its own watcher; this parent keeps the home's watcher running in managed
+# hold, so it stays alive across queued wakes and child crew events keep
+# reaching the child's durable queue while the mate is busy. The parent's
+# own ring is the only delivery. The child's watcher lock keeps it single-owner.
+droid_secondmate_child_watch_ensure() { # <home>
+  local home=$1 pid
+  [ -d "$home/state" ] && [ ! -L "$home/state" ] || return 0
+  pid=$(cat "$home/state/.watch.lock/pid" 2>/dev/null || true)
+  case "$pid" in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && return 0 ;; esac
+  ( cd "$home" && env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$home" FM_ROOT_OVERRIDE="$FM_ROOT" \
+      FM_WATCH_MANAGED_HOLD=1 nohup setsid "$SCRIPT_DIR/fm-watch.sh" --managed-hold \
+      >>"$home/state/.droid-child-watch.log" 2>&1 </dev/null & ) || true
+}
+
+# Read-only readiness check used before the already fenced watcher sends.
+# A current hook record is necessary even when Orca has an owned live terminal.
+droid_secondmate_delivery_ready() { # <task> <target> <home> <incarnation> <process-identity> <busy-generation>
+  local task=$1 target=$2 home=$3 incarnation=$4 expected_process=$5 busy_gen=$6
+  local ack facts read_status connected host pty wt writable observed process
+  [ -n "$incarnation" ] && [ -n "$expected_process" ] || return 1
+  ack=$(droid_secondmate_hook_ack "$task" "$busy_gen") || return 1
+  fm_backend_source orca || return 1
+  facts=$(fm_run_timed_fn 5 fm_backend_orca_terminal_facts "$target" incarnation) || return 1
+  IFS=$'\037' read -r read_status connected _ host pty wt writable observed <<< "$facts"
+  [ "$read_status" = ok ] && [ "$connected" = true ] && [ "$writable" = true ] &&
+    [ "$host" = local ] && [ -n "$pty" ] && [ "$wt" = "$home" ] && [ "$observed" = "$incarnation" ] || return 1
+  process=$(fm_run_timed_fn 5 droid_secondmate_process_identity "$pty") || return 1
+  [ "$process" = "$expected_process" ] &&
+    [ "$(fm_run_timed_fn 5 fm_backend_composer_state orca "$target" "fm-$task")" = empty ] &&
+    [ "$(fm_run_timed_fn 5 fm_backend_orca_terminal_facts "$target" incarnation)" = "$facts" ] &&
+    [ "$(fm_run_timed_fn 5 droid_secondmate_process_identity "$pty")" = "$process" ] &&
+    [ "$(fm_busy_current_gen "$STATE" "$task")" = "$busy_gen" ] || return 1
+  [ "$(droid_secondmate_hook_ack "$task" "$busy_gen")" = "$ack" ]
+}
+
+# Print the enrolled home of a local Droid secondmate on Orca, read-only.
+# The home must be canonical, outside this home, recorded as the worktree,
+# and bound back to this home's steering inbox for the task.
+droid_secondmate_enrolled_home() { # <task>
+  local task=$1 meta="$STATE/$1.meta" home parent inbox
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
+  [ "$(fm_meta_get "$meta" backend)" = orca ] && [ "$(fm_meta_get "$meta" kind)" = secondmate ] &&
+    [ "$(fm_meta_get "$meta" harness)" = droid ] && [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 1
+  home=$(fm_backend_meta_exact_value "$meta" home) || return 1
+  parent=$(cd -P -- "$FM_HOME" 2>/dev/null && pwd -P) || return 1
+  case "$home/" in "$parent/"*) return 1 ;; esac
+  case "$parent/" in "$home/"*) return 1 ;; esac
+  [ "$home" = "$(cd -P -- "$home" 2>/dev/null && pwd -P)" ] &&
+    [ "$home" = "$(fm_backend_meta_exact_value "$meta" worktree)" ] &&
+    [ -d "$home/state" ] && [ ! -L "$home/state" ] || return 1
+  # shellcheck source=bin/fm-primary-scope-lib.sh
+  . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
+  inbox=$(fm_secondmate_home_inbox "$home") || return 1
+  [ "$inbox" = "$STATE/$task.inbox" ] && [ ! -L "$inbox" ] || return 1
+  printf '%s\n' "$home"
+}
+
+# The ring checks for an enrolled Droid home, shared by the lock-free pre-check
+# and the locked re-check. Sets target, row, marker and proof in the caller.
+droid_secondmate_ring_ready() { # <task> <home>
+  local task=$1 home=$2 meta="$STATE/$1.meta" epoch seq generation busy_gen incarnation expected_process
+  fm_backend_validate_task_endpoint "$meta" "$task" || return 1
+  [ "$FM_BACKEND_VALIDATED_BACKEND" = orca ] || return 1
+  target=$FM_BACKEND_VALIDATED_TARGET
+  [ "$(droid_secondmate_enrolled_home "$task")" = "$home" ] || return 1
+  row=$(secondmate_oldest_queue_row "$home/state/.wake-queue")
+  [ -n "$row" ] || return 1
+  IFS=$'\t' read -r epoch seq _ <<< "$row"
+  generation=$(fm_backend_meta_exact_value "$meta" spawn_gen) || return 1
+  busy_gen=$(fm_backend_meta_exact_value "$meta" busy_gen) || return 1
+  # A later qualified launch must publish these only after binding its hooks.
+  incarnation=$(fm_backend_meta_exact_value "$meta" orca_wake_incarnation) || return 1
+  expected_process=$(fm_backend_meta_exact_value "$meta" orca_wake_process) || return 1
+  fm_busy_token_valid "$generation" && fm_busy_token_valid "$busy_gen" || return 1
+  marker="$STATE/.droid-wake-ring-$task"
+  [ ! -L "$marker" ] && { [ ! -e "$marker" ] || [ -f "$marker" ]; } || return 1
+  proof="$generation $busy_gen $epoch-$seq"
+  [ "$(cat "$marker" 2>/dev/null)" != "$proof" ] || return 1
+  droid_secondmate_delivery_ready "$task" "$target" "$home" "$incarnation" "$expected_process" "$busy_gen"
+}
+
+# Parent watcher owns ring attempts for an enrolled Droid home. Intake runs
+# first and takes no lifecycle lock: it keeps the home's watcher running and
+# mirrors parent mail into the home's queue, so events that arrive during a
+# launch or relaunch are queued rather than delayed. The ring checks then run
+# once without locks, so an undeliverable row never holds a lifecycle lock
+# across its slow terminal reads, and again under the same control and
+# metadata locks used by lifecycle operations, which fence the actual ring
+# against replacement and teardown. This is a polling transport, so a failed or
+# interrupted ring leaves the queue untouched and a replacement may ring the
+# same row again.
+droid_secondmate_wake_tick() ( # <task> <watcher-pid>
+  local task=$1 delivery_owner_pid=$2 meta="$STATE/$1.meta" control="$STATE/.control-$1.lock"
+  local meta_lock home inbox rec row marker proof target verdict tmp
+  [ "$(cat "$STATE/.watch.lock/pid" 2>/dev/null)" = "$delivery_owner_pid" ] || return 0
+  fm_watcher_lock_matches_pid "$STATE" "$WATCH_PATH" "$delivery_owner_pid" "$FM_HOME" || return 0
+  home=$(droid_secondmate_enrolled_home "$task") || return 0
+  inbox="$STATE/$task.inbox"
+  droid_secondmate_child_watch_ensure "$home"
+  rec=$(fm_task_inbox_records_in "$inbox" | sed -n '1p')
+  [ -z "$rec" ] || droid_secondmate_parent_ingress "$home/state" "$inbox/$rec" || return 1
+  droid_secondmate_ring_ready "$task" "$home" || return 0
+  fm_lock_try_acquire "$control" || return 0
+  meta_lock=
+  trap '[ -z "$meta_lock" ] || fm_lock_release "$meta_lock"; fm_lock_release "$control"' EXIT
+  meta_lock=$(fm_meta_lock_path "$meta") || return 1
+  fm_lock_try_acquire "$meta_lock" || return 0
+  droid_secondmate_ring_ready "$task" "$home" || return 0
+  [ "$(cat "$STATE/.watch.lock/pid" 2>/dev/null)" = "$delivery_owner_pid" ] &&
+    fm_watcher_lock_matches_pid "$STATE" "$WATCH_PATH" "$delivery_owner_pid" "$FM_HOME" || return 0
+  [ "$(secondmate_oldest_queue_row "$home/state/.wake-queue")" = "$row" ] || return 0
+  verdict=$(fm_run_timed_fn 20 fm_backend_send_text_submit orca "$target" \
+    ': Firstmate wake waiting: run bin/fm-wake-drain.sh, handle the wake and any referenced unread steering record, file the handled steering record, then acknowledge the wake.' \
+    2 0.4 0.3 "fm-$task") || return 0
+  [ "$verdict" = empty ] || return 0
+  tmp=$(mktemp "$STATE/.droid-wake-ring.XXXXXX") || return 1
+  if ! printf '%s\n' "$proof" > "$tmp" || ! _fm_atomic_replace "$tmp" "$marker"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+)
+
 # Surface one durable parent check when the foreign queue's drain position has
 # not moved for the bounded interval. The progress marker records that position
 # as the same epoch-sequence row identity the stall receipts use, so the timer
@@ -1455,7 +1707,8 @@ secondmate_ring_to_drain() {  # <task> <window>
 secondmate_wake_stall_tick() {
   local now=$(( $(fm_watch_now) )) threshold=$SECONDMATE_WAKE_STALL_SECS
   local meta task kind remote_host home queue row epoch seq row_key marker progress_marker ring_marker progress observed_at observed_key
-  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung w
+  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung w watcher_pid droid
+  fm_current_pid watcher_pid || return 1
   # Endpoint metadata admits this queue-loop check; secondmate-liveness owns registered mates whose endpoint is missing or dead.
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
@@ -1466,6 +1719,12 @@ secondmate_wake_stall_tick() {
     task=${meta##*/}
     task=${task%.meta}
     case "$task" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    droid=0
+    if [ "$(fm_meta_get "$meta" harness)" = droid ]; then
+      droid=1
+      droid_secondmate_wake_tick "$task" "$watcher_pid" ||
+        echo "watcher: Droid secondmate $task wake tick failed" >&2
+    fi
     home=$(fm_meta_get "$meta" home)
     [ -n "$home" ] || continue
     [ -f "$home/.fm-secondmate-home" ] && [ ! -L "$home/.fm-secondmate-home" ] || continue
@@ -1522,7 +1781,7 @@ EOF
       [ -f "$ring_marker" ] && [ ! -L "$ring_marker" ] || return 1
       [ "$(cat "$ring_marker" 2>/dev/null || true)" = "$row_key" ] && already_rung=1
     fi
-    if [ "$already_rung" -eq 0 ] && secondmate_idle_ring_safe "$w"; then
+    if [ "$droid" -eq 0 ] && [ "$already_rung" -eq 0 ] && secondmate_idle_ring_safe "$w"; then
       if secondmate_ring_to_drain "$task" "$w"; then
         fm_wake_secondmate_ring_marker_write "$task" "$row_key" || return 1
         fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1
@@ -2428,11 +2687,13 @@ Re-read your instructions, check \`git status\` and \`git log\`, check \`no-mist
   fm_lock_release "$lock" 2>/dev/null || true
   return 0
 }
-# Provider failover of an idle ship or scout whose last turn ended on a provider
-# refusal (HTTP 429, rate, usage, or billing limit). The verdict comes from the
-# task's provider-error record, which its Claude StopFailure hook writes and
-# which counts only for the agent's current turn end, or else from the refusal
-# row the idle screen shows (fm_wd_provider_error_screen). A screen is judged
+# Provider failover of an idle ship, scout, or second mate whose last turn ended
+# on a provider refusal (HTTP 429, rate, usage, or billing limit). The verdict
+# comes from the task's provider-error record, which its Claude StopFailure hook
+# writes and which counts only for the agent's current turn end. Without that
+# record, a second mate moves only when its idle screen shows the usage-limit
+# menu (fm_wd_observe_dialog), and a ship or scout moves on the refusal row the
+# idle screen shows (fm_wd_provider_error_screen). A screen is judged
 # once (state/<task>.failover-judged), and a Claude task whose hook recorded an
 # ordinary turn end is not judged by its screen at all. It runs
 # bin/fm-failover.sh worker once per distinct idle screen, remembered in
@@ -2442,13 +2703,18 @@ Re-read your instructions, check \`git status\` and \`git log\`, check \`no-mist
 # or remote task is left to the ordinary stale path. Returns 0 when it ran and
 # queued a check wake, 1 when the window is out of scope or nothing ran.
 provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
-  local w=$1 task=$2 kind=$3 screen=$4 h=$5 seen judged class src out rc=0 line detail display key now reason
-  case "$kind" in ship|scout) ;; *) return 1 ;; esac
+  local w=$1 task=$2 kind=$3 screen=$4 h=$5 seen judged class src out rc=0 line detail display key now reason kept='its local copy, branch, and gates were kept'
+  case "$kind" in ship|scout|secondmate) ;; *) return 1 ;; esac
+  [ "$kind" != secondmate ] || kept='its home and records were kept'
   case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
   seen="$STATE/$task.failover-seen"
   [ "$(cat "$seen" 2>/dev/null || true)" != "$h" ] || return 1
   if class=$(fm_failover_record_class "$STATE" "$task" 2>/dev/null); then
     src=record
+  elif [ "$kind" = secondmate ]; then
+    [ "$(fm_wd_observe_dialog "$screen" 2>/dev/null)" = usage-limit ] || return 1
+    class=usage_limit
+    src=dialog
   else
     judged="$STATE/$task.failover-judged"
     [ "$(cat "$judged" 2>/dev/null || true)" != "$h" ] || return 1
@@ -2456,6 +2722,9 @@ provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
   fi
   [ -z "$(fm_meta_get "$STATE/$task.meta" remote_host 2>/dev/null || true)" ] || return 1
   if status_is_captain_held "$(status_declared_wait_line "$STATE/$task.status")" || task_captain_call_open "$task"; then
+    return 1
+  fi
+  if [ "$kind" = secondmate ] && status_is_paused_or_captain_held "$(status_declared_wait_line "$STATE/$task.status")"; then
     return 1
   fi
   if [ "$src" = screen ]; then
@@ -2481,10 +2750,10 @@ provider_failover_check() {  # <window> <task> <kind> <screen> <pane-hash>
   case "$rc" in
     0)
       case "$line" in
-        relaunched\ *waiting=usage-limit*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is on a usage-limit screen ($detail) - its local copy, branch, and gates were kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again" ;;
-        relaunched\ *waiting=launch_screen*|relaunched\ *launch=unverified*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, but the new session was not seen past its launch screen ($detail) - its local copy, branch, and gates were kept; check its terminal rather than relaunching it again" ;;
-        relaunched\ *) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is waiting on a prompt ($detail) - its local copy, branch, and gates were kept; answer the prompt in its terminal rather than relaunching it again" ;;
-        *) reason="check: $task moved to the next runtime after a $class refusal from its provider ($detail) - its local copy, branch, and gates were kept; reconcile its current state rather than relaunching it again" ;;
+        relaunched\ *waiting=usage-limit*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is on a usage-limit screen ($detail) - $kept; do not type into that usage-limit pane, queue until reset or relaunch onto another runtime rather than relaunching it again" ;;
+        relaunched\ *waiting=launch_screen*|relaunched\ *launch=unverified*) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, but the new session was not seen past its launch screen ($detail) - $kept; check its terminal rather than relaunching it again" ;;
+        relaunched\ *) reason="check: $task was relaunched on the next runtime after a $class refusal from its provider, and the new session is waiting on a prompt ($detail) - $kept; answer the prompt in its terminal rather than relaunching it again" ;;
+        *) reason="check: $task moved to the next runtime after a $class refusal from its provider ($detail) - $kept; reconcile its current state rather than relaunching it again" ;;
       esac ;;
     1) reason="check: $task stopped on a $class refusal from its provider and no runtime in the failover order took over (${display:-no result line}) - relaunch it by hand on an available runtime, or queue it until the limit resets" ;;
     3) reason="check: $task stopped on a $class refusal from its provider again, and automatic failover paused at its attempt bound (${display:-no result line}) - recover it by hand" ;;
@@ -6218,6 +6487,12 @@ resurface_after_downtime() {
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
   fi
   wake "check: rearm-resurface"
+  if [ "${FM_WATCH_SECONDMATE_HOLD:-}" = 1 ]; then
+    # The hold loop retries a failed notification separately. Reusing the
+    # startup indication on every pass rings again after the mate handles
+    # the inbox record, even when it has already drained the recovered wake.
+    WATCHER_RECOVERY_PENDING=0
+  fi
 }
 
 # Stall ledger: at most one observe per minute. The stamp check skips the
@@ -6314,7 +6589,18 @@ while :; do
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" fm_run_timed "$WATCH_HELPER_BUDGET" bash "$SCRIPT_DIR/fm-delegated.sh" check >/dev/null || true
   fi
 
+  P0_BLOCKER_ALARMS=
+  while IFS= read -r w; do
+    watch_record_progress_beat
+    task=$(window_to_task "$w" "$STATE")
+    p0_blocker_alarm "$w" "$task"
+  done < <(recorded_windows)
+
+  # The P0 alarms are already queued, so a captain failover wake that ends this
+  # poll first still leaves them for the supervisor; the reverse order would
+  # skip the failover check until a later poll.
   captain_provider_failover_check || true
+  [ -z "$P0_BLOCKER_ALARMS" ] || wake "$P0_BLOCKER_ALARMS"
 
   fleet_heartbeat_publish_detached
 
@@ -6821,6 +7107,16 @@ EOF
     # this guard: reaching it would require backlog reads for windows this gate
     # deliberately skips, putting that read on the ordinary poll hot path.
     if [ "$kind" = secondmate ] && ! status_is_paused_or_captain_held "$last"; then
+      # A Claude mate's StopFailure hook records a provider refusal. Without
+      # that record, an idle mate whose pane shows the usage-limit menu is the
+      # same refusal: the menu can appear with no hook record, and the mate
+      # would otherwise sit on it. provider_failover_check runs once per pane
+      # hash, closes the endpoint by relaunch, and never types into the menu.
+      if [ -n "$task" ] \
+        && watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" \
+        && ! window_is_busy "$w" "$WATCHER_CAPTURE"; then
+        provider_failover_check "$w" "$task" "$kind" "$WATCHER_CAPTURE" "$(printf '%s' "$WATCHER_CAPTURE" | hash_pane)" || true
+      fi
       live_status_refresh "$task" "$kind"
       continue
     fi
@@ -6851,7 +7147,7 @@ EOF
       echo 1 > "$cf"
       continue
     fi
-    if [ "$busy_now" -ne 0 ] && provider_failover_check "$w" "$task" "$kind" "$tail40" "$h"; then
+    if [ "$kind" != secondmate ] && [ "$busy_now" -ne 0 ] && provider_failover_check "$w" "$task" "$kind" "$tail40" "$h"; then
       echo "$h" > "$hf"
       echo 1 > "$cf"
       printf '%s' "$h" > "$sf"

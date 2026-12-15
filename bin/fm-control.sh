@@ -113,7 +113,9 @@
 #              agent stops. Under a declared config/claude-accounts list, a
 #              Claude ship or scout keeps the account its record names, and
 #              only an explicit --account <entry> moves it to another
-#              declared one, checked here the same way.
+#              declared one, checked here the same way. A secondmate accepts
+#              --account only with --provider-failover, for that launch only;
+#              its pin file is never edited, so a later relaunch re-reads it.
 #              A replacement omp secondmate likewise passes its per-secondmate
 #              omp profile pin (bin/fm-omp-profile-lib.sh) before the old agent
 #              stops.
@@ -291,6 +293,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-worktree-allocator.sh
+. "$SCRIPT_DIR/fm-worktree-allocator.sh"
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
@@ -1281,8 +1285,10 @@ relaunch_record_changed_beyond_tx() {
   local now was branch_line='^control_relaunch_tx='
   # The relaunch token step also writes a branch correction, so it is ours too.
   [ -z "$RELAUNCH_BRANCH_TO" ] || branch_line='^branch='
-  now=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e "$branch_line" "$META" 2>/dev/null || true)
-  was=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e "$branch_line" "$META_PRIOR" 2>/dev/null || true)
+  now=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' \
+    -e "$branch_line" "$META" 2>/dev/null || true)
+  was=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' \
+    -e "$branch_line" "$META_PRIOR" 2>/dev/null || true)
   [ "$now" != "$was" ]
 }
 
@@ -1510,6 +1516,7 @@ resolve_relaunch_profile() {
   # is only reached after the old agent has been stopped. Asking the same
   # capability table here keeps that refusal on the pre-stop side of the
   # transaction, where nothing has changed yet.
+  fm_control_droid_secondmate_admit "$BACKEND" "$KIND" "$TARGET_HARNESS" "$(fm_meta_get "$META" home)" || exit 1
   fm_control_harness_supports_kind "$TARGET_HARNESS" "$KIND" \
     || die "'$TARGET_HARNESS' is not verified to run a $KIND task, so relaunching $ID onto it would stop the running agent for a launch that must be refused; choose an adapter verified for this kind"
   # Moving off Claude is refused when any Claude-specific tooling signal is
@@ -1588,8 +1595,12 @@ resolve_relaunch_profile() {
     fm_hermes_gateway_check "$hermes_home" "$hermes_profile" || return 1
   fi
   # Under a declared Claude account list, the replacement stays on the
-  # account the task records unless --account explicitly moves it.
+  # account the task records unless --account explicitly moves it. A
+  # secondmate runs on its own pin, so only a provider failover moves it to a
+  # declared entry, for this launch only and without editing that pin.
   [ "$KIND" != secondmate ] || account_mate=$ID
+  [ "$KIND" != secondmate ] || [ "$ACCOUNT_SET" = 0 ] || [ "$PROVIDER_FAILOVER" = 1 ] \
+    || die "--account moves secondmate $ID off its own config/secondmate-accounts/$ID/claude-account pin only with --provider-failover"
   TARGET_ACCOUNT=$(fm_worker_account_relaunch_request "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$PRIOR_HARNESS" "$(fm_meta_get "$META" account)" "$NEW_ACCOUNT" "$account_mate") || return 1
   fm_worker_account_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
@@ -1662,6 +1673,14 @@ safe_checkpoint() {
   CHECKPOINT_LINES=()
   [ -n "$WT" ] || die "task $ID has no recorded worktree; refusing to relaunch without a recorded local copy to preserve"
   [ -d "$WT" ] || die "task $ID's recorded worktree $WT is missing; refusing to relaunch and lose track of its work"
+  if [ "$(fm_meta_get "$META" worktree_allocator)" = worktrunk ] ||
+    fm_worktrunk_managed_path "$WT"; then
+    local allocator_project
+    allocator_project=$(fm_meta_get "$META" project)
+    [ "$KIND" != secondmate ] || allocator_project=$FM_ROOT
+    fm_worktrunk_require_owner "$allocator_project" "$WT" "$ID" "$FM_HOME" ||
+      die "cannot verify Worktrunk ownership for $ID at $WT; refusing to relaunch"
+  fi
   if [ "$KIND" != secondmate ] && { [ "$PRIOR_HARNESS" = agy ] || [ "$TARGET_HARNESS" = agy ]; } &&
     fm_treehouse_pool_slot "$(fm_meta_get "$META" project)" "$WT"; then
     fm_treehouse_require_agy_custody || exit 1
@@ -1877,11 +1896,12 @@ do_relaunch() {
     || die "could not lock task $ID's durable record before recording relaunch token $RELAUNCH_TX"
   cp -p "$META" "$META.tx" || die "could not stage relaunch token $RELAUNCH_TX for task $ID"
   {
+    # The stopped agent's Droid delivery binding cannot describe its replacement.
     if [ -n "$RELAUNCH_BRANCH_TO" ]; then
-      grep -v -e '^control_relaunch_tx=' -e '^branch=' "$META" || true
+      grep -v -e '^control_relaunch_tx=' -e '^branch=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' "$META" || true
       printf 'branch=%s\n' "$RELAUNCH_BRANCH_TO"
     else
-      grep -v '^control_relaunch_tx=' "$META" || true
+      grep -v -e '^control_relaunch_tx=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' "$META" || true
     fi
     printf 'control_relaunch_tx=%s\n' "$RELAUNCH_TX"
   } > "$META.tx" || die "could not stage relaunch token $RELAUNCH_TX for task $ID"
@@ -1891,12 +1911,14 @@ do_relaunch() {
   [ "$TARGET_MODEL" = default ] || spawn_args+=(--model "$TARGET_MODEL")
   [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
   [ -z "$TARGET_ACCOUNT" ] || spawn_args+=(--account "$TARGET_ACCOUNT")
+  [ "$PROVIDER_FAILOVER" = 0 ] || spawn_args+=(--provider-failover)
   spawn_err=$(mktemp "${TMPDIR:-/tmp}/fm-control-spawn.XXXXXX") || die "could not record spawn output for task $ID"
   spawn_rc=0
   # A same-pin secondmate relaunch (restart, liveness) must not mint a
-  # replacement window through --relaunch. Quota and an operator replace name
-  # --harness or --model, and only those pass the token spawn requires.
-  if [ "$KIND" = secondmate ] && [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ]; then
+  # replacement window through --relaunch. Quota, provider failover, and an
+  # operator replace name --harness, --model, or --provider-failover, and only
+  # those pass the token spawn requires.
+  if [ "$KIND" = secondmate ] && [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$PROVIDER_FAILOVER" = 0 ]; then
     "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null 2>"$spawn_err" || spawn_rc=$?
   else
     FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" \

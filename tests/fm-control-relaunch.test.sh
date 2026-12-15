@@ -53,6 +53,15 @@ relaunch_cleanup() {
 }
 trap relaunch_cleanup EXIT
 
+# A claude relaunch goes through fm-spawn's real bin/fm-claude-trust.sh, which
+# records workspace trust with node. Without node every claude case refuses at
+# trust pre-registration, before the guard or launch it is meant to exercise,
+# and reports a misleading assertion (for example the late tmux guard's
+# missing refusal message). Name the missing precondition instead; non-login
+# WSL shells often lack a node that login profiles put on PATH.
+command -v node >/dev/null 2>&1 \
+  || fail 'test needs node on PATH: claude relaunches pre-register workspace trust through bin/fm-claude-trust.sh'
+
 # The same lifecycle-modelling tmux stub as tests/fm-control.test.sh: the
 # harness's exit command stops the agent, and a launch-brief literal starts the
 # harness named in `becomes`.
@@ -84,12 +93,20 @@ case "${1:-}" in
       esac
     done
     payload=${1:-}
+    case "$payload" in C-u|Enter) rm -f "$D/relaunch-probe" ;; esac
     if [ -s "$D/capture" ]; then
       printf '%s\n' "$payload" >> "$D/picker-keys"
     fi
     if [ "$literal" = 1 ]; then
+      printf '%s\n' "$payload" > "$D/relaunch-probe"
       case "$payload" in
-        ". '"*"'") staged=${payload#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || payload=$(cat "$staged") ;;
+        ". '"*"'")
+          staged=${payload#". '"}; staged=${staged%"'"}
+          if [ -f "$staged" ]; then
+            payload=$(cat "$staged")
+            printf '%s\n' "$payload" > "$D/launch"
+          fi
+          ;;
       esac
       printf '%s\n' "$payload" >> "$D/literal-raw"
       printf '%s\n' "$payload" >> "$D/literal"
@@ -126,12 +143,19 @@ case "${1:-}" in
     for a in "$@"; do
       case "$a" in
         *cursor_y*) printf '1\n'; exit 0 ;;
+          *cursor_x*) printf '7\n'; exit 0 ;;
         *socket_path*)
           [ -n "${FM_FAKE_TMUX_SERVER_PID:-}" ] || { printf 'fakepane\n'; exit 0; }
           printf '%s\t%s\n' "$FM_FAKE_TMUX_SOCKET" "$FM_FAKE_TMUX_SERVER_PID"; exit 0 ;;
         '#{window_id}') printf '@9\n'; exit 0 ;;
         # The pane's login shell, which the relaunch waits on (fakebin ps).
-        '#{pane_pid}') printf '4242426\n'; exit 0 ;;
+        '#{pane_pid}')
+          if [ -e "$D/guard-refuse-after-wait" ]; then
+            count=$(cat "$D/guard-prepare-count" 2>/dev/null || printf '0')
+            count=$((count + 1))
+            printf '%s\n' "$count" > "$D/guard-prepare-count"
+          fi
+          printf '4242426\n'; exit 0 ;;
         '#{pid}')
           if [ -f "$D/server-dead" ]; then echo "no server running on ${FM_FAKE_TMUX_SOCKET:-/tmp/tmux-1000/default}" >&2; exit 1; fi
           printf '%s\n' "${FM_FAKE_TMUX_SERVER_PID:-1}"; exit 0 ;;
@@ -152,10 +176,27 @@ case "${1:-}" in
     done
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
+    if [ -f "$D/relaunch-probe" ]; then cat "$D/relaunch-probe"; exit 0; fi
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
     if [ -s "$D/capture" ]; then
       cat "$D/capture"
-    elif [ -s "$D/composer" ]; then
+      exit 0
+    fi
+    end=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -E) end=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    case "$end" in
+      ''|*[!0-9]*) ;;
+      *)
+        printf '%s\n' '% '
+        exit 0
+        ;;
+    esac
+    if [ -s "$D/composer" ]; then
       printf '╭────╮\n│ %s  │\n╰────╯\n' "$(cat "$D/composer")"
     else
       printf '╭────╮\n│    │\n╰────╯\n'
@@ -230,10 +271,34 @@ SH
 #!/usr/bin/env bash
 case "$*" in
   '-p 4242426 -o comm=') printf -- '-zsh\n' ;;
+  '-ww -p 4242426 -o args=') printf -- '-zsh\n' ;;
+  '-p 4242426 -o pgid=') printf '4242426\n' ;;
+  '-p 4242426 -o stat=') printf 'Ss\n' ;;
+  '-p 4242426 -o tpgid=')
+    [ ! -e "$FM_FAKE_DIR/guard-refuse" ] || exit 1
+    if [ -e "$FM_FAKE_DIR/guard-refuse-after-wait" ]; then
+      count=$(cat "$FM_FAKE_DIR/guard-prepare-count" 2>/dev/null || printf '0')
+      [ "$count" -lt 2 ] || exit 1
+    fi
+    printf '4242426\n' ;;
   *) exec /bin/ps "$@" ;;
 esac
 SH
   chmod +x "$fb/ps"
+  cat > "$fb/pgrep" <<'SH'
+#!/usr/bin/env bash
+case "$*" in '-g 4242426') printf '4242426\n' ;; *) exec /usr/bin/pgrep "$@" ;; esac
+SH
+  chmod +x "$fb/pgrep"
+  cat > "$fb/bashenv" <<'SH'
+kill() {
+  if [ "${1:-}" = -INT ] && [ "${2:-}" = 4242426 ]; then
+    [ -z "${FM_FAKE_DIR:-}" ] || rm -f "$FM_FAKE_DIR/relaunch-probe"
+    return 0
+  fi
+  builtin kill "$@"
+}
+SH
   cat > "$fb/sleep" <<'SH'
 #!/usr/bin/env bash
 [ -z "${FM_FAKE_LOCK_WAITING:-}" ] || : > "$FM_FAKE_LOCK_WAITING"
@@ -313,7 +378,7 @@ run_control() {  # <case-dir> <args...>
   : > "$dir/user-home/Library/Keychains/login.keychain-db"
   env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH \
     -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID \
-    PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    PATH="$dir/fakebin:$PATH" BASH_ENV="$dir/fakebin/bashenv" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
     FM_SPAWN_NO_GUARD=1 GROK_HOME="$dir/grokhome" \
     FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
@@ -348,7 +413,7 @@ run_spawn() {  # <case-dir> <args...>
   : > "$dir/user-home/Library/Keychains/login.keychain-db"
   env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH \
     -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID \
-    PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    PATH="$dir/fakebin:$PATH" BASH_ENV="$dir/fakebin/bashenv" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
     HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
     FM_SPAWN_NO_GUARD=1 GROK_HOME="$dir/grokhome" \
     "$SPAWN" "$@" 2>&1
@@ -573,7 +638,8 @@ SH
   chmod +x "$dir/fakebin/claude"
   # The staged launch is one multi-line payload (env scrub, agent command,
   # then the OSC 7501 disarm), so take every line typed after the /exit.
-  launch=$(awk 'seen { print } $0 == "/exit" { seen = 1 }' "$dir/fake/literal-raw")
+  [ -s "$dir/fake/launch" ] || fail "the replacement launch was not staged"
+  launch=$(cat "$dir/fake/launch")
   worker_env=$(env -i HOME="$dir/user-home" PATH="$dir/fakebin:$PATH" SHELL=/bin/sh \
     FM_HOME=/synthetic/foreign FM_CREW_STATE_META_OVERRIDE=/synthetic/foreign.meta \
     FM_CREW_STATE_STATUS_OVERRIDE=/synthetic/foreign.status FM_SEND_RETRIES=7 \
@@ -1187,7 +1253,7 @@ test_relaunch_serializes_concurrent_durable_metadata_publication() {
     FM_FAKE_TRACE_RELEASE="$launch_release" \
     run_control "$dir" rl28 relaunch --note "continue after publication" > "$dir/control.out" &
   control_pid=$!
-  while [ ! -e "$prepare" ] && [ "$i" -lt 500 ]; do
+  while [ ! -e "$prepare" ] && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
@@ -1219,7 +1285,7 @@ test_relaunch_serializes_concurrent_durable_metadata_publication() {
   }
   : > "$launch_release"
   i=0
-  while [ ! -e "$ready" ] && [ "$i" -lt 500 ]; do
+  while [ ! -e "$ready" ] && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
@@ -2025,6 +2091,79 @@ SH
     assert_contains "$(cat "$dir/fake/literal")" "$variable='$dir/primary'" "an absent mate setting must restore the primary's pin"
   done
   pass "fm-control relaunch: mate pins are re-read for Claude and Pi, and unusable pins refuse before stopping the agent"
+}
+
+# A Claude secondmate refused by its provider moves to another declared account
+# for one launch through --provider-failover; its pin file is never edited, and
+# a plain relaunch afterwards returns to the pin.
+test_secondmate_provider_failover_moves_to_a_declared_account_for_one_launch() {
+  local dir out rc id=rl-sm-fo pin pin_before
+  dir=$(new_case sm-provider-failover-account "$id")
+  add_ship_task "$dir" "$id" claude
+  make_claude_auth_stub "$dir"
+  printf 'claude' > "$dir/fake/command"
+  printf 'claude' > "$dir/fake/becomes"
+  mkdir -p "$dir/wt/state" "$dir/wt/data" "$dir/wt/bin" "$dir/home/config/secondmate-accounts/$id" \
+    "$dir/mate" "$dir/charlie" "$dir/signed-out"
+  printf '%s\n' "$id" > "$dir/wt/.fm-secondmate-home"
+  printf '# agents\n' > "$dir/wt/AGENTS.md"
+  printf '# charter\n' > "$dir/wt/data/charter.md"
+  printf 'claude\n' > "$dir/home/config/secondmate-harness"
+  {
+    printf 'window=fmses:fm-%s\nendpoint_task_id=%s\n' "$id" "$id"
+    printf 'worktree=%s\nproject=%s\nhome=%s\n' "$dir/wt" "$dir/wt" "$dir/wt"
+    printf 'harness=claude\nkind=secondmate\nmode=secondmate\nyolo=off\nmodel=default\neffort=default\n'
+  } > "$dir/home/state/$id.meta"
+  : > "$dir/mate/.credentials.json"
+  : > "$dir/charlie/.credentials.json"
+  printf '%s\n' "$dir/mate" "$dir/charlie" "$dir/signed-out" > "$dir/home/config/claude-accounts"
+  pin="$dir/home/config/secondmate-accounts/$id/claude-account"
+  printf '%s\n' "$dir/mate" > "$pin"
+  pin_before=$(cksum < "$pin")
+
+  cp "$dir/home/state/$id.meta" "$dir/meta-before"
+  out=$(run_control "$dir" "$id" relaunch --account "$dir/charlie" --note "no failover"); rc=$?
+  expect_code 1 "$rc" "a secondmate --account without --provider-failover must refuse"$'\n'"$out"
+  assert_contains "$out" "only with --provider-failover" "the refusal names the provider-failover requirement"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "the refusal must happen before the running mate stops"
+  cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "the refusal must leave the mate record untouched"
+
+  for bad in "$dir/elsewhere" "$dir/signed-out"; do
+    out=$(run_control "$dir" "$id" relaunch --account "$bad" --provider-failover --note "bad account"); rc=$?
+    expect_code 1 "$rc" "a failover onto $bad must refuse"$'\n'"$out"
+    [ "$(cat "$dir/fake/command")" = claude ] || fail "the $bad refusal must happen before the running mate stops"
+  done
+
+  # Direct fm-spawn --relaunch --account on a secondmate must refuse both
+  # without --provider-failover and without fm-control's FM_CONTROL_RELAUNCH_TX,
+  # whether the endpoint is alive or dead.
+  printf 'zsh' > "$dir/fake/command"
+  out=$(run_spawn "$dir" "$id" --relaunch --account "$dir/charlie"); rc=$?
+  expect_code 2 "$rc" "direct fm-spawn --relaunch --account without --provider-failover must refuse"$'\n'"$out"
+  assert_contains "$out" "only with --relaunch --provider-failover" "direct spawn refusal names --provider-failover"
+  out=$(run_spawn "$dir" "$id" --relaunch --provider-failover --account "$dir/charlie"); rc=$?
+  expect_code 2 "$rc" "direct fm-spawn --relaunch --provider-failover --account without control tx must refuse"$'\n'"$out"
+  assert_contains "$out" "only through fm-control relaunch --provider-failover" "direct spawn refusal names fm-control relaunch --provider-failover"
+  printf 'claude' > "$dir/fake/command"
+
+  # Usage-limit picker close on a secondmate with --account --provider-failover (without --harness/--model)
+  # triggers endpoint-gone rebind and must pass FM_CONTROL_RELAUNCH_TX cleanly.
+  local sock
+  sock=$(trust_endpoint "$dir" "$id")
+  claude_limit_picker "$dir/fake/capture"
+  out=$(FM_FAKE_TMUX_SOCKET="$sock" FM_FAKE_TMUX_SERVER_PID=$$ \
+    run_control "$dir" "$id" relaunch --account "$dir/charlie" --provider-failover --note "usage limit"); rc=$?
+  expect_code 0 "$rc" "a secondmate provider failover onto charlie from a usage-limit picker should succeed"$'\n'"$out"
+  assert_contains "$(cat "$dir/fake/literal")" "CLAUDE_CONFIG_DIR='$dir/charlie'" "the replacement mate runs on charlie"
+  [ "$(meta_field "$dir" "$id" account)" = "$dir/charlie" ] || fail "the mate record names the account it now runs on"
+  [ "$(cksum < "$pin")" = "$pin_before" ] || fail "the mate pin file must not change"
+
+  : > "$dir/fake/literal"
+  printf '%s\n' 'ready' '❯ ' > "$dir/fake/capture"
+  out=$(run_control "$dir" "$id" relaunch --note "back home"); rc=$?
+  expect_code 0 "$rc" "a plain relaunch after the failover should succeed"$'\n'"$out"
+  assert_contains "$(cat "$dir/fake/literal")" "CLAUDE_CONFIG_DIR='$dir/mate'" "a plain relaunch returns the mate to its pin"
+  pass "fm-control relaunch: a secondmate provider failover moves to a declared account for one launch, pin untouched"
 }
 
 test_pi_exclude_tools_follow_the_relaunch() {
@@ -4882,16 +5021,27 @@ test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it() {
     pass "skipped: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so dispatch refuses automatic backlog transitions"
     return 0
   }
-  dir=$(new_case reverify rl40)
-  add_ship_task "$dir" rl40 claude
-  seed_backlog "$dir" rl40 in_flight
-  break_tasks_axi_start "$dir"
+  local priority
+  for priority in ordinary 0 1 2 3 4; do
+    dir=$(new_case "reverify-$priority" rl40)
+    add_ship_task "$dir" rl40 claude
+    seed_backlog "$dir" rl40 in_flight
+    if [ "$priority" != ordinary ]; then
+      tasks-axi update rl40 --priority "$priority" --file "$dir/home/data/backlog.md" >/dev/null
+      printf 'priority=%s\n' "$priority" >> "$dir/home/state/rl40.meta"
+    fi
+    break_tasks_axi_start "$dir"
 
-  out=$(run_control "$dir" rl40 relaunch --note "picking the work back up") || rc=$?
-  expect_code 0 "$rc" "a relaunch must not re-run a transition the row already reflects"$'\n'"$out"
-  [ "$(backlog_state "$dir" rl40)" = in_flight ] \
-    || fail "a relaunch changed an already In-flight item to $(backlog_state "$dir" rl40)"
-  pass "relaunch re-reads the backlog item instead of blindly re-running the transition"
+    rc=0
+    out=$(run_control "$dir" rl40 relaunch --note "picking the work back up") || rc=$?
+    expect_code 0 "$rc" "a $priority relaunch must not re-run a transition the row already reflects"$'\n'"$out"
+    [ "$(backlog_state "$dir" rl40)" = in_flight ] \
+      || fail "a relaunch changed an already In-flight item to $(backlog_state "$dir" rl40)"
+    if [ "$priority" != ordinary ]; then
+      assert_equals "$priority" "$(meta_field "$dir" rl40 priority)" "relaunch lost its priority"
+    fi
+  done
+  pass "relaunch preserves ordinary and prioritized In-flight items without rewriting the transition"
 }
 
 test_relaunch_moves_a_drifted_item_back_in_flight() {
@@ -5084,6 +5234,77 @@ SH
   pass "fm-control exit removes the dialog file before it releases the control lock"
 }
 
+test_tmux_guard_refusal_preserves_relaunch_record() {
+  local dir out rc
+  dir=$(new_case guard-refusal rlguard)
+  add_ship_task "$dir" rlguard claude
+  cp "$dir/home/state/rlguard.meta" "$dir/meta-before"
+  : > "$dir/fake/guard-refuse"
+  out=$(run_control "$dir" rlguard relaunch --note 'guard refusal'); rc=$?
+  expect_code 1 "$rc" "tmux guard must refuse relaunch"$'\n'"$out"
+  assert_contains "$out" 'did not reach a clean shell prompt' 'guard refusal should be explicit'
+  cmp -s "$dir/meta-before" "$dir/home/state/rlguard.meta" || fail 'guard refusal changed the task record'
+  [ ! -e "$dir/fake/launch" ] || fail 'guard refusal staged a replacement launch'
+  pass 'tmux guard refusal preserves the task record and does not launch'
+}
+
+test_tmux_late_guard_refusal_restores_relaunch_record() {
+  local dir out rc
+  dir=$(new_case late-guard-refusal rllate)
+  add_ship_task "$dir" rllate claude
+  cp "$dir/home/state/rllate.meta" "$dir/meta-before"
+  printf 'prior generation\n' > "$dir/home/state/rllate.droid-session-end"
+  printf 'intentional stop\n' > "$dir/home/state/.crew-stopped-rllate"
+  : > "$dir/fake/guard-refuse-after-wait"
+  out=$(run_control "$dir" rllate relaunch --note 'late guard refusal'); rc=$?
+  expect_code 1 "$rc" "late tmux guard must refuse relaunch"$'\n'"$out"
+  assert_contains "$out" 'left its clean shell prompt before launch delivery' 'late guard refusal should be explicit'
+  cmp -s "$dir/meta-before" "$dir/home/state/rllate.meta" || fail 'late guard refusal changed the task record'
+  [ "$(cat "$dir/home/state/rllate.droid-session-end" 2>/dev/null)" = 'prior generation' ] || fail 'late guard refusal removed the prior session-end marker'
+  [ -e "$dir/home/state/.crew-stopped-rllate" ] || fail 'late guard refusal did not restore the intentional-stop marker'
+  [ ! -e "$dir/fake/launch" ] || fail 'late guard refusal delivered a replacement launch'
+  pass 'late tmux guard refusal restores the task record and does not launch'
+}
+
+test_tmux_late_guard_signal_keeps_stop_marker() {
+  local dir control_pid spawn_pid rc i=0 ready release
+  dir=$(new_case late-guard-signal rlsig)
+  add_ship_task "$dir" rlsig claude
+  printf 'intentional stop\n' > "$dir/home/state/.crew-stopped-rlsig"
+  : > "$dir/fake/guard-refuse-after-wait"
+  make_cp_restore_failure_stub "$dir"
+  ready="$dir/stop-restore-ready"
+  release="$dir/stop-restore-release"
+  FM_REAL_CP=$(command -v cp) \
+    FM_FAKE_RESTORE_PAUSE_READY="$ready" \
+    FM_FAKE_RESTORE_PAUSE_RELEASE="$release" \
+    FM_FAKE_RESTORE_PAUSE="$dir/home/state/.crew-stopped-rlsig" \
+    run_control "$dir" rlsig relaunch --note 'late guard signal' > "$dir/control.out" 2>&1 &
+  # shellcheck disable=SC2031
+  control_pid=$!
+  while [ ! -e "$ready" ] && [ "$i" -lt 3000 ]; do
+    /bin/sleep 0.01
+    i=$((i + 1))
+  done
+  [ -e "$ready" ] || {
+    kill "$control_pid" 2>/dev/null || true
+    wait "$control_pid" 2>/dev/null || true
+    fail "late guard did not reach stop-marker restore"$'\n'"$(cat "$dir/control.out" 2>/dev/null || true)"
+  }
+  spawn_pid=$(pgrep -P "$control_pid" -f 'fm-spawn.sh' | head -1)
+  [ -n "$spawn_pid" ] || spawn_pid=$control_pid
+  kill -TERM "$spawn_pid" 2>/dev/null || true
+  : > "$release"
+  wait "$control_pid" >/dev/null 2>&1
+  rc=$?
+  [ "$rc" -ne 0 ] || fail "signalled late guard relaunch reported success"$'\n'"$(cat "$dir/control.out" 2>/dev/null || true)"
+  if [ ! -e "$dir/home/state/.crew-stopped-rlsig" ] &&
+    ! ls "$dir/home/state/".rlsig.stopped.pre-tmux-guard.* >/dev/null 2>&1; then
+    fail 'a signal during late restore deleted the stop snapshot without copying the marker back'
+  fi
+  pass 'late tmux guard keeps the stop marker or its snapshot if a signal arrives mid-restore'
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -5092,6 +5313,9 @@ test_relaunch_off_opencode_removes_tracked_wiring
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
+test_tmux_guard_refusal_preserves_relaunch_record
+test_tmux_late_guard_refusal_restores_relaunch_record
+test_tmux_late_guard_signal_keeps_stop_marker
 test_pooled_relaunch_custody_is_agy_only
 test_agy_relaunch_requires_treehouse_capabilities_before_stopping
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
@@ -5141,6 +5365,7 @@ test_account_list_relaunch_reuses_the_recorded_account
 test_account_list_relaunch_moves_only_on_explicit_account
 test_account_list_relaunch_refusals_happen_before_stop
 test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
+test_secondmate_provider_failover_moves_to_a_declared_account_for_one_launch
 test_pi_exclude_tools_follow_the_relaunch
 test_exclude_tools_refusals_happen_before_the_agent_stops
 test_explicit_model_wins_over_the_recorded_one

@@ -6,7 +6,7 @@
 # use at the same time: a heavy test suite, a local editor stack, a device.
 # Firstmate cannot see which part of a worker's life touches that resource, so
 # the captain declares how many workers the project admits on this machine, and
-# bin/fm-spawn.sh defers a fresh worker beyond that number instead of launching
+# bin/fm-spawn.sh defers a fresh ordinary worker beyond that number instead of launching
 # it only to spend full-context turns retrying the resource. A deferred task
 # keeps its queued backlog item and is dispatched again when a place frees.
 # Without a declaration nothing changes and dispatch stays uncapped
@@ -14,7 +14,8 @@
 #
 # This file is the single owner of the declaration format, of what holds a
 # place, and of the admission verdict. docs/configuration.md "Project capacity"
-# is the operator reference, and bin/fm-spawn.sh owns where the check runs.
+# is the operator reference, and bin/fm-spawn.sh owns where the check runs and
+# its priority-preemption exception.
 #
 # Declaration: config/project-capacity in the local root Firstmate home (the home
 # bin/fm-wake-lib.sh's fm_firstmate_root_home resolves), so every home on this
@@ -44,11 +45,16 @@
 #     are counted, and
 #   - has no recorded PR handoff: the pr= line bin/fm-pr-check.sh records when a
 #     worker's PR is ready, after which the worker waits on review or merge and
-#     no longer uses local resources.
-# A place therefore frees when a PR-based ship records its ready PR, or when any
-# task is cleaned up and its record removed. A local-only ship and a scout have
-# no recorded handoff and hold their place until cleanup. A worker that is
-# steered back into work after its PR handoff is not counted again.
+#     no longer uses local resources, and
+#   - is not finished: fm_task_record_is_finished in bin/fm-classify-lib.sh
+#     owns that predicate (a done or failed status outcome, a recorded PR
+#     handoff, or a written scout report releases the place).
+# A place therefore frees when a PR-based ship records its ready PR, when a
+# task's status log records a done or failed outcome, when a scout writes its
+# report, or when any task is cleaned up and its record removed. A worker that
+# is steered back into work after its PR handoff is not counted again. A worker
+# with a done or failed outcome counts again only after its status log records
+# a live event.
 # The declaration is matched by the spawning clone's directory name, so clones
 # of one origin share the cap only when they use that same directory name. A
 # clone of that origin under a different directory name finds no declaration
@@ -58,16 +64,17 @@
 # no place. Remote homes are never walked, because their workers run on another
 # machine.
 #
-# Race safety: bin/fm-spawn.sh evaluates admission while holding the shared
-# project lock and keeps holding it until the new task record is published, so
-# two concurrent spawns for one project can never both publish from the same
-# count. A spawn on an uncapped project can still publish a holder for a capped
+# Race safety: bin/fm-spawn.sh evaluates ordinary admission under the shared
+# project lock and holds it until the new task record is published, so two
+# concurrent ordinary spawns for one project never publish from the same count.
+# A spawn on an uncapped project can still publish a holder for a capped
 # same-origin clone, so every backend takes that lock whenever the declaration
 # caps any project; Orca, which otherwise never takes it, is included. Freeing a
 # place needs no lock, because removing a record or adding pr= only ever lowers
 # the count.
 #
 # Requires bin/fm-wake-lib.sh (root home, local homes, project lock path),
+# bin/fm-classify-lib.sh (fm_task_record_is_finished),
 # bin/fm-secondmate-registry-lib.sh (which the local-homes walk reads), and
 # bin/fm-backend.sh (fm_meta_get) to be sourced first. No side effects on source.
 
@@ -201,6 +208,7 @@ fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> 
       kind=$(fm_meta_get "$meta" kind)
       [ "$kind" != secondmate ] || continue
       [ -z "$(fm_meta_get "$meta" pr)" ] || continue
+      fm_task_record_is_finished "$meta" && continue
       project=$(fm_meta_get "$meta" project)
       [ -n "$project" ] || continue
       lock=
