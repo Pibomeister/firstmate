@@ -1,0 +1,12 @@
+wt v0.85.1
+✓ Created branch firstmate/worktrunk/lab179.ooU7nvkw from b346c85f22404b2a10331089574534390189ba0a and worktree @ {run-worktree}/.check179local/.firstmate-worktrunk/lab179.ooU7nvkw/checkout
+↳ To customize worktree locations, run wt config create
+Allocated {run-worktree}/.check179local/.firstmate-worktrunk/lab179.ooU7nvkw/checkout
+feedback removal exit=1
+{run-worktree}/.check179local/repository                                     b346c85 [main]
+{run-worktree}/.check179local/.firstmate-worktrunk/lab179.ooU7nvkw/checkout  b346c85 (detached HEAD)
+Review intact
+◎ Removing worktree @ {run-worktree}/.check179local/.firstmate-worktrunk/lab179.ooU7nvkw/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ {run-worktree}/.check179local/.firstmate-worktrunk/lab179.ooU7nvkw/checkout (detached HEAD, no branch to delete) (3 files · 158 B)
+ended removal exit=0
+{run-worktree}/.check179local/repository  b346c85 [main]

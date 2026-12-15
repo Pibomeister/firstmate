@@ -1,0 +1,46 @@
+ok - teardown leaves opencode's busy plugin in the returned pool worktree as on main
+test_orca_stale_record_refuses_live_review
+fm-teardown.sh task-x1 --force exit=1
+REFUSED: cannot canonicalize inspected worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/orca-stale-review/wt; preserving metadata.
+ok - Orca refuses a live ID when its recorded path is missing
+test_lavish_corrupt_store_refuses_teardown
+fm-teardown.sh task-x1 exit=1
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-corrupt-store/wt (cannot inspect Lavish sessions)
+ok - corrupt lavish session store fails closed and refuses teardown
+test_lavish_ended_and_retired_session_allows_teardown
+fm-teardown.sh task-x1 exit=0
+ok - ended and retired lavish session allows teardown
+test_lavish_ended_pending_feedback_refuses_teardown
+fm-teardown.sh task-x1 exit=1
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-ended-pending/wt (active Lavish session (feedback-pending /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-ended-pending/wt/.lavish/review.html))
+ok - teardown refuses when ended lavish session still has undelivered pending feedback
+test_lavish_feedback_session_refuses_ship_teardown
+fm-teardown.sh task-x1 exit=1
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-ship-feedback/wt (active Lavish session (feedback /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-ship-feedback/wt/.lavish/review.html))
+ok - ship teardown refuses when worktree holds a feedback-state lavish session
+test_lavish_forced_secondmate_child_worktree_open_session_refuses
+fm-teardown.sh sm-lavish --force exit=1
+REFUSED: retained child worktree (child-1) /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-secondmate-child/wt (active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-secondmate-child/wt/.lavish/review.html))
+ok - forced secondmate teardown refuses when a child worktree holds an active lavish session
+test_lavish_open_during_treehouse_retry
+fm-teardown.sh task-x1 exit=1
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-retry/wt (active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-retry/wt/.lavish/review.html))
+ok - a new Lavish session stops Treehouse before it retries
+test_lavish_open_session_refuses_even_with_force
+fm-teardown.sh task-x1 --force exit=1
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-force-refuse/wt (active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-force-refuse/wt/.lavish/review.html))
+ok - forced teardown still refuses when worktree holds an active lavish session
+test_lavish_open_session_refuses_scout_teardown
+fm-teardown.sh task-x1 exit=1
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-scout-open/wt (active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-scout-open/wt/.lavish/review.html))
+ok - scout teardown refuses when scratch worktree holds an open lavish session
+test_lavish_open_session_refuses_ship_teardown
+fm-teardown.sh task-x1 exit=1
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-ship-open/wt (active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.1paKyR/lavish-ship-open/wt/.lavish/review.html))
+ok - ship teardown refuses when worktree holds an open lavish session
+test_lavish_registration_alone_allows_teardown
+fm-teardown.sh task-x1 exit=0
+ok - a poll registration alone allows teardown
+test_lavish_sibling_prefix_open_session_allows_teardown
+fm-teardown.sh task-x1 exit=0
+ok - open lavish session in a sibling path prefix does not block teardown

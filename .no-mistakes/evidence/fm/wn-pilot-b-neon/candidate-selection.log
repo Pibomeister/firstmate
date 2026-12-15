@@ -1,0 +1,2 @@
+tests/fm-teardown.test.sh
+tests/fm-worktree-cleanup.test.sh

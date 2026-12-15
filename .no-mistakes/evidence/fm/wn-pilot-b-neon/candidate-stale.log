@@ -1,0 +1,8 @@
+Recorded checkout missing, synthetic Orca selector points to the live review
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validate179/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 161s) - full banner already printed this episode.
+REFUSED: cannot canonicalize inspected worktree {run-worktree}/.validate179/missing; preserving metadata.
+forced teardown exit 1
+worktree show --worktree id:lab::{run-worktree}/.validate179/review --json
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2
+Task retained, no close or remove request

@@ -1,0 +1,58 @@
+{run-worktree}/.check179/lab
+=== open ===
+worktree-cleanup: skip {run-worktree}/.check179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.check179/review active Lavish session (open {run-worktree}/.check179/review/.lavish/page.html)
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.check179/lab
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REFUSED: retained worktree {run-worktree}/.check179/review (active Lavish session (open {run-worktree}/.check179/review/.lavish/page.html))
+teardown exit 1
+Metadata unchanged
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+=== feedback ===
+worktree-cleanup: skip {run-worktree}/.check179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.check179/review active Lavish session (feedback {run-worktree}/.check179/alias/.lavish/page.html)
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.check179/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 3s) - full banner already printed this episode.
+REFUSED: retained worktree {run-worktree}/.check179/review (active Lavish session (feedback {run-worktree}/.check179/alias/.lavish/page.html))
+teardown exit 1
+Metadata unchanged
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+=== ended ===
+worktree-cleanup: skip {run-worktree}/.check179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.check179/review active Lavish session (feedback-pending {run-worktree}/.check179/review/.lavish/page.html)
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.check179/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 7s) - full banner already printed this episode.
+REFUSED: retained worktree {run-worktree}/.check179/review (active Lavish session (feedback-pending {run-worktree}/.check179/review/.lavish/page.html))
+teardown exit 1
+Metadata unchanged
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+=== corrupt ===
+worktree-cleanup: skip {run-worktree}/.check179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.check179/review cannot inspect Lavish sessions
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.check179/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 10s) - full banner already printed this episode.
+REFUSED: retained worktree {run-worktree}/.check179/review (cannot inspect Lavish sessions)
+teardown exit 1
+Metadata unchanged
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+=== inaccessible ===
+worktree-cleanup: skip {run-worktree}/.check179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.check179/review cannot inspect Lavish sessions
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.check179/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 13s) - full banner already printed this episode.
+REFUSED: retained worktree {run-worktree}/.check179/review (cannot inspect Lavish sessions)
+teardown exit 1
+Metadata unchanged
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0

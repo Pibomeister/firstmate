@@ -1,0 +1,7 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.check179/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 33s) - full banner already printed this episode.
+REFUSED: cannot canonicalize inspected worktree {run-worktree}/.check179/missing; preserving metadata.
+teardown exit 1
+Metadata unchanged
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+worktree show --worktree id:lab::{run-worktree}/.check179/review --json

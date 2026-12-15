@@ -1,0 +1,10 @@
+not ok - real repository portable-serial lane must have 0 unhinted scripts, got 1
+FM_TEST_END 2026-12-15T02:17:49Z tests/fm-test-run.test.sh exit=1 duration_ms=697130 gate_skip=false
+FM_TEST_END 2026-12-15T02:57:59Z tests/fm-teardown.test.sh exit=0 duration_ms=2410015 gate_skip=false
+FM_TEST_END 2026-12-15T02:58:06Z tests/fm-gotmp.test.sh exit=0 duration_ms=6992 gate_skip=false
+FM_TEST_END 2026-12-15T03:08:38Z tests/fm-backend-orca.test.sh exit=0 duration_ms=631391 gate_skip=false
+FM_TEST_END 2026-12-15T03:11:52Z tests/fm-worktree-cleanup.test.sh exit=0 duration_ms=193988 gate_skip=false
+not ok - the forced Orca run did not report the close it could not make
+FM_TEST_END 2026-12-15T03:14:08Z tests/fm-teardown-endpoint-safety.test.sh exit=1 duration_ms=136666 gate_skip=false
+error: task wt-test-30085's endpoint reads 'alive'; a relaunch requires a positively agent-free endpoint (stop the agent first with bin/fm-control.sh wt-test-30085 exit)
+FM_TEST_END 2026-12-15T03:14:41Z tests/fm-worktrunk.test.sh exit=1 duration_ms=32323 gate_skip=false

@@ -1,0 +1,9 @@
+ref: refs/heads/fm/task-x1
+Feedback published after HEAD changed to 6485f8f76da946e164920301889e3c443239defe
+teardown exit 1
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 71s) - full banner already printed this episode.
+teardown: reaping leaked worktree process(es) for task-x1: 6725 20966
+teardown: force-killing leaked worktree process(es) for task-x1: 20966
+error: the orca endpoint worktree:{run-worktree}/.guard-check/home/orca/workspaces/demo/review for task-x1 could not be closed, so it may still be live.
+error: stopping this cleanup without removing the task's records, so the record naming worktree:{run-worktree}/.guard-check/home/orca/workspaces/demo/review is still here to reconcile from.
+error: if this task carries a backlog transition, session start keeps its pending close unreplayed and the record in place until a teardown rerun verifies cleanup.

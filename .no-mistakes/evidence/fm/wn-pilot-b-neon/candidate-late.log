@@ -1,0 +1,12 @@
+Synthetic merged PR lookup publishes feedback after the initial inspection
+worktree-cleanup: skip {run-worktree}/.validate179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.validate179/review active Lavish session (feedback {run-worktree}/.validate179/review/.lavish/page.html)
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2
+Cache retained
+Clear feedback, leave sibling open
+worktree-cleanup: skip {run-worktree}/.validate179/lab/projects/demo main checkout
+worktree-cleanup: prune caches {run-worktree}/.validate179/review: .cache
+worktree-cleanup: remove {run-worktree}/.validate179/review pull request MERGED https://github.com/example/demo/pull/7
+{run-worktree}/.validate179/lab/projects/demo  2f71d49 [main]
+  fm/task-x1
+* main

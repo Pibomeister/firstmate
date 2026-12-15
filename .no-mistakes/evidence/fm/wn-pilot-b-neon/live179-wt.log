@@ -1,0 +1,12 @@
+wt v0.85.1
+✓ Created branch firstmate/worktrunk/task-x1.WPTYlHVH from 6c6166e6e1ea9a7f2657326604fb489fc31daee0 and worktree @ {run-worktree}/.check179/lab/projects/.firstmate-worktrunk/task-x1.WPTYlHVH/checkout
+↳ To customize worktree locations, run wt config create
+Intact {run-worktree}/.check179/lab/projects/.firstmate-worktrunk/task-x1.WPTYlHVH/checkout/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+releasing
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.check179/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 57s) - full banner already printed this episode.
+◎ Removing worktree @ {run-worktree}/.check179/lab/projects/.firstmate-worktrunk/task-x1.WPTYlHVH/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ {run-worktree}/.check179/lab/projects/.firstmate-worktrunk/task-x1.WPTYlHVH/checkout (detached HEAD, no branch to delete) (3 files · 172 B)
+teardown task-x1 complete (window firstmate:fm-task-x1, worktree {run-worktree}/.check179/lab/projects/.firstmate-worktrunk/task-x1.WPTYlHVH/checkout)
+Backlog: task-x1 just finished (this home keeps no markdown backlog at {run-worktree}/.check179/lab/data/backlog.md). Update {run-worktree}/.check179/lab/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+Cleared feedback, checkout and metadata removed

@@ -1,0 +1,27 @@
+[
+  {
+    "status": "ended",
+    "file": "{run-worktree}/.guard-check/home/orca/workspaces/demo/review/.lavish/review.html",
+    "pending_prompts": 0
+  },
+  {
+    "status": "open",
+    "file": "{run-worktree}/.guard-check/home/orca/workspaces/demo/review-sibling/.lavish/review.html",
+    "pending_prompts": null
+  }
+]
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.guard-check/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 139s) - full banner already printed this episode.
+teardown: 0 Orca terminal(s) closed across 1 environment(s) for task task-x1
+teardown task-x1 complete (window term-task-x1, worktree {run-worktree}/.guard-check/home/orca/workspaces/demo/review)
+Backlog: task-x1 just finished (this home keeps no markdown backlog at {run-worktree}/.guard-check/lab/data/backlog.md). Update {run-worktree}/.guard-check/lab/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+Removed checkout and task record. Sibling review intact.
+Retry after Orca selector and directory are absent
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.guard-check/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 163s) - full banner already printed this episode.
+selector_not_found
+selector_not_found
+warning: Orca selector and recorded path {run-worktree}/.guard-check/home/orca/workspaces/demo/review are absent, treating it as already removed
+teardown task-x1 complete (window term-task-x1, worktree {run-worktree}/.guard-check/home/orca/workspaces/demo/review)
+Backlog: task-x1 just finished (this home keeps no markdown backlog at {run-worktree}/.guard-check/lab/data/backlog.md). Update {run-worktree}/.guard-check/lab/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+Recovered stale metadata.

@@ -1,0 +1,7 @@
+fm-teardown.sh orca-strand --force exit=1
+REFUSED: cannot resolve Orca worktree id worktree-9::/orca/worktree-9 to a path; preserving metadata.
+fm-teardown.sh orca-strand --force exit=1
+error: the orca endpoint term-7 for orca-strand could not be closed, so it may still be live.
+fm-teardown.sh orca-strand exit=1
+REFUSED: cannot resolve Orca worktree id worktree-9::/orca/worktree-9 to a path; preserving metadata.
+ok - fm-teardown: an Orca close its missing CLI never attempted refuses even under --force, keeping the record naming the terminal

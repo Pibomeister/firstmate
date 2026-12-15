@@ -1,0 +1,42 @@
+test_ended_and_retired_lavish_session_allows_removal
+ok - ended and retired lavish session allows worktree removal
+worktree-cleanup: remove /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-ended-allow/linked pull request MERGED https://github.com/example/repo/pull/7
+worktree-cleanup: skip /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-ended-allow/repo main checkout
+test_ended_lavish_session_with_pending_feedback_keeps_worktree
+ok - ended lavish session with undelivered pending feedback keeps the worktree
+worktree-cleanup: report /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-ended-pending/linked active Lavish session (feedback-pending /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-ended-pending/linked/.lavish/review.html)
+worktree-cleanup: skip /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-ended-pending/repo main checkout
+test_feedback_lavish_session_keeps_worktree
+ok - feedback-state lavish session keeps the worktree
+worktree-cleanup: report /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-feedback/linked active Lavish session (feedback /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-feedback/linked/.lavish/review.html)
+worktree-cleanup: skip /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-feedback/repo main checkout
+test_lavish_open_during_orca_invalidation
+ok - feedback arriving during cache invalidation prevents Orca removal
+worktree-cleanup: report /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-orca-late/linked active Lavish session (feedback /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-orca-late/linked/.lavish/review.html)
+worktree-cleanup: skip /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-orca-late/repo main checkout
+test_lavish_open_during_pr_lookup
+ok - reviews opened during PR lookup stop pruning and removal
+worktree-cleanup: report /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-late-cache/linked active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-late-cache/linked/.lavish/review.html)
+worktree-cleanup: skip /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-late-cache/repo main checkout
+worktree-cleanup: report /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-late-clean/linked active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-late-clean/linked/.lavish/review.html)
+worktree-cleanup: skip /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-late-clean/repo main checkout
+test_lavish_registration_alone_allows_removal
+ok - a poll registration alone allows worktree removal
+worktree-cleanup: remove /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-procevent/linked pull request MERGED https://github.com/example/repo/pull/7
+worktree-cleanup: skip /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-procevent/repo main checkout
+test_lavish_store_lookup_errors_refuse_cleanup
+ok - store and ancestor lookup errors refuse cleanup while absence allows it
+worktree-cleanup: report /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-lookup/linked cannot inspect Lavish sessions
+worktree-cleanup: skip /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-lookup/repo main checkout
+test_open_lavish_session_keeps_worktree
+ok - open lavish session keeps the worktree and names the session without leaking content
+worktree-cleanup: report /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-open/linked active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-open/linked/.lavish/review.html)
+worktree-cleanup: skip /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-open/repo main checkout
+test_sibling_prefix_lavish_session_does_not_block_removal
+ok - open lavish session in a sibling path prefix does not block worktree removal
+worktree-cleanup: remove /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-sibling-prefix/linked pull request MERGED https://github.com/example/repo/pull/7
+worktree-cleanup: skip /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-sibling-prefix/repo main checkout
+test_unreadable_lavish_store_keeps_worktree
+ok - corrupt lavish session store fails closed and keeps the worktree
+worktree-cleanup: report /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-corrupt/linked cannot inspect Lavish sessions
+worktree-cleanup: skip /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-worktree-cleanup.Zb0ugs/lavish-corrupt/repo main checkout

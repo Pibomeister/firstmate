@@ -1,0 +1,87 @@
+ok - teardown leaves opencode's busy plugin in the returned pool worktree as on main
+exit=1 ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 3s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-ship-open/wt (active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-ship-open/wt/.lavish/review.html))
+ok - ship teardown refuses when worktree holds an open lavish session
+exit=1 ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 2s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-ship-feedback/wt (active Lavish session (feedback /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-ship-feedback/wt/.lavish/review.html))
+ok - ship teardown refuses when worktree holds a feedback-state lavish session
+exit=1 ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 1s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-ended-pending/wt (active Lavish session (feedback-pending /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-ended-pending/wt/.lavish/review.html))
+ok - teardown refuses when ended lavish session still has undelivered pending feedback
+exit=1 ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 2s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-scout-open/wt (active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-scout-open/wt/.lavish/review.html))
+ok - scout teardown refuses when scratch worktree holds an open lavish session
+exit=1 ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 2s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-force-refuse/wt (active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-force-refuse/wt/.lavish/review.html))
+ok - forced teardown still refuses when worktree holds an active lavish session
+exit=1 ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 2s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+fatal: Unable to create 'index.lock': File exists.
+teardown: worktree return failed with transient git lock (/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-retry/project/.git/worktrees/wt/index.lock); waiting 1s and retrying (1/3)
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-retry/wt (active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-retry/wt/.lavish/review.html))
+error: treehouse return failed for worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-retry/wt; teardown aborted
+ok - a new Lavish session stops Treehouse before it retries
+ok - a poll registration alone allows teardown
+exit=1 ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 1s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REFUSED: retained worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-corrupt-store/wt (cannot inspect Lavish sessions)
+ok - corrupt lavish session store fails closed and refuses teardown
+ok - ended and retired lavish session allows teardown
+ok - open lavish session in a sibling path prefix does not block teardown
+exit=1 ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 1s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REFUSED: retained child worktree (child-1) /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-secondmate-child/wt (active Lavish session (open /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.cinWa5/lavish-secondmate-child/wt/.lavish/review.html))
+ok - forced secondmate teardown refuses when a child worktree holds an active lavish session

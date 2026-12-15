@@ -1,0 +1,29 @@
+=== open ===
+worktree-cleanup: report {run-worktree}/.guard-check/home/orca/workspaces/demo/review active Lavish session (open {run-worktree}/.guard-check/home/orca/workspaces/demo/review/.lavish/review.html)
+fm-teardown.sh task-x1 --force exit 1
+REFUSED: retained worktree {run-worktree}/.guard-check/home/orca/workspaces/demo/review (active Lavish session (open {run-worktree}/.guard-check/home/orca/workspaces/demo/review/.lavish/review.html))
+Retained original HTML, Git HEAD and task metadata
+=== feedback ===
+worktree-cleanup: report {run-worktree}/.guard-check/home/orca/workspaces/demo/review active Lavish session (feedback {run-worktree}/.guard-check/alias/.lavish/review.html)
+fm-teardown.sh task-x1 --force exit 1
+REFUSED: retained worktree {run-worktree}/.guard-check/home/orca/workspaces/demo/review (active Lavish session (feedback {run-worktree}/.guard-check/alias/.lavish/review.html))
+Retained original HTML, Git HEAD and task metadata
+=== ended-pending ===
+worktree-cleanup: report {run-worktree}/.guard-check/home/orca/workspaces/demo/review active Lavish session (feedback-pending {run-worktree}/.guard-check/home/orca/workspaces/demo/review/.lavish/review.html)
+fm-teardown.sh task-x1 --force exit 1
+REFUSED: retained worktree {run-worktree}/.guard-check/home/orca/workspaces/demo/review (active Lavish session (feedback-pending {run-worktree}/.guard-check/home/orca/workspaces/demo/review/.lavish/review.html))
+Retained original HTML, Git HEAD and task metadata
+=== corrupt ===
+worktree-cleanup: report {run-worktree}/.guard-check/home/orca/workspaces/demo/review cannot inspect Lavish sessions
+fm-teardown.sh task-x1 --force exit 1
+REFUSED: retained worktree {run-worktree}/.guard-check/home/orca/workspaces/demo/review (cannot inspect Lavish sessions)
+Retained original HTML, Git HEAD and task metadata
+=== denied ===
+worktree-cleanup: report {run-worktree}/.guard-check/home/orca/workspaces/demo/review cannot inspect Lavish sessions
+fm-teardown.sh task-x1 --force exit 1
+REFUSED: retained worktree {run-worktree}/.guard-check/home/orca/workspaces/demo/review (cannot inspect Lavish sessions)
+Retained original HTML, Git HEAD and task metadata
+=== stale ===
+fm-teardown.sh task-x1 --force exit 1
+REFUSED: cannot canonicalize inspected worktree {run-worktree}/.guard-check/absent; preserving metadata.
+Retained original HTML, Git HEAD and task metadata

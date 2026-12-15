@@ -1,0 +1,58 @@
+{run-worktree}/.validate179/lab
+=== open ===
+worktree-cleanup: skip {run-worktree}/.validate179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.validate179/review active Lavish session (open {run-worktree}/.validate179/review/.lavish/page.html)
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validate179/lab
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REFUSED: retained worktree {run-worktree}/.validate179/review (active Lavish session (open {run-worktree}/.validate179/review/.lavish/page.html))
+forced teardown exit 1
+Task record unchanged
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2
+=== feedback ===
+worktree-cleanup: skip {run-worktree}/.validate179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.validate179/review active Lavish session (feedback {run-worktree}/.validate179/alias/.lavish/page.html)
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validate179/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 3s) - full banner already printed this episode.
+REFUSED: retained worktree {run-worktree}/.validate179/review (active Lavish session (feedback {run-worktree}/.validate179/alias/.lavish/page.html))
+forced teardown exit 1
+Task record unchanged
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2
+=== ended ===
+worktree-cleanup: skip {run-worktree}/.validate179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.validate179/review active Lavish session (feedback-pending {run-worktree}/.validate179/review/.lavish/page.html)
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validate179/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 5s) - full banner already printed this episode.
+REFUSED: retained worktree {run-worktree}/.validate179/review (active Lavish session (feedback-pending {run-worktree}/.validate179/review/.lavish/page.html))
+forced teardown exit 1
+Task record unchanged
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2
+=== corrupt ===
+worktree-cleanup: skip {run-worktree}/.validate179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.validate179/review cannot inspect Lavish sessions
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validate179/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 9s) - full banner already printed this episode.
+REFUSED: retained worktree {run-worktree}/.validate179/review (cannot inspect Lavish sessions)
+forced teardown exit 1
+Task record unchanged
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2
+=== inaccessible ===
+worktree-cleanup: skip {run-worktree}/.validate179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.validate179/review cannot inspect Lavish sessions
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validate179/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 13s) - full banner already printed this episode.
+REFUSED: retained worktree {run-worktree}/.validate179/review (cannot inspect Lavish sessions)
+forced teardown exit 1
+Task record unchanged
+HTML intact at HEAD 2f71d498320d63ff949623f19471ebf244ae58e2

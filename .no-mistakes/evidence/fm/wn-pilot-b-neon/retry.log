@@ -1,0 +1,7 @@
+ref: refs/heads/fm/retry
+Feedback published after HEAD changed to 6485f8f76da946e164920301889e3c443239defe
+teardown exit 1
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.guard-check/lab
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 106s) - full banner already printed this episode.
+teardown: 0 Orca terminal(s) closed across 1 environment(s) for task task-x1
+REFUSED: Orca worktree removal failed for task task-x1 at {run-worktree}/.guard-check/home/orca/workspaces/demo/review: REFUSED: retained Orca worktree {run-worktree}/.guard-check/home/orca/workspaces/demo/review (active Lavish session (feedback {run-worktree}/.guard-check/home/orca/workspaces/demo/review/.lavish/review.html)); preserving metadata.

@@ -1,0 +1,11 @@
+wt v0.85.1
+✓ Created branch firstmate/worktrunk/demo.4xoTn0X9 from c87b8bf03dafda1f51c8c6c92e14fc4c59aec1e3 and worktree @ {run-worktree}/.validation179/.firstmate-worktrunk/demo.4xoTn0X9/checkout
+↳ To customize worktree locations, run wt config create
+fm_worktrunk_remove --force (feedback) exit=1
+{run-worktree}/.validation179/project                                      c87b8bf [main]
+{run-worktree}/.validation179/.firstmate-worktrunk/demo.4xoTn0X9/checkout  c87b8bf (detached HEAD)
+retained
+◎ Removing worktree @ {run-worktree}/.validation179/.firstmate-worktrunk/demo.4xoTn0X9/checkout... (detached HEAD, no branch to delete)
+✓ Removed worktree @ {run-worktree}/.validation179/.firstmate-worktrunk/demo.4xoTn0X9/checkout (detached HEAD, no branch to delete) (3 files · 157 B)
+fm_worktrunk_remove --force (ended) exit=0
+{run-worktree}/.validation179/project  c87b8bf [main]

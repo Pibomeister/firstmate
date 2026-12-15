@@ -1,0 +1,9 @@
+worktree-cleanup: skip {run-worktree}/.check179/lab/projects/demo main checkout
+worktree-cleanup: report {run-worktree}/.check179/review active Lavish session (feedback {run-worktree}/.check179/review/.lavish/page.html)
+Intact {run-worktree}/.check179/review/.lavish/page.html at 6c6166e6e1ea9a7f2657326604fb489fc31daee0
+Cache retained after review opened during PR lookup
+worktree-cleanup: skip {run-worktree}/.check179/lab/projects/demo main checkout
+worktree-cleanup: prune caches {run-worktree}/.check179/review: .cache
+worktree-cleanup: remove {run-worktree}/.check179/review pull request MERGED https://github.com/example/demo/pull/7
+{run-worktree}/.check179/lab/projects/demo  6c6166e [main]
+Ended review removed, sibling intact
