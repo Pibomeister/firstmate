@@ -2982,7 +2982,7 @@ mr_converge_prompt() {
   printf '%s\n' \
     'Besides your prose, record each finding as one line that starts at the beginning of the line:' \
     'FINDING: <P0|P1|P2|P3> | <category> | <introduced|pre-existing> | <path>:<line> | <cause-key> | <one-sentence text>' \
-    'category is one of correctness, security, destructive, data-loss, convention, reuse, test-gap, docs. P0 is a wrong merge, data loss or a security defect, P1 a defect in ordinary use, P2 an edge case outside ordinary use, and P3 a note. P2 and P3 never block. <path> is relative to the repository root. <cause-key> is lowercase words joined by single hyphens; use the same <cause-key> across findings that share a theme.' \
+    'category is one of correctness, security, destructive, data-loss, convention, reuse, test-gap, docs. P0 is a wrong merge, data loss or a security defect, P1 a defect in ordinary use, P2 an edge case outside ordinary use, and P3 a note. P2 and P3 never block. <path> is relative to the repository root. <cause-key> is lowercase words joined by single hyphens.' \
     'A security, destructive or data-loss finding adds this line directly after its FINDING line:' \
     'RISK: <the asset at risk> -> <the action that harms it>'
   if [ -n "$MR_COVERED" ] && [ "$MR_REPRO" = on ]; then

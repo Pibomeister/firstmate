@@ -1317,8 +1317,6 @@ test_converge_prompts_require_reporting_all_same_theme_instances_in_one_round() 
   expect_code 1 "$rc" "converge same-theme full: run did not block ($(cat "$CASE/stderr"))"
   assert_grep 'When a finding has a theme or recurring root cause, search the whole change for every instance of that theme and report all of them in this same round rather than flagging one instance at a time.' "$STUB/claude.prompt" \
     "converge same-theme full: prompt lacks the whole-change same-theme reporting rule"
-  assert_grep 'use the same <cause-key> across findings that share a theme.' "$STUB/claude.prompt" \
-    "converge same-theme full: prompt lacks shared <cause-key> guidance"
 
   run_review respond "$PR_URL" --finding F1 --response fixed || fail "converge same-theme: respond fixed failed"
   converge_next_head 'fix all instances'
