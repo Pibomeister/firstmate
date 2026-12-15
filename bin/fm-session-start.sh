@@ -982,7 +982,7 @@ fm_task_pr_url() {  # <meta> <status-file>
 # fm_task_age <meta>: age since spawn (spawn_gen epoch, else the meta file's
 # mtime) as Nd/Nh/Nm, or "-" when neither is readable.
 fm_task_age() {  # <meta>
-  local meta=$1 gen epoch now secs mtime
+  local meta=$1 gen epoch now mtime
   gen=$(fm_meta_get "$meta" spawn_gen)
   epoch=${gen#s}
   epoch=${epoch%%.*}
@@ -993,13 +993,7 @@ fm_task_age() {  # <meta>
     epoch=$mtime
   fi
   now=$(date +%s 2>/dev/null || printf '')
-  case "$now" in ''|*[!0-9]*) printf '-'; return 0 ;; esac
-  secs=$((now - epoch))
-  [ "$secs" -ge 0 ] 2>/dev/null || secs=0
-  if [ "$secs" -ge 86400 ]; then printf '%dd' $((secs / 86400));
-  elif [ "$secs" -ge 3600 ]; then printf '%dh' $((secs / 3600));
-  elif [ "$secs" -ge 60 ]; then printf '%dm' $((secs / 60));
-  else printf '%ds' "$secs"; fi
+  fm_task_age_from_epoch "$now" "$epoch"
 }
 
 # is_stale_task <endpoint> <pr> <age>: delegates to bin/fm-classify-lib.sh's
@@ -2074,7 +2068,7 @@ print_startup_task_observations() {
   local task_state task_pr task_age task_project
   local META_FOUND STALE_COUNT STALE_ENTRIES ORPHAN_STATUS_FOUND
   local snap_out='' ep_batch_in='' ep_batch_out='' ep_batch_rc=0 ep_batch_ok=0
-  local rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target
+  local rec_id rec_proj rec_state rec_pr rec_epoch rec_win rec_backend rec_target observation_epoch
   local ep_line ep_k ep_v found_ep
   local -a meta_rows=()
   local -a orphan_rows=()
@@ -2171,17 +2165,8 @@ print_startup_task_observations() {
         my @st = stat($mp);
         $epoch = $st[9] if @st;
       }
-      my $age = "-";
-      if ($epoch ne "" && $epoch =~ /\A[0-9]+\z/) {
-        my $secs = $now - $epoch;
-        $secs = 0 if $secs < 0;
-        if ($secs >= 86400) { $age = int($secs / 86400) . "d"; }
-        elsif ($secs >= 3600) { $age = int($secs / 3600) . "h"; }
-        elsif ($secs >= 60) { $age = int($secs / 60) . "m"; }
-        else { $age = $secs . "s"; }
-      }
-      for ($id, $proj, $st_word, $pr, $age, $win, $be, $tgt) { tr/\x1f\t\r\n/    /; }
-      print join($sep, "M", $id, $proj, $st_word, $pr, $age, $win, $be, $tgt), "\n";
+      for ($id, $proj, $st_word, $pr, $win, $be, $tgt) { tr/\x1f\t\r\n/    /; }
+      print join($sep, "M", $id, $proj, $st_word, $pr, $now, $epoch, $win, $be, $tgt), "\n";
     }
     my @statuses = grep { !/\A\./ && /\.status\z/ && -f "$state_dir/$_" } @entries;
     for my $f (@statuses) {
@@ -2219,7 +2204,7 @@ EOF
   if [ "${#meta_rows[@]}" -gt 0 ]; then
     META_FOUND=1
     for ep_line in "${meta_rows[@]}"; do
-      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target <<EOF
+      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr observation_epoch rec_epoch rec_win rec_backend rec_target <<EOF
 $ep_line
 EOF
       if [ -n "$rec_win" ]; then
@@ -2250,14 +2235,14 @@ EOF
     fi
 
     for ep_line in "${meta_rows[@]}"; do
-      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target <<EOF
+      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr observation_epoch rec_epoch rec_win rec_backend rec_target <<EOF
 $ep_line
 EOF
       id=$rec_id
       task_project=$rec_proj
       task_state=$rec_state
       task_pr=$rec_pr
-      task_age=$rec_age
+      fm_task_age_from_epoch "$observation_epoch" "$rec_epoch" task_age
       window=$rec_win
       backend=$rec_backend
       target=$rec_target

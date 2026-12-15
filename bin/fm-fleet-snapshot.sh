@@ -1184,9 +1184,9 @@ snapshot_preload_tmux_panes() {
     idx=$((idx + 1))
   done
   [ "$need_tmux" -eq 1 ] || return 0
-  if fm_run_timed_cmd "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
+  if LC_ALL=C fm_run_timed_cmd "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
     tmux list-panes -a -F $'#{session_name}\x1f#{window_id}\x1f#{window_index}\x1f#{pane_id}\x1f#{pane_index}\x1f#{window_name}' \
-    > "$out_file" 2>/dev/null; then
+    > "$out_file" 2>"$out_file.err"; then
     local session window_id window_index pane_id pane_index window_name
     while IFS=$'\x1f' read -r session window_id window_index pane_id pane_index window_name; do
       [[ -n "$session" && "$window_id" =~ ^@[0-9]+$ && "$window_index" =~ ^[0-9]+$ &&
@@ -1195,6 +1195,10 @@ snapshot_preload_tmux_panes() {
     if [ -s "$out_file" ] && [ -z "$session$window_id$window_index$pane_id$pane_index$window_name" ]; then
       SNAPSHOT_TMUX_PANES_FILE=$out_file
     fi
+  elif [ "$?" -eq 1 ] && [ "$OUTPUT_MODE" = secondmate-home-summary ] &&
+      [ ! -s "$out_file" ] && fm_backend_source tmux &&
+      fm_backend_tmux_server_absent "$(<"$out_file.err")"; then
+    SNAPSHOT_TMUX_PANES_FILE=$out_file
   fi
 }
 
@@ -1312,7 +1316,7 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
       mtime=$(file_mtime_epoch "$meta")
       case "$mtime" in ''|*[!0-9]*) epoch='' ;; *) epoch=$mtime ;; esac
     fi
-    age=$(fm_task_age_from_epoch "$SNAPSHOT_EPOCH" "$epoch")
+    fm_task_age_from_epoch "$SNAPSHOT_EPOCH" "$epoch" age
     if ! fm_is_stale_task unknown - "$age"; then
       printf 'keep\037%s\037\037\n' "$id" >> "$out_file"
       continue
@@ -1344,9 +1348,70 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
   done
 }
 
+snapshot_stale_endpoint_state() {
+  local backend=$1 target=$2 rc=0 session
+  case "$backend" in
+    tmux)
+      case "$target" in @*|%*|*:*:*) return 1 ;; esac
+      session=${target%%:*}
+      [ -n "${session#=}" ] && fm_backend_source tmux || return 1
+      fm_backend_tmux_window_inventory "=${session#=}" >/dev/null || rc=$?
+      [ "$rc" -eq 2 ] && printf missing
+      ;;
+    orca)
+      fm_backend_source orca || return 1
+      fm_backend_orca_terminal_exists "$target" || rc=$?
+      [ "$rc" -eq 1 ] && printf missing
+      ;;
+    *) fm_backend_agent_state "$backend" "$target" ;;
+  esac
+}
+
+snapshot_ship_has_no_runs() {
+  local meta=$1 id=$2 wt branch head run_out
+  local FM_GIT_PRELOAD_FILE=$SNAPSHOT_GIT_PRELOAD_FILE
+  local FM_NM_PRELOADED_DIR=$SNAPSHOT_NM_BATCH_DIR FM_NM_PRELOADED_KEY=$id
+  fm_meta_get_into wt "$meta" worktree
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  if ! fm_nm_worktree_git_preloaded_into "$wt" branch head; then
+    branch=$(fm_run_timed_cmd "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null) || return 1
+  fi
+  [ -n "$branch" ] || return 1
+  if [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] &&
+      fm_nm_snapshot_load_worktree "$wt" "$branch" "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" "${FM_CREW_STATE_RUNS_LIMIT:-200}" "$(fm_nm_status_snapshot_path "$STATE")"; then
+    run_out=$NM_SNAPSHOT_STATUS_OUT
+  else
+    run_out=$(fm_nm_run_checked "$wt" "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" axi status) || return 1
+  fi
+  [ "$(fm_nm_strip_quotes "$(fm_nm_field "$run_out" current_branch)")" = "$branch" ] &&
+    [ "$(fm_nm_strip_quotes "$(fm_nm_field "$run_out" runs_on_current_branch)")" = 0 ]
+}
+
+snapshot_check_stale_task() {
+  local bucket=$1 id=$2 backend=$3 target=$4 kind decisions meta="$SNAPSHOT_TASK_DIR/$2.meta" rc=0 state
+  if [ "$bucket" = probe ]; then
+    if [ "$backend" = tmux ] && [ -n "$SNAPSHOT_TMUX_PANES_FILE" ]; then
+      fm_tmux_preload_target_exists "$target" "$SNAPSHOT_TMUX_PANES_FILE" || rc=$?
+      [ "$rc" -eq 1 ] || return 0
+    else
+      state=$(fm_run_timed_fn "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" snapshot_stale_endpoint_state "$backend" "$target" 2>/dev/null) || return 0
+      [ "$state" = missing ] || return 0
+    fi
+  fi
+  fm_meta_get_into kind "$meta" kind
+  status_open_decisions_into decisions "$SNAPSHOT_TASK_DIR/$id.status" "${kind:-ship}" || return 1
+  [ -z "$decisions" ] || return 0
+  case "${kind:-ship}" in
+    ship) snapshot_ship_has_no_runs "$meta" "$id" || return 0 ;;
+    scout) ;;
+    *) return 0 ;;
+  esac
+  : > "$SNAPSHOT_TASK_DIR/$id.stale"
+}
+
 snapshot_filter_stale_metas() {
   local prescreen_file="$SNAPSHOT_TASK_DIR/stale-prescreen.tsv"
-  local bucket id backend target meta status_file kind decisions rc idx=0 kept=0
+  local bucket id backend target meta status_file idx=0 kept=0
   local -a retained=()
   while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
     meta=${SNAPSHOT_TASK_METAS[idx]}
@@ -1363,28 +1428,25 @@ snapshot_filter_stale_metas() {
     snapshot_prescreen_stale_bash "$prescreen_file" || return 1
   fi
 
+  snapshot_window_reset
   while IFS=$'\x1f' read -r bucket id backend target; do
-    meta="$SNAPSHOT_TASK_DIR/$id.meta"
-    status_file="$SNAPSHOT_TASK_DIR/$id.status"
-    if [ "$bucket" = probe ] && [ "$backend" = tmux ] && [ -n "$SNAPSHOT_TMUX_PANES_FILE" ]; then
-      rc=0
-      fm_tmux_preload_target_exists "$target" "$SNAPSHOT_TMUX_PANES_FILE" || rc=$?
-      [ "$rc" -ne 1 ] || bucket=dead
-    fi
-    if [ "$bucket" = dead ] || [ "$bucket" = stale_unknown ]; then
-      fm_meta_get_into kind "$meta" kind
-      status_open_decisions_into decisions "$status_file" "${kind:-ship}" || return 1
-      if [ -z "$decisions" ] && [ ! -L "$STATE/$id.meta" ] &&
-          cmp -s "$meta" "$STATE/$id.meta"; then
-        SNAPSHOT_SKIPPED_STALE_IDS[SNAPSHOT_SKIPPED_STALE_COUNT]=$id
-        SNAPSHOT_SKIPPED_STALE_COUNT=$((SNAPSHOT_SKIPPED_STALE_COUNT + 1))
-        continue
-      fi
-    fi
-    retained[kept]=$meta
-    kept=$((kept + 1))
+    case "$bucket" in probe|stale_unknown) ;; *) continue ;; esac
+    snapshot_window_reap "$FM_SNAPSHOT_LOCAL_READ_CONCURRENCY"
+    snapshot_check_stale_task "$bucket" "$id" "$backend" "$target" </dev/null &
+    snapshot_window_add "$!"
   done < "$prescreen_file" || return 1
-  [ "$((kept + SNAPSHOT_SKIPPED_STALE_COUNT))" -eq "$SNAPSHOT_TASK_META_COUNT" ] || return 1
+  snapshot_window_drain || return 1
+  for meta in ${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"}; do
+    snapshot_meta_id_into id "$meta"
+    if [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ] && [ ! -L "$STATE/$id.meta" ] &&
+        cmp -s "$meta" "$STATE/$id.meta"; then
+      SNAPSHOT_SKIPPED_STALE_IDS[SNAPSHOT_SKIPPED_STALE_COUNT]=$id
+      SNAPSHOT_SKIPPED_STALE_COUNT=$((SNAPSHOT_SKIPPED_STALE_COUNT + 1))
+    else
+      retained[kept]=$meta
+      kept=$((kept + 1))
+    fi
+  done
   SNAPSHOT_TASK_METAS=(${retained[@]+"${retained[@]}"})
   SNAPSHOT_TASK_META_COUNT=$kept
 }
@@ -1420,12 +1482,12 @@ prefetch_task_current_states() {
     SNAPSHOT_TASK_META_COUNT=$((SNAPSHOT_TASK_META_COUNT + 1))
   done
   snapshot_preload_tmux_panes
+  snapshot_preload_nm_batch
+  snapshot_preload_git_batch
   if [ "$OUTPUT_MODE" = secondmate-home-summary ] && ! snapshot_filter_stale_metas; then
     snapshot_task_cleanup
     return 1
   fi
-  snapshot_preload_nm_batch
-  snapshot_preload_git_batch
   snapshot_load_crew_state_lib
   snapshot_window_reset
   while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
@@ -2197,6 +2259,10 @@ length == 1 and (.[0] |
   and (.holds | type) == "array" and (.queued | type) == "array"
   and (.landed | type) == "array" and (.endpoints | type) == "array"
   and (.counts | type) == "object" and (.omitted | type) == "array"
+  and ((if (.counts | has("skipped_stale")) then .counts.skipped_stale else 0 end) as $ss
+    | ($ss | type) == "number" and $ss >= 0 and ($ss | floor) == $ss
+    and ([.omitted[] | select(.surface == "stale_tasks") | .count]
+         == (if $ss > 0 then [$ss] else [] end)))
 )
 JQ
   snapshot_cache_prepare || true

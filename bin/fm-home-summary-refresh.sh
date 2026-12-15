@@ -326,11 +326,10 @@ home_summary_refresh_once() {
     and (.endpoints | type) == "array"
     and (.counts | type) == "object"
     and (.omitted | type) == "array"
-    and (
-      (.counts.skipped_stale // 0) as $ss
-      | (($ss | type) == "number" and $ss >= 0 and ($ss | floor) == $ss)
-      and (if $ss > 0 then any(.omitted[]; .surface == "stale_tasks" and .count == $ss) else true end)
-    )
+    and ((if (.counts | has("skipped_stale")) then .counts.skipped_stale else 0 end) as $ss
+      | ($ss | type) == "number" and $ss >= 0 and ($ss | floor) == $ss
+      and ([.omitted[] | select(.surface == "stale_tasks") | .count]
+           == (if $ss > 0 then [$ss] else [] end)))
   ' "$HOME_SUMMARY_TMP" >/dev/null 2>&1; then
     :
   else

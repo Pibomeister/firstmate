@@ -3972,16 +3972,17 @@ stale_is_terminal() {  # <window> <state>
 # mtime) is at least FM_STALE_TASK_DAYS days.
 FM_STALE_TASK_DAYS=3
 
-fm_task_age_from_epoch() {  # <now-epoch> <task-epoch> -> Nd/Nh/Nm/Ns or -
-  local now=$1 epoch=$2 secs
-  case "$now" in ''|*[!0-9]*) printf '-'; return 0 ;; esac
-  case "$epoch" in ''|*[!0-9]*) printf '-'; return 0 ;; esac
-  secs=$((now - epoch))
-  [ "$secs" -ge 0 ] 2>/dev/null || secs=0
-  if [ "$secs" -ge 86400 ]; then printf '%dd' $((secs / 86400));
-  elif [ "$secs" -ge 3600 ]; then printf '%dh' $((secs / 3600));
-  elif [ "$secs" -ge 60 ]; then printf '%dm' $((secs / 60));
-  else printf '%ds' "$secs"; fi
+fm_task_age_from_epoch() {
+  local now=$1 epoch=$2 secs formatted=-
+  if [[ "$now" =~ ^[0-9]+$ && "$epoch" =~ ^[0-9]+$ ]]; then
+    secs=$((10#$now - 10#$epoch))
+    if [ "$secs" -ge 86400 ]; then formatted="$((secs / 86400))d"
+    elif [ "$secs" -ge 3600 ]; then formatted="$((secs / 3600))h"
+    elif [ "$secs" -ge 60 ]; then formatted="$((secs / 60))m"
+    elif [ "$secs" -ge 0 ]; then formatted="${secs}s"
+    else formatted=0s; fi
+  fi
+  if [ "$#" -gt 2 ]; then printf -v "$3" '%s' "$formatted"; else printf '%s' "$formatted"; fi
 }
 
 fm_is_stale_task() {  # <endpoint> <pr> <age>
