@@ -1002,20 +1002,15 @@ fm_task_age() {  # <meta>
   else printf '%ds' "$secs"; fi
 }
 
-# is_stale_task <endpoint> <pr> <age>: true for a task whose endpoint is dead or
-# unknown, that has no recorded PR, and that is at least STALE_TASK_DAYS old.
-# Work under way condenses such a task to one short id:state:age:endpoint entry
-# instead of a full line; every live, errored, young, or PR-bearing task keeps its
-# full line.
-STALE_TASK_DAYS=3
+# is_stale_task <endpoint> <pr> <age>: delegates to bin/fm-classify-lib.sh's
+# FM_STALE_TASK_DAYS / fm_is_stale_task single owner.
+# Work under way condenses matching tasks to one short id:state:age:endpoint
+# entry instead of a full line; every live, errored, young, or PR-bearing task
+# keeps its full line.
+STALE_TASK_DAYS=$FM_STALE_TASK_DAYS
 # shellcheck disable=SC2329  # Invoked by print_startup_task_observations via fm_run_timed_fn.
 is_stale_task() {  # <endpoint> <pr> <age>
-  local endpoint=$1 pr=$2 age=$3 days
-  case "$endpoint" in dead|unknown) ;; *) return 1 ;; esac
-  [ "$pr" = '-' ] || return 1
-  case "$age" in *d) days=${age%d} ;; *) return 1 ;; esac
-  case "$days" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$days" -ge "$STALE_TASK_DAYS" ]
+  fm_is_stale_task "$@"
 }
 
 # fm_task_project_label <meta>: the recorded project's basename, or "-".

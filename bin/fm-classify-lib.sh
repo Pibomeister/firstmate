@@ -3963,3 +3963,32 @@ stale_is_terminal() {  # <window> <state>
   last=$(last_status_line "$state/$(window_to_task "$win" "$state").status")
   [ -n "$last" ] && status_is_captain_relevant "$last"
 }
+
+# Single owner of the stale task record threshold and predicate shared by
+# bin/fm-session-start.sh (Work under way condensation) and
+# bin/fm-fleet-snapshot.sh (--secondmate-home-summary stale skipping).
+# A task record is stale when its endpoint is dead or unknown (never alive or
+# error), it has no recorded PR, and its age (from spawn_gen epoch, else meta
+# mtime) is at least FM_STALE_TASK_DAYS days.
+FM_STALE_TASK_DAYS=3
+
+fm_task_age_from_epoch() {  # <now-epoch> <task-epoch> -> Nd/Nh/Nm/Ns or -
+  local now=$1 epoch=$2 secs
+  case "$now" in ''|*[!0-9]*) printf '-'; return 0 ;; esac
+  case "$epoch" in ''|*[!0-9]*) printf '-'; return 0 ;; esac
+  secs=$((now - epoch))
+  [ "$secs" -ge 0 ] 2>/dev/null || secs=0
+  if [ "$secs" -ge 86400 ]; then printf '%dd' $((secs / 86400));
+  elif [ "$secs" -ge 3600 ]; then printf '%dh' $((secs / 3600));
+  elif [ "$secs" -ge 60 ]; then printf '%dm' $((secs / 60));
+  else printf '%ds' "$secs"; fi
+}
+
+fm_is_stale_task() {  # <endpoint> <pr> <age>
+  local endpoint=$1 pr=$2 age=$3 days
+  case "$endpoint" in dead|unknown) ;; *) return 1 ;; esac
+  case "$pr" in ''|'-') ;; *) return 1 ;; esac
+  case "$age" in *d) days=${age%d} ;; *) return 1 ;; esac
+  case "$days" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$days" -ge "$FM_STALE_TASK_DAYS" ]
+}

@@ -656,6 +656,282 @@ test_snapshot_preserves_absent_state() {
   pass "fleet snapshot transport does not require or mutate operational state"
 }
 
+test_home_summary_skips_stale_records_and_discloses_count() {
+  local home parent fakebin spy_log now_iso now_epoch old_epoch young_epoch
+  local id wt out bash_mirror stub_code lib
+  home="$TMP_ROOT/stale-skip-home"
+  parent="$TMP_ROOT/stale-skip-parent"
+  fakebin="$home/fakebin"
+  spy_log="$home/nm-spy.log"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+  young_epoch=$((now_epoch - 2 * 86400))
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$home/bin" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'stale-child\n' > "$home/.fm-secondmate-home"
+  : > "$spy_log"
+
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-panes)
+    printf 'fmtest\037@1\0371\037%%1\0370\037fm-live-alive\n'
+    exit 0
+    ;;
+  display-message)
+    case "$*" in
+      *fm-live-alive*) printf '%%1\n'; exit 0 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  capture-pane) printf 'working...\n'; exit 0 ;;
+esac
+exit 0
+SH
+  cat > "$fakebin/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+if [ -n "${FM_TEST_STALE_SPY:-}" ]; then
+  printf '%s\n' "$(basename "$PWD")" >> "$FM_TEST_STALE_SPY"
+fi
+exit 0
+SH
+  chmod +x "$fakebin/tmux" "$fakebin/no-mistakes"
+
+  for id in live-alive old-with-meta-pr old-with-done-pr young-dead \
+            stale-dead-done stale-unknown-no-window stale-dead-in-flight; do
+    wt="$home/projects/$id"
+    fm_git_init_commit "$wt"
+    git -C "$wt" checkout -q -b "fm/$id"
+  done
+
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+- [ ] live-alive - Live old task (repo: firstmate) (kind: ship) (since 2026-12-10)
+- [ ] old-with-meta-pr - Old dead task with meta PR (repo: firstmate) (kind: ship) (since 2026-12-10)
+- [ ] old-with-done-pr - Old dead task with done PR (repo: firstmate) (kind: ship) (since 2026-12-10)
+- [ ] young-dead - Recent dead task (repo: firstmate) (kind: ship) (since 2026-12-13)
+- [ ] stale-dead-in-flight - Stale task still in flight (repo: firstmate) (kind: ship) (since 2026-12-10)
+- [ ] real-orphan - True orphan with no metadata (repo: firstmate) (kind: ship) (since 2026-12-15)
+
+## Queued
+
+## Done
+- [x] stale-dead-done - Old dead done task without PR (repo: firstmate) (kind: ship) (done 2026-12-10)
+EOF
+
+  fm_write_meta "$home/state/live-alive.meta" \
+    "window=fmtest:fm-live-alive" "worktree=$home/projects/live-alive" \
+    "project=firstmate" "harness=claude" "kind=ship" "mode=no-mistakes" \
+    "branch=fm/live-alive" "spawn_gen=s${old_epoch}.live"
+  printf 'working [at=%s]: active\n' "$now_epoch" > "$home/state/live-alive.status"
+
+  fm_write_meta "$home/state/old-with-meta-pr.meta" \
+    "window=fmtest:fm-old-with-meta-pr" "worktree=$home/projects/old-with-meta-pr" \
+    "project=firstmate" "harness=claude" "kind=ship" "mode=no-mistakes" \
+    "branch=fm/old-with-meta-pr" "spawn_gen=s${old_epoch}.mpr" \
+    "pr=https://github.com/org/repo/pull/10"
+  printf 'working [at=%s]: waiting on review\n' "$old_epoch" > "$home/state/old-with-meta-pr.status"
+
+  fm_write_meta "$home/state/old-with-done-pr.meta" \
+    "window=fmtest:fm-old-with-done-pr" "worktree=$home/projects/old-with-done-pr" \
+    "project=firstmate" "harness=claude" "kind=ship" "mode=no-mistakes" \
+    "branch=fm/old-with-done-pr" "spawn_gen=s${old_epoch}.dpr"
+  printf 'done [at=%s]: PR https://github.com/org/repo/pull/11 checks green\n' "$old_epoch" \
+    > "$home/state/old-with-done-pr.status"
+
+  fm_write_meta "$home/state/young-dead.meta" \
+    "window=fmtest:fm-young-dead" "worktree=$home/projects/young-dead" \
+    "project=firstmate" "harness=claude" "kind=ship" "mode=no-mistakes" \
+    "branch=fm/young-dead" "spawn_gen=s${young_epoch}.young"
+  printf 'working [at=%s]: recent\n' "$young_epoch" > "$home/state/young-dead.status"
+
+  fm_write_meta "$home/state/old-secondmate.meta" \
+    "window=fmtest:fm-old-secondmate" "worktree=$home/projects/live-alive" \
+    "project=firstmate" "harness=claude" "kind=secondmate" "mode=secondmate" \
+    "home=$home" "spawn_gen=s${old_epoch}.sm"
+  printf 'working [at=%s]: supervising\n' "$old_epoch" > "$home/state/old-secondmate.status"
+
+  fm_write_meta "$home/state/old-remote.meta" \
+    "window=remote:old-remote" "worktree=/remote/home/never-present" \
+    "project=firstmate" "harness=claude" "kind=ship" "mode=no-mistakes" \
+    "remote_host=remote-mac" "remote_root=/remote/root" "remote_backend=tmux" \
+    "remote_target=fm:old-remote" "spawn_gen=s${old_epoch}.rem"
+
+  fm_write_meta "$home/state/stale-dead-done.meta" \
+    "window=fmtest:fm-stale-dead-done" "worktree=$home/projects/stale-dead-done" \
+    "project=firstmate" "harness=claude" "kind=ship" "mode=no-mistakes" \
+    "branch=fm/stale-dead-done" "spawn_gen=s${old_epoch}.sdd"
+  printf 'working [at=%s]: saw https://github.com/org/repo/pull/999\ndone [at=%s]: completed locally\n' \
+    "$old_epoch" "$old_epoch" > "$home/state/stale-dead-done.status"
+
+  fm_write_meta "$home/state/stale-unknown-no-window.meta" \
+    "worktree=$home/projects/stale-unknown-no-window" \
+    "project=firstmate" "harness=claude" "kind=ship" "mode=no-mistakes" \
+    "branch=fm/stale-unknown-no-window" "spawn_gen=s${old_epoch}.sunw"
+
+  fm_write_meta "$home/state/stale-dead-in-flight.meta" \
+    "window=fmtest:fm-stale-dead-in-flight" "worktree=$home/projects/stale-dead-in-flight" \
+    "project=firstmate" "harness=claude" "kind=ship" "mode=no-mistakes" \
+    "branch=fm/stale-dead-in-flight" "spawn_gen=s${old_epoch}.sdif"
+  printf 'working [at=%s]: abandoned\n' "$old_epoch" > "$home/state/stale-dead-in-flight.status"
+
+  PATH="$fakebin:$PATH" FM_TEST_STALE_SPY="$spy_log" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$WRITER" || fail "home-summary refresh failed on stale-skip fixture"
+
+  jq -e '
+    .schema == "fm-secondmate-home-summary.v1"
+    and .counts.skipped_stale == 3
+    and .counts.endpoints == 6
+    and any(.omitted[]; .surface == "stale_tasks" and .count == 3)
+    and (([.endpoints[].id] | sort) == [
+      "live-alive",
+      "old-remote",
+      "old-secondmate",
+      "old-with-done-pr",
+      "old-with-meta-pr",
+      "young-dead"
+    ])
+    and .invalidity.kind == "orphan_in_flight"
+    and .invalidity.ids == ["real-orphan"]
+  ' "$home/state/home-summary.json" >/dev/null \
+    || fail "home summary did not skip exactly the 3 stale records and disclose them: $(cat "$home/state/home-summary.json")"
+
+  for id in stale-dead-done stale-unknown-no-window stale-dead-in-flight; do
+    if grep -Fx "$id" "$spy_log" >/dev/null 2>&1; then
+      fail "stale record $id was still probed by crew-state/no-mistakes"
+    fi
+  done
+
+  # Full --json snapshot must keep every task record untouched.
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --json) || fail "full --json snapshot failed on stale-skip fixture"
+  printf '%s' "$out" | jq -e '(.tasks | length) == 9' >/dev/null \
+    || fail "full --json snapshot dropped stale records: $(printf '%s' "$out" | jq -c '[.tasks[].id]')"
+
+  # Parent bearings must surface the child home's skipped-stale disclosure.
+  mkdir -p "$parent/state" "$parent/data" "$parent/config" "$parent/projects"
+  printf -- '- stale-child - fixture domain (home: %s; scope: fixture; projects: firstmate; added 2026-12-01)\n' \
+    "$home" > "$parent/data/secondmates.md"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$parent/data/backlog.md"
+  fm_write_secondmate_meta "$parent/state/stale-child.meta" "$home" \
+    "fmtest:fm-stale-child" firstmate claude
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$PARENT_CODE_ROOT" FM_HOME="$parent" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$ROOT/bin/fm-bearings-snapshot.sh" --json) \
+    || fail "parent bearings failed on stale-skipped child summary"
+  printf '%s' "$out" | jq -e '
+    any(.omitted[]; .surface == "secondmate stale-child stale task record(s) skipped: 3")
+  ' >/dev/null \
+    || fail "parent bearings did not disclose child stale_tasks omission: $(printf '%s' "$out" | jq -c '.omitted')"
+
+  # Pure-Bash prescreen fallback (no fm-cpu-helper.py) must match Python parity.
+  bash_mirror="$TMP_ROOT/stale-bash-mirror"
+  mkdir -p "$bash_mirror/bin"
+  for lib in "$ROOT"/bin/*.sh; do
+    ln -s "$lib" "$bash_mirror/bin/$(basename "$lib")"
+  done
+  ln -s "$ROOT/bin/backends" "$bash_mirror/bin/backends"
+  ln -s "$ROOT/bin/fm-contributions.jq" "$bash_mirror/bin/fm-contributions.jq"
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$bash_mirror" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$bash_mirror/bin/fm-fleet-snapshot.sh" --secondmate-home-summary) \
+    || fail "pure-Bash stale-prescreen fallback failed"
+  printf '%s' "$out" | jq -e '
+    .counts.skipped_stale == 3
+    and .counts.endpoints == 6
+    and any(.omitted[]; .surface == "stale_tasks" and .count == 3)
+    and (([.endpoints[].id] | sort) == [
+      "live-alive",
+      "old-remote",
+      "old-secondmate",
+      "old-with-done-pr",
+      "old-with-meta-pr",
+      "young-dead"
+    ])
+  ' >/dev/null \
+    || fail "pure-Bash fallback disagreed with Python stale-prescreen: $out"
+
+  # Refresh validator must reject a partial summary whose skipped_stale is not disclosed in omitted[].
+  stub_code="$TMP_ROOT/undisclosed-stale-code"
+  mkdir -p "$stub_code/bin"
+  ln -s "$WRITER" "$stub_code/bin/fm-home-summary-refresh.sh"
+  for lib in fm-timeout-lib.sh fm-clock-lib.sh fm-wake-lib.sh fm-bash-compat-lib.sh fm-path-lib.sh; do
+    ln -s "$ROOT/bin/$lib" "$stub_code/bin/$lib"
+  done
+  cat > "$stub_code/bin/fm-fleet-snapshot.sh" <<'SH'
+#!/usr/bin/env bash
+jq -n --arg home "$FM_HOME" '{
+  schema:"fm-secondmate-home-summary.v1", hold_classifier_schema:"fm-captain-hold-buckets.v1",
+  home:$home, generated:"2026-12-15T12:00:00Z", generated_epoch:1797336000,
+  valid:true, state:"no_active_work", invalidity:{}, active_children:[], decisions_open:[],
+  holds:[], queued:[], landed:[], endpoints:[], counts:{skipped_stale:2}, omitted:[]
+}'
+SH
+  chmod +x "$stub_code/bin/fm-fleet-snapshot.sh"
+  if FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" "$stub_code/bin/fm-home-summary-refresh.sh" \
+      >/dev/null 2>"$home/undisclosed.err"; then
+    fail "validator accepted a summary with counts.skipped_stale=2 and no omitted[] disclosure"
+  fi
+  grep -F 'malformed ledger document' "$home/undisclosed.err" >/dev/null \
+    || fail "validator did not reject undisclosed skipped_stale as malformed: $(cat "$home/undisclosed.err")"
+
+  pass "home summary skips stale records, discloses the count, preserves non-stale records, and rejects undisclosed skips"
+}
+
+test_home_summary_stale_probe_error_never_skips() {
+  local home fakebin now_iso now_epoch old_epoch out
+  home="$TMP_ROOT/stale-probe-error-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects/probe-err" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'probe-err\n' > "$home/.fm-secondmate-home"
+  fm_git_init_commit "$home/projects/probe-err"
+  git -C "$home/projects/probe-err" checkout -q -b fm/probe-err
+  printf '## In flight\n- [ ] probe-err - Slow endpoint probe (repo: firstmate) (kind: ship) (since 2026-12-10)\n\n## Queued\n\n## Done\n' \
+    > "$home/data/backlog.md"
+  fm_write_meta "$home/state/probe-err.meta" \
+    "window=fmtest:fm-probe-err" "worktree=$home/projects/probe-err" \
+    "project=firstmate" "harness=claude" "kind=ship" "mode=no-mistakes" \
+    "branch=fm/probe-err" "spawn_gen=s${old_epoch}.pe"
+  printf 'working [at=%s]: running\n' "$old_epoch" > "$home/state/probe-err.status"
+
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+sleep 5
+exit 0
+SH
+  cat > "$fakebin/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$fakebin/tmux" "$fakebin/no-mistakes"
+
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    FM_SNAPSHOT_ENDPOINT_TIMEOUT=1 FM_CREW_STATE_PANE_TIMEOUT=1 \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed when stale endpoint probe timed out"
+  printf '%s' "$out" | jq -e '
+    .counts.skipped_stale == 0
+    and .counts.endpoints == 1
+    and (.endpoints | map(.id)) == ["probe-err"]
+    and (any(.omitted[]; .surface == "stale_tasks") | not)
+  ' >/dev/null \
+    || fail "an endpoint probe timeout misclassified the task as stale: $out"
+  pass "an endpoint probe timeout (error) never skips a task record as stale"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -912,6 +1188,8 @@ test_worker_termination_status
 test_summary_idle_pacing_follows_load
 test_summary_status_pacing_follows_load
 test_busy_summary_refresh_retries_next_poll
+test_home_summary_skips_stale_records_and_discloses_count
+test_home_summary_stale_probe_error_never_skips
 
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false

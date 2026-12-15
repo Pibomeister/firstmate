@@ -11,6 +11,8 @@ Subcommands:
   git-batch <out.tsv> <wt...>       Batch local git branch/HEAD reads.
   assemble-tasks <manifest> <out>   Assemble task JSON rows from captured observations.
   assemble-final <cfg.json>         Assemble fm-fleet-snapshot.v1 JSON to stdout.
+  stale-prescreen <state> <epoch> <days> <out>
+                                    Classify local task metas into keep / stale_unknown / probe.
   heartbeat-batch <cfg.json> <dir>  Preload transcripts, git refs, inbox counts, tmux panes, and ps.
   heartbeat-publish <cfg.json>      Atomically publish fm-heartbeat.v1 ledger to cfg["ledger_path"].
 
@@ -40,6 +42,8 @@ PR_URL_RE = re.compile(r'https?://[^\s\)"]+/pull/[0-9]+')
 ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]")
 NON_ALNUM_RE = re.compile(r"[^A-Za-z0-9]")
 SPAWN_GEN_RE = re.compile(r"^s([0-9]+)\.")
+STALE_SPAWN_GEN_EPOCH_RE = re.compile(r"^s?([0-9]+)(?:\.|$)")
+CORR_TOKEN_RE = re.compile(r"^corr=[0-9A-Fa-f]{16}$")
 RUN_ID_FIELD_RE = re.compile(r"^run: ([0-9A-Za-z]+)$")
 WEEKLY_ID_RE = re.compile(r"week|seven_day", re.IGNORECASE)
 FOOTER_RE_1 = re.compile(r".*[^0-9]([0-9]{1,3})% until auto-compact.*")
@@ -1925,6 +1929,110 @@ def cmd_heartbeat_publish(args: list) -> int:
     return 0
 
 
+def _status_line_verb(line: str) -> str:
+    head = line.split(":", 1)[0]
+    head = head.split("[", 1)[0]
+    head = head.strip()
+    if "corr=" in head:
+        toks = head.split()
+        if toks:
+            first = toks[0]
+            kept = [t for t in toks[1:] if not CORR_TOKEN_RE.match(t)]
+            head = " ".join([first] + kept)
+    return head
+
+
+def _status_done_pr_url(status_path: str) -> str:
+    if not status_path or os.path.islink(status_path) or not os.path.isfile(status_path):
+        return ""
+    last_done = ""
+    try:
+        with open(status_path, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.rstrip("\r\n")
+                if _status_line_verb(line) == "done":
+                    last_done = line
+    except OSError:
+        return ""
+    if not last_done:
+        return ""
+    urls = PR_URL_RE.findall(last_done)
+    return urls[-1] if urls else ""
+
+
+def cmd_stale_prescreen(args: list) -> int:
+    # stale-prescreen <state-dir> <snapshot-epoch> <stale-days> <out-tsv>
+    if len(args) != 4:
+        return 2
+    state_dir, epoch_s, stale_days_s, out_path = args
+    try:
+        now_epoch = int(epoch_s)
+        stale_days = int(stale_days_s)
+    except ValueError:
+        return 2
+    rows = []
+    if os.path.islink(state_dir):
+        return 1
+    if os.path.isdir(state_dir):
+        try:
+            names = sorted(
+                n for n in os.listdir(state_dir)
+                if not n.startswith(".") and n.endswith(".meta")
+            )
+        except OSError:
+            return 1
+        for name in names:
+            tid = name[:-5]
+            meta_path = os.path.join(state_dir, name)
+            if not _safe_task_id(tid):
+                return 1
+            if os.path.islink(meta_path) or not os.path.isfile(meta_path):
+                rows.append(f"keep\x1f{tid}\x1f\x1f\n")
+                continue
+            try:
+                st = os.stat(meta_path)
+            except OSError:
+                continue
+            m = _parse_meta(meta_path)
+            kind = m.get("kind") or "ship"
+            remote_host = m.get("remote_host") or ""
+            if kind == "secondmate" or remote_host:
+                rows.append(f"keep\x1f{tid}\x1f\x1f\n")
+                continue
+            gen = m.get("spawn_gen") or ""
+            gm = STALE_SPAWN_GEN_EPOCH_RE.match(gen)
+            if gm:
+                task_epoch = int(gm.group(1))
+            else:
+                task_epoch = int(st.st_mtime)
+            secs = max(0, now_epoch - task_epoch)
+            if (secs // 86400) < stale_days:
+                rows.append(f"keep\x1f{tid}\x1f\x1f\n")
+                continue
+            pr = m.get("pr") or ""
+            if not pr:
+                pr = _status_done_pr_url(os.path.join(state_dir, f"{tid}.status"))
+            if pr:
+                rows.append(f"keep\x1f{tid}\x1f\x1f\n")
+                continue
+            backend = m.get("backend") or "tmux"
+            if backend == "orca" and m.get("terminal"):
+                target = m["terminal"]
+            elif backend == "t3code" and m.get("t3_thread_id"):
+                target = m["t3_thread_id"]
+            else:
+                target = m.get("window") or ""
+            if _has_ctrl(backend) or _has_ctrl(target):
+                rows.append(f"keep\x1f{tid}\x1f\x1f\n")
+                continue
+            if not target:
+                rows.append(f"stale_unknown\x1f{tid}\x1f{backend}\x1f\n")
+            else:
+                rows.append(f"probe\x1f{tid}\x1f{backend}\x1f{target}\n")
+    _atomic_write_private(out_path, "".join(rows))
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         return 2
@@ -1939,6 +2047,8 @@ def main() -> int:
         return cmd_assemble_tasks(sys.argv[2:])
     if sub == "assemble-final":
         return cmd_assemble_final(sys.argv[2:])
+    if sub == "stale-prescreen":
+        return cmd_stale_prescreen(sys.argv[2:])
     if sub == "heartbeat-batch":
         return cmd_heartbeat_batch(sys.argv[2:])
     if sub == "heartbeat-publish":
