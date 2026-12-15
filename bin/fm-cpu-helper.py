@@ -852,15 +852,12 @@ def cmd_git_batch(args: list) -> int:
 
 def _parse_meta(path: str) -> dict:
     meta = {}
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            for raw in fh:
-                line = raw.rstrip("\r\n")
-                if "=" in line:
-                    k, v = line.split("=", 1)
-                    meta[k] = v
-    except OSError:
-        pass
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\r\n")
+            if "=" in line:
+                k, v = line.split("=", 1)
+                meta[k] = v
     return meta
 
 
@@ -1943,8 +1940,6 @@ def _status_line_verb(line: str) -> str:
 
 
 def _status_done_pr_url(status_path: str) -> str:
-    if not status_path or os.path.islink(status_path) or not os.path.isfile(status_path):
-        return ""
     last_done = ""
     try:
         with open(status_path, "r", encoding="utf-8", errors="replace") as fh:
@@ -1952,7 +1947,7 @@ def _status_done_pr_url(status_path: str) -> str:
                 line = raw.rstrip("\r\n")
                 if _status_line_verb(line) == "done":
                     last_done = line
-    except OSError:
+    except FileNotFoundError:
         return ""
     if not last_done:
         return ""
@@ -1991,9 +1986,9 @@ def cmd_stale_prescreen(args: list) -> int:
                 continue
             try:
                 st = os.stat(meta_path)
+                m = _parse_meta(meta_path)
             except OSError:
-                continue
-            m = _parse_meta(meta_path)
+                return 1
             kind = m.get("kind") or "ship"
             remote_host = m.get("remote_host") or ""
             if kind == "secondmate" or remote_host:
@@ -2011,7 +2006,14 @@ def cmd_stale_prescreen(args: list) -> int:
                 continue
             pr = m.get("pr") or ""
             if not pr:
-                pr = _status_done_pr_url(os.path.join(state_dir, f"{tid}.status"))
+                status_path = os.path.join(state_dir, f"{tid}.status")
+                if os.path.islink(status_path) or (os.path.exists(status_path) and not os.path.isfile(status_path)):
+                    rows.append(f"keep\x1f{tid}\x1f\x1f\n")
+                    continue
+                try:
+                    pr = _status_done_pr_url(status_path)
+                except OSError:
+                    return 1
             if pr:
                 rows.append(f"keep\x1f{tid}\x1f\x1f\n")
                 continue

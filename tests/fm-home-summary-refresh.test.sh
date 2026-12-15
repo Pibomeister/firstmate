@@ -930,6 +930,52 @@ SH
   ' >/dev/null \
     || fail "an endpoint probe timeout misclassified the task as stale: $out"
   pass "an endpoint probe timeout (error) never skips a task record as stale"
+
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/tmux"
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) || fail "inventory failure prevented summary"
+  jq -e '.counts.skipped_stale == 0 and [.endpoints[].id] == ["probe-err"]' <<< "$out" >/dev/null \
+    || fail "inventory failure hid a potentially live task: $out"
+
+  fm_write_meta "$home/state/no-target.meta" "kind=ship" "spawn_gen=s${old_epoch}.nt"
+  printf 'needs-decision [key=cost-gate]: approve cost\nworking: waiting\n' > "$home/state/probe-err.status"
+  printf 'blocked [key=access]: missing access\n' > "$home/state/no-target.status"
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = list-panes ] || exit 1
+printf 'fmtest\037@1\0371\037%%1\0370\037other\n'
+if [ -n "${RELAUNCH_DIR:-}" ]; then
+  for id in probe-err no-target; do
+    printf 'window=fmtest:other\nspawn_gen=s1797336000.new\n' > "$RELAUNCH_DIR/$id.new"
+    mv "$RELAUNCH_DIR/$id.new" "$RELAUNCH_DIR/$id.meta"
+  done
+fi
+SH
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) || fail "open decisions prevented summary"
+  jq -e '.counts.skipped_stale == 0
+    and any(.decisions_open[]; .id == "probe-err" and .key == "cost-gate")
+    and any(.decisions_open[]; .id == "no-target" and .verb == "blocked")' <<< "$out" >/dev/null \
+    || fail "endpoint loss hid an unresolved decision or blocker: $out"
+
+  : > "$home/state/probe-err.status"
+  : > "$home/state/no-target.status"
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" RELAUNCH_DIR="$home/state" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) || fail "relaunch prevented summary"
+  jq -e '.counts.skipped_stale == 0 and ([.endpoints[].id] | sort) == ["no-target","probe-err"]' \
+    <<< "$out" >/dev/null || fail "stale observations hid a replacement generation: $out"
+
+  fm_write_meta "$home/state/bad-status.meta" "kind=ship" "spawn_gen=s${old_epoch}.bad"
+  mkdir "$home/state/bad-status.status"
+  if PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+      "$SNAPSHOT" --secondmate-home-summary > "$home/bad-summary.json" 2>/dev/null; then
+    fail "published a summary despite an unreadable status record"
+  fi
+  pass "inventory errors, unresolved decisions, relaunches and unreadable records prevent stale omission"
 }
 
 if [ "$#" -gt 0 ]; then
