@@ -713,67 +713,68 @@ test_scout_report_and_promotion_decide_the_worker_slot() {
 }
 
 test_endpoint_liveness_decides_orca_and_tmux_worker_slots() {
-  local home fb out detail
+  local home fb out term backend
   home=$(make_home spend-endpoint-orca)
   fb="$home/fakebin"
   mkdir -p "$fb" "$home/orca-cache"
   cat > "$fb/orca" <<'SH'
 #!/usr/bin/env bash
-if [ "${1:-} ${2:-}" = "terminal list" ]; then
-  if [ "${FM_TEST_ORCA_LIST_FAIL:-0}" = 1 ]; then
-    echo 'error: orca unreachable' >&2
-    exit 1
-  fi
-  printf '%s\n' '{"ok":true,"result":{"truncated":false,"totalCount":2,"terminals":[{"handle":"term-live","connected":true,"writable":true},{"handle":"term-disconnected","connected":false,"writable":false}]}}'
-  exit 0
-fi
-term='' prev=''
-for a in "$@"; do
-  [ "$prev" != --terminal ] || term=$a
-  prev=$a
-done
-case "$term" in
-  term-live)
-    printf '{"ok":true,"result":{"terminal":{"handle":"term-live","connected":true,"writable":true,"executionHostId":"local","ptyId":"p1","worktreePath":"/tmp/w1"}}}\n'
+case "$1 $2" in
+  'terminal list')
+    echo list >> "$FM_HOME/reads"
+    case "$FM_TEST_LIST" in
+      fail) exit 1 ;;
+      short) echo '{"result":{"truncated":true,"terminals":[]}}'; exit ;;
+    esac
+    echo '{"result":{"truncated":false,"totalCount":3,"terminals":[{"handle":"remote","connected":true,"executionHostId":"remote","ptyId":"gone"},{"handle":"closed","connected":false,"writable":false},{"handle":"ghost","connected":true,"executionHostId":"local","ptyId":"gone"}]}}'
     ;;
-  term-disconnected)
-    printf '{"ok":true,"result":{"terminal":{"handle":"term-disconnected","connected":false,"writable":false,"executionHostId":"local","ptyId":"","worktreePath":"/tmp/w2","exitCause":{"kind":"exited"}}}}\n'
+  'diagnostics memory')
+    echo '{"result":{"worktrees":[{"sessions":[{"sessionId":"gone","pid":2147483647}]}]}}'
     ;;
-  term-stale)
-    printf '{"ok":false,"error":{"code":"terminal_handle_stale","message":"stale"}}\n'
-    ;;
-  term-err)
-    echo 'error: orca daemon error' >&2
-    exit 1
+  'terminal show')
+    case "$4" in
+      remote) echo '{"result":{"terminal":{"handle":"remote","connected":true,"executionHostId":"remote","ptyId":"gone"}}}' ;;
+      ghost) echo '{"result":{"terminal":{"handle":"ghost","connected":true,"executionHostId":"local","ptyId":"gone"}}}' ;;
+      closed) echo '{"result":{"terminal":{"handle":"closed","connected":false,"writable":false}}}' ;;
+      stale) echo '{"ok":false,"error":{"code":"terminal_handle_stale"}}' ;;
+    esac
     ;;
 esac
 SH
   chmod +x "$fb/orca"
+  for term in remote ghost closed stale; do
+    fm_write_meta "$home/state/$term.meta" "kind=ship" "backend=orca" "terminal=$term"
+  done
+  out=$(FM_TEST_LIST=short FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 1 ] || fail "incomplete list should retain only remote session, got $out"
+  out=$(FM_TEST_LIST=full FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/orca-cache" PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 1 ] || fail "complete list should retain only remote session, got $out"
+  : > "$home/reads"
+  out=$(FM_TEST_LIST=fail FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 4 ] || fail "unavailable inventory must retain all four slots, got $out"
+  [ "$(cat "$home/reads")" = list ] || fail "failed inventory was queried repeatedly"
+  if contract "$home" live-workers --detail >/dev/null 2>&1; then fail "unexpected detail mode"; fi
 
-  fm_write_meta "$home/state/o-live.meta" "window=fm-o-live" "kind=ship" "backend=orca" "terminal=term-live"
-  fm_write_meta "$home/state/o-disc.meta" "window=fm-o-disc" "kind=ship" "backend=orca" "terminal=term-disconnected"
-  fm_write_meta "$home/state/o-stale.meta" "window=fm-o-stale" "kind=ship" "backend=orca" "terminal=term-stale"
-  fm_write_meta "$home/state/o-err.meta" "window=fm-o-err" "kind=ship" "backend=orca" "terminal=term-err"
-
-  # Cache off (per-terminal show): live + err count, disconnected + stale excluded.
-  out=$(FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" contract "$home" live-workers)
-  [ "$out" = 2 ] || fail "expected 2 counted Orca workers (1 live + 1 unreadable), got '$out'"
-  detail=$(FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" contract "$home" live-workers --detail)
-  [ "$detail" = "counted=2 live=1 unreadable=1 dead=2 finished=0" ] \
-    || fail "unexpected Orca show detail: '$detail'"
-
-  # Cache on (single complete terminal list): remove o-err so all 3 are in/omitted from list.
-  rm -f "$home/state/o-err.meta"
-  detail=$(FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/orca-cache" PATH="$fb:$PATH" contract "$home" live-workers --detail)
-  [ "$detail" = "counted=1 live=1 unreadable=0 dead=2 finished=0" ] \
-    || fail "unexpected Orca cached-list detail: '$detail'"
-
-  # Cached terminal list failure counts all 3 fail-safe as unreadable.
-  rm -rf "$home/orca-cache"
-  mkdir -p "$home/orca-cache"
-  detail=$(FM_TEST_ORCA_LIST_FAIL=1 FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/orca-cache" PATH="$fb:$PATH" contract "$home" live-workers --detail)
-  [ "$detail" = "counted=3 live=0 unreadable=3 dead=0 finished=0" ] \
-    || fail "unreadable Orca list must count all records fail-safe: '$detail'"
+  home=$(make_home spend-inventories)
+  fb="$home/fakebin"
+  mkdir -p "$fb"
+  for backend in zellij cmux paseo; do
+    fm_write_meta "$home/state/$backend.meta" "backend=$backend" "window=seat:1" "kind=ship"
+    cat > "$fb/$backend" <<'SH'
+#!/usr/bin/env bash
+[ "$FM_TEST_LIST" != fail ] || exit 1
+case "$1" in
+  list-sessions) echo seat ;;
+  workspace) echo '{"workspaces":[]}' ;;
+  *) echo '[]' ;;
+esac
+SH
+    chmod +x "$fb/$backend"
+  done
+  out=$(FM_TEST_LIST=full PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 0 ] || fail "empty backend inventories retained $out missing workers"
+  out=$(FM_TEST_LIST=fail PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 3 ] || fail "failed inventories must retain all three workers, got $out"
 
   # Tmux: live agent counts, shell-only (dead) and absent (missing) excluded,
   # unreadable backend error counts fail-safe.
@@ -824,9 +825,18 @@ SH
   fm_write_meta "$home/state/gone.meta" "window=fm-s:fm-gone" "kind=ship"
   fm_write_meta "$home/state/err.meta" "window=fm-err:fm-err" "kind=ship"
 
-  detail=$(PATH="$fb:$PATH" contract "$home" live-workers --detail)
-  [ "$detail" = "counted=2 live=1 unreadable=1 dead=2 finished=0" ] \
-    || fail "unexpected tmux detail: '$detail'"
+  fm_write_meta "$home/state/leftover.meta" "kind=ship" "project=$home" "worktree=$home/wt"
+  fm_write_meta "$home/state/empty.meta" "kind=ship" "backend=tmux" "window=" "project=$home" "worktree=$home/wt"
+  fm_write_meta "$home/state/ambiguous.meta" "kind=ship" "terminal=foreign" "project=$home" "worktree=$home/wt"
+  out=$(PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 3 ] || fail "expected live, unreadable and ambiguous workers, got $out"
+  mkdir "$home/state/.spawn-shell.lock"
+  echo "$$" > "$home/state/.spawn-shell.lock/pid"
+  out=$(PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 4 ] || fail "pending shell delivery must reserve a fourth slot, got $out"
+  echo 2147483647 > "$home/state/.spawn-shell.lock/pid"
+  out=$(PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 3 ] || fail "abandoned launch held a slot, got $out"
   pass "live-workers counts proven live endpoints, excludes proven dead/missing endpoints, and counts unreadable backends fail-safe across Orca and tmux"
 }
 

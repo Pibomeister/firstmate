@@ -263,8 +263,7 @@
 #   even when they select different backends. A fresh spawn first takes the
 #   per-home task-set lock and refuses rather than waits when another operation
 #   owns it. The refusal names another spawn or forced teardown when the recorded
-#   holder role is known, otherwise another operation. --relaunch is exempt
-#   because the existing task's control lock covers it.
+#   holder role is known, otherwise another operation.
 #   A fresh --secondmate spawn also holds that mate's control lock
 #   (state/.control-<id>.lock) until it exits, and refuses while another
 #   lifecycle action holds it; a hold by the process that started this spawn
@@ -2710,9 +2709,34 @@ fi
 if [ "$RELAUNCH" -ne 1 ]; then
   fm_lease_forbid_branch "new-task spawn (fm-spawn)" --away-relocated
 fi
+spawn_lock_task_set() {
+  SPAWN_TASK_SET_LOCK=$(fm_task_set_lock_path "$STATE") || {
+    echo "error: could not resolve the task-set lock for $STATE" >&2
+    exit 1
+  }
+  if ! fm_lock_try_acquire "$SPAWN_TASK_SET_LOCK"; then
+    case "$(fm_lock_role "$SPAWN_TASK_SET_LOCK" 2>/dev/null || true)" in
+      task-spawn)
+        echo "error: this home's task set is locked by another spawn; refusing to create task $ID rather than racing it" >&2
+        ;;
+      forced-teardown)
+        echo "error: this home's task set is locked by a forced teardown; refusing to create task $ID rather than racing it" >&2
+        ;;
+      *)
+        echo "error: this home's task set is locked by another operation; refusing to create task $ID rather than racing it" >&2
+        ;;
+    esac
+    exit 1
+  fi
+  if ! fm_lock_set_role "$SPAWN_TASK_SET_LOCK" task-spawn; then
+    fm_lock_release "$SPAWN_TASK_SET_LOCK" || true
+    echo "error: could not record task-set lock holder for spawn of $ID" >&2
+    exit 1
+  fi
+  SPAWN_TASK_SET_LOCK_HELD=1
+}
 spawn_refuse_if_away_spend_cap() {
-  local cap detail counted='' live='' unreadable='' dead='' finished='' tok note='' omitted=0
-  [ "$RELAUNCH" -ne 1 ] || return 0
+  local cap counted
   [ "$KIND" != secondmate ] || return 0
   [ "$PRIORITY_SET" -eq 0 ] || return 0
   [ -f "$STATE/.afk-contract" ] || return 0
@@ -2722,50 +2746,28 @@ spawn_refuse_if_away_spend_cap() {
   case "$cap" in
   '' | *[!0-9]* | 0) return 0 ;;
   esac
-  detail=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers --detail 2>/dev/null || true)
-  for tok in $detail; do
-    case "$tok" in
-      counted=*) counted=${tok#counted=} ;;
-      live=*) live=${tok#live=} ;;
-      unreadable=*) unreadable=${tok#unreadable=} ;;
-      dead=*) dead=${tok#dead=} ;;
-      finished=*) finished=${tok#finished=} ;;
-    esac
-  done
-  case "$counted:$live:$unreadable:$dead:$finished" in
-  *[!0-9:]* | :* | *: | *::*)
+  if [ "$RELAUNCH" -eq 1 ]; then
+    spawn_lock_task_set
+    counted=$( . "$SCRIPT_DIR/fm-afk-contract.sh" && fm_afk_contract_live_ordinary_workers "$STATE" "$ID" ) || counted=
+    SPAWN_TASK_SET_LOCK_HELD=0
+    fm_lock_release "$SPAWN_TASK_SET_LOCK"
+  else
+    counted=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers 2>/dev/null) || counted=
+  fi
+  case "$counted" in
+  '' | *[!0-9]*)
     echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and this home's live ordinary task count could not be read; task $ID stays queued (spend cap: bin/fm-afk-contract.sh)" >&2
     exit 1
     ;;
   esac
   if [ "$counted" -ge "$cap" ]; then
-    if [ "$unreadable" -gt 0 ]; then
-      note="$unreadable with unreadable endpoint liveness counted fail-safe"
-    fi
-    omitted=$((dead + finished))
-    if [ "$dead" -gt 0 ] && [ "$finished" -gt 0 ]; then
-      note="${note:+$note; }$omitted record(s) left out: $dead with dead or missing endpoints, $finished finished"
-    elif [ "$dead" -gt 0 ]; then
-      note="${note:+$note; }$dead record(s) with dead or missing endpoints left out"
-    elif [ "$finished" -gt 0 ]; then
-      note="${note:+$note; }$finished finished record(s) left out"
-    fi
-    echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and $counted ordinary task(s) are live in this home${note:+ ($note)}; task $ID stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)" >&2
+    echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and $counted ordinary task(s) are live in this home; task $ID stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)" >&2
     exit 1
   fi
 }
-# Spend cap (bin/fm-afk-contract.sh's spend_max_concurrent_workers): while an
-# away record exists (never a quiet-mode one, whose captain is present and
-# spends as attended: bin/fm-afk-contract.sh mode), a fresh ordinary spawn
-# refuses for BOTH actors once this home already holds that many ordinary task
-# records, counted by that script's own `live-workers`, which is also the count
-# its entry records as the cap. A prioritized order is the explicit preemption
-# lane and does not wait for those ordinary workers to finish. A relaunch
-# replaces a worker that already counts, and a secondmate is a persistent home
-# rather than spend, so all three are exempt. Checked before any endpoint, worktree, or record
-# exists, so a refusal costs nothing to unwind; rechecked after the task-set
-# lock so two fresh spawns cannot both publish from a stale count.
-spawn_refuse_if_away_spend_cap
+if [ "$RELAUNCH" -ne 1 ]; then
+  spawn_refuse_if_away_spend_cap
+fi
 spawn_require_relocated_queued_work() {
   local actor
   [ "$RELAUNCH" -ne 1 ] || return 0
@@ -2818,36 +2820,9 @@ if [ "$RELAUNCH" -eq 0 ]; then
   # through cleanup). Taken before this task's own locks, matching the
   # acquisition order documented there, and held through publication.
   #
-  # A relaunch is exempt: it republishes a task that already exists, so it is
-  # already covered by that task's control lock, which the teardown preflight
-  # tests.
-  #
   # Refusing rather than waiting is the fail-closed direction: the home may be
   # moments from removal, so there is nothing worth waiting for.
-  SPAWN_TASK_SET_LOCK=$(fm_task_set_lock_path "$STATE") || {
-    echo "error: could not resolve the task-set lock for $STATE" >&2
-    exit 1
-  }
-  if ! fm_lock_try_acquire "$SPAWN_TASK_SET_LOCK"; then
-    case "$(fm_lock_role "$SPAWN_TASK_SET_LOCK" 2>/dev/null || true)" in
-      task-spawn)
-        echo "error: this home's task set is locked by another spawn; refusing to create task $ID rather than racing it" >&2
-        ;;
-      forced-teardown)
-        echo "error: this home's task set is locked by a forced teardown; refusing to create task $ID rather than racing it" >&2
-        ;;
-      *)
-        echo "error: this home's task set is locked by another operation; refusing to create task $ID rather than racing it" >&2
-        ;;
-    esac
-    exit 1
-  fi
-  if ! fm_lock_set_role "$SPAWN_TASK_SET_LOCK" task-spawn; then
-    fm_lock_release "$SPAWN_TASK_SET_LOCK" || true
-    echo "error: could not record task-set lock holder for spawn of $ID" >&2
-    exit 1
-  fi
-  SPAWN_TASK_SET_LOCK_HELD=1
+  spawn_lock_task_set
   spawn_refuse_if_away_spend_cap
   spawn_require_relocated_queued_work
   # A fresh second-mate spawn replaces or creates that mate's endpoint, so it
@@ -3215,6 +3190,7 @@ FACTS
   esac
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
+  spawn_refuse_if_away_spend_cap
   MODE=$(fm_meta_get "$RELAUNCH_META" mode)
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)
   UPSTREAM_CONSENT=$(fm_meta_get "$RELAUNCH_META" upstream_consent)

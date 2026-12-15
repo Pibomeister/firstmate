@@ -126,11 +126,10 @@
 #   fm-afk-contract.sh field <name> [--path <record>]
 #   fm-afk-contract.sh words [--path <record>]
 #   fm-afk-contract.sh validate [--path <record>]  exit 0 when the record is readable and complete
-#   fm-afk-contract.sh live-workers [--detail]
+#   fm-afk-contract.sh live-workers
 #     Print the ordinary worker count this home holds right now (SPEND CAP
 #     below). Reads no record, so it answers before an entry as well as during
-#     one. With --detail, print the breakdown
-#     `counted=<n> live=<n> unreadable=<n> dead=<n> finished=<n>`.
+#     one.
 #   fm-afk-contract.sh archive              move the record aside; print its path
 #   fm-afk-contract.sh archived <entered_epoch>   print that archived record's path
 #
@@ -231,49 +230,42 @@ fm_afk_contract_backend_helpers() {
   . "$FM_AFK_CONTRACT_DIR/fm-backend.sh"
 }
 
-# The ordinary worker breakdown this home holds right now (the header's SPEND
-# CAP): every state/*.meta whose kind is not secondmate, because a secondmate is
-# a persistent home rather than spend, split into finished
-# (fm_task_record_is_finished), proven dead/missing endpoint, proven live
-# endpoint, and unreadable/unknown endpoint liveness (counted fail-safe so a
-# broken backend never raises the real number of workers above the cap).
-fm_afk_contract_live_ordinary_workers_detail() {  # [state-dir]
-  local state=${1:-$FM_AFK_CONTRACT_STATE} meta live=0 unreadable=0 dead=0 finished=0
-  local backend target id liveness counted
+fm_afk_contract_live_ordinary_workers() {
+  local state=${1:-$FM_AFK_CONTRACT_STATE} replacing=${2:-} meta id lock owner backend target dead counted=0 STATE
+  local -a orca_targets=()
+  STATE=$state
   for meta in "$state"/*.meta; do
     [ -f "$meta" ] || continue
+    id=${meta##*/}
+    id=${id%.meta}
+    [ "$id" != "$replacing" ] || continue
     [ "$(grep '^kind=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2-)" != secondmate ] || continue
-    if fm_task_record_is_finished "$meta"; then
-      finished=$((finished + 1))
+    lock="$state/.spawn-$id.lock"
+    if [ -f "$lock/pid" ] && owner=$(cat "$lock/pid") &&
+       fm_afk_contract_lock_helpers && fm_lock_holder_alive "$lock" "$owner"; then
+      counted=$((counted + 1))
       continue
     fi
-    if ! fm_afk_contract_backend_helpers; then
-      unreadable=$((unreadable + 1))
+    fm_task_record_is_finished "$meta" && continue
+    counted=$((counted + 1))
+    fm_afk_contract_backend_helpers || continue
+    fm_backend_of_meta_into backend "$meta"
+    if [ "$backend" = orca ]; then
+      target=$(fm_backend_meta_exact_value "$meta" terminal) || continue
+      orca_targets+=("$target")
       continue
     fi
-    backend=$(fm_backend_of_meta "$meta")
-    target=$(fm_backend_target_of_meta "$meta")
-    id=$(basename "$meta" .meta)
-    liveness=$(fm_backend_endpoint_liveness "$backend" "$target" "fm-$id")
-    case "$liveness" in
-      live) live=$((live + 1)) ;;
-      dead) dead=$((dead + 1)) ;;
-      *) unreadable=$((unreadable + 1)) ;;
-    esac
+    fm_backend_target_of_meta_into target "$meta" "$backend"
+    if [ -z "$target" ]; then
+      if fm_backend_windowless_tmux_record "$meta" "$id"; then counted=$((counted - 1)); fi
+    elif [ "$(fm_backend_endpoint_liveness "$backend" "$target" "fm-$id")" = dead ]; then
+      counted=$((counted - 1))
+    fi
   done
-  counted=$((live + unreadable))
-  printf 'counted=%s live=%s unreadable=%s dead=%s finished=%s\n' \
-    "$counted" "$live" "$unreadable" "$dead" "$finished"
-}
-
-# The ordinary worker count this home holds right now (counted = live +
-# unreadable fail-safe). This is the one implementation read by the entry
-# default here and by bin/fm-spawn.sh's refusal.
-fm_afk_contract_live_ordinary_workers() {  # [state-dir]
-  local detail counted
-  detail=$(fm_afk_contract_live_ordinary_workers_detail "${1:-$FM_AFK_CONTRACT_STATE}") || return 1
-  counted=${detail%% *}
-  counted=${counted#counted=}
+  if [ "${#orca_targets[@]}" -gt 0 ] && fm_backend_source orca 2>/dev/null &&
+     dead=$(fm_backend_orca_dead_count "${orca_targets[@]}" 2>/dev/null); then
+    counted=$((counted - dead))
+  fi
   printf '%s\n' "$counted"
 }
 
@@ -906,13 +898,8 @@ fm_afk_contract_main() {
       path=$(fm_afk_contract_select_path "$@") || { fm_afk_contract_usage >&2; return 2; }
       fm_afk_contract_validate "$path" ;;
     live-workers)
-      if [ "$#" -eq 0 ]; then
-        fm_afk_contract_live_ordinary_workers
-      elif [ "$#" -eq 1 ] && [ "$1" = --detail ]; then
-        fm_afk_contract_live_ordinary_workers_detail
-      else
-        fm_afk_contract_usage >&2; return 2
-      fi ;;
+      [ "$#" -eq 0 ] || { fm_afk_contract_usage >&2; return 2; }
+      fm_afk_contract_live_ordinary_workers ;;
     clauses|flags|refused|grants)
       fm_afk_contract_log "'$cmd' was retired with the clause and merge-grant apparatus: the record is the captain's words (read them with 'words' or 'readback')"
       return 2 ;;

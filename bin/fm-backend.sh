@@ -1766,6 +1766,73 @@ fm_backend_agent_alive() {  # <backend> <target>
   esac
 }
 
+fm_backend_windowless_tmux_record() (
+  local meta=$1 id=$2 be keys='^terminal=' shape rc=0
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
+  case "$(grep -c '^window=' "$meta"):$(fm_meta_get "$meta" window)" in
+    0:|1:) ;;
+    *) return 1 ;;
+  esac
+  case "$(grep -c '^backend=' "$meta"):$(fm_meta_get "$meta" backend)" in
+    0:|1:tmux) ;;
+    *) return 1 ;;
+  esac
+  for be in $FM_BACKEND_KNOWN; do
+    [ "$be" = tmux ] || keys="$keys|^${be}_"
+  done
+  LC_ALL=C grep -Eq "$keys" "$meta" || rc=$?
+  [ "$rc" = 1 ] || return 1
+  shape=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-endpoint-shape.XXXXXX") || return 1
+  rc=0
+  awk '!/^window=/' "$meta" > "$shape" && printf 'window=leftover:fm-%s\n' "$id" >> "$shape" &&
+    fm_backend_validate_task_endpoint "$shape" "$id" 2>/dev/null || rc=1
+  rm -f "$shape"
+  return "$rc"
+)
+
+fm_backend_inventory_liveness() {
+  local backend=$1 target=$2 label=$3 inventory name workspace
+  case "$backend" in
+    zellij)
+      fm_backend_zellij_parse_target "$target" || return 1
+      case "$FM_BACKEND_ZELLIJ_PANE" in ''|*[!0-9]*) return 1 ;; esac
+      inventory=$(zellij list-sessions --short --no-formatting) || return 1
+      if ! grep -qxF -- "$FM_BACKEND_ZELLIJ_SESSION" <<< "$inventory"; then
+        printf 'dead'
+        return
+      fi
+      inventory=$(fm_backend_zellij_cli "$FM_BACKEND_ZELLIJ_SESSION" action list-panes --json) || return 1
+      jq -er --arg pane "$FM_BACKEND_ZELLIJ_PANE" '
+        if type != "array" or any(.[]; (.id|type) != "number") then empty
+        elif any(.[]; (.id|tostring) == $pane and .is_plugin != true) then "live"
+        else "dead" end' <<< "$inventory"
+      ;;
+    paseo)
+      fm_backend_paseo_parse_target "$target" || return 1
+      name=$(fm_backend_paseo_scoped_name "$label") || return 1
+      inventory=$(fm_backend_paseo_cli terminal ls --all --json) || return 1
+      jq -er --arg id "$FM_BACKEND_PASEO_TERMINAL" --arg name "$name" '
+        if type != "array" or any(.[]; (.id|type) != "string" or (.name|type) != "string") then empty
+        elif any(.[]; .id == $id or .name == $name) then "live"
+        else "dead" end' <<< "$inventory"
+      ;;
+    cmux)
+      fm_backend_cmux_parse_target "$target" || return 1
+      name=$(fm_backend_cmux_scoped_title "$label") || return 1
+      inventory=$(fm_backend_cmux_cli workspace list --json --id-format uuids) || return 1
+      workspace=$(jq -er --arg id "$FM_BACKEND_CMUX_WORKSPACE" --arg name "$name" '
+        .workspaces | if type != "array" or any(.[]; (.id|type) != "string" or (.title|type) != "string") then empty
+        else [.[] | select(.id == $id or .title == $name)] |
+          if length == 0 then "" elif length == 1 then .[0].id else empty end end' <<< "$inventory") || return 1
+      if [ -z "$workspace" ]; then printf 'dead'; return; fi
+      inventory=$(fm_backend_cmux_cli list-panes --workspace "$workspace" --json --id-format uuids) || return 1
+      jq -er '.panes | if type != "array" or any(.[]; (.surface_ids|type) != "array") then empty
+        elif any(.[]; (.surface_ids|length) > 0 or .selected_surface_id) then "live"
+        else "dead" end' <<< "$inventory"
+      ;;
+  esac
+}
+
 # fm_backend_endpoint_liveness: read-only three-state endpoint liveness for
 # concurrency-cap accounting:
 #   live    - the backend proved the recorded endpoint is live.
@@ -1780,9 +1847,6 @@ fm_backend_endpoint_liveness() {  # <backend> <target> [expected-label]
   [ -n "$backend" ] && [ -n "$target" ] || { printf 'unknown'; return 0; }
   fm_backend_source "$backend" >/dev/null 2>&1 || { printf 'unknown'; return 0; }
   case "$backend" in
-    orca)
-      fm_backend_orca_endpoint_liveness "$target"
-      ;;
     tmux|herdr|rex|t3code|tern|hc)
       case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null)" in
         alive) printf 'live' ;;
@@ -1791,11 +1855,7 @@ fm_backend_endpoint_liveness() {  # <backend> <target> [expected-label]
       esac
       ;;
     zellij|cmux|paseo)
-      if fm_backend_target_exists "$backend" "$target" "$expected_label" >/dev/null 2>&1; then
-        printf 'live'
-      else
-        printf 'unknown'
-      fi
+      fm_backend_inventory_liveness "$backend" "$target" "$expected_label" 2>/dev/null || printf 'unknown'
       ;;
     *)
       printf 'unknown'

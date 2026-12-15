@@ -1753,6 +1753,10 @@ test_away_spend_cap_excludes_dead_endpoints_and_reports_truthfully() {
   git -C "$root" commit -q --allow-empty -m init
   cat > "$fb/orca" <<'SH'
 #!/usr/bin/env bash
+if [ "$1 $2" = "terminal list" ]; then
+  echo '{"result":{"terminals":[],"truncated":true}}'
+  exit 0
+fi
 term='' prev=''
 for a in "$@"; do
   [ "$prev" != --terminal ] || term=$a
@@ -1786,25 +1790,38 @@ SH
   assert_not_contains "$out" "caps concurrent workers" \
     "dead Orca endpoints must not fill the away spend cap: $out"
 
-  # 2 live + 3 dead under cap of 2 -> refuses truthfully with live count and left-out count.
   fm_write_meta "$home/state/live-2.meta" "window=fm-live-2" "kind=ship" "backend=orca" "terminal=term-live-2"
   status=0
   out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
     "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1) || status=$?
   [ "$status" -eq 1 ] || fail "two live workers at cap 2 exited $status, not 1: $out"
-  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live in this home (3 record(s) with dead or missing endpoints left out)" \
-    "refusal text must report live count and dead/missing left-out count: $out"
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live in this home;" \
+    "refusal must report the live count: $out"
 
-  # Replace live-2 with unreadable endpoint -> still refuses fail-safe and states it truthfully.
+  cat > "$fb/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-windows) echo fm-restart ;;
+  list-panes|display-message) echo bash ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fb/tmux"
+  fm_write_meta "$home/state/restart.meta" "kind=ship" "window=s:fm-restart" "project=$root" "worktree=$root"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" restart --relaunch 2>&1) || true
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live" \
+    "relaunch must compete for a free slot without counting itself: $out"
+  rm -f "$home/state/restart.meta"
   rm -f "$home/state/live-2.meta"
   fm_write_meta "$home/state/err-1.meta" "window=fm-err-1" "kind=ship" "backend=orca" "terminal=term-err-1"
   status=0
   out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
     "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1) || status=$?
   [ "$status" -eq 1 ] || fail "live + unreadable at cap 2 exited $status, not 1: $out"
-  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live in this home (1 with unreadable endpoint liveness counted fail-safe; 3 record(s) with dead or missing endpoints left out)" \
-    "refusal text must report fail-safe unreadable count and dead/missing left-out count: $out"
-  pass "the away spend cap excludes proven dead/missing endpoints, counts unreadable ones fail-safe, and reports both truthfully"
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live in this home;" \
+    "unreadable worker must retain its slot: $out"
+  pass "the away spend cap excludes dead endpoints and counts unreadable workers on admission"
 }
 
 if [ "$#" -gt 0 ]; then

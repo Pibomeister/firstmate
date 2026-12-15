@@ -879,7 +879,7 @@ FM_LOCK_LOG_PREFIX=teardown
 # the reservation (bin/fm-lane-preflight-lib.sh fm_lane_release). Refuse when
 # the caller asked for a specific launched spawn_gen, and serialize with
 # fm-spawn.sh's per-task lock before re-checking for a live task record.
-if [ "$EXPECT_SPAWN_GEN_GIVEN" != 1 ] && [ ! -e "$META" ] && [ ! -L "$META" ] &&
+if [ "$RETIRE" != 1 ] && [ "$EXPECT_SPAWN_GEN_GIVEN" != 1 ] && [ ! -e "$META" ] && [ ! -L "$META" ] &&
   [ ! -e "$STATE/$ID.backlog-close" ] && [ ! -L "$STATE/$ID.backlog-close" ] &&
   [ -e "$STATE/$ID.lane-reserve" ]; then
   SPAWN_TASK_LOCK="$STATE/.spawn-$ID.lock"
@@ -942,30 +942,10 @@ TEARDOWN_BACKLOG_APPLIES=0
 TEARDOWN_BACKLOG_SKIP_REASON=
 TEARDOWN_WINDOWLESS=0
 TEARDOWN_WINDOWLESS_SHAPE=0
-TEARDOWN_WINDOW_COUNT=$(LC_ALL=C grep -c '^window=' "$META" 2>/dev/null || true)
 TEARDOWN_BACKEND_COUNT=$(LC_ALL=C grep -c '^backend=' "$META" 2>/dev/null || true)
-case "$TEARDOWN_WINDOW_COUNT:$(fm_meta_get "$META" window)" in
-  0:|1:)
-    case "$TEARDOWN_BACKEND_COUNT:$(fm_meta_get "$META" backend)" in
-      0:|1:tmux)
-        TEARDOWN_FOREIGN_ENDPOINT_KEYS='^terminal='
-        for TEARDOWN_FOREIGN_BACKEND in $FM_BACKEND_KNOWN; do
-          [ "$TEARDOWN_FOREIGN_BACKEND" = tmux ] \
-            || TEARDOWN_FOREIGN_ENDPOINT_KEYS="$TEARDOWN_FOREIGN_ENDPOINT_KEYS|^${TEARDOWN_FOREIGN_BACKEND}_"
-        done
-        if ! LC_ALL=C grep -Eq "$TEARDOWN_FOREIGN_ENDPOINT_KEYS" "$META" 2>/dev/null; then
-          TEARDOWN_SHAPE_META=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-teardown-shape.XXXXXX") || exit 1
-          { LC_ALL=C grep -v '^window=' "$META" || true; printf 'window=leftover:fm-%s\n' "$ID"; } \
-            > "$TEARDOWN_SHAPE_META"
-          if fm_backend_validate_task_endpoint "$TEARDOWN_SHAPE_META" "$ID" 2>/dev/null; then
-            TEARDOWN_WINDOWLESS_SHAPE=1
-          fi
-          rm -f "$TEARDOWN_SHAPE_META"
-        fi
-        ;;
-    esac
-    ;;
-esac
+if fm_backend_windowless_tmux_record "$META" "$ID"; then
+  TEARDOWN_WINDOWLESS_SHAPE=1
+fi
 if [ "$TEARDOWN_CLEANUP_RECOVERY" != orca ]; then
   if fm_backlog_transition_applies "$CONFIG" "$DATA" "$TEARDOWN_META_KIND"; then
     TEARDOWN_BACKLOG_APPLIES=1
@@ -1591,7 +1571,7 @@ fi
 T_ORCA=
 if [ "$RETIRE" = 1 ]; then
   BACKEND=$(fm_backend_of_meta "$META")
-  T=$(fm_backend_target_of_meta "$META")
+  fm_backend_target_of_meta_into T "$META" "$BACKEND"
   [ "$BACKEND" != orca ] || T_ORCA=$T
 elif [ "$TEARDOWN_WINDOWLESS" = 1 ]; then
   BACKEND=tmux
@@ -5061,9 +5041,9 @@ if [ "$KIND" = secondmate ]; then
   fi
   remove_secondmate_registry_entry "$ID"
 fi
-remove_grok_turnend_auth "$STATE" "$ID" || exit 1
-remove_kimi_turnend_auth "$STATE" "$ID" || exit 1
 if [ "$RETIRE" != 1 ]; then
+  remove_grok_turnend_auth "$STATE" "$ID" || exit 1
+  remove_kimi_turnend_auth "$STATE" "$ID" || exit 1
   TRANSITION_ARTIFACT=
   case "$BACKEND" in
     herdr) fm_backend_source herdr || exit 1; TRANSITION_ARTIFACT=$(fm_transition_marker "$STATE" "$FM_BACKEND_HERDR_ESCALATED_PREFIX" "$T") ;;
@@ -5100,7 +5080,9 @@ if [ "$RETIRE" != 1 ]; then
   fi
 fi
 remove_pr_poll_artifacts "$STATE" "$ID" || exit 1
-retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
+if [ "$RETIRE" != 1 ]; then
+  retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
+fi
 # Opt-in fleet activity ledger (docs/fleet-ledger.md), before the status log is
 # retired so its last lines are captured; off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
@@ -5128,54 +5110,56 @@ if fm_board_dispatch_record_on; then
   fi
 fi
 teardown_retire_status "$STATE" "$ID" "$T" || exit 1
-if [ "$KIND" != secondmate ]; then
-  "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$STATE/lane-budget" "$STATE/$ID.meta" || exit 1
+if [ "$RETIRE" != 1 ]; then
+  if [ "$KIND" != secondmate ]; then
+    "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$STATE/lane-budget" "$STATE/$ID.meta" || exit 1
+  fi
+  teardown_remove_artifacts "$STATE" -f "$STATE/$ID.turn-ended" "$STATE/$ID.turn-start" "$STATE/$ID.progress" \
+    "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
+    "$STATE/$ID.pi-ext.ts" "$STATE/$ID.omp-ext.ts" "$STATE/$ID.grok-turnend-token" \
+    "$STATE/$ID.kimi-turnend-token" "$STATE/$ID.muse-session" \
+    "$STATE/$ID.muse-session-current" "$STATE/$ID.cursor-session" \
+    "$STATE/$ID.control-relaunch" "$STATE/$ID.control-relaunch.meta-prior" \
+    "$STATE/$ID.control-relaunch.brief-prior" "$STATE/$ID.control-relaunch.note" \
+    "$STATE/$ID.reconcile-nudged" "$STATE/$ID.gemini-settings.json" \
+    "$STATE/$ID.claude-settings.json" "$STATE/$ID.devin-config.json" \
+    "$STATE/$ID.droid-settings.json" "$STATE/$ID.droid-session-end" \
+    "$STATE/$ID.droid-submit-receipts" \
+    "$STATE/$ID.polytoken-busy.sh" "$STATE/$ID.pr-register-refused" \
+    "$STATE/$ID.budget" "$STATE/$ID.budget-diagnostic" \
+    "$STATE/$ID.permission-route.tsv" "$STATE/$ID.permission-held" \
+    "$STATE/.$ID.branch-outcome-index" \
+    "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
+    "$STATE/.crew-relaunch-$ID" "$STATE/.crew-stopped-$ID" "$STATE/$ID.agent-exit" \
+    "$STATE/$ID.live.json" "$STATE/.$ID.fleet-ledger-beat" "$STATE/.$ID.fleet-ledger-rev" \
+    "$STATE/$ID.provider-error" "$STATE/.failover-$ID" "$STATE/.pr-behind-$ID" \
+    "$STATE/$ID.failover-seen" "$STATE/$ID.failover-judged" \
+    "$STATE/$ID.lane-reserve" || exit 1
+  # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
+  # agent config, the trust setting, and this task's sessions), so it needs a
+  # recursive removal rather than the file rm above.
+  teardown_remove_artifacts "$STATE" -rf "$STATE/$ID.kiro-home" || exit 1
+  # The permission route's lock (bin/fm-permission-route.sh) is an empty
+  # directory; rmdir leaves anything unexpected in place.
+  rmdir "$STATE/$ID.permission-lock" 2>/dev/null || true
+  # The steering inbox (bin/fm-task-inbox-lib.sh) is runtime state for the
+  # retired endpoint; teardown only runs after landing is confirmed, so any
+  # leftover unhandled steer here is moot rather than unlanded work.
+  # state/<id>.git-hooks is the spawn-owned commit-msg strip directory, left
+  # read-only by its installer, and state/<id>.push-guard is a forge=external
+  # task's read-only push guard record (bin/fm-git-push-guard.sh).
+  chmod u+w "$STATE/$ID.git-hooks" 2>/dev/null || true
+  # A task's polytoken config dir and sessions roots are directory trees (the
+  # mirrored worker config and the versioned session tree the launch wrote
+  # beside its sessions root), so they are removed recursively with the inbox
+  # and the git-hooks dir rather than the flat file list above.
+  # state/<id>.cortex-plugin is the per-task Cortex Code plugin directory
+  # (bin/fm-cortex-plugin.sh) carrying the busy-state hooks.
+  teardown_remove_artifacts "$STATE" -rf "$STATE/$ID.inbox" "$STATE/$ID.git-hooks" "$STATE/$ID.push-guard" \
+    "$STATE/$ID.cortex-plugin" "$STATE/$ID.hermes-hooks" \
+    "$STATE/$ID.polytoken-config" \
+    "$STATE/$ID.polytoken-sessions" "$STATE/$ID.polytoken-sessions-v1" || exit 1
 fi
-teardown_remove_artifacts "$STATE" -f "$STATE/$ID.turn-ended" "$STATE/$ID.turn-start" "$STATE/$ID.progress" \
-  "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
-  "$STATE/$ID.pi-ext.ts" "$STATE/$ID.omp-ext.ts" "$STATE/$ID.grok-turnend-token" \
-  "$STATE/$ID.kimi-turnend-token" "$STATE/$ID.muse-session" \
-  "$STATE/$ID.muse-session-current" "$STATE/$ID.cursor-session" \
-  "$STATE/$ID.control-relaunch" "$STATE/$ID.control-relaunch.meta-prior" \
-  "$STATE/$ID.control-relaunch.brief-prior" "$STATE/$ID.control-relaunch.note" \
-  "$STATE/$ID.reconcile-nudged" "$STATE/$ID.gemini-settings.json" \
-  "$STATE/$ID.claude-settings.json" "$STATE/$ID.devin-config.json" \
-  "$STATE/$ID.droid-settings.json" "$STATE/$ID.droid-session-end" \
-  "$STATE/$ID.droid-submit-receipts" \
-  "$STATE/$ID.polytoken-busy.sh" "$STATE/$ID.pr-register-refused" \
-  "$STATE/$ID.budget" "$STATE/$ID.budget-diagnostic" \
-  "$STATE/$ID.permission-route.tsv" "$STATE/$ID.permission-held" \
-  "$STATE/.$ID.branch-outcome-index" \
-  "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
-  "$STATE/.crew-relaunch-$ID" "$STATE/.crew-stopped-$ID" "$STATE/$ID.agent-exit" \
-  "$STATE/$ID.live.json" "$STATE/.$ID.fleet-ledger-beat" "$STATE/.$ID.fleet-ledger-rev" \
-  "$STATE/$ID.provider-error" "$STATE/.failover-$ID" "$STATE/.pr-behind-$ID" \
-  "$STATE/$ID.failover-seen" "$STATE/$ID.failover-judged" \
-  "$STATE/$ID.lane-reserve" || exit 1
-# kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
-# agent config, the trust setting, and this task's sessions), so it needs a
-# recursive removal rather than the file rm above.
-teardown_remove_artifacts "$STATE" -rf "$STATE/$ID.kiro-home" || exit 1
-# The permission route's lock (bin/fm-permission-route.sh) is an empty
-# directory; rmdir leaves anything unexpected in place.
-rmdir "$STATE/$ID.permission-lock" 2>/dev/null || true
-# The steering inbox (bin/fm-task-inbox-lib.sh) is runtime state for the
-# retired endpoint; teardown only runs after landing is confirmed, so any
-# leftover unhandled steer here is moot rather than unlanded work.
-# state/<id>.git-hooks is the spawn-owned commit-msg strip directory, left
-# read-only by its installer, and state/<id>.push-guard is a forge=external
-# task's read-only push guard record (bin/fm-git-push-guard.sh).
-chmod u+w "$STATE/$ID.git-hooks" 2>/dev/null || true
-# A task's polytoken config dir and sessions roots are directory trees (the
-# mirrored worker config and the versioned session tree the launch wrote
-# beside its sessions root), so they are removed recursively with the inbox
-# and the git-hooks dir rather than the flat file list above.
-# state/<id>.cortex-plugin is the per-task Cortex Code plugin directory
-# (bin/fm-cortex-plugin.sh) carrying the busy-state hooks.
-teardown_remove_artifacts "$STATE" -rf "$STATE/$ID.inbox" "$STATE/$ID.git-hooks" "$STATE/$ID.push-guard" \
-  "$STATE/$ID.cortex-plugin" "$STATE/$ID.hermes-hooks" \
-  "$STATE/$ID.polytoken-config" \
-  "$STATE/$ID.polytoken-sessions" "$STATE/$ID.polytoken-sessions-v1" || exit 1
 # A presentation journal the close path left behind is orphaned once the
 # recorded pane is proven gone (the Herdr gate above) unless it still names a
 # live projected workspace - a version 2 binding of some other pane, or a

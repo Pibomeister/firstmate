@@ -112,6 +112,8 @@ test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched
   printf '#!/usr/bin/env bash\nexit 0\n' > "$case_dir/state/$id.check.sh"
   chmod 0600 "$case_dir/state/$id.check.sh"
 
+  mkdir -p "$case_dir/state/$id.kiro-home" "$case_dir/state/$id.polytoken-sessions"
+  touch "$case_dir/state/$id.kiro-home/session" "$case_dir/state/$id.polytoken-sessions/history" "$case_dir/state/$id.claude-settings.json"
   cp "$case_dir/state/$id.meta" "$case_dir/meta.orig"
   cp "$case_dir/state/$id.status" "$case_dir/status.orig"
   cp "$case_dir/state/$id.inbox/001.msg" "$case_dir/msg.orig"
@@ -123,7 +125,10 @@ test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched
   # Record left the live set.
   assert_absent "$case_dir/state/$id.meta" "live meta must be removed after retire"
   assert_absent "$case_dir/state/$id.status" "live status must be removed after retire"
-  assert_absent "$case_dir/state/$id.inbox" "live inbox must be removed after retire"
+  cmp -s "$case_dir/msg.orig" "$case_dir/state/$id.inbox/001.msg" || fail "worker lost pending steer"
+  assert_present "$case_dir/state/$id.kiro-home/session" "worker lost Kiro session"
+  assert_present "$case_dir/state/$id.polytoken-sessions/history" "worker lost Polytoken history"
+  assert_present "$case_dir/state/$id.claude-settings.json" "worker lost settings"
   assert_absent "$case_dir/state/$id.check.sh" "PR poll check must be removed after retire"
 
   # Record stays recoverable in state/task-records/<id>.<epoch>/.
@@ -257,10 +262,45 @@ SH
   assert_absent "$case_dir/state/$id.meta" "GitLab live meta still present"
   archive=$(find "$case_dir/state/task-records" -mindepth 1 -maxdepth 1 -type d -name "$id.*" | head -1)
   [ -n "$archive" ] && [ -f "$archive/$id.meta" ] || fail "GitLab archive missing"
+  url="https://code.example/o/r/pulls/42"
+  case_dir=$(make_retire_case forgejo "$id" "$url")
+  cat > "$case_dir/fakebin/tea" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  login) echo '[{"name":"test","url":"https://code.example"}]' ;;
+  api) printf '{"state":"%s","merged":true,"head":{"sha":"abc"}}\n' "$FM_TEST_STATE" ;;
+esac
+SH
+  chmod +x "$case_dir/fakebin/tea"
+  local state
+  for state in open invalid; do
+    if FM_TEST_STATE="$state" run_retire "$case_dir" "$id" --retire >/dev/null 2>&1; then
+      fail "Forgejo $state with merged=true authorized retirement"
+    fi
+    assert_present "$case_dir/state/$id.meta" "contradictory forge evidence removed task"
+  done
+  out=$(FM_TEST_STATE=closed run_retire "$case_dir" "$id" --retire 2>&1) || fail "Forgejo merged retirement failed: $out"
+  assert_contains "$out" "PR $url merged" "Forgejo merged state missing: $out"
   pass "retire proves closed/merged state on non-GitHub forges via fm-pr-lib.sh"
 }
 
+test_retire_preserves_unlaunched_reservation() {
+  local case_dir id=unlaunched slot
+  case_dir=$(make_retire_case reserved "$id" "")
+  rm "$case_dir/state/$id.meta"
+  slot="$case_dir/pool/slots/free"
+  mkdir -p "$case_dir/pool/slots"
+  echo '{}' > "$case_dir/pool/treehouse-state.json"
+  git -C "$case_dir/project" worktree add -q --detach "$slot" main || fail "cannot prepare clean lane"
+  printf 'worktree=%s\nproject=%s\n' "$slot" "$case_dir/project" > "$case_dir/state/$id.lane-reserve"
+  if run_retire "$case_dir" "$id" --retire >/dev/null 2>&1; then fail "retired a reservation without a task"; fi
+  assert_present "$case_dir/state/$id.lane-reserve" "retirement released a reservation"
+  [ ! -s "$case_dir/calls.log" ] || fail "retirement invoked treehouse without a task"
+  pass "retirement requires a task record and preserves reserved worktrees"
+}
+
 fm_test_run \
+  test_retire_preserves_unlaunched_reservation \
   test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched \
   test_retire_archives_closed_unmerged_pr_without_deleting_unlanded_work \
   test_retire_refuses_open_unprovable_missing_pr_and_invalid_combinations \

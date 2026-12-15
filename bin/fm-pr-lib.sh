@@ -1276,10 +1276,11 @@ fm_pr_forgejo_read_record() {  # <host> <path> <number>
   done <<FIELDS
 $fields
 FIELDS
-  if [ "$named" -ne 3 ] || [ "$total" -ne 3 ] || [ -z "$state" ] \
-    || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
-    return 1
-  fi
+  [ "$named" -eq 3 ] && [ "$total" -eq 3 ] || return 1
+  case "$state:$merged" in
+    closed:true|closed:false|open:false) ;;
+    *) return 1 ;;
+  esac
 
   # Consumed by bin/fm-crew-state.sh passed_pr_detail.
   # shellcheck disable=SC2034
@@ -1378,7 +1379,7 @@ fm_pr_read_state_for_url() {  # <url> [timeout-seconds]
     forgejo)
       fm_pr_forgejo_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 1
       case "$FM_PR_RECORD_STATE:$FM_PR_RECORD_MERGED" in
-        *:true) printf 'merged\n' ;;
+        closed:true) printf 'merged\n' ;;
         closed:false) printf 'closed\n' ;;
         open:false) printf 'open\n' ;;
         *) return 1 ;;
