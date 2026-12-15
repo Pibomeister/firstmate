@@ -810,13 +810,21 @@ SH
   # Tmux: live agent counts, shell-only (dead) and absent (missing) excluded,
   # unreadable backend error counts fail-safe.
   home=$(make_home spend-endpoint-tmux)
-  local TMUX FM_TEST_SERVER_PID=$$
+  local TMUX FM_TEST_SERVER_PID=$$ dead_pid
   TMUX="$(cd "$home" && pwd -P)/socket,1,1"
   export TMUX FM_TEST_SERVER_PID
   fb="$home/fakebin"
   mkdir -p "$fb"
   cat > "$fb/tmux" <<'SH'
 #!/usr/bin/env bash
+if [ "$1" = -S ]; then
+  [ "$3" = display-message ] && [ "$5" = '#{pid}' ] || exit 1
+  case "${FM_TEST_SERVER:-same}" in
+    stopped) echo "no server running on $2" >&2; exit 1 ;;
+    unreadable) echo "permission denied" >&2; exit 1 ;;
+    *) echo "$FM_TEST_SERVER_PID"; exit 0 ;;
+  esac
+fi
 cmd=${1:-}
 shift || true
 target='' prev=''
@@ -825,7 +833,6 @@ for a in "$@"; do
   prev=$a
 done
 case "$cmd:$target" in
-  display-message:) printf '%s\t%s\n' "${TMUX%%,*}" "$FM_TEST_SERVER_PID"; exit 0 ;;
   list-windows:) printf '@1\n@2\n'; exit 0 ;;
   list-windows:=fm-s) printf '@1|1|fm-live\n@2|2|fm-shell\n'; exit 0 ;;
   list-windows:fm-s)
@@ -869,6 +876,20 @@ SH
   echo tmux_window_id=@3 >> "$home/state/gone.meta"
   out=$(TMUX="$home/other,2,2" PATH="$fb:$PATH" contract "$home" live-workers)
   [ "$out" = 4 ] || fail "a different socket cannot prove shell or window absence, got $out"
+  out=$(FM_TEST_SERVER=stopped PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 4 ] || fail "an unreachable socket with a surviving server must retain both slots, got $out"
+  sleep 0 &
+  dead_pid=$!
+  wait "$dead_pid"
+  fm_write_meta "$home/state/old.meta" "window=fm-s:fm-live" "kind=ship" \
+    "tmux_socket=${TMUX%%,*}" "tmux_server_pid=$dead_pid" "tmux_server_identity=exited" "tmux_window_id=@1"
+  out=$(PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 2 ] || fail "a replacement server reusing the window name and ID counted the old worker, got $out"
+  out=$(FM_TEST_SERVER=stopped PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 4 ] || fail "a stopped server and exited PID should release only the old worker, got $out"
+  out=$(FM_TEST_SERVER=unreadable PATH="$fb:$PATH" contract "$home" live-workers)
+  [ "$out" = 5 ] || fail "an inconclusive socket read must retain every slot, got $out"
+  rm "$home/state/old.meta"
   sed 's/^tmux_window_id=@3$/tmux_window_id=@1/' "$home/state/gone.meta" > "$home/state/renamed.meta"
   out=$(PATH="$fb:$PATH" contract "$home" live-workers)
   [ "$out" = 3 ] || fail "a window surviving under another name must retain its slot, got $out"

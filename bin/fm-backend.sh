@@ -1806,15 +1806,12 @@ fm_backend_endpoint_liveness() {
   case "$backend" in
     tmux|herdr|rex|t3code|tern|hc|orca)
       local verdict recorded meta=${4:-}
-      if [ "$backend" = orca ]; then
-        verdict=$(fm_backend_orca_agent_state "$target" 2>/dev/null)
-      else
-        verdict=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null)
-      fi
+      case "$backend" in
+        tmux) verdict=$(fm_backend_tmux_record_state "$meta" "$target" 2>/dev/null) || verdict=unknown ;;
+        orca) verdict=$(fm_backend_orca_agent_state "$target" 2>/dev/null) ;;
+        *) verdict=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null) ;;
+      esac
       case "$backend:$verdict" in
-        tmux:alive|tmux:dead|tmux:missing)
-          fm_backend_tmux_confirm_record "$meta" "$target" "$verdict" 2>/dev/null || verdict=unknown
-          ;;
         rex:alive|rex:dead|rex:missing)
           if ! recorded=$(fm_backend_meta_exact_value "$meta" rex_server) ||
              [ "$recorded" != "$(fm_backend_rex_server_endpoint --autostart=false)" ]; then

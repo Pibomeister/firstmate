@@ -157,23 +157,79 @@ fm_backend_tmux_server_identity() {
   printf '%s\t%s\t%s\n' "$(fm_backend_tmux_canonical_socket "$sock")" "$pid" "$(printf '%s' "$identity" | tr '\t\n' '  ')"
 }
 
-fm_backend_tmux_confirm_record() {
-  local meta=$1 target=$2 verdict=$3 socket pid identity wid windows id
+# Each read writes to a file, never a pipe: a tmux client hands its output
+# descriptor to the server, so a stopped server would hold a captured pipe open
+# long after the bound stopped the client.
+fm_backend_tmux_read_socket() {  # <socket> <out-file> <tmux-args...>
+  local sock=$1 file=$2
+  shift 2
+  fm_run_timed 5 env -u TMUX -u TMUX_PANE tmux -S "$sock" "$@" > "$file" 2>&1
+}
+
+fm_backend_tmux_recorded_server() {
+  local sock=$1 spid=$2 sident=$3 recorded_alive=0 out rf rc=0
+  command -v tmux >/dev/null 2>&1 && command -v fm_pid_alive >/dev/null 2>&1 || { printf 'unproven\ttmux server identity checks unavailable'; return 0; }
+  case "$spid" in '' | 0* | *[!0-9]*) printf 'unproven\tinvalid tmux server pid'; return 0 ;; esac
+  if fm_pid_alive "$spid"; then
+    out=$(fm_pid_identity "$spid" 2>/dev/null) || out=
+    if [ -z "$out" ]; then
+      printf 'unproven\tthe recorded tmux server pid %s is alive but its identity could not be read' "$spid"
+      return 0
+    fi
+    [ "$(printf '%s' "$out" | tr '\t\n' '  ')" != "$sident" ] || recorded_alive=1
+  fi
+  rf=$(mktemp "${TMPDIR:-/tmp}/fm-tmux-proof.XXXXXX") || { printf 'unproven\ta scratch file for the tmux reads could not be made'; return 0; }
+  fm_backend_tmux_read_socket "$sock" "$rf" display-message -p '#{pid}' || rc=$?
+  out=$(cat "$rf" 2>/dev/null)
+  rm -f "$rf"
+  if [ "$rc" -eq 0 ]; then
+    case "$out" in '' | 0* | *[!0-9]*) printf 'unproven\tthe tmux server on %s answered with something other than its pid' "$sock"; return 0 ;; esac
+    if [ "$out" = "$spid" ] && [ "$recorded_alive" -eq 1 ]; then
+      printf 'same'
+      return 0
+    elif [ "$recorded_alive" -eq 1 ]; then
+      printf 'unproven\tthe recorded tmux server pid %s is still alive while another server answers on %s' "$spid" "$sock"
+      return 0
+    fi
+  elif fm_timed_out "$rc"; then
+    printf 'unproven\tthe tmux server on %s did not answer within its bound' "$sock"
+    return 0
+  else
+    case "$out" in
+      *"no server running on "* | *"error connecting to "*" (No such file or directory)" | *"error connecting to "*" (Connection refused)") ;;
+      *) printf 'unproven\tthe tmux server on %s could not be read: %s' "$sock" "$out"; return 0 ;;
+    esac
+    if [ "$recorded_alive" -eq 1 ]; then
+      printf 'unproven\tthe recorded tmux server pid %s is still alive but its socket %s does not answer' "$spid" "$sock"
+      return 0
+    fi
+  fi
+  printf 'gone'
+}
+
+fm_backend_tmux_record_state() {
+  local meta=$1 target=$2 verdict socket pid identity wid windows id
   socket=$(fm_backend_meta_exact_value "$meta" tmux_socket) || return 1
   [ "$socket" = "$(fm_backend_tmux_addressed_socket)" ] || return 1
   pid=$(fm_backend_meta_exact_value "$meta" tmux_server_pid) || return 1
   identity=$(fm_backend_meta_exact_value "$meta" tmux_server_identity) || return 1
   wid=$(fm_backend_meta_exact_value "$meta" tmux_window_id) || return 1
   [[ "$wid" =~ ^@[0-9]+$ ]] || return 1
-  [ "$(fm_backend_tmux_server_identity)" = "$socket"$'\t'"$pid"$'\t'"$identity" ] || return 1
+  case "$(fm_backend_tmux_recorded_server "$socket" "$pid" "$identity")" in
+    gone) printf 'missing'; return 0 ;;
+    same) ;;
+    *) return 1 ;;
+  esac
+  verdict=$(fm_backend_tmux_agent_state "$target") || return 1
   if [ "$verdict" != missing ]; then
-    [ "$(fm_backend_tmux_window_id "${target%%:*}" "${target#*:}")" = "$wid" ]
+    [ "$(fm_backend_tmux_window_id "${target%%:*}" "${target#*:}")" = "$wid" ] || return 1
   else
     windows=$(tmux list-windows -a -F '#{window_id}') || return 1
     while IFS= read -r id; do
       [[ "$id" =~ ^@[0-9]+$ ]] && [ "$id" != "$wid" ] || return 1
     done <<< "$windows"
   fi
+  printf '%s' "$verdict"
 }
 
 # fm_backend_tmux_create_task: create the task's window in <proj-abs>,

@@ -34,6 +34,11 @@ make_retire_case() {  # <name> <task-id> <pr-url>
 
   cat > "$case_dir/fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
+if [ "$1" = -S ] && [ "$3" = display-message ] && [ "$5" = '#{pid}' ]; then
+  if [ "${FM_TEST_ENDPOINT:-}" = stopped ]; then echo "no server running on $2" >&2; exit 1; fi
+  echo "$FM_TEST_SERVER_PID"
+  exit 0
+fi
 case "$1" in
   list-windows)
     if [ "$2" = -a ]; then echo @9; exit 0; fi
@@ -43,9 +48,7 @@ case "$1" in
       unknown) exit 1 ;;
     esac
     exit 0 ;;
-  display-message)
-    if [ "$3" = -t ]; then echo claude; else printf '%s\t%s\n' "${TMUX%%,*}" "$FM_TEST_SERVER_PID"; fi
-    exit 0 ;;
+  display-message) echo claude; exit 0 ;;
   list-panes) exit 0 ;;
 esac
 printf 'tmux %s\n' "$*" >> "${FM_RETIRE_CALL_LOG:?}"
@@ -61,7 +64,7 @@ SH
 
   fm_write_meta "$case_dir/state/$id.meta" \
     "window=fm-sess:fm-$id" \
-    "tmux_socket=$(cd "$case_dir" && pwd -P)/socket" "tmux_server_pid=$$" \
+    "tmux_socket=$(cd "$case_dir" && pwd -P)/socket" "tmux_server_pid=${FM_TEST_RECORDED_PID:-$$}" \
     "tmux_server_identity=$FM_TEST_OWNER_IDENTITY" "tmux_window_id=@3" \
     "worktree=$case_dir/wt" \
     "project=$case_dir/project" \
@@ -177,7 +180,11 @@ test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched
 
 test_retire_archives_closed_unmerged_pr_without_deleting_unlanded_work() {
   local case_dir id=task-closed url="https://github.com/o/r/pull/43" sha out rc=0 archive
-  case_dir=$(make_retire_case closed "$id" "$url")
+  local dead_pid
+  sleep 0 &
+  dead_pid=$!
+  wait "$dead_pid"
+  case_dir=$(FM_TEST_RECORDED_PID="$dead_pid" make_retire_case closed "$id" "$url")
   install_fake_gh "$case_dir/fakebin" closed
   sha=$(git -C "$case_dir/wt" rev-parse HEAD)
 
@@ -207,8 +214,8 @@ with (root / "logs/project/main.jsonl").open("w") as log:
 LOG
   cp "$case_dir/state/$id.meta" "$case_dir/meta.orig"
   rc=0
-  out=$(run_retire "$case_dir" "$id" --retire 2>&1) || rc=$?
-  expect_code 0 "$rc" "retire on closed PR should succeed without --force: $out"
+  out=$(FM_TEST_ENDPOINT=stopped run_retire "$case_dir" "$id" --retire 2>&1) || rc=$?
+  expect_code 0 "$rc" "retire on closed PR with a stopped server should succeed without --force: $out"
   assert_contains "$out" "retire $id complete (PR $url closed; archived at " "missing closed PR retire line: $out"
 
   grep -Fxq 'budget_folded_fresh=6' "$case_dir/state/lane-budget" || fail "retirement lost input, output or cache write"
