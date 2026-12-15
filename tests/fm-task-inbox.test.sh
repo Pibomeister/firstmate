@@ -2277,7 +2277,6 @@ test_default_rering_once_files_blocker_with_unread_text_and_closes_on_ack() {
   case "$open" in *unread-steer-001*) fail "acking 001.msg did not close unread-steer-001: $open" ;; esac
   assert_contains "$open" 'unread-steer-002' "acking 001.msg closed unread-steer-002 too"
 
-  # Acknowledging 002.msg closes unread-steer-002 and drops .blocker-open.
   mv "$rec2" "$state/t1.inbox/handled/"
   ( unset FM_TASK_INBOX_RING_MAX
     PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
@@ -2285,7 +2284,6 @@ test_default_rering_once_files_blocker_with_unread_text_and_closes_on_ack() {
       bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$dir/check.out" 2>&1 )
   [ -z "$(inbox_open_decisions status_open_decisions "$state/t1.status")" ] \
     || fail "acking 002.msg did not close unread-steer-002: $(inbox_open_decisions status_open_decisions "$state/t1.status")"
-  [ ! -e "$state/t1.inbox/.blocker-open" ] || fail ".blocker-open remained after all acks"
   before_lines=$(wc -l < "$state/t1.status" | tr -d ' ')
   ( unset FM_TASK_INBOX_RING_MAX
     PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$dir/send.log" \
@@ -2377,3 +2375,18 @@ test_ack_waits_for_status_recovery() {
 }
 
 test_ack_waits_for_status_recovery
+
+test_watcher_closes_blocker_from_status_alone() {
+  local dir state rec
+  dir=$(setup_watch_case interrupted-filing)
+  state="$dir/state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "check release")
+  printf 'blocked [key=unread-steer-001] [at=100]: unread steer 001.msg: check release\n' > "$state/t1.status"
+  mv "$rec" "$state/t1.inbox/handled/"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1 && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" ||
+    fail "watcher could not recover interrupted filing"
+  [ "$(grep -cF 'resolved [key=unread-steer-001]' "$state/t1.status")" = 1 ] || fail "status-only blocker must close exactly once"
+  pass "watcher closes an acknowledged blocker after interruption immediately after status append"
+}
+
+test_watcher_closes_blocker_from_status_alone

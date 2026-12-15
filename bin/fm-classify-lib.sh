@@ -975,7 +975,19 @@ FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT='pending-reply- claim-refuted-'
 
 # 0 when <key> is not reserved, or is reserved and <note> speaks its vocabulary.
 _fm_decision_key_transition_allowed() {  # <key> <note>
-  local key=$1 note=$2 prefix
+  local key=$1 note=$2 prefix seq
+  case "$key" in
+    unread-steer-*)
+      seq=${key#unread-steer-}
+      case "$seq" in ''|*[!0-9]*) return 1 ;; esac
+      case "${3:-}" in
+        blocked) [[ "$note" = "unread steer $seq.msg: "?* ]] ;;
+        "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}") [ "$note" = "unread steer $seq.msg acknowledged" ] ;;
+        *) return 1 ;;
+      esac
+      return
+      ;;
+  esac
   for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
     case "$key" in
       "$prefix"*)
@@ -1044,7 +1056,14 @@ _fm_decision_fold_line_into() {  # <out-var> <open-set> <status-line> <resolve-v
   case "$__fm_fl_unstamped" in
     *:*)
       case "$__fm_fl_verb:$__fm_fl_kind" in
-        done:ship|done:scout|failed:ship|failed:scout) printf -v "$1" '%s' ''; return 0 ;;
+        done:ship|done:scout|failed:ship|failed:scout)
+          local __fm_fl_retained='' __fm_fl_row
+          while IFS= read -r __fm_fl_row; do
+            case "$__fm_fl_row" in unread-steer-*) __fm_fl_retained+="$__fm_fl_row"$'\n' ;; esac
+          done <<< "$__fm_fl_open"
+          _fm_fold_line_result "$1" "$__fm_fl_retained"
+          return 0
+          ;;
       esac
       ;;
   esac
@@ -1055,7 +1074,7 @@ _fm_decision_fold_line_into() {  # <out-var> <open-set> <status-line> <resolve-v
   _fm_decision_key_into __fm_fl_key "$__fm_fl_line" \
     || { _fm_fold_line_result "$1" "$__fm_fl_open"; return 0; }
   status_line_note "$__fm_fl_line" __fm_fl_note
-  _fm_decision_key_transition_allowed "$__fm_fl_key" "$__fm_fl_note" \
+  _fm_decision_key_transition_allowed "$__fm_fl_key" "$__fm_fl_note" "$__fm_fl_verb" \
     || { _fm_fold_line_result "$1" "$__fm_fl_open"; return 0; }
   case "$__fm_fl_verb" in
     needs-decision|blocked)
@@ -1244,7 +1263,7 @@ fm_task_record_is_finished() {  # <meta-file>
 # recovery and a fire-and-forget retry ring consult this set and leave a task
 # alone while it is non-empty.
 status_own_open_decisions() {  # <status-file>
-  _fm_open_decisions_without "$1" remote-reply-continuity- unread-steer- captain-hold- human-step-
+  _fm_open_decisions_without "$1" remote-reply-continuity- captain-hold- human-step-
 }
 
 # status_open_decisions without the reserved-namespace keys and the given key
@@ -1253,7 +1272,7 @@ _fm_open_decisions_without() {  # <status-file> <prefix>...
   local f=$1 line prefix
   shift
   status_open_decisions "$f" | while IFS= read -r line || [ -n "$line" ]; do
-    for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT} "$@"; do
+    for prefix in unread-steer- ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT} "$@"; do
       case "$line" in "$prefix"*) continue 2 ;; esac
     done
     printf '%s\n' "$line"
@@ -1308,7 +1327,7 @@ status_worker_open_wait_verb() {  # <status-file>
   status_line_verb "$last" verb
   case "$verb" in blocked|needs-decision) ;; *) return 1 ;; esac
   key=$(_fm_decision_key "$last") || return 1
-  own=$(_fm_open_decisions_without "$f" remote-reply-continuity- unread-steer- captain-hold-)
+  own=$(_fm_open_decisions_without "$f" remote-reply-continuity- captain-hold-)
   case "$own" in
     "$key"$'\t'"$verb"$'\t'*|*$'\n'"$key"$'\t'"$verb"$'\t'*) ;;
     *) return 1 ;;
@@ -1564,7 +1583,7 @@ _fm_open_decisions_cursor_path() {  # <status-file>
 # Version 4 was already spent on the bracketed-tag parser change above, and a
 # cursor persisted under that reading predates this one, so it must still be
 # discarded and rebuilt from byte 0 under the new reading.
-FM_OPEN_DECISIONS_FOLD_VERSION=10
+FM_OPEN_DECISIONS_FOLD_VERSION=11
 
 # Portable device:inode identity for the rotation/recreation check below.
 _fm_open_decisions_file_ident() {  # <file> -> strongest available identity
@@ -3057,10 +3076,10 @@ status_line_is_unread_surface() {  # <status-line>
   esac
   key=$(_fm_decision_key "$line") || return 1
   note=$(status_line_note "$line")
-  for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
+  for prefix in unread-steer- ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
     case "$key" in
       "$prefix"*)
-        _fm_decision_key_transition_allowed "$key" "$note"
+        _fm_decision_key_transition_allowed "$key" "$note" "$verb"
         return
         ;;
     esac
@@ -3594,7 +3613,7 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
         }
         [ "$verb" = blocked ] && [ -n "$ignored_blocked_key" ] \
           && [ "$key" = "$ignored_blocked_key" ] && continue
-        _fm_decision_key_transition_allowed "$key" "$(status_line_note "$line")" || {
+        _fm_decision_key_transition_allowed "$key" "$(status_line_note "$line")" "$verb" || {
           [ -n "$events" ] && events="${events} ; "
           events="${events}reconciliation-required: ${line}"
           [ "$verb" = needs-decision ] && _fm_span_needs_decision=1

@@ -531,6 +531,23 @@ test_secondmate_unread_age_ceiling_reports_once_then_recovers() {
   pass "watcher: an unread secondmate instruction past 300s is reported once, then still recovered automatically"
 }
 
+test_age_filing_failure_allows_recovery() {
+  local dir rec
+  dir=$(recover_case age-filing-failure "kind=secondmate" "harness=codex" "spawn_gen=g1")
+  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "retry this steer")
+  age_by "$rec" 310
+  ln -s "$dir/unavailable" "$dir/state/t1.status"
+  RECOVER_AGE_SECS='' recover_check "$dir"
+  RECOVER_AGE_SECS='' recover_check "$dir"
+  [ "$(recover_wakes "$dir")" = 1 ] || fail "failed filing repeated the age wake"
+  [ "$(recover_interrupts "$dir")" = 1 ] || fail "failed filing prevented recovery"
+  rm "$dir/state/t1.status"
+  RECOVER_AGE_SECS='' recover_check "$dir"
+  grep -qF 'unread steer 001.msg: retry this steer' "$dir/state/t1.status" || fail "ordinary escalation did not retry filing"
+  pass "secondmate age notification survives failed filing without delaying recovery"
+}
+
+test_age_filing_failure_allows_recovery
 test_watcher_busy_secondmate_is_recovered_before_alarm
 test_watcher_auto_recovers_a_secondmate_twice_then_alarms_once
 test_watcher_usage_limit_recover_does_not_interrupt

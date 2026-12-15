@@ -672,6 +672,34 @@ test_unread_steer_key_is_not_an_own_decision_or_worker_wait() {
 
 test_unread_steer_key_is_not_an_own_decision_or_worker_wait
 
+test_unread_steer_only_closes_on_matching_ack() {
+  local f kind terminal expected
+  expected=$'unread-steer-001\tblocked\tunread steer 001.msg: review release'
+  for kind in ship scout; do
+    for terminal in done failed; do
+      f="$(case_dir "unread-$kind-$terminal")/task.status"
+      printf 'kind=%s\n' "$kind" > "${f%.status}.meta"
+      printf '%s\n' 'blocked [key=ordinary]: ordinary task' \
+        'blocked: [key=unread-steer-001] unread steer 001.msg: review release' > "$f"
+      status_open_decisions_incremental "$f" >/dev/null || fail "initial fold failed"
+      printf '%s\n' 'blocked [key=unread-steer-001]: unrelated replacement' \
+        'resolved [key=unread-steer-001]: answered: operator response' \
+        'resolved [key=unread-steer-001]: unread steer 002.msg acknowledged' \
+        'resolved [key=unread-steer-001]: unread steer 001.msg: review release' \
+        'captain-held [key=unread-steer-001]: unread steer 001.msg acknowledged' \
+        "$terminal: task ended" >> "$f"
+      assert_equals "$expected" "$(status_open_decisions "$f")" "only the unread steer survives $kind $terminal"
+      assert_equals "$expected" "$(status_open_decisions_incremental "$f")" "incremental fold lost the blocker"
+      assert_equals blocked "$(status_key_closing_verb "$f" unread-steer-001)" "manual close changed key state"
+      printf 'resolved [key=unread-steer-001]: unread steer 001.msg acknowledged\n' >> "$f"
+      assert_equals '' "$(status_open_decisions_incremental "$f")" "matching acknowledgement must close"
+    done
+  done
+  pass "only matching inbox acknowledgements close unread steers across decision readers"
+}
+
+test_unread_steer_only_closes_on_matching_ack
+
 test_unread_steer_preserves_worker_wait() {
   local f verb FM_CLASSIFY_RESOLVE_VERB=answered FM_CLASSIFY_EVENT_WINDOW_LINES=1
   f="$(case_dir unread-wait)/task.status"

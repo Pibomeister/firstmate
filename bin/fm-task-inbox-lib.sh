@@ -32,9 +32,6 @@
 #   <task>.inbox/.escalated    names of records already surfaced as stale,
 #                              one per line, so later polls suppress another
 #                              escalation for them and move to the next record
-#   <task>.inbox/.blocker-open names of escalated records whose unread-steer
-#                              blocker in <state>/<task>.status stays open
-#                              until the worker moves the record into handled/
 #   <task>.inbox/.age-escalated  names of secondmate records already reported
 #                              at the age ceiling; they stay on the ladder
 #   <task>.inbox/.retry-ring   name of a fire-and-forget record still owed its
@@ -1237,7 +1234,7 @@ fm_task_inbox_blocker_text() {  # <record-path>
 # steer's text. Idempotent per record: an already-filed record or a record
 # concurrently acknowledged into handled/ is a no-op.
 fm_task_inbox_file_blocker() {  # <state-dir> <task-id> <record-path>
-  local state=$1 task=$2 rec=$3 dir base key statusf lock open_file open_set text line append_rc=0 status=0
+  local state=$1 task=$2 rec=$3 dir base key statusf lock open_set text line append_rc=0
   [ -f "$rec" ] || return 0
   base=${rec##*/}
   key=$(fm_task_inbox_blocker_key "$base") || return 1
@@ -1247,12 +1244,7 @@ fm_task_inbox_file_blocker() {  # <state-dir> <task-id> <record-path>
   [ ! -L "$statusf" ] || return 1
   lock="$dir/.seq.lock"
   fm_task_inbox_lock_acquire "$lock" || return 1
-  open_file="$dir/.blocker-open"
   if [ ! -f "$rec" ]; then
-    fm_lock_release "$lock"
-    return 0
-  fi
-  if grep -Fqx -- "$base" "$open_file" 2>/dev/null; then
     fm_lock_release "$lock"
     return 0
   fi
@@ -1260,7 +1252,7 @@ fm_task_inbox_file_blocker() {  # <state-dir> <task-id> <record-path>
     fm_lock_release "$lock"
     return 1
   fi
-  if [ ! -e "$statusf" ] && [ ! -L "$statusf" ] && [ ! -s "$open_file" ]; then
+  if [ ! -e "$statusf" ] && [ ! -L "$statusf" ] && [ ! -e "$(_fm_open_decisions_cursor_path "$statusf")" ]; then
     if ! { : >> "$statusf"; } 2>/dev/null; then
       fm_lock_release "$lock"
       return 1
@@ -1271,69 +1263,43 @@ fm_task_inbox_file_blocker() {  # <state-dir> <task-id> <record-path>
     return 1
   fi
   if _fm_open_set_has "$open_set" "$key"; then
-    { printf '%s\n' "$base" >> "$open_file"; } 2>/dev/null || status=1
     fm_lock_release "$lock"
-    return "$status"
+    return 0
   fi
   text=$(fm_task_inbox_blocker_text "$rec")
   line="blocked [key=$key]: unread steer $base: $text"
   fm_wake_status_append_self_announced "$state" "$statusf" "$line" || append_rc=$?
-  if [ "$append_rc" -eq 2 ]; then
-    fm_lock_release "$lock"
-    return 1
-  fi
-  { printf '%s\n' "$base" >> "$open_file"; } 2>/dev/null || status=1
   fm_lock_release "$lock"
-  return "$status"
+  [ "$append_rc" -ne 2 ]
 }
 
 # Close every open unread-steer blocker whose record the worker has moved into
 # handled/.
 fm_task_inbox_close_acked_blockers() {  # <state-dir> <task-id>
-  local state=$1 task=$2 dir open_file lock statusf open_set base key remaining='' seen='' append_rc rc=0
+  local state=$1 task=$2 dir lock statusf open_set base key append_rc rc=0
   dir=$(fm_task_inbox_dir "$state" "$task")
-  open_file="$dir/.blocker-open"
-  [ -s "$open_file" ] || return 0
+  [ -d "$dir/handled" ] || return 0
+  statusf="$state/$task.status"
+  [ -f "$statusf" ] && [ -r "$statusf" ] && [ ! -L "$statusf" ] || return 1
+  grep -Fq '[key=unread-steer-' "$statusf" || return 0
   lock="$dir/.seq.lock"
   fm_task_inbox_lock_acquire "$lock" || return 1
-  if [ ! -s "$open_file" ]; then
-    fm_lock_release "$lock"
-    return 0
-  fi
   if ! _fm_wake_require_classify; then
     fm_lock_release "$lock"
     return 1
   fi
-  statusf="$state/$task.status"
   if ! open_set=$(status_open_decisions_incremental "$statusf" '' '' strict); then
     fm_lock_release "$lock"
     return 1
   fi
-  while IFS= read -r base || [ -n "$base" ]; do
-    case "$base" in *.msg) ;; *) continue ;; esac
-    case $'\n'"$seen"$'\n' in *$'\n'"$base"$'\n'*) continue ;; esac
-    seen+="$base"$'\n'
-    if [ -f "$dir/$base" ] || [ ! -f "$dir/handled/$base" ]; then
-      remaining+="$base"$'\n'
-    else
-      key=$(fm_task_inbox_blocker_key "$base") || continue
-      if _fm_open_set_has "$open_set" "$key"; then
-        append_rc=0
-        fm_wake_status_append_self_announced "$state" "$statusf" \
-          "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT} [key=$key]: unread steer $base acknowledged" || append_rc=$?
-        if [ "$append_rc" -eq 2 ]; then
-          remaining+="$base"$'\n'
-          rc=1
-          continue
-        fi
-      fi
-    fi
-  done < "$open_file"
-  if [ -n "$remaining" ]; then
-    { printf '%s' "$remaining" > "$open_file.tmp" && mv -f "$open_file.tmp" "$open_file"; } 2>/dev/null || rc=1
-  else
-    rm -f "$open_file" 2>/dev/null || rc=1
-  fi
+  while IFS=$'\t' read -r key _; do
+    case "$key" in unread-steer-*) base="${key#unread-steer-}.msg" ;; *) continue ;; esac
+    [ ! -f "$dir/$base" ] && [ -f "$dir/handled/$base" ] || continue
+    append_rc=0
+    fm_wake_status_append_self_announced "$state" "$statusf" \
+      "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT} [key=$key]: unread steer $base acknowledged" || append_rc=$?
+    [ "$append_rc" -ne 2 ] || rc=1
+  done <<< "$open_set"
   fm_lock_release "$lock"
   return "$rc"
 }

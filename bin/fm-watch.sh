@@ -1087,8 +1087,7 @@ inbox_steer_check() {  # <window> <task>
     [ "$(fm_meta_get "$STATE/$task.meta" harness)" = droid ]; then
     return 0
   fi
-  [ ! -s "$STATE/$task.inbox/.blocker-open" ] ||
-    fm_task_inbox_close_acked_blockers "$STATE" "$task" || true
+  fm_task_inbox_close_acked_blockers "$STATE" "$task" || true
   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
   verb=${action%% *}
   [ "$verb" != quiet ] || return 0
@@ -1111,9 +1110,9 @@ inbox_steer_check() {  # <window> <task>
         return 0
       fi
       reason="stale: $w (unread firstmate instruction: $rec is unhandled after ${age}s; reported without another interrupt)"
-      inbox_steer_file_blocker "$task" "$rec" && filed=yes
+      inbox_steer_file_blocker "$task" "$rec" || true
       stale_wake_append "$w" "$reason" || exit 1
-      if [ "$filed" = yes ] && ! fm_task_inbox_record_age_escalated "$STATE" "$task" "$rec"; then
+      if ! fm_task_inbox_record_age_escalated "$STATE" "$task" "$rec"; then
         echo "error: stale wake was queued for $task but its inbox age-escalation marker could not be written" >&2
         exit 1
       fi
