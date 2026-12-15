@@ -605,6 +605,8 @@ SNAPSHOT_GIT_PRELOAD_FILE=
 crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
   local id=$1 captured_meta=${2:-} captured_status=${3:-} raw rest state source detail sep
   local js_state='' js_source='' js_detail='' js_raw=''
+  local report=''
+  if [ -f "$SNAPSHOT_TASK_DIR/$id.candidate" ]; then report=--report-no-runs; fi
   if [ "$SNAPSHOT_CREW_STATE_LOADED" -eq 1 ]; then
     raw=$(
       FM_ROOT_OVERRIDE="$FM_ROOT" \
@@ -620,7 +622,7 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
       FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
       FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
-      fm_run_timed_fn "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" fm_crew_state_exec "$id" 2>/dev/null || true
+      fm_run_timed_fn "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" fm_crew_state_exec "$id" ${report:+"$report"} 2>/dev/null || true
     )
   else
     raw=$(
@@ -638,8 +640,12 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
         FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
         FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
         FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
-        "$SCRIPT_DIR/fm-crew-state.sh" "$id" 2>/dev/null || true
+        "$SCRIPT_DIR/fm-crew-state.sh" "$id" ${report:+"$report"} 2>/dev/null || true
     )
+  fi
+  if [ -n "$report" ] && [ "$raw" = status-absent ]; then
+    : > "$SNAPSHOT_TASK_DIR/$id.stale" || return 1
+    raw=''
   fi
   raw=${raw%%$'\n'*}
   sep=' · '
@@ -1042,13 +1048,19 @@ prefetch_task_observations() {  # <meta> <id>
       > "$current_file" || current_rc=1
     agent_alive=unknown
   elif [ "$generation_current" = 1 ]; then
-    crew_state_json "$id" "$meta" "$status_capture" > "$current_file" &
-    current_pid=$!
+    if [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ]; then
+      printf '{"state":"unknown","source":"none","detail":"no live endpoint","raw":""}\n' > "$current_file" || current_rc=1
+    else
+      crew_state_json "$id" "$meta" "$status_capture" > "$current_file" &
+      current_pid=$!
+    fi
     fm_meta_get_into kind "$meta" kind
     fm_backend_of_meta_into backend "$meta"
     fm_backend_target_of_meta_into target "$meta" "$backend"
     if [ -n "$target" ]; then
-      if [ "$backend" = tmux ] && [ "$kind" != secondmate ] && [ -n "$SNAPSHOT_TMUX_PANES_FILE" ]; then
+      if [ -f "$SNAPSHOT_TASK_DIR/$id.candidate" ] || [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ]; then
+        endpoint_exists=false
+      elif [ "$backend" = tmux ] && [ "$kind" != secondmate ] && [ -n "$SNAPSHOT_TMUX_PANES_FILE" ]; then
         local _pre_rc=0
         fm_tmux_preload_target_exists "$target" "$SNAPSHOT_TMUX_PANES_FILE" || _pre_rc=$?
         if [ "$_pre_rc" -eq 0 ]; then
@@ -1295,7 +1307,7 @@ snapshot_capture_meta_file() {  # <src-meta> <dest-meta> -> 0 ok, 2 unlinked, 1 
 # unavailable. Uses bin/fm-classify-lib.sh's FM_STALE_TASK_DAYS /
 # fm_is_stale_task / fm_task_age_from_epoch single owner.
 snapshot_prescreen_stale_bash() {  # <out-tsv>
-  local out_file=$1 meta id kind remote gen epoch mtime age pr status_file line verb ready backend target
+  local out_file=$1 meta id kind remote gen epoch mtime age pr backend target
   : > "$out_file" || return 1
   for meta in "$SNAPSHOT_TASK_DIR"/*.meta; do
     [ -e "$meta" ] || continue
@@ -1322,16 +1334,7 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
       continue
     fi
     fm_meta_get_into pr "$meta" pr
-    status_file="$SNAPSHOT_TASK_DIR/$id.status"
-    if [ -z "$pr" ] && [ -f "$status_file" ]; then
-      ready=''
-      while IFS= read -r line || [ -n "$line" ]; do
-        status_line_verb "$line" verb
-        if [ "$verb" = done ]; then ready=$line; fi
-      done < "$status_file" || return 1
-      local pr_pattern='https?://[^[:space:])"]+/pull/[0-9]+'
-      if [[ "$ready" =~ $pr_pattern ]]; then pr=$ready; fi
-    fi
+    [ -n "$pr" ] || status_latest_done_pr_into pr "$SNAPSHOT_TASK_DIR/$id.status" || return 1
     if [ -n "$pr" ]; then
       printf 'keep\037%s\037\037\n' "$id" >> "$out_file"
       continue
@@ -1367,26 +1370,6 @@ snapshot_stale_endpoint_state() {
   esac
 }
 
-snapshot_ship_has_no_runs() {
-  local meta=$1 id=$2 wt branch head run_out
-  local FM_GIT_PRELOAD_FILE=$SNAPSHOT_GIT_PRELOAD_FILE
-  local FM_NM_PRELOADED_DIR=$SNAPSHOT_NM_BATCH_DIR FM_NM_PRELOADED_KEY=$id
-  fm_meta_get_into wt "$meta" worktree
-  [ -n "$wt" ] && [ -d "$wt" ] || return 1
-  if ! fm_nm_worktree_git_preloaded_into "$wt" branch head; then
-    branch=$(fm_run_timed_cmd "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null) || return 1
-  fi
-  [ -n "$branch" ] || return 1
-  if [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] &&
-      fm_nm_snapshot_load_worktree "$wt" "$branch" "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" "${FM_CREW_STATE_RUNS_LIMIT:-200}" "$(fm_nm_status_snapshot_path "$STATE")"; then
-    run_out=$NM_SNAPSHOT_STATUS_OUT
-  else
-    run_out=$(fm_nm_run_checked "$wt" "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" axi status) || return 1
-  fi
-  [ "$(fm_nm_strip_quotes "$(fm_nm_field "$run_out" current_branch)")" = "$branch" ] &&
-    [ "$(fm_nm_strip_quotes "$(fm_nm_field "$run_out" runs_on_current_branch)")" = 0 ]
-}
-
 snapshot_check_stale_task() {
   local bucket=$1 id=$2 backend=$3 target=$4 kind decisions meta="$SNAPSHOT_TASK_DIR/$2.meta" rc=0 state
   if [ "$bucket" = probe ]; then
@@ -1402,17 +1385,14 @@ snapshot_check_stale_task() {
   status_open_decisions_into decisions "$SNAPSHOT_TASK_DIR/$id.status" "${kind:-ship}" || return 1
   [ -z "$decisions" ] || return 0
   case "${kind:-ship}" in
-    ship) snapshot_ship_has_no_runs "$meta" "$id" || return 0 ;;
-    scout) ;;
-    *) return 0 ;;
+    ship) : > "$SNAPSHOT_TASK_DIR/$id.candidate" ;;
+    scout) : > "$SNAPSHOT_TASK_DIR/$id.stale" ;;
   esac
-  : > "$SNAPSHOT_TASK_DIR/$id.stale"
 }
 
-snapshot_filter_stale_metas() {
+snapshot_prescreen_stale_metas() {
   local prescreen_file="$SNAPSHOT_TASK_DIR/stale-prescreen.tsv"
-  local bucket id backend target meta status_file idx=0 kept=0
-  local -a retained=()
+  local bucket id backend target meta status_file idx=0
   while [ "$idx" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
     meta=${SNAPSHOT_TASK_METAS[idx]}
     snapshot_meta_id_into id "$meta"
@@ -1435,14 +1415,35 @@ snapshot_filter_stale_metas() {
     snapshot_check_stale_task "$bucket" "$id" "$backend" "$target" </dev/null &
     snapshot_window_add "$!"
   done < "$prescreen_file" || return 1
-  snapshot_window_drain || return 1
+  snapshot_window_drain
+}
+
+snapshot_filter_stale_metas() {
+  local meta id status_file captured kept=0 changed
+  local -a retained=()
   for meta in ${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"}; do
     snapshot_meta_id_into id "$meta"
-    if [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ] && [ ! -L "$STATE/$id.meta" ] &&
-        cmp -s "$meta" "$STATE/$id.meta"; then
+    status_file="$STATE/$id.status"
+    captured="$SNAPSHOT_TASK_DIR/$id.status"
+    [ ! -L "$status_file" ] && { [ ! -e "$status_file" ] || [ -f "$status_file" ]; } || return 1
+    changed=0
+    if [ -e "$status_file" ] || [ -e "$captured" ]; then
+      cmp -s "$status_file" "$captured" || changed=1
+    fi
+    if [ "$changed" -eq 0 ] && [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ] &&
+        [ ! -L "$STATE/$id.meta" ] && cmp -s "$meta" "$STATE/$id.meta"; then
       SNAPSHOT_SKIPPED_STALE_IDS[SNAPSHOT_SKIPPED_STALE_COUNT]=$id
       SNAPSHOT_SKIPPED_STALE_COUNT=$((SNAPSHOT_SKIPPED_STALE_COUNT + 1))
     else
+      if [ "$changed" -eq 1 ]; then
+        rm -f -- "$captured" || return 1
+        if snapshot_task_generation_is_current "$meta" "$id"; then
+          snapshot_capture_optional "$status_file" "$captured" || return 1
+          if ! snapshot_task_generation_is_current "$meta" "$id"; then
+            rm -f -- "$captured" || return 1
+          fi
+        fi
+      fi
       retained[kept]=$meta
       kept=$((kept + 1))
     fi
@@ -1484,7 +1485,7 @@ prefetch_task_current_states() {
   snapshot_preload_tmux_panes
   snapshot_preload_nm_batch
   snapshot_preload_git_batch
-  if [ "$OUTPUT_MODE" = secondmate-home-summary ] && ! snapshot_filter_stale_metas; then
+  if [ "$OUTPUT_MODE" = secondmate-home-summary ] && ! snapshot_prescreen_stale_metas; then
     snapshot_task_cleanup
     return 1
   fi
@@ -1499,6 +1500,9 @@ prefetch_task_current_states() {
     index=$((index + 1))
   done
   snapshot_window_drain || rc=1
+  if [ "$rc" -eq 0 ] && [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
+    snapshot_filter_stale_metas || rc=1
+  fi
   if [ "$rc" -ne 0 ]; then
     snapshot_task_cleanup
     return 1
@@ -1543,7 +1547,8 @@ task_row_json() {  # <captured-meta>
   fm_meta_get_into pr_head "$meta" pr_head
   pr_source=meta
   if [ -z "$pr" ]; then
-    pr_from_status=$(first_pr_url_in_file "$status_log" || true)
+    status_latest_done_pr_into pr_from_status "$status_log" || return 1
+    [ -n "$pr_from_status" ] || pr_from_status=$(first_pr_url_in_file "$status_log" || true)
     pr=$pr_from_status
     pr_source=status_event
   fi

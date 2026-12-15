@@ -1169,7 +1169,9 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
     NM_SNAPSHOT_ACTIVE=1
     RUN_OUT=$NM_SNAPSHOT_STATUS_OUT
   else
-    RUN_OUT=$(nm_run axi status)
+    RUN_OUT=$(fm_nm_run_checked "$WT" "$NM_TIMEOUT" axi status) || {
+      if [ "${2:-}" = --report-no-runs ]; then RUN_OUT=""; fi
+    }
   fi
   if [ "$(strip_quotes "$(nm_field error)")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
     RUN_OUT=""
@@ -1186,6 +1188,10 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
     if [ "$(strip_quotes "$(nm_field current_branch)")" = "$CREW_BRANCH" ] \
       && [ "$(strip_quotes "$(nm_field runs_on_current_branch)")" = 0 ]; then
       run_choice="status-absent"
+      if [ "${2:-}" = --report-no-runs ]; then
+        printf 'status-absent\n'
+        exit 0
+      fi
     else
       overview_ok=1
       if [ "$NM_SNAPSHOT_ACTIVE" = 1 ]; then

@@ -463,6 +463,12 @@ test_stale_prescreen_classification() {
   printf 'window=fm:fm-d\nbackend=tmux\nspawn_gen=s%s.d\npr=https://github.com/o/r/pull/1\n' "$old_epoch" > "$st/old-meta-pr.meta"
   printf 'window=fm:fm-e\nbackend=tmux\nspawn_gen=s%s.e\n' "$old_epoch" > "$st/old-done-pr.meta"
   printf 'done: PR https://github.com/o/r/pull/2 checks green\n' > "$st/old-done-pr.status"
+  cp "$st/old-done-pr.meta" "$st/gitlab.meta"
+  cp "$st/old-done-pr.meta" "$st/forgejo.meta"
+  cp "$st/old-done-pr.meta" "$st/gerrit.meta"
+  printf 'done: PR https://gitlab.example/o/r/-/merge_requests/42 checks green\n' > "$st/gitlab.status"
+  printf 'done: PR https://forgejo.example/o/r/pulls/42 checks green\n' > "$st/forgejo.status"
+  printf 'done: PR https://gerrit.example/c/project/+/42 published for review\n' > "$st/gerrit.status"
   printf 'window=fm:fm-f\nbackend=tmux\nspawn_gen=s%s.f\n' "$old_epoch" > "$st/old-working-pr-only.meta"
   printf 'working: saw https://github.com/o/r/pull/3\ndone: finished\n' > "$st/old-working-pr-only.status"
   printf 'window=fm:fm-g\nbackend=tmux\nkind=secondmate\nspawn_gen=s%s.g\n' "$old_epoch" > "$st/old-secondmate.meta"
@@ -489,6 +495,9 @@ want = {
     "young-2d": ("keep", "", ""),
     "old-meta-pr": ("keep", "", ""),
     "old-done-pr": ("keep", "", ""),
+    "gitlab": ("keep", "", ""),
+    "forgejo": ("keep", "", ""),
+    "gerrit": ("keep", "", ""),
     "old-working-pr-only": ("probe", "tmux", "fm:fm-f"),
     "old-secondmate": ("keep", "", ""),
     "old-remote": ("keep", "", ""),

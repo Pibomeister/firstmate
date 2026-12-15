@@ -228,7 +228,7 @@
 # state/<id>.meta and state/<id>.status files hold the full records. The
 # section header prints that pointer once, so no per-task tail is needed.
 # A stale task - endpoint dead or unknown, no recorded PR, and at least
-# STALE_TASK_DAYS old - is condensed to an id:state:age:endpoint entry on one
+# FM_STALE_TASK_DAYS old - is condensed to an id:state:age:endpoint entry on one
 # shared line, so long-dead work costs a few words while staying visible to
 # recovery.
 #
@@ -967,14 +967,10 @@ fm_task_state_word() {  # <status-file>
 # status line, or "-". Other status lines never supply it: a working: or
 # paused: line may name someone else's PR.
 fm_task_pr_url() {  # <meta> <status-file>
-  local meta=$1 status=$2 pr line verb ready=
+  local meta=$1 status=$2 pr
   pr=$(fm_meta_get "$meta" pr)
   if [ -z "$pr" ] && [ -f "$status" ]; then
-    while IFS= read -r line || [ -n "$line" ]; do
-      status_line_verb "$line" verb
-      [ "$verb" = "done" ] && ready=$line
-    done < "$status"
-    [ -z "$ready" ] || pr=$(printf '%s\n' "$ready" | grep -oE 'https://[^[:space:]]+/pull/[0-9]+' | tail -n 1 || true)
+    status_latest_done_pr_into pr "$status"
   fi
   [ -n "$pr" ] && printf '%s' "$pr" || printf '-'
 }
@@ -994,17 +990,6 @@ fm_task_age() {  # <meta>
   fi
   now=$(date +%s 2>/dev/null || printf '')
   fm_task_age_from_epoch "$now" "$epoch"
-}
-
-# is_stale_task <endpoint> <pr> <age>: delegates to bin/fm-classify-lib.sh's
-# FM_STALE_TASK_DAYS / fm_is_stale_task single owner.
-# Work under way condenses matching tasks to one short id:state:age:endpoint
-# entry instead of a full line; every live, errored, young, or PR-bearing task
-# keeps its full line.
-STALE_TASK_DAYS=$FM_STALE_TASK_DAYS
-# shellcheck disable=SC2329  # Invoked by print_startup_task_observations via fm_run_timed_fn.
-is_stale_task() {  # <endpoint> <pr> <age>
-  fm_is_stale_task "$@"
 }
 
 # fm_task_project_label <meta>: the recorded project's basename, or "-".
@@ -2154,8 +2139,12 @@ print_startup_task_observations() {
         }
       }
       if ($pr eq "" && $last_done ne "") {
-        my @urls = ($last_done =~ m{(https://\S+/pull/[0-9]+)}g);
-        $pr = $urls[-1] if @urls;
+        if ($last_done =~ m{:\s*(?:\[key=[^\]]+\]\s*)?PR (https?://\S+)}) {
+          $pr = $1;
+        } else {
+          my @urls = ($last_done =~ m{(https?://\S+/pull/[0-9]+)}g);
+          $pr = $urls[-1] if @urls;
+        }
       }
       $pr = "-" if $pr eq "";
       my $epoch = "";
@@ -2274,7 +2263,7 @@ EOF
       else
         endpoint='unknown'
       fi
-      if is_stale_task "$endpoint" "$task_pr" "$task_age"; then
+      if fm_is_stale_task "$endpoint" "$task_pr" "$task_age"; then
         STALE_COUNT=$((STALE_COUNT + 1))
         STALE_ENTRIES="$STALE_ENTRIES $id:$task_state:$task_age:$endpoint"
         continue
@@ -2286,7 +2275,7 @@ EOF
   [ "$META_FOUND" -eq 1 ] || printf '(none)\n'
   if [ "$STALE_COUNT" -gt 0 ]; then
     printf '%d stale task(s) (endpoint dead or unknown, at least %d days old, no recorded PR), condensed to id:state:age:endpoint:%s\n' \
-      "$STALE_COUNT" "$STALE_TASK_DAYS" "$STALE_ENTRIES"
+      "$STALE_COUNT" "$FM_STALE_TASK_DAYS" "$STALE_ENTRIES"
   fi
 
   subsection "Orphan status logs (state/*.status without matching .meta)"

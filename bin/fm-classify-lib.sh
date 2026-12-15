@@ -3972,6 +3972,37 @@ stale_is_terminal() {  # <window> <state>
 # mtime) is at least FM_STALE_TASK_DAYS days.
 FM_STALE_TASK_DAYS=3
 
+fm_dod_pr_url_from_done_note() {
+  local note=$1 url
+  case "$note" in
+    PR\ https://*|PR\ http://*) ;;
+    *) return 1 ;;
+  esac
+  url=${note#PR }
+  url=${url%% *}
+  printf '%s\n' "$url"
+}
+
+status_latest_done_pr_into() {
+  local line verb ready='' note url='' pattern='https?://[^[:space:])"]+/pull/[0-9]+'
+  if [ -f "$2" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      status_line_verb "$line" verb
+      if [ "$verb" = done ]; then ready=$line; fi
+    done < "$2" || return 1
+    if [ -n "$ready" ]; then
+      status_line_note "$ready" note
+      if ! url=$(fm_dod_pr_url_from_done_note "$note"); then
+        while [[ "$note" =~ $pattern ]]; do
+          url=${BASH_REMATCH[0]}
+          note=${note#*"$url"}
+        done
+      fi
+    fi
+  fi
+  printf -v "$1" '%s' "$url"
+}
+
 fm_task_age_from_epoch() {
   local now=$1 epoch=$2 secs formatted=-
   if [[ "$now" =~ ^[0-9]+$ && "$epoch" =~ ^[0-9]+$ ]]; then

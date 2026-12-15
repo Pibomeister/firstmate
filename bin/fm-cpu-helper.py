@@ -943,7 +943,7 @@ def _build_tasks_list(manifest: dict) -> list:
         pr_head = m.get("pr_head", "")
         pr_source = "meta"
         if not pr:
-            pr = _first_pr_url(status_log_capture)
+            pr = _status_done_pr_url(status_log_capture) or _first_pr_url(status_log_capture)
             pr_source = "status_event"
         if not pr:
             pr_source = "absent"
@@ -1951,6 +1951,10 @@ def _status_done_pr_url(status_path: str) -> str:
         return ""
     if not last_done:
         return ""
+    note = last_done.partition(":")[2].lstrip()
+    handoff = re.match(r"(?:\[key=[^\]]+\]\s*)?PR (https?://\S+)", note)
+    if handoff:
+        return handoff.group(1)
     urls = PR_URL_RE.findall(last_done)
     return urls[-1] if urls else ""
 

@@ -742,7 +742,7 @@ EOF
     "window=fmtest:fm-old-with-done-pr" "worktree=$home/projects/old-with-done-pr" \
     "project=firstmate" "harness=claude" "kind=ship" "mode=no-mistakes" \
     "branch=fm/old-with-done-pr" "spawn_gen=s${old_epoch}.dpr"
-  printf 'done [at=%s]: PR https://github.com/org/repo/pull/11 checks green\n' "$old_epoch" \
+  printf 'done [at=%s]: PR https://gitlab.example/org/repo/-/merge_requests/42 checks green\n' "$old_epoch" \
     > "$home/state/old-with-done-pr.status"
 
   fm_write_meta "$home/state/young-dead.meta" \
@@ -935,10 +935,15 @@ SH
 #!/usr/bin/env bash
 case "$*" in
   axi) printf 'count: 1 of 1 total\nruns[1]{id,branch,status,head,pr}:\n  01RUN,fm/probe-err,running,%s,\n' "$(git rev-parse HEAD)"; exit 0 ;;
-  "axi status"|"axi status --run 01RUN") ;;
+  "axi status") printf 'read\n' >> "$FM_HOME/status-reads" ;;
+  "axi status --run 01RUN") ;;
   *) exit 0 ;;
 esac
 case "${RUN_EVIDENCE:-}" in
+  changed)
+    printf 'blocked [key=late]: waiting for access\n' >> "$FM_HOME/state/probe-err.status"
+    printf 'needs-decision [key=approval]: review\n' > "$FM_HOME/state/no-target.status"
+    printf 'current_branch: fm/probe-err\nruns_on_current_branch: 0\n' ;;
   unreadable) exit 1 ;;
   parked)
     printf 'run:\n  id: "01RUN"\n  branch: fm/probe-err\n  status: awaiting_approval\n  head: "%s"\ngate: review\n' "$(git rev-parse HEAD)" ;;
@@ -989,17 +994,26 @@ SH
   rm "$home/state/orca-gone.meta"
   local evidence
   for evidence in parked unreadable; do
+    : > "$home/status-reads"
     out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" RUN_EVIDENCE="$evidence" \
       FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
       "$SNAPSHOT" --secondmate-home-summary) || fail "run check failed for $evidence"
     jq -e '.counts.skipped_stale == 0 and [.endpoints[].id] == ["probe-err"]' <<< "$out" >/dev/null \
       || fail "dead endpoint hid $evidence run evidence: $out"
+    [ "$(wc -l < "$home/status-reads")" -eq 1 ] || fail "expected one primary status read for $evidence"
     if [ "$evidence" = parked ]; then
       jq -e 'any(.holds[]; .id == "probe-err" and .source == "child-state")' <<< "$out" >/dev/null \
         || fail "parked review missing from holds: $out"
     fi
   done
   fm_write_meta "$home/state/no-target.meta" "kind=scout" "spawn_gen=s${old_epoch}.nt"
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" RUN_EVIDENCE=changed \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) || fail "status race prevented summary"
+  jq -e '.counts.skipped_stale == 0
+    and any(.decisions_open[]; .id == "probe-err" and .key == "late")
+    and any(.decisions_open[]; .id == "no-target" and .key == "approval")' <<< "$out" >/dev/null \
+    || fail "late status creation or append was omitted: $out"
   printf 'needs-decision [key=cost-gate]: approve cost\nworking: waiting\n' > "$home/state/probe-err.status"
   printf 'blocked [key=access]: missing access\n' > "$home/state/no-target.status"
   cat > "$fakebin/tmux" <<'SH'
