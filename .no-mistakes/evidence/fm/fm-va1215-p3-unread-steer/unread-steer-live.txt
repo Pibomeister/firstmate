@@ -1,0 +1,56 @@
+SCENARIO: unread steer past budget on an idle worker
+INPUT RECORD: 001.msg
+INPUT TEXT: rebase onto origin/main / and fix shellcheck
+
+AFTER FIRST DUE POLL
+doorbell_count=1
+post_ring_due_action=quiet
+status_exists=no
+wake_lines=0
+
+DOORBELL SENT TO WORKER
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+stale: sess:fm-t1 (unread firstmate instruction: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nm-live-unread-steer.XJMQ6o/live-default/state/t1.inbox/001.msg still unhandled after 1 doorbell delivery attempts with an idle pane; inspect the worker)
+
+AFTER POST-RING GRACE
+doorbell_count=1
+wake_lines=       1
+
+OPEN DECISIONS
+unread-steer-001	blocked	unread steer 001.msg: rebase onto origin/main and fix shellcheck
+
+PERSISTED STATUS
+blocked [key=unread-steer-001] [at=1797405034]: unread steer 001.msg: rebase onto origin/main and fix shellcheck
+
+PERSISTED WAKE
+1797405035	1	stale	sess:fm-t1	stale: sess:fm-t1 (unread firstmate instruction: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nm-live-unread-steer.XJMQ6o/live-default/state/t1.inbox/001.msg still unhandled after 1 doorbell delivery attempts with an idle pane; inspect the worker)
+
+AFTER REPEATED POLL AND ACKNOWLEDGEMENT
+doorbell_count=1
+unread_key_status_lines=2
+open_decisions=<none>
+
+FINAL STATUS
+blocked [key=unread-steer-001] [at=1797405034]: unread steer 001.msg: rebase onto origin/main and fix shellcheck
+resolved [key=unread-steer-001] [at=1797405038]: unread steer 001.msg acknowledged
+
+RESULT: PASS - one re-ring, one exact-text blocker, no duplicates, acknowledgement closes it
+stale: sess:fm-t1 (unread firstmate instruction: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nm-live-unread-steer.XJMQ6o/live-symlink/state/t1.inbox/001.msg still unhandled after 1 doorbell delivery attempts with an idle pane; inspect the worker)
+
+
+SCENARIO: symlinked status refuses blocker write without losing alert
+outside_status_after_refusal=outside
+wake_lines=       1
+
+PERSISTED WAKE
+1797405041	1	stale	sess:fm-t1	stale: sess:fm-t1 (unread firstmate instruction: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nm-live-unread-steer.XJMQ6o/live-symlink/state/t1.inbox/001.msg still unhandled after 1 doorbell delivery attempts with an idle pane; inspect the worker)
+stale: sess:fm-t1 (unread firstmate instruction: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nm-live-unread-steer.XJMQ6o/live-symlink/state/t1.inbox/001.msg still unhandled after 1 doorbell delivery attempts with an idle pane; inspect the worker)
+
+AFTER STATUS RECOVERY AND RETRY
+declared_worker_wait=paused: waiting on release
+
+RECOVERED STATUS
+paused: waiting on release
+blocked [key=unread-steer-001] [at=1797405043]: unread steer 001.msg: must not follow symlink
+
+RESULT: PASS - external file unchanged, wake retained, exact-text blocker retried without erasing worker wait

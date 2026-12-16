@@ -1,0 +1,9 @@
+SCENARIO: terminal worker outcome followed by unread-steer acknowledgement
+INPUT STATUS
+blocked [key=unread-steer-001]: unread steer 001.msg: review release
+done: report filed
+resolved [key=unread-steer-001]: unread steer 001.msg acknowledged
+
+COMMAND: bin/fm-failover.sh worker t1 --reason usage_limit
+EXIT=6
+OUTPUT=skip task=t1 reason=task_reported_terminal_status

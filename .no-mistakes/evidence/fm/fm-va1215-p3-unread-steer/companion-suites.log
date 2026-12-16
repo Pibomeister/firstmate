@@ -1,0 +1,676 @@
+fm-test-queue: ticket 4318, position 1: all 3 slot(s) busy
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+fm-test-queue: ticket 4318 served
+FM_TEST_BEGIN 2026-12-16T07:14:21Z tests/fm-afk-return.test.sh family=afk expected_gate_skip=none
+not ok - retry did not recover: === Return brief (away 2026-12-16T07:14:22Z -> 2026-12-16T07:14:25Z, 3s) ===
+Supervisor health:
+  - GAP: watcher downtime was detected during the away window (recovery marker present)
+  - GAP: the watcher beat was 999999s old at return (grace 300s)
+Your instructions:
+  your words at entry:
+    watch the fleet
+  the away session took no action under them.
+Waiting on you:
+  held listing unavailable: /tmp/fm-afk-return-tests.I09pzu/late-failure-status/home/data/backlog.md: /tmp/fm-afk-return-tests.I09pzu/late-failure-status/bin/fm-backlog-transition-lib.sh: line 409: exec: tasks-axi: not found; catch-up stays gated
+Tried and failed, or could not be fixed:
+  (nothing)
+Landed, cleanup due:
+  (nothing)
+Handled while away:
+  1 outcome(s) handled by the away session (1 routine, 0 escalated above)
+  the drain's BRANCH OUTCOMES section presents the visible outcomes: each task's captain outcomes on one line until you acknowledge them, visible routine notes once, past its limit as a count
+Cost: 1 supervision outcome(s) recorded (1 routine, 0 captain); 0 task(s) live at return.
+fm-afk-return: catch-up must finish before the captain request
+catch-up health: GAP: watcher downtime was detected during the away window (recovery marker present)
+catch-up health: GAP: the watcher beat was 999999s old at return (grace 300s)
+catch-up wake: 1797405262 1 check late-timeout pending wake must remain queued
+catch-up wake: UNREAD STATUS (new since last drain, not re-printed after this presentation):
+catch-up wake: demo note: completed status must reach the return consumer
+catch-up lifecycle: held set unreadable: /tmp/fm-afk-return-tests.I09pzu/late-failure-status/home/data/backlog.md; catch-up stays gated
+catch-up wake: BRANCH OUTCOMES, ROUTINE (handled by the supervision session since your last drain; for your awareness, nothing to acknowledge):
+catch-up wake: [seq 1] demo: completed routine must reach the return consumer
+fm-afk-return: handle each blocker now, or close it with resolved [key=...] and append a durable reclassification reason, then run bin/fm-afk-return.sh check
+FM_TEST_END 2026-12-16T07:14:25Z tests/fm-afk-return.test.sh exit=1 duration_ms=4245 gate_skip=false
+FM_TEST_BEGIN 2026-12-16T07:14:25Z tests/fm-crew-state.test.sh family=pure-contract-unit expected_gate_skip=none
+ok - captured AXI replacement status replays through crew-state
+ok - captured AXI parked status replays through crew-state
+ok - captured AXI failed status replays through crew-state
+ok - scalar and table parks show the actual question and preserve status fields
+ok - leading, adjacent, and joined-line separators cannot forge authority or PR identity
+ok - TOON text decoding preserves escaped text and field boundaries without Python
+ok - captured capped inventory replays selection, ambiguity, and unavailable lookup
+ok - captured status formats reject a synthetic authority transition
+ok - captured completed status yields to synthetic subsequent development
+ok - captured cancelled run leaves fleet inventory unverified without a failure contradiction
+ok - failed-outcome/github/open: terminal delivery uses current disposition
+ok - failed-outcome/github/merged: terminal delivery uses current disposition
+ok - failed-outcome/github/closed: terminal delivery uses current disposition
+ok - failed-outcome/github/unreadable: terminal delivery uses current disposition
+ok - failed-outcome/github/skipped: terminal delivery uses current disposition
+ok - failed-outcome/github/no-identity: terminal delivery uses current disposition
+ok - failed-outcome/gitlab/open: terminal delivery uses current disposition
+ok - failed-outcome/gitlab/merged: terminal delivery uses current disposition
+ok - failed-outcome/gitlab/closed: terminal delivery uses current disposition
+ok - failed-outcome/gitlab/unreadable: terminal delivery uses current disposition
+ok - failed-outcome/gitlab/skipped: terminal delivery uses current disposition
+ok - failed-outcome/gitlab/no-identity: terminal delivery uses current disposition
+ok - failed-outcome/gerrit/open: terminal delivery uses current disposition
+ok - failed-outcome/gerrit/merged: terminal delivery uses current disposition
+ok - failed-outcome/gerrit/closed: terminal delivery uses current disposition
+ok - failed-outcome/gerrit/unreadable: terminal delivery uses current disposition
+ok - failed-outcome/gerrit/skipped: terminal delivery uses current disposition
+ok - failed-outcome/gerrit/no-identity: terminal delivery uses current disposition
+ok - failed-status/github/open: terminal delivery uses current disposition
+ok - failed-status/github/merged: terminal delivery uses current disposition
+ok - failed-status/github/closed: terminal delivery uses current disposition
+ok - failed-status/github/unreadable: terminal delivery uses current disposition
+ok - failed-status/github/skipped: terminal delivery uses current disposition
+ok - failed-status/github/no-identity: terminal delivery uses current disposition
+ok - failed-status/gitlab/open: terminal delivery uses current disposition
+ok - failed-status/gitlab/merged: terminal delivery uses current disposition
+ok - failed-status/gitlab/closed: terminal delivery uses current disposition
+ok - failed-status/gitlab/unreadable: terminal delivery uses current disposition
+ok - failed-status/gitlab/skipped: terminal delivery uses current disposition
+ok - failed-status/gitlab/no-identity: terminal delivery uses current disposition
+ok - failed-status/gerrit/open: terminal delivery uses current disposition
+ok - failed-status/gerrit/merged: terminal delivery uses current disposition
+ok - failed-status/gerrit/closed: terminal delivery uses current disposition
+ok - failed-status/gerrit/unreadable: terminal delivery uses current disposition
+ok - failed-status/gerrit/skipped: terminal delivery uses current disposition
+ok - failed-status/gerrit/no-identity: terminal delivery uses current disposition
+ok - cancelled-outcome/github/open: terminal delivery uses current disposition
+ok - cancelled-outcome/github/merged: terminal delivery uses current disposition
+ok - cancelled-outcome/github/closed: terminal delivery uses current disposition
+ok - cancelled-outcome/github/unreadable: terminal delivery uses current disposition
+ok - cancelled-outcome/github/skipped: terminal delivery uses current disposition
+ok - cancelled-outcome/github/no-identity: terminal delivery uses current disposition
+ok - cancelled-outcome/gitlab/open: terminal delivery uses current disposition
+ok - cancelled-outcome/gitlab/merged: terminal delivery uses current disposition
+ok - cancelled-outcome/gitlab/closed: terminal delivery uses current disposition
+ok - cancelled-outcome/gitlab/unreadable: terminal delivery uses current disposition
+ok - cancelled-outcome/gitlab/skipped: terminal delivery uses current disposition
+ok - cancelled-outcome/gitlab/no-identity: terminal delivery uses current disposition
+ok - cancelled-outcome/gerrit/open: terminal delivery uses current disposition
+ok - cancelled-outcome/gerrit/merged: terminal delivery uses current disposition
+ok - cancelled-outcome/gerrit/closed: terminal delivery uses current disposition
+ok - cancelled-outcome/gerrit/unreadable: terminal delivery uses current disposition
+ok - cancelled-outcome/gerrit/skipped: terminal delivery uses current disposition
+ok - cancelled-outcome/gerrit/no-identity: terminal delivery uses current disposition
+ok - cancelled-status/github/open: terminal delivery uses current disposition
+ok - cancelled-status/github/merged: terminal delivery uses current disposition
+ok - cancelled-status/github/closed: terminal delivery uses current disposition
+ok - cancelled-status/github/unreadable: terminal delivery uses current disposition
+ok - cancelled-status/github/skipped: terminal delivery uses current disposition
+ok - cancelled-status/github/no-identity: terminal delivery uses current disposition
+ok - cancelled-status/gitlab/open: terminal delivery uses current disposition
+ok - cancelled-status/gitlab/merged: terminal delivery uses current disposition
+ok - cancelled-status/gitlab/closed: terminal delivery uses current disposition
+ok - cancelled-status/gitlab/unreadable: terminal delivery uses current disposition
+ok - cancelled-status/gitlab/skipped: terminal delivery uses current disposition
+ok - cancelled-status/gitlab/no-identity: terminal delivery uses current disposition
+ok - cancelled-status/gerrit/open: terminal delivery uses current disposition
+ok - cancelled-status/gerrit/merged: terminal delivery uses current disposition
+ok - cancelled-status/gerrit/closed: terminal delivery uses current disposition
+ok - cancelled-status/gerrit/unreadable: terminal delivery uses current disposition
+ok - cancelled-status/gerrit/skipped: terminal delivery uses current disposition
+ok - cancelled-status/gerrit/no-identity: terminal delivery uses current disposition
+ok - outcome: cancellation without delivery carries no verdict
+ok - status: cancellation without delivery carries no verdict
+ok - selected: cancellation without delivery carries no verdict
+ok - coarse: cancellation without delivery carries no verdict
+ok - no-ci-log: cancellation without delivery carries no verdict
+ok - red-ci: cancellation without delivery carries no verdict
+ok - cancelled-test: cancellation without delivery carries no verdict
+ok - skipped-test: cancellation without delivery carries no verdict
+ok - synthetic cancelled run leaves fleet inventory unverified without a failure contradiction
+ok - cancelled-outcome: terminal delivery reports only observed evidence
+ok - cancelled-status: terminal delivery reports only observed evidence
+ok - skipped-rebase: terminal delivery reports only observed evidence
+ok - cancelled-skipped-rebase: terminal delivery reports only observed evidence
+ok - passed: terminal delivery reports only observed evidence
+ok - hung backend pane probe is bounded and reads unreachable
+ok - active run-step is authoritative
+ok - stale needs-decision over active run is superseded
+ok - stale blocked over active run is superseded
+ok - daemon/timeout blocked claim over a live fixing run reads as run alive
+ok - socket refusal or missing socket over a stale fixing run reports blocked
+ok - socket refusal over a terminal attributed run reports blocked
+ok - socket refusal outranks a ledger-resolved terminal run
+ok - socket-down evidence outranks a live run only while it is the log's latest event
+ok - broken-pipe blocker over a live run keeps the plain superseded reading
+ok - genuine daemon-down blocked line still reports blocked
+ok - a busy secondmate keeps its open blocker until that exact key closes
+ok - the most recently opened decision supplies the reported state and detail
+ok - ship and scout terminal declarations supersede stale decisions
+ok - latest status retains legacy completion events and shared captain matching
+ok - latest status subprocess work stays bounded and still reads past a long prose tail
+ok - genuine parked run is not flagged superseded
+ok - the parked human-decision component is derived from the findings table's action column
+ok - scalar gate parked run is not flagged superseded
+ok - gate block parked run is not flagged superseded
+ok - ci-ready status log beats monitoring run
+ok - ci-monitoring run with checks already green surfaces done
+ok - top-level ci status uses ci log green marker
+ok - a PR with no CI checks reported is not read as checks green
+ok - status-log override refuses a PR with no CI checks
+ok - base-advance re-arm after green stays checks green
+ok - a green marker before the ci log tail still surfaces done
+ok - a no_ci ci-monitor marker reads as unverified, not validating
+ok - status-log override refuses a no_ci repository
+ok - a red marker after the no_ci sentence reads not ready
+ok - pending no-checks ci-monitor marker stays working
+ok - ci-monitoring run with checks not yet green stays working
+ok - a fresh issue after an earlier green reading is not masked
+ok - stale checks-green status log does not mask CI relapse
+ok - ci fixing is not overridden by an earlier green marker
+ok - top-level fixing is not overridden by a stale ci running row
+ok - top-level fixing is not overridden by a stale done log
+ok - terminal passed run is authoritative
+ok - terminal passed-with-override run reads done like a clean pass
+ok - terminal passed-with-skips run reads done with the skip kept visible
+ok - terminal passed run uses matching retirement receipt without forge
+ok - terminal passed no-forge mode preserves local receipt evidence
+ok - terminal passed run with open PR does not claim merged
+ok - terminal passed run PR overrides stale task metadata
+ok - terminal passed run without readable PR identity reports unknown
+ok - terminal passed run reads open GitLab MR state
+ok - terminal passed run reads Forgejo pull request state through tea api
+ok - terminal passed run reads merged GitLab MR state
+ok - terminal passed run handles failed GitLab read
+ok - terminal passed run reads open Gerrit change state
+ok - terminal passed run reads merged and abandoned Gerrit change state
+ok - terminal passed run handles an unreadable or mismatched Gerrit read
+ok - terminal failed run is authoritative
+ok - orphaned ci monitor after green reads as held-for-merge done
+ok - status-only failed orphaned ci monitor after green reads done
+ok - genuinely failing CI keeps the failed verdict
+ok - a second failed step disqualifies the orphaned-monitor reclassification
+ok - cross-branch run is attributed via the real runs list
+ok - socket refusal over a coarse active run reports blocked
+ok - failed ledger record reads unknown only when the daemon is provably down
+ok - cross-branch attribution picks the branch's most recent row
+ok - a newer failure is not hidden by a live sibling
+ok - runs-list selection keeps the newer failure over an older live row
+ok - an older unfetched live sibling does not hide a newer failure
+ok - two terminal rows keep the existing newest-first precedence
+ok - an unclassifiable status row keeps the ledger's newest-first precedence
+ok - a terminal run with no live sibling is unchanged
+ok - coarse run does not probe another branch's ci log
+ok - another branch's run is ignored, falls back
+ok - unpushed ship done: is current-state blocked
+ok - recorded merged PR reads done under the fleet snapshot's captured meta
+ok - no-mistakes pre-validation done: stays current-state done
+ok - moved remote branch without the named head is current-state blocked
+ok - forge=external: an uploaded review reads done, and a PR report reads blocked with the gate's reason
+ok - no run + a busy semantic record reads working, attributed to its source
+ok - runs_on_current_branch: 0 makes a capped overview fall through to crew-state sources
+ok - a launch parked on a recognized interactive prompt never reads working, closing the absorb path a stale watcher poll depends on
+ok - a converted adapter never reads working from rendered footer text
+ok - grok still reads working through its isolated rendered-tail fallback
+ok - herdr's native busy verdict reads working with no record present
+ok - a herdr CLI that fails to answer reads unknown/unreachable, never gone
+ok - an alive endpoint whose scrollback read failed stays working
+ok - a husk pane (agent gone) still reads gone for reclaim
+ok - a mid-tool-call crew stays working because its record outranks herdr's generation state
+ok - an idle record with idle agent_status stays not-busy (no regression for a human-blocked agent)
+ok - no run + idle pane uses the status-log verb
+ok - no run + idle pane parses keyed status syntax
+ok - no run + idle pane on a paused: status reports state: paused with its reason
+ok - no run + idle pane honors the configured paused verb
+ok - a trailing resolved: event does not corrupt state render (idle stays idle)
+ok - dead window ignores stale status log
+ok - a gone window of a live session ignores the stale status log
+ok - a tmux that fails to answer reads unknown/unreachable, never gone
+ok - closed pane still reports a terminal run-step
+ok - closed pane still reports an active run-step
+ok - no timeout command uses perl bound
+ok - scout skips the run lookup
+ok - a trailing load-relief line keeps a done or failed outcome and stays the state after a nonterminal line
+ok - torn-down worktree is handled gracefully
+ok - fm-crew-state remote: alive endpoint falls through to the routed status log
+ok - fm-crew-state remote: an idle alive endpoint reads alive, never gone or dead
+ok - fm-crew-state remote: an unreachable host reads unknown-remote, never gone or dead
+ok - fm-crew-state remote: the remote host's own dead verdict is reported truthfully
+ok - missing meta is handled gracefully
+ok - override guard: a foreign-named override is ignored and the task's own state files are read
+ok - override guard: a matching-name override still steers the read at the captured generation
+ok - crew_is_provably_working absorbs a validating crew found only via the runs-list fallback
+ok - crew_is_provably_working still surfaces a genuinely stopped crew (safety property preserved)
+ok - usage error exits 2
+ok - historical same-branch rewritten head is not attributed as current
+ok - active run with valid descendant fix head remains current
+ok - local work advanced past run head invalidates attribution
+ok - pipeline-owned active run binds without head equality and beats the failed row
+ok - a genuinely failed run with no later run is not hidden
+ok - a later active run supersedes a stale failed reading
+ok - a later unbindable completed run leaves the failure unprovable
+ok - an unbindable later run reports unknown rather than a stale failure
+ok - a distinct unbindable terminal row supersedes an older failure
+ok - a same-head terminal rerun publishes the newest pull request
+ok - a terminal reading keeps its pull request when the ledger has no row
+ok - a precedence verdict reads as one sentence with the run id last
+ok - a ledger-sourced verdict never names the attributed run as its own
+ok - a newer cancelled ledger row leaves an earlier failure unprovable
+ok - a coarse terminal reading claims no supersession
+ok - a foreign status answer cannot hide the coarse terminal pull request
+ok - a stale passed run publishes no pull request for an active rerun
+ok - a stale cancelled run publishes no pull request for an active rerun
+ok - a malformed ledger row supplies no newest-row evidence
+ok - a ledger sha longer than the run head still binds the current run
+ok - a stale failed reading behind a declared pause reads unknown
+ok - a stale cancelled reading behind a declared pause reads unknown
+ok - a contradicted done reading is never published as a success
+ok - a stale failed reading behind a declared done reads unknown
+ok - a live replacement run outranks a status-log done
+ok - a mid-run pause does not mask the current run's failure
+ok - a mid-run done line does not mask the current run's failure
+ok - a pre-run done line does not mask a failed run
+ok - a failed run with no ordering evidence still surfaces
+ok - a needs-decision log never supersedes a failed run
+ok - a failed run advertises no pull request it never opened
+ok - a terminal run publishes its own pull request identity
+ok - coarse scan anchors the unresolvable active row instead of falling to an older one
+ok - coarse scan with a mismatched anchor stays unknown and lets the pane answer
+ok - coarse terminal row at a foreign head is not attributed
+ok - an executing run binds regardless of branch_sync state
+ok - a parked run keeps the strict head rule without pipeline_owned
+ok - run_parked_scalar_gate_running keeps the strict head rule despite its live status word
+ok - run_parked_in_gate_block keeps the strict head rule despite its live status word
+ok - the exemption never applies to a terminal run
+ok - missing run head falls back instead of matching by branch
+ok - active fix round with an unfetched pipeline head reads working
+ok - unanchored unverifiable active row is attributed because it is live
+ok - unresolvable terminal row never reads as current
+ok - runs-list continuation attribution works when axi answers another branch
+ok - herdr stale registration over a shell-only pane reads agent gone, not alive
+ok - herdr stale working record never reports a shell-only pane busy
+ok - capped overview retains both competing same-branch run ids
+ok - same-branch identity survives both runs falling outside the overview
+ok - a capped overview with zero same-branch rows reports absent, not unreadable
+ok - no run for this branch beside a live run elsewhere reads absent, not unreadable
+ok - the capped inventory reader is bounded by the crew read budget
+ok - a repo spelling the inventory does not record reads unreadable
+ok - a linked worktree green PR in merge monitoring reads held for merge
+ok - complete inventory preserves the replacement gate without writes
+ok - missing complete-inventory failure reports unknown
+ok - corrupt complete-inventory failure reports unknown
+ok - schema complete-inventory failure reports unknown
+ok - repo complete-inventory failure reports unknown
+ok - count complete-inventory failure reports unknown
+ok - norepo complete-inventory failure reports unknown
+ok - R6 complete selection ignores unrelated branch semantics
+ok - R6 requested branches use exact identity without a whitelist
+ok - R6 capped inventory ignores unrelated semantics and names both ids
+ok - R6 complete identity lookup precedes partial-row semantic rejection
+ok - R6 capped inventory preserves quoted requested-branch identity
+ok - R6 structural completeness and requested-run validation remain enforced
+ok - R5 complete inventory without Python keeps the replacement gate
+ok - R5 complete ambiguity without Python names both ids
+ok - R5 capped lookup without Python preserves available ids
+ok - R5 capped lookup without SQLite support preserves available ids
+ok - R1 both directions of inventory liveness disagreement read unknown
+ok - R2 uninitialized busy workers retain pane reporting
+ok - R2 uninitialized idle workers retain status reporting
+ok - R3 historical inventory yields to the current busy pane
+ok - R3 historical inventory yields to current worker status
+ok - superseded cancelled run preserves the replacement review gate
+ok - a live rebased run beats an older failed run at the local head
+ok - pending run with a rebased head reads working
+ok - running run with a rebased head reads working
+ok - legacy live rebased run is authoritative over an older failed row
+ok - legacy surface binds a fixing run at a rebased head
+ok - legacy surface binds a ci run at a rebased head
+ok - an unproven record at a diverged head does not answer for the crew
+ok - an unproven record with a dead daemon never overrides a busy pane
+ok - an ordinary blocked tip over a coarse live row keeps the superseded reading
+ok - a socket-refused blocker survives the dead-daemon verdict
+ok - an ordinary blocked tip survives the dead-daemon verdict
+ok - a parked gate survives a dead daemon with its findings intact
+ok - an unproven record at a diverged head does not answer on the selected route
+ok - a live record at a diverged head binds while the daemon answers
+ok - the anchored continuation binds while the daemon answers
+ok - a head-tied coarse record keeps its working reading and its original note
+ok - a coarse failed record with a dead daemon reads unknown
+ok - the selected-run anchored continuation reports the dead daemon, not an identity failure
+ok - the selected-run anchored continuation binds while the daemon answers
+ok - the selected route keeps an anchored parked run's gate with a dead daemon
+ok - an open decision survives the dead-daemon verdict on the selected route
+ok - a coarse pending ledger word reads unknown
+ok - an unanswered probe never turns a failed coarse record into a gate
+ok - the selected-route dead-daemon verdict names the run once
+ok - a head-tied row reads working when axi names the self run
+ok - a head-tied row reads working when axi names the other run
+ok - a head-tied coarse row is exempt even when the record head diverged
+ok - an unrecognised ledger word keeps the ordinary supersede note
+ok - daemon probe classifies running
+ok - daemon probe classifies stopped
+ok - daemon probe classifies empty
+ok - daemon probe classifies unexpected
+ok - daemon probe classifies absent
+ok - daemon probe classifies refused
+ok - daemon probe classifies timeout
+ok - an unanswered daemon probe leaves a live rebased run bound
+ok - shared daemon answer: fresh-down
+ok - shared daemon answer: fresh-up
+ok - shared daemon answer: absent
+ok - shared daemon answer: stale
+ok - shared daemon answer: future
+ok - shared daemon answer: foreign
+ok - shared daemon answer: misnamed
+ok - shared daemon answer: unset
+ok - shared daemon answer: unanswered
+ok - a head-tied coarse live row is exempt from the dead-daemon verdict
+ok - a coarse live row over an open decision keeps the original supersede note
+ok - a coarse live row at a rebased head is not attributed
+ok - a terminal run at a diverged head keeps the strict head rule
+ok - competing live runs report unknown with both run ids
+ok - active current run beats a stale overview row
+ok - active current run beats a stale failed overview row
+ok - same-head active run beats a stale failed overview row
+ok - same-head run with an unverified ULID timestamp reports unknown
+ok - older live status does not hide a newer completed run
+ok - failed selected-run detail read is not attributed
+ok - live run newer than the selection does not hide a newer failed run
+ok - newer failed run remains failed beside an older live run
+ok - a live ledger row appearing after selection reports unknown
+ok - missing run selection reports unknown with candidate ids
+ok - wrong-id run selection reports unknown with candidate ids
+ok - wrong-branch run selection reports unknown with candidate ids
+ok - wrong-head run selection reports unknown with candidate ids
+ok - missing-status run selection reports unknown with candidate ids
+ok - malformed-table run selection reports unknown with candidate ids
+ok - inventory-error run selection reports unknown with candidate ids
+ok - selected-error run selection reports unknown with candidate ids
+ok - legacy conflicting run records report unknown
+ok - read-only SQLite status snapshot serves a multi-crew sweep with zero CLI calls and zero DB writes
+ok - cold and cached SQLite gates preserve the parked question, options and wait time
+ok - schema-version guard rejects unknown user_version and missing tables, falling back to the daemon without writing DB
+ok - read failures (corrupt, unreadable, missing state.sqlite) fall back to the daemon without creating or writing the DB
+ok - FM_CREW_STATE_NO_SNAPSHOT reads the state database without the cache or its lock
+ok - stale snapshots (expired TTL or older snapshot format) are rejected and refreshed
+ok - a live snapshot run whose head differs from the worktree falls back to the CLI
+ok - snapshot quiet marking follows no-mistakes' step_quiet_warning
+ok - missing or unreadable CI log returns empty snapshot CI result, runs CLI fallback, and never trusts historical last_activity
+ok - concurrent snapshot writers serialize via file lock and preserve all repository entries
+ok - a task worktree binds by repo id and worktree_dir when working_path is the main checkout
+ok - an unknown status on any branch rejects the snapshot and falls back to the CLI
+ok - an unknown status on the crew's own branch rejects the snapshot and falls back to the CLI
+ok - handed_off runs are supported end-to-end in the SQLite snapshot without CLI fallback
+ok - pure-Python resolve_git_layout binds non-bare linked worktrees, nested subdirs, and relative gitdir files
+all fm-crew-state tests passed
+FM_TEST_END 2026-12-16T07:15:58Z tests/fm-crew-state.test.sh exit=0 duration_ms=92652 gate_skip=false
+FM_TEST_BEGIN 2026-12-16T07:15:58Z tests/fm-failover.test.sh family=unclassified expected_gate_skip=none
+1..27
+ok - an unresponsive tmux backend returns unverified within the settle bound
+ok - structured spinners block both acceptance paths while ordinary prose permits startup
+ok - Grok weekly-limit launch emits the usage-limit token understood by both watchers
+ok - worker and primary failover retire old refusals before publication and preserve replacement refusals
+ok - detector: 429, rate-limit, usage-limit, billing, past-due, subscription, and quota rows class; prose, tool errors, digit substrings, retry rows, diff rows, and old rows do not
+ok - record: the StopFailure hook records 429, usage-limit, and billing for the current turn end only, and nothing else
+ok - worker 429: relaunched on codex in the same local copy, branch, and gates, recorded, nothing lost
+ok - worker billing: relaunched on the next runtime after its own, recorded, nothing lost
+ok - worker stall-check classes: api_error and stalled relaunch with an accurate note; unknown reasons refused
+ok - walk: a failed relaunch moves on, a pre-stop refusal, an unverified usage-limit picker, or the deadline stops
+ok - candidates and skips: quota, night plan, sign-in, accounts, finished, stopped, remote, bound, lock
+ok - captain 429 and billing: a handoff and a verified successor on the next runtime, recorded; refused without the lock, work, or every order
+ok - captain hook: a 429 or billing StopFailure in the primary checkout hands off to a successor in one step; elsewhere, without the lock, or for another error it does nothing
+ok - preflight: a real call and the 5h and weekly windows per runtime and account set the night plan
+ok - watcher: an idle ship refused by its provider moves on its first idle poll, from the screen or the hook record; prose and a hook-recorded ordinary stop do not
+ok - watcher: an idle second mate refused by its provider moves from its hook record; a refusal row alone does not move it
+ok - watcher: an idle second mate on the bare usage-limit menu moves once, with no hook record, and a paused mate never moves
+ok - watcher: idle captain 429, billing, and usage-limit screens with open goals hand off in one poll
+ok - watcher: a due P0 alarm does not stop an idle refused captain from moving in the same poll
+ok - watch bounds: the failover call, its deadline, and each relaunch stay inside every stale grace
+ok - account identity: ordinary, the home config root, and a trailing slash are one account
+ok - default order: ordinary Claude moves to charlie, then gemini neon, muse wonder, gpt sol, and kimi k3.1 pro
+ok - default order: the agent on either Claude account, listed first or last, moves to the other account before any other runtime
+ok - claude-tooling: a move off Claude that fm-control would refuse is skipped before any stop and spends no attempt
+not ok - kimi is skipped for a mate (missing: 'candidate runtime=kimi:kimi-code/k3.1-pro skip=not_verified_for_secondmate')
+--- output ---
+candidate runtime=claude@charlie skip=quota_exhausted verdict=exhausted scope=all_models remaining=0
+candidate runtime=agy:gemini-4-neon-high skip=quota_exhausted verdict=exhausted scope=model:gemini-4-neon-high remaining=0
+candidate runtime=muse:muse-wonder-1.0 skip=not_verified_for_secondmate
+candidate runtime=codex:gpt-6.2-sol skip=quota_exhausted verdict=exhausted scope=all_models remaining=0
+candidate runtime=kimi:kimi-code/k3.1-pro skip=refused why=kimi_is_not_a_verified_supervisor_runtime_for_failover
+none task=m1 from=claude reason=usage_limit why=no_eligible_runtime
+FM_TEST_END 2026-12-16T07:19:50Z tests/fm-failover.test.sh exit=1 duration_ms=232448 gate_skip=false
+FM_TEST_BEGIN 2026-12-16T07:19:50Z tests/fm-herdr-groups.test.sh family=unclassified expected_gate_skip=none
+ok - absent or off setting: no plan, no key, and not a single Herdr call
+ok - on with zero tasks: plan and sync stay quiet and exit 0
+ok - on: one group per project, status order needs-captain, problem, running, done
+ok - rules: line order sets group order; task prefix beats repo beats catch-all; bad rules warn
+ok - all-invalid rules: empty RULE_GROUP still plans via project fallback
+ok - sync: reports only drifted tokens, workspace tokens only on the exact projection, view set on change
+ok - sync: an older Herdr protocol warns once and stays inactive
+ok - clear: removes this home's tokens and the agents view after the feature is turned off
+ok - sidebar-config: prints rows; --apply backs up, appends once, never reloads Herdr
+ok - agent view helper: exactly agent.view.set and agent.view.clear for source firstmate
+ok - agent view isolation: fm-herdr-groups ignores a benign socket.py shadow on PYTHONPATH under long socket paths
+ok - watcher: one poll cycle reconciles the project-group tags
+FM_TEST_END 2026-12-16T07:19:55Z tests/fm-herdr-groups.test.sh exit=0 duration_ms=4514 gate_skip=false
+FM_TEST_BEGIN 2026-12-16T07:19:55Z tests/fm-hung-ladder.test.sh family=unclassified expected_gate_skip=none
+1..18
+ok - observe records would-act rows for rungs 1-4, then later_self_progressed=yes, with zero actions
+ok - a worker that dies closes its episode with later_self_progressed=no
+ok - the per-task, shared, nightly, and per-home caps suppress rung 4
+ok - the breaker trips at max(3, ceil(N/4)) open episodes or above the load ceiling, holding rungs 3-4
+not ok - tests/fm-hung-ladder.test.sh exceeded the per-script bound of 300s and was terminated
+FM_TEST_END 2026-12-16T07:24:55Z tests/fm-hung-ladder.test.sh exit=124 duration_ms=300218 gate_skip=false
+FM_TEST_BEGIN 2026-12-16T07:24:55Z tests/fm-inactive-reconcile.test.sh family=watcher-wake-lock expected_gate_skip=none
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - main direct terminal presentation has a durable receipt
+ok - busy agent withholds the terminal outcome
+ok - idle agent on a newer incarnation withholds the terminal outcome
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - idle finished agent keeps the terminal outcome
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - idle finished agent with rewritten meta keeps the terminal outcome
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - dead agent keeps the terminal outcome
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - a branch-actor acknowledgement retires the inactive-outcome receipt and later scans stay quiet
+ok - unpushed CI-ready ship done: is not published upstream
+ok - inactive reconciliation pins local readiness under its existing lock before one parent delivery
+ok - a delivered ship done: skips the git gate on later polls
+ok - secondmate delivers a child's terminal ledger line once, on the next poll, from the ledger alone
+ok - multiline terminal outcomes are reported once before or during a state read
+ok - an unterminated continuation line does not withhold a proven child outcome
+ok - later status prose does not change the inactive terminal receipt identity
+ok - busy child locks do not starve later ledger outcomes
+ok - ledger delivery carries the report pointer, the failed verb, and each new terminal line
+ok - pr= requires the recorded PR or a ready-signal terminal line, whatever its stamp, and never a scout
+ok - terminal lines arriving during state reads remain ledger-owned
+ok - inactive and ledger paths reconcile one raced completion without hiding later events
+ok - progress after an inactive fallback starts a distinct terminal event
+ok - complete long ledger lines retain distinct receipt identities
+ok - a ledger line still being appended waits for its newline
+ok - the remote route carries a child's ledger line once
+ok - report delivers a child's final line, owes nothing twice, and refuses only an unwritable channel
+actionable: child outcome needs parent report: child=child state=done (missing or unreadable parent binding .fm-secondmate-parent)
+ok - a pending ship done: is delivered by report after teardown removed the worktree
+ok - report preserves teardown's metadata-before-scan lock order
+actionable: child outcome needs parent report: child=child state=failed (missing or unreadable parent binding .fm-secondmate-parent)
+ok - relative local parent homes fail closed
+ok - invalid secondmate markers block routing and surface the obligation
+ok - remote parent-replies mirror input is durable and idempotent
+ok - reused task ids retain per-incarnation terminal receipts
+ok - legacy metadata rewrites preserve terminal receipt identity
+ok - relaunch cannot replace metadata during terminal snapshot
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - terminal reconciliation ignores heartbeat backoff state
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - scan marker replaces a symlink without overwriting its target
+ok - nonterminal and captain-held workers remain outside inactive terminal reporting
+ok - watcher hook wakes for terminal loss and preserves idle secondmate exemption
+ok - the real watcher poll delivers a child's terminal ledger line to the parent channel
+actionable: inactive terminal outcome awaiting captain presentation: child=b state=done
+ok - stalled state reads are bounded without starving later children
+actionable: inactive terminal outcome awaiting captain presentation: child=b state=done
+actionable: inactive terminal outcome awaiting captain presentation: child=a state=failed
+ok - stalled liveness reads are bounded without starving later children
+ok - aggregate scan budget includes durable wake operations
+actionable: inactive terminal outcome needs parent report: child=child state=failed (missing or unreadable parent binding .fm-secondmate-parent)
+ok - notice recovery remains idempotent across queue acknowledgement
+ok - a secondmate home with no parent binding names the missing binding instead of failing quietly
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - reconciliation makes zero forge or PR API calls
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - reconciliation state reads set no-forge mode
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=failed
+ok - a terminal outcome names no pull request when its run opened none
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done pr=https://example.test/owner/repo/pull/42
+ok - a terminal outcome names the pull request its own run opened
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done pr=https://github.com/owner/repo/pull/7
+ok - a status-log sourced outcome keeps the pull request that record named
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done pr=https://gitlab.example/group/sub/project/-/merge_requests/8
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done pr=https://gerrit.example/c/group/project/+/4201
+ok - a status-log outcome keeps GitLab and Gerrit review links
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - a status-log outcome without its own pull request carries none
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - a status-log outcome takes no pull request from another line
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - a status-log outcome never claims a pull request mentioned in prose
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=done
+ok - a scout's terminal outcome carries no pull request
+ok - a failure the crew's own last word contradicts is never presented
+ok - a success the crew's own last word contradicts is never presented
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=failed
+ok - a run-step failure is not suppressed by the crew's own earlier word
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=failed
+ok - a stale pause line does not suppress the failure that followed it
+actionable: inactive terminal outcome awaiting captain presentation: child=child state=failed
+ok - a genuine, uncontradicted failure still reaches the captain
+all inactive reconciliation tests passed
+FM_TEST_END 2026-12-16T07:26:00Z tests/fm-inactive-reconcile.test.sh exit=0 duration_ms=64595 gate_skip=false
+FM_TEST_BEGIN 2026-12-16T07:26:00Z tests/fm-load-relief.test.sh family=unclassified expected_gate_skip=none
+ok - the interrupt and the resume steer both carry the selected worker's spawn_gen
+ok - a candidate whose spawn_gen changed after selection is not interrupted and gets no pause record
+ok - a NOT_FOUND backlog answer is no hold: such a worker is never paused, and its existing pause is lifted
+ok - a check that finds another pass holding the per-home lock exits 0 without acting
+ok - a worker relaunched during its interrupt gets no pause record and no paused line, refused or delivered
+ok - a done that precedes relief's own paused or resolved line is still seen, so the finished worker is neither resumed nor paused
+ok - a worker that finishes during its resume steer keeps done as its last status line
+ok - a worker with no spawn_gen is never paused, so no interrupt runs unbound
+ok - a pause record whose spawn_gen differs from the worker's, even empty, is dropped rather than resumed
+ok - a worker that finishes or records its PR while its interrupt is admitted gets no record and no pause line
+ok - each interrupt is bound to its own pause record's token, and a token refusal writes no pause line
+ok - an interrupt refused before anything was sent records no pause and writes no line
+ok - a resume waits while the worker's lifecycle lock is held, and proceeds and releases it afterwards
+ok - a decision, ready PR, or finished status that lands after selection blocks that worker's interrupt
+ok - a captain hold raised between resume selection and the steer keeps the worker paused
+ok - a record dropped because its worker was relaunched is swept at any load and resolves its pause line
+ok - each non-dry check records its exit status and diagnostics in last-check and releases its lock
+ok - levels reports the ceiling, resume level, basis, and paused count, and refuses a malformed config
+ok - a failed backlog read pauses nobody and preserves an existing pause until a read succeeds
+ok - an unrelated resolution hides neither a standing external pause from the pause pass nor from the resume pass
+ok - a sustained stubbed-high load pauses the highest priority number once per window and a falling load resumes it
+ok - a priority tie pauses the newest dispatch first
+ok - an item with no numeric priority pauses before a numbered one, newest first; no backlog item is never paused
+ok - a lane with a ready PR is never paused, even as the first candidate
+ok - a worker waiting on a captain decision is never paused
+ok - a late steer acknowledgement keeps a finished scout out of load relief
+ok - a pause record for a finished or removed task is dropped without a steer
+ok - max-load1 parses with the same tab-tolerant grammar as fm-capacity
+ok - resume waits under 75% of the ceiling and lifts one pause per pass, highest priority first
+ok - a nonzero interrupt keeps an uncertain pause record, surfaces the error, and the resume pass resolves it
+ok - an uncertain interrupt counts toward pause-per-check, so one pass never reaches past the limit
+ok - a meta with no backend= is the default tmux backend and a harness variant maps to its family
+ok - a buried open decision keeps a worker unpaused even when its latest verb is working
+ok - a decision raised after a pause defers its resume until answered
+ok - a worker whose backend cannot deliver its interrupt is never a candidate and the window restarts
+ok - a stale high-since only restarts the sustained window
+ok - the resume pass runs without lane-capacity and with a malformed relief config, printing the refusal
+ok - a pause record whose spawn_gen no longer matches is dropped without a steer
+ok - an explicit resume-below at or over the ceiling refuses rather than silently disabling relief
+ok - without config/lane-capacity a check is a no-op
+FM_TEST_END 2026-12-16T07:26:13Z tests/fm-load-relief.test.sh exit=0 duration_ms=13592 gate_skip=false
+FM_TEST_BEGIN 2026-12-16T07:26:13Z tests/fm-osc7501.test.sh family=unclassified expected_gate_skip=none
+1..33
+ok - unknown terminal: no output or watcher, queued worker input untouched
+ok - passive detection: Ghostty arms watcher emitting working
+ok - status transitions: blocked->done, final record survives parent death
+ok - cleanup: worker exit emits a final idle, no stale working ghost
+ok - native gate: claude >= 2.1.295 emits no probe and arms no watcher
+ok - native gate: TERM-resistant probe and child cannot block worker launch
+ok - native gate: claude below the floor uses the generic reporter
+ok - eligibility: a launch without --agent-bin arms nothing
+ok - native gate: an in-place harness upgrade is re-probed at the next launch
+ok - native gate: codex >= 0.163.0 or of unreadable version arms nothing, older codex keeps the generic reporter
+ok - shared root: unknown activity never overwrites a native record, live or at exit
+ok - unknown activity: no hold or heartbeat; signals retire the record once; TERM still finals
+ok - unknown activity: the exit write still lands and keeps done
+ok - rovo: the busy marker drives working; unknown activity still retires it and reports decisions and done
+ok - agy: the busy status row drives working; unknown activity still retires it and reports done
+ok - lifecycle: arm clears a dead watcher's stale record once the gates pass
+ok - initial unknown: arm's record carries ownership - decisions, done, and the exit write all land
+ok - unknown activity: a stale done/failed parks at idle until exit keeps it; a fresh done still reports
+ok - lifecycle: disarm retires a dead watcher's record; off and native relaunches stay parked
+ok - lifecycle: a watcher killed at disarm still gets its final record; off and native relaunches stay parked
+ok - lifecycle: a watcher TERMed before its trap still gets its final record; off and native relaunches keep it
+ok - config gate: osc7501-status=off disables arm entirely
+ok - known-aware: HC_TERMINAL_ID arms with no capability probe
+ok - concurrent panes: each controlling terminal keeps its own reporter
+ok - lifecycle: disarm after the agent exits retires the reporter
+ok - lifecycle: relaunch retires the previous reporter before native/off gates
+ok - activity: a cursor worker reports working and idle from its transcript
+ok - activity: a grok worker reports working from its rendered pane
+ok - mapping: working while a turn runs, done after it, done as the final record
+ok - mapping: a paused worker reports working or idle from its busy state
+ok - mapping: captain-held stays question-blocked until superseded
+ok - lifecycle: relaunch confirms the old reporter is gone before arming
+ok - known-aware: an hc terminal reports despite inherited HERDR markers
+FM_TEST_COMPLETE
+FM_TEST_END 2026-12-16T07:27:37Z tests/fm-osc7501.test.sh exit=0 duration_ms=83749 gate_skip=false
+FM_TEST_BEGIN 2026-12-16T07:27:37Z tests/fm-pending-reply.test.sh family=standalone expected_gate_skip=none
+ok - normal correlated reply resolves once (idempotent)
+ok - a correlated dispatch answers the marked intake request
+ok - completed turn with no report triggers exactly one recovery
+ok - recovery never pokes a mate waiting on its own decision, and runs once it closes
+ok - recovery sends during an open decision when config/wait-no-turns is absent
+ok - recovery grace is measured from the request turn's completion, not delivery
+ok - one fresh status read immediately before firing catches a just-landed reply, any verb
+ok - a resolve that fails after committing resolved still blocks repost and escalation
+ok - missed-report escalation grace is measured from the recovery turn's completion
+ok - recovery attempts reconcile without reinjection
+ok - a lease-refused recovery send is retried on the next cycle, never recorded failed
+grep: /tmp/fm-pending-reply.wTMmSj/recovery-busy-escalate-26412/state/hibit.status: No such file or directory
+ok - a lease refusal escalates once past the stall bound naming the holder, skips the rest of its tick, and an invalid actor fails
+ok - recovery reply resolves the original expectation
+ok - second missed turn escalates once and remains durable
+ok - escalations and replies wake; the home's own escalation close stays quiet
+ok - failed escalation publication remains retryable and publishes once
+ok - legacy escalation closes under the shared default key
+ok - legacy escalation cannot close an unrelated default-key decision
+ok - foreign correlated blocker cannot impersonate a pending-reply escalation
+ok - concurrent resolution closes one keyed escalation exactly once
+ok - concurrent escalation yields to a late correlated reply
+ok - transport success cannot masquerade as reply success
+ok - undelivered records remain immutable across scan paths
+ok - delivery confirmation fallback reconciles durably
+ok - delivery confirmation serializes with reconciliation
+ok - unrelated events and stale correlation ids cannot resolve
+ok - another mate's echoed token cannot resolve a request
+ok - restart preserves expectation and exact parent destination
+ok - wrong-home reports are detected but do not silently acknowledge
+ok - direct unmarked captain input creates no expectation
+ok - fm-send marked secondmate path creates pending and embeds corr
+ok - status-pointed document resolves the expectation
+ok - optional helper report resolves without being required for correctness
+ok - backend busy/idle observation covers Pi/Claude paths without conversation scrape
+ok - tmux and zellij unknown states use bounded capture fallback
+ok - pending replies scope Kimi capture fallback by recorded harness
+ok - tick skips terminal records and reuses target observations
+ok - the tick leaves settled records alone and still does the selected records' work
+ok - one tick returns within its budget with 2145 records needing work
+ok - successive bounded ticks service every record, across restarts and removals
+ok - record selection does not spend the tick budget
+ok - the one-key decision lookup matches the whole-log fold
+ok - one tick stays cheap beside hundreds of other open decisions
+ok - an unreadable decision log records nothing and is retried
+ok - status scans evaluate only the lines that name the correlation
+ok - the escalation scan evaluates only the lines that name the correlation
+ok - an unusable observation budget falls back to the default
+Terminated: 15
+fm-test-queue: remote execution uncertain; preserved hetzner-test:/tmp/fm-test-offload.NCaIMMis (no local retry)

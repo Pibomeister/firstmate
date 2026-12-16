@@ -1,0 +1,6 @@
+{run-worktree}/.probe/lab.n2nrOY
+1797399144	1	check	parent-mail:001.msg	check: parent mail 001.msg is waiting in the bound steering inbox
+Synthetic confirmed ring for 1797399144-1
+During grace, no blocker
+blocked [key=unread-steer-001] [at=1797399146]: unread steer 001.msg: Confirm test batch
+resolved [key=unread-steer-001] [at=1797399149]: unread steer 001.msg acknowledged

@@ -1,0 +1,25 @@
+ok - late status and routine receipts reach the return consumer while incomplete catch-up stays gated
+ok - quiet exit archives detail and reports only receipt, retaining historical blocker
+ok - quiet exit retry uses original buffer until archive receipt exists
+ok - quiet archive failure preserves buffer; presentation failure retries durable receipt
+ok - unfinished quiet exit refuses re-entry until retry; new exits own retained or empty detail
+ok - quiet receipt does not reinterpret legacy gates, bypass, or deadlock later real away gates
+ok - return catch-up owns live blocker remediation, reports itself to Bearings as content, preserves evidence once, and clears idempotently
+ok - tmux and Herdr blockers require the same explicit durable reclassification before ordinary work
+ok - needs-decision remains reportable without masquerading as a firstmate-actionable blocker
+ok - AFK return re-drains published wakes until handling acknowledges
+ok - away-mode re-entry fails closed while the prior return catch-up is pending
+ok - /quiet off's return path behaves identically for a quiet-content flag as for a legacy away-content one
+ok - an automatic-away activity stamp failure warns and the ordinary return still completes
+ok - check retries recorded terminal teardown and keeps catch-up gated until success
+ok - an unreadable superseded mandate stays required until its record validates
+ok - the retained contract epoch requires its final archive on every check
+ok - the return brief renders health, the words with the session account, waiting, could-not-fix, handled, and cost from durable records, and the gate shrinks to what the away session could not fix
+ok - a retained earlier archive gates the next return until it is restored valid
+ok - retained recovery gates guards, summaries, and returns after launch rollback, even beside an old quiet receipt
+ok - return recovers both interrupted entry handoffs before choosing instructions, snapshots, and recovery obligations
+ok - each re-entry snapshots current health and engine failures while retaining historical evidence and same-window snapshots
+ok - the next return brief lists carried items, records a wake handled under the posture, and keeps per-key resolution mechanics
+ok - the return brief lists carried rows from the live record when stop does not archive
+ok - an unreadable or malformed retained sidecar keeps catch-up gated and is not deleted
+ok - the return brief lists landed work whose worker is still up, from the durable merge marker only, without gating on it and never offering a secondmate for teardown

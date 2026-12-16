@@ -1,0 +1,40 @@
+ok - the interrupt and the resume steer both carry the selected worker's spawn_gen
+ok - a candidate whose spawn_gen changed after selection is not interrupted and gets no pause record
+ok - a NOT_FOUND backlog answer is no hold: such a worker is never paused, and its existing pause is lifted
+ok - a check that finds another pass holding the per-home lock exits 0 without acting
+ok - a worker relaunched during its interrupt gets no pause record and no paused line, refused or delivered
+ok - a done that precedes relief's own paused or resolved line is still seen, so the finished worker is neither resumed nor paused
+ok - a worker that finishes during its resume steer keeps done as its last status line
+ok - a worker with no spawn_gen is never paused, so no interrupt runs unbound
+ok - a pause record whose spawn_gen differs from the worker's, even empty, is dropped rather than resumed
+ok - a worker that finishes or records its PR while its interrupt is admitted gets no record and no pause line
+ok - each interrupt is bound to its own pause record's token, and a token refusal writes no pause line
+ok - an interrupt refused before anything was sent records no pause and writes no line
+ok - a resume waits while the worker's lifecycle lock is held, and proceeds and releases it afterwards
+ok - a decision, ready PR, or finished status that lands after selection blocks that worker's interrupt
+ok - a captain hold raised between resume selection and the steer keeps the worker paused
+ok - a record dropped because its worker was relaunched is swept at any load and resolves its pause line
+ok - each non-dry check records its exit status and diagnostics in last-check and releases its lock
+ok - levels reports the ceiling, resume level, basis, and paused count, and refuses a malformed config
+ok - a failed backlog read pauses nobody and preserves an existing pause until a read succeeds
+ok - an unrelated resolution hides neither a standing external pause from the pause pass nor from the resume pass
+ok - a sustained stubbed-high load pauses the highest priority number once per window and a falling load resumes it
+ok - a priority tie pauses the newest dispatch first
+ok - an item with no numeric priority pauses before a numbered one, newest first; no backlog item is never paused
+ok - a lane with a ready PR is never paused, even as the first candidate
+ok - a worker waiting on a captain decision is never paused
+ok - a late steer acknowledgement keeps a finished scout out of load relief
+ok - a pause record for a finished or removed task is dropped without a steer
+ok - max-load1 parses with the same tab-tolerant grammar as fm-capacity
+ok - resume waits under 75% of the ceiling and lifts one pause per pass, highest priority first
+ok - a nonzero interrupt keeps an uncertain pause record, surfaces the error, and the resume pass resolves it
+ok - an uncertain interrupt counts toward pause-per-check, so one pass never reaches past the limit
+ok - a meta with no backend= is the default tmux backend and a harness variant maps to its family
+ok - a buried open decision keeps a worker unpaused even when its latest verb is working
+ok - a decision raised after a pause defers its resume until answered
+ok - a worker whose backend cannot deliver its interrupt is never a candidate and the window restarts
+ok - a stale high-since only restarts the sustained window
+ok - the resume pass runs without lane-capacity and with a malformed relief config, printing the refusal
+ok - a pause record whose spawn_gen no longer matches is dropped without a steer
+ok - an explicit resume-below at or over the ceiling refuses rather than silently disabling relief
+ok - without config/lane-capacity a check is a no-op

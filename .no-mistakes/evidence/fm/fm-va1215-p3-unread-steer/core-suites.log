@@ -1,0 +1,152 @@
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+FM_TEST_BEGIN 2026-12-16T07:09:33Z tests/fm-task-inbox.test.sh family=watcher-wake-lock expected_gate_skip=none
+ok - inbox: a steer is written durably and round-trips byte-exact with a self-describing doorbell
+ok - inbox: a hostile-name doorbell executes as a no-op in bare shells
+ok - inbox: terminal-control inbox names are rejected without typing
+ok - inbox: a refused submit or Enter names its reason and a rung doorbell carries none
+ok - inbox: the ring skips dead or missing endpoints and still rings live or unclassifiable endpoints
+ok - inbox: the ring submits its own stuck doorbell, skips other pending text, and retries a lost Enter once on both paths
+ok - inbox: the ring submits whole repeated copies of its own doorbell and protects a same-length paste placeholder and other text
+ok - inbox: the ring submits its own doorbell split into Orca draft and protects other split text
+ok - inbox: a stale Orca prefix joined to the current draft is not submitted
+ok - inbox: a complete Orca doorbell tail plus a foreign draft is not submitted
+ok - inbox: owned doorbells are submitted on a busy Codex, other busy harnesses stay protected, and a changed composer gets no retry
+ok - inbox: a ring records a codex turn start that survives the ack and ladder reset, and a non-codex ring records none
+ok - inbox: the idempotent enqueue dedups an exact re-run onto the same record, handled or not
+ok - inbox: the idempotent enqueue compares steers without their standing holds block
+ok - inbox: unrelated pending and handled history avoids per-record parsing and comparison
+ok - inbox: prefilter preserves multiline, blank, legacy and delivery-mode exact matching
+ok - inbox: a prefilter error falls back without duplicating an exact retry
+ok - inbox: pending prefilter precedes handled and finds an ack before grep opens the record in both modes
+ok - inbox: idempotent enqueue follows a record concurrently moved to handled
+ok - inbox: the handled mv is the idempotent ack and sequences are never reissued
+ok - inbox: concurrent writers serialize on the sequence lock and lose nothing
+ok - inbox: a writer retries when a competing lock vanishes after its failed claim
+ok - inbox: ladder bookkeeping ignores a concurrently removed inbox
+ok - inbox: fire-and-forget records stay durable and outside the ladder
+ok - inbox: a fire-and-forget record whose ring did not land is owed exactly one retry
+ok - inbox: without config/wait-no-turns a fire-and-forget retry mark stays quiet
+ok - inbox: the re-ring ladder paces by grace, escalates once, and resets on ack
+ok - inbox: the ladder moves past an escalated record and escalates each record once
+ok - watcher: an unhandled aged message on an idle pane re-rings without waking firstmate, and the ack silences it
+ok - watcher: an unread-steer escalation says unknown for an unverified pane, idle only when idle, and waits on busy
+ok - watcher: busy deferrals survive restart, escalate once at the bound, and never type
+ok - watcher: a busy secondmate's unread ask names immediate interrupt and redirect
+ok - watcher: delivery and acknowledgement reset the durable busy budget
+ok - watcher: unwritable busy bookkeeping surfaces without typing
+ok - watcher: idle successor surfaces once despite unremovable predecessor bookkeeping
+ok - watcher: busy successor surfaces once despite unremovable predecessor bookkeeping
+ok - watcher: persistent idle busy-reset failure escalates once and later instructions still deliver
+ok - watcher: persistent protected busy-reset failure escalates once and later instructions still deliver
+ok - watcher: busy limit '999999999999999999999999999999' escalates exactly once at 2
+ok - watcher: busy limit '1000000000' escalates exactly once at 2
+ok - watcher: busy limit '0' escalates exactly once at 2
+ok - watcher: busy limit '000' escalates exactly once at 2
+ok - watcher: busy limit '' escalates exactly once at 2
+ok - watcher: busy limit 'invalid' escalates exactly once at 2
+ok - watcher: busy limit '1' escalates exactly once at 1
+ok - watcher: busy limit '3' escalates exactly once at 3
+ok - watcher: unremovable obsolete busy state does not block or escalate a fire-and-forget retry
+ok - watcher: busy successor escalates once despite stale predecessor ring history
+ok - watcher: dead successor escalates once despite stale predecessor ring history
+ok - watcher: missing successor escalates once despite stale predecessor ring history
+ok - watcher: unwritable successor escalates once despite stale predecessor ring history
+ok - watcher: a non-busy protected delivery breaks the busy streak and preserves the attempt ladder
+ok - watcher: a non-busy failed delivery breaks the busy streak and preserves the attempt ladder
+ok - watcher: a healthy or empty inbox stays completely silent
+ok - watcher: acknowledgement silences an unwritable ladder without a stale wake
+ok - watcher: unwritable ladder bookkeeping surfaces a stale wake after the doorbell
+ok - watcher: a fire-and-forget record's owed retry rings exactly once and never escalates
+ok - watcher: a fire-and-forget retry waits out the worker's own decision, then rings once
+ok - watcher: spending a retry keeps a newer record's mark written during its ring
+ok - watcher: a spent ring budget emits exactly one ordinary stale wake for recovery
+ok - watcher: an unread secondmate ask names immediate interrupt and redirect
+ok - watcher: a usage-limit unread ask queues until reset, not interrupt
+ok - watcher: a positively dead pane is never typed into and surfaces exactly one stale wake
+ok - watcher: dead-pane recovery overrides stale busy state
+ok - parked run: a paused worker is rung once per park through its steering inbox, and the record stays on the re-ring ladder
+ok - parked run: firstmate is woken once per ask-user gate, and nothing the run reports reaches the record or the wake
+ok - parked run: no declared pause, a captain-held wait, a secondmate, and an already escalated gate are left alone
+ok - parked run: a dead agent still gets its durable record and wake, and an unwritable inbox is retried rather than claimed
+ok - watcher: a paused worker is rung as soon as its run parks, without waking firstmate for a gate the worker can answer
+ok - watcher: a paused run that parks on an ask-user finding rings the worker and wakes firstmate at once
+ok - watcher: an idle due steer does not type into a sticky feedback dialog
+ok - watcher: default budget re-rings once, files one blocker carrying unread text per steer, and closes on ack
+ok - watcher: dead-pane unread steer files one blocker with unread text and closes on ack
+ok - watcher: unread-steer blocker refuses a symlinked status file without dropping the stale wake
+ok - acknowledgement survives an unavailable status log and uses the configured verb
+ok - watcher closes an acknowledged blocker after interruption immediately after status append
+FM_TEST_END 2026-12-16T07:12:19Z tests/fm-task-inbox.test.sh exit=0 duration_ms=165972 gate_skip=false
+FM_TEST_BEGIN 2026-12-16T07:12:19Z tests/fm-watch-inbox-recovery.test.sh family=watcher-wake-lock expected_gate_skip=none
+ok - secondmate age notification survives failed filing without delaying recovery
+ok - watcher: a stuck-busy local secondmate is interrupted and redirected before any alarm
+ok - watcher: a local secondmate's unacked record is interrupted and redirected twice, then alarms exactly once
+ok - watcher: recover skips interrupt on a usage-limit screen
+ok - watcher: recover names relaunch on a Grok weekly-limit composer
+ok - watcher: an fm-send redirect behind an escalated record is rung, then interrupted and redirected on its own ladder
+ok - watcher: only a proven post-enqueue answer makes the first recovery ring-only, and it consumes a slot
+ok - watcher: local recovery preserves the spent ring budget and the unanswered blocker until acknowledgement
+ok - watcher: crewmates and remote secondmates keep one alarm, a relaunch resets the budget, and unwritable bookkeeping alarms without interrupting
+ok - watcher: automatic recovery of a spent ladder waits until the record is 300 s old
+ok - watcher: automatic recovery of a stuck-busy Claude, Pi or Grok secondmate waits until the record is 300 s old
+ok - watcher: a failed or timed-out recovery interrupt rings nothing and alarms once at once, within the interrupt bound
+ok - watcher: a failed second recovery interrupt is not reported as a spent interrupt-and-redirect budget
+ok - watcher: a recovery doorbell that cannot be typed after a successful interrupt alarms at once and leaves the composer draft alone
+ok - watcher: a ladder that cannot be restarted spends no recovery slot, sends no interrupt and alarms naming it
+ok - watcher: a busy-bookkeeping failure alarms as bookkeeping and never triggers recovery
+ok - due action escalates only an aged secondmate record and still rings a younger one
+ok - a late first secondmate poll rings once and allows a full grace period before filing
+ok - watcher: an unread secondmate instruction past 300s is reported once, then still recovered automatically
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 0s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the requested message WILL still be sent.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ok - Droid watcher binds parent ingress, leaves a busy or stale target alone and reconciles the same wake through replacement acknowledgement
+ok - a frozen Droid queue alarms the parent once and a failing Droid tick does not stop the loop
+FM_TEST_END 2026-12-16T07:13:41Z tests/fm-watch-inbox-recovery.test.sh exit=0 duration_ms=82582 gate_skip=false
+FM_TEST_BEGIN 2026-12-16T07:13:41Z tests/fm-classify-decision-key.test.sh family=pure-contract-unit expected_gate_skip=none
+ok - a stated [key=X] opens X whether it precedes or follows the verb colon
+ok - a keyless needs-decision still opens and closes the default key
+ok - a resolution closes its decision regardless of either line's key position
+ok - blocked [key=X] opens X in both key positions
+ok - two colon-form keyed decisions never collapse into one shared bucket
+ok - a [key=x] mentioned mid-note is prose, never an opened or closed key
+ok - a malformed stated key is rejected in both positions, never folded as default
+ok - status_line_verb strips every bracket tag before the colon, in any order, and recovers the bare verb
+ok - a [corr=...] tag ahead of [key=...] no longer swallows the verb: opens and closes under the stated key
+ok - a [corr=...] tag with no stated key opens under 'default', exactly like a bare needs-decision line
+ok - a [key=x] tag alone (no corr tag) still opens x - no regression from the tag-stripping fix
+ok - blocked/resolved parse their bare verb with any bracket-tag order preceding the colon
+ok - the incremental fold matches the full fold across appends in both key positions
+ok - status_key_closing_verb separates resolution, durable transfer, and still-open
+ok - status_key_closing_verb reports the last real transition, in either key position
+ok - per-key reads retain resolutions without subprocess work growing with unrelated history
+ok - overridden resolve and durable-transfer verbs still close keys behind unrelated history
+ok - per-key filtering retains ship/scout terminals, reopenings, and secondmate blockers
+ok - prose without a colon cannot impersonate a ship or scout terminal declaration
+ok - a stated default retraction closes its decision and leaves an unrelated keyless wait standing
+ok - a declared wait outlives answers for other keys beyond the event window, and its own resolved line retracts it
+ok - only a colon-bearing or keyed line is a decision transition in the fold
+ok - a recorded line stays recorded across a later resolve
+ok - claim-refuted keys open and close only through their reserved vocabulary
+ok - a human-step key is not the task's own open decision, and still bounds the worker's idle wait
+ok - an unread-steer blocker stays in open decisions until closed and never counts as a worker-raised decision or wait
+ok - only matching inbox acknowledgements close unread steers across decision readers
+ok - unread steer events preserve worker waits until worker progress
+ok - ship and scout terminal spans report only surviving decision origins
+ok - both decision folds see separate blocker and acknowledgement events after interrupted writes
+ok - ship, promoted ship and scout completion survives open and acknowledged steers
+ok - a newer handled steer ends wedge deferral while the worker decision stays open
+ok - only fully numeric unread-steer keys belong to the inbox
+FM_TEST_END 2026-12-16T07:13:47Z tests/fm-classify-decision-key.test.sh exit=0 duration_ms=5549 gate_skip=false
+FM_TEST_SUMMARY total=3 failed=0 skipped_gate=0 duration_ms=254150
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=1 duration_ms=5549 failed=0
+FM_TEST_SUMMARY_FAMILY family=watcher-wake-lock count=2 duration_ms=248554 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-task-inbox.test.sh duration_ms=165972
+FM_TEST_SLOWEST rank=2 script=tests/fm-watch-inbox-recovery.test.sh duration_ms=82582
+FM_TEST_SLOWEST rank=3 script=tests/fm-classify-decision-key.test.sh duration_ms=5549

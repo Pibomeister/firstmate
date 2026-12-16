@@ -1,0 +1,100 @@
+{run-worktree}/.probe/lab.iN2ou7/state/busy.inbox/001.msg
+{run-worktree}/.probe/lab.iN2ou7/state/busy.inbox/002.msg
+Poll 1 (busy)
+.busy-state
+001.msg	1
+
+Poll 2 (busy)
+stale: lab:fm-busy (steering-inbox recovery interrupt failed: bin/fm-control.sh busy interrupt exited 127 while {run-worktree}/.probe/lab.iN2ou7/state/busy.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh busy interrupt, then redirect it with bin/fm-send.sh busy to drain its inbox and dispatch independent work; do not wait for its other crews)
+busy.status
+blocked [key=unread-steer-001] [at=1797399125]: unread steer 001.msg: First request
+
+.ring-state
+001.msg	0	1797399126
+
+.recover-state
+001.msg	1	1797399126	
+
+.escalated
+001.msg
+
+Poll 3 (busy)
+busy.status
+blocked [key=unread-steer-001] [at=1797399125]: unread steer 001.msg: First request
+
+.busy-state
+002.msg	1
+
+.ring-state
+001.msg	0	1797399126
+
+.recover-state
+001.msg	1	1797399126	
+
+.escalated
+001.msg
+
+Poll 4 (busy)
+stale: lab:fm-busy (steering-inbox recovery interrupt failed: bin/fm-control.sh busy interrupt exited 127 while {run-worktree}/.probe/lab.iN2ou7/state/busy.inbox/002.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh busy interrupt, then redirect it with bin/fm-send.sh busy to drain its inbox and dispatch independent work; do not wait for its other crews)
+busy.status
+blocked [key=unread-steer-001] [at=1797399125]: unread steer 001.msg: First request
+blocked [key=unread-steer-002] [at=1797399136]: unread steer 002.msg: Second request
+
+.ring-state
+002.msg	0	1797399137
+
+.recover-state
+002.msg	1	1797399137	
+
+.escalated
+001.msg
+002.msg
+
+{run-worktree}/.probe/lab.iN2ou7/state/partial.inbox/001.msg
+{run-worktree}/.probe/lab.iN2ou7/state/partial.inbox/002.msg
+Poll 1 (partial)
+partial.status
+paused: incomplete
+.ring-state
+001.msg	1	1797399146
+
+Poll 2 (partial)
+stale: lab:fm-partial (steering-inbox recovery interrupt failed: bin/fm-control.sh partial interrupt exited 127 while {run-worktree}/.probe/lab.iN2ou7/state/partial.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+partial.status
+paused: incomplete
+.ring-state
+001.msg	1	1797399151
+
+.recover-state
+001.msg	1	1797399150	
+
+Poll 3 (partial)
+stale: lab:fm-partial (steering-inbox recovery interrupt failed: bin/fm-control.sh partial interrupt exited 127 while {run-worktree}/.probe/lab.iN2ou7/state/partial.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+partial.status
+paused: incomplete
+.ring-state
+001.msg	1	1797399157
+
+.recover-state
+001.msg	2	1797399157	
+
+Poll 4 (partial)
+stale: lab:fm-partial (unread firstmate instruction: {run-worktree}/.probe/lab.iN2ou7/state/partial.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (missing); automatic recovery already interrupted and redirected it 2 times without an acknowledgement; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+partial.status
+paused: incomplete
+.ring-state
+001.msg	1	1797399157
+
+.recover-state
+001.msg	2	1797399157	
+
+Completing status line
+stale: lab:fm-partial (unread firstmate instruction: {run-worktree}/.probe/lab.iN2ou7/state/partial.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (missing); automatic recovery already interrupted and redirected it 2 times without an acknowledgement; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+paused: incomplete
+blocked [key=unread-steer-001] [at=1797399170]: unread steer 001.msg: First request
+1797399127	1	stale	lab:fm-busy	stale: lab:fm-busy (steering-inbox recovery interrupt failed: bin/fm-control.sh busy interrupt exited 127 while {run-worktree}/.probe/lab.iN2ou7/state/busy.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh busy interrupt, then redirect it with bin/fm-send.sh busy to drain its inbox and dispatch independent work; do not wait for its other crews)
+1797399138	2	stale	lab:fm-busy	stale: lab:fm-busy (steering-inbox recovery interrupt failed: bin/fm-control.sh busy interrupt exited 127 while {run-worktree}/.probe/lab.iN2ou7/state/busy.inbox/002.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh busy interrupt, then redirect it with bin/fm-send.sh busy to drain its inbox and dispatch independent work; do not wait for its other crews)
+1797399151	3	stale	lab:fm-partial	stale: lab:fm-partial (steering-inbox recovery interrupt failed: bin/fm-control.sh partial interrupt exited 127 while {run-worktree}/.probe/lab.iN2ou7/state/partial.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+1797399159	4	stale	lab:fm-partial	stale: lab:fm-partial (steering-inbox recovery interrupt failed: bin/fm-control.sh partial interrupt exited 127 while {run-worktree}/.probe/lab.iN2ou7/state/partial.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+1797399165	5	stale	lab:fm-partial	stale: lab:fm-partial (unread firstmate instruction: {run-worktree}/.probe/lab.iN2ou7/state/partial.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (missing); automatic recovery already interrupted and redirected it 2 times without an acknowledgement; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+1797399172	6	stale	lab:fm-partial	stale: lab:fm-partial (unread firstmate instruction: {run-worktree}/.probe/lab.iN2ou7/state/partial.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (missing); automatic recovery already interrupted and redirected it 2 times without an acknowledgement; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)

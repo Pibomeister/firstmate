@@ -1,0 +1,95 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.verify.xSQ6xV
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the requested message WILL still be sent.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Initial delivery in default grace
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'alpha.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+schema=fm-task-inbox.v1
+at=2026-12-16T08:00:40Z
+body-terminator=1
+--
+Review batch 83
+resolved [key=other]: keep separate
+Aged record and two polls in default grace after re-ring
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'alpha.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'alpha.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+001.msg	1	1797408047
+paused: waiting on build
+Grace shortened to zero, two polls
+stale: lab:fm-alpha (unread firstmate instruction: {run-worktree}/.verify.xSQ6xV/state/alpha.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (codex-unverified); inspect the worker)
+paused: waiting on build
+blocked [key=unread-steer-001] [at=1797408049]: unread steer 001.msg: Review batch 83 resolved [key=other]: keep separate
+unread-steer-001	blocked	unread steer 001.msg: Review batch 83 resolved [key=other]: keep separatepaused: waiting on build
+blocked [key=unread-steer-001] [at=1797408049]: unread steer 001.msg: Review batch 83 resolved [key=other]: keep separate
+Attempt manual resolution
+unread-steer-001	blocked	unread steer 001.msg: Review batch 83 resolved [key=other]: keep separate
+After acknowledgement
+paused: waiting on build
+blocked [key=unread-steer-001] [at=1797408049]: unread steer 001.msg: Review batch 83 resolved [key=other]: keep separate
+done: batch ready
+resolved [key=unread-steer-001]: manual close attempt
+resolved [key=unread-steer-001] [at=1797408053]: unread steer 001.msg acknowledged
+After early pickup, doorbells=2, blockers=1
+{run-worktree}/.verify.xSQ6xV/state/gone.inbox/001.msgstale: lab:fm-gone (unread firstmate instruction: {run-worktree}/.verify.xSQ6xV/state/gone.inbox/001.msg is unhandled and the worker's agent has exited or its endpoint is missing, so the doorbell was not typed; recover the worker)
+blocked [key=unread-steer-001] [at=1797408058]: unread steer 001.msg: Check missing endpoint
+resolved [key=unread-steer-001] [at=1797408061]: unread steer 001.msg acknowledged
+Secondmate recovery before and after the charter allowance
+{run-worktree}/.verify.xSQ6xV/state/mate.inbox/002.msg001.msg	1	1797408067
+blocked [key=unread-steer-001] [at=1797408068]: unread steer 001.msg: First request
+No early recovery for mate
+mate due poll 1
+stale: lab:fm-mate (steering-inbox recovery interrupt failed: bin/fm-control.sh mate interrupt exited 127 while {run-worktree}/.verify.xSQ6xV/state/mate.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh mate interrupt, then redirect it with bin/fm-send.sh mate to drain its inbox and dispatch independent work; do not wait for its other crews)
+.recover-state 001.msg	1	1797408073	g1
+.ring-state 001.msg	1	1797408073
+.escalated 001.msg
+mate due poll 2
+.recover-state 001.msg	1	1797408073	g1
+.ring-state 002.msg	1	1797408079
+.escalated 001.msg
+mate due poll 3
+.recover-state 001.msg	1	1797408073	g1
+.ring-state 002.msg	1	1797408079
+.escalated 001.msg
+mate due poll 4
+.recover-state 001.msg	1	1797408073	g1
+.ring-state 002.msg	1	1797408079
+.escalated 001.msg
+1797408073	3	stale	lab:fm-mate	stale: lab:fm-mate (steering-inbox recovery interrupt failed: bin/fm-control.sh mate interrupt exited 127 while {run-worktree}/.verify.xSQ6xV/state/mate.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh mate interrupt, then redirect it with bin/fm-send.sh mate to drain its inbox and dispatch independent work; do not wait for its other crews)
+{run-worktree}/.verify.xSQ6xV/state/partial.inbox/002.msg001.msg	1	1797408089
+paused: incompleteNo early recovery for partial
+partial due poll 1
+stale: lab:fm-partial (steering-inbox recovery interrupt failed: bin/fm-control.sh partial interrupt exited 127 while {run-worktree}/.verify.xSQ6xV/state/partial.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+.recover-state 001.msg	1	1797408094	g1
+.ring-state 001.msg	1	1797408094
+partial due poll 2
+stale: lab:fm-partial (steering-inbox recovery interrupt failed: bin/fm-control.sh partial interrupt exited 127 while {run-worktree}/.verify.xSQ6xV/state/partial.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+.recover-state 001.msg	2	1797408096	g1
+.ring-state 001.msg	1	1797408096
+partial due poll 3
+stale: lab:fm-partial (unread firstmate instruction: {run-worktree}/.verify.xSQ6xV/state/partial.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (codex-unverified); automatic recovery already interrupted and redirected it 2 times without an acknowledgement; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+.recover-state 001.msg	2	1797408096	g1
+.ring-state 001.msg	1	1797408096
+partial due poll 4
+stale: lab:fm-partial (unread firstmate instruction: {run-worktree}/.verify.xSQ6xV/state/partial.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (codex-unverified); automatic recovery already interrupted and redirected it 2 times without an acknowledgement; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+.recover-state 001.msg	2	1797408096	g1
+.ring-state 001.msg	1	1797408096
+1797408094	4	stale	lab:fm-partial	stale: lab:fm-partial (steering-inbox recovery interrupt failed: bin/fm-control.sh partial interrupt exited 127 while {run-worktree}/.verify.xSQ6xV/state/partial.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+1797408096	5	stale	lab:fm-partial	stale: lab:fm-partial (steering-inbox recovery interrupt failed: bin/fm-control.sh partial interrupt exited 127 while {run-worktree}/.verify.xSQ6xV/state/partial.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+1797408099	6	stale	lab:fm-partial	stale: lab:fm-partial (unread firstmate instruction: {run-worktree}/.verify.xSQ6xV/state/partial.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (codex-unverified); automatic recovery already interrupted and redirected it 2 times without an acknowledgement; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+1797408102	7	stale	lab:fm-partial	stale: lab:fm-partial (unread firstmate instruction: {run-worktree}/.verify.xSQ6xV/state/partial.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (codex-unverified); automatic recovery already interrupted and redirected it 2 times without an acknowledgement; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+Complete the status line and poll again
+stale: lab:fm-partial (unread firstmate instruction: {run-worktree}/.verify.xSQ6xV/state/partial.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (codex-unverified); automatic recovery already interrupted and redirected it 2 times without an acknowledgement; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh partial interrupt, then redirect it with bin/fm-send.sh partial to drain its inbox and dispatch independent work; do not wait for its other crews)
+paused: incomplete
+blocked [key=unread-steer-001] [at=1797408104]: unread steer 001.msg: First request
+1797408107	1	check	parent-mail:001.msg	check: parent mail 001.msg is waiting in the bound steering inbox
+Synthetic confirmed ring
+g1 b1 1797408107-1
+No Droid blocker within grace
+blocked [key=unread-steer-001] [at=1797408109]: unread steer 001.msg: Confirm test batch
+resolved [key=unread-steer-001] [at=1797408112]: unread steer 001.msg acknowledged
+Lab removed

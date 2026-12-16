@@ -1,0 +1,47 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.probe/lab.wYBVfX
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 1s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the requested message WILL still be sent.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Within default grace
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'alpha.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+paused: waiting on build
+First due poll (grace shortened to zero)
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'alpha.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'alpha.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+paused: waiting on build
+stale: lab:fm-alpha (unread firstmate instruction: {run-worktree}/.probe/lab.wYBVfX/state/alpha.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (missing); inspect the worker)
+After two more polls
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'alpha.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'alpha.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+paused: waiting on build
+blocked [key=unread-steer-001] [at=1797399103]: unread steer 001.msg: Review batch 83 resolved [key=other]: do not close
+1797399104	1	stale	lab:fm-alpha	stale: lab:fm-alpha (unread firstmate instruction: {run-worktree}/.probe/lab.wYBVfX/state/alpha.inbox/001.msg still unhandled after 1 doorbell delivery attempts while its pane state is unknown (missing); inspect the worker)
+Worker state: paused: waiting on build
+Open decisions: unread-steer-001	blocked	unread steer 001.msg: Review batch 83 resolved [key=other]: do not close
+Worker state: done: batch ready
+Open decisions: unread-steer-001	blocked	unread steer 001.msg: Review batch 83 resolved [key=other]: do not close
+paused: waiting on build
+blocked [key=unread-steer-001] [at=1797399103]: unread steer 001.msg: Review batch 83 resolved [key=other]: do not close
+done: batch ready
+resolved [key=unread-steer-001]: manual close attempt
+resolved [key=unread-steer-001] [at=1797399108]: unread steer 001.msg acknowledged
+Worker state: done: batch ready
+Open decisions: 
+{run-worktree}/.probe/lab.wYBVfX/state/gone.inbox/001.msg
+stale: lab:fm-gone (unread firstmate instruction: {run-worktree}/.probe/lab.wYBVfX/state/gone.inbox/001.msg is unhandled and the worker's agent has exited or its endpoint is missing, so the doorbell was not typed; recover the worker)
+blocked [key=unread-steer-001] [at=1797399116]: unread steer 001.msg: Review missing endpoint
+{run-worktree}/.probe/lab.wYBVfX/state/alpha.inbox/002.msg
+{run-worktree}/.probe/lab.wYBVfX/state/alpha.inbox/003.msg
+Handled before poll and fire-and-forget
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'alpha.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'alpha.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+paused: waiting on build
+blocked [key=unread-steer-001] [at=1797399103]: unread steer 001.msg: Review batch 83 resolved [key=other]: do not close
+done: batch ready
+resolved [key=unread-steer-001]: manual close attempt
+resolved [key=unread-steer-001] [at=1797399108]: unread steer 001.msg acknowledged

@@ -1,0 +1,42 @@
+SCENARIO: stuck-busy local secondmate respects recovery allowance
+record_age_seconds=120
+busy_poll_count=3
+interrupt_count=0
+wake_lines=0
+
+AFTER RECORD AGE 310 SECONDS
+interrupt_count=1
+wake_lines=0
+
+LIFECYCLE LOG
+t1 interrupt
+
+DOORBELL LOG
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+
+RESULT: PASS - no early interrupt or alarm; one recovery interrupt and redirect after the allowance
+stale: sess:fm-t1 (steering-inbox recovery interrupt failed: bin/fm-control.sh t1 interrupt exited 1 while /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nm-live-busy-recovery.vq3xnC/live-failed-recovery/state/t1.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh t1 interrupt, then redirect it with bin/fm-send.sh t1 to drain its inbox and dispatch independent work; do not wait for its other crews)
+
+
+SCENARIO: failed secondmate recovery alarms once and releases later steer
+after_two_polls_interrupt_count=1
+after_two_polls_failure_wake_count=1
+redirect_doorbells_after_failed_interrupt=       0
+escalated_record=001.msg
+
+EXACT-TEXT BLOCKER
+blocked [key=unread-steer-001] [at=1797405107]: unread steer 001.msg: first steer needs recovery
+
+FAILURE WAKE
+1797405110	1	stale	sess:fm-t1	stale: sess:fm-t1 (steering-inbox recovery interrupt failed: bin/fm-control.sh t1 interrupt exited 1 while /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/nm-live-busy-recovery.vq3xnC/live-failed-recovery/state/t1.inbox/001.msg stays unhandled, so no doorbell was typed; with FM_HOME set to this firstmate home, interrupt the secondmate now with bin/fm-control.sh t1 interrupt, then redirect it with bin/fm-send.sh t1 to drain its inbox and dispatch independent work; do not wait for its other crews)
+
+AFTER A LATER UNREAD STEER
+later_record=002.msg
+later_doorbell_count=1
+total_interrupt_count=1
+failure_wake_count=1
+
+LATER DOORBELL
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
+
+RESULT: PASS - failed recovery alarms once without redirect; the next unread steer still advances
