@@ -1711,6 +1711,8 @@ Each showed a rotating suggestion (`Ask to monitor a running build or log and ge
 Before the fix, `fm_composer_classify_screen` read those panes `pending` on the tmux profile and `unknown` cursorless.
 A scratch 1.4.14 pane proved typed text is drawn in the same unstripped style, so the fix recognises only Muse's own suggestion catalogue inside that container (`FM_COMPOSER_MUSE_SUGGESTIONS_DEFAULT` and `_fm_composer_muse_prompt_row` in `bin/fm-composer-lib.sh`).
 `test_matrix_muse_idle_suggestion_placeholder` in `tests/fm-composer-lib.test.sh` pins the captured idle frame as `empty` on every capability profile, a typed line in the same container as `pending`, and the same suggestion bytes outside the container as `pending`.
+On 2026-12-16 Muse 1.5.0 with the echo provider, in an isolated Herdr lab, drew no rotating suggestion, so that idle pane already read empty, while a wrapped or ellipsized catalogue hint now reads empty too and a real draft stays pending.
+The same lab showed the turn-admission warning when the session log could not be written, and the Herdr submit clears that stuck draft with Ctrl+U and reports send-failed instead of sending another Enter.
 
 ## Steering-inbox doorbell
 

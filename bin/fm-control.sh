@@ -1013,7 +1013,7 @@ retire_busy_incarnation() {
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
-  local state cmd hazard verdict composer_state cancel absence='' interrupt_result=not-needed dialog connected_gone
+  local state cmd hazard verdict composer_state cancel absence='' interrupt_result=not-needed dialog connected_gone muse_recover=1
   require_state_verified_backend exit
   fm_control_backend_exit_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, whose T3 Orchestrator V2 tools have no session stop, so 'exit' cannot stop its agent; 'interrupt' ends the running turn and teardown archives the thread"
@@ -1166,6 +1166,17 @@ do_exit() {
   if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
     dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
     refuse_blocking_prompt "$dialog"
+  fi
+  # Muse keeps a refused turn's draft on screen and relaunch would refuse
+  # it as pending text. Clear that draft once when the admission banner is
+  # what is holding it, then read the composer again.
+  if [ "$BACKEND" = herdr ] && [ "$HARNESS" = muse ] && [ "$composer_state" != empty ]; then
+    muse_recover=0
+    fm_backend_muse_admission_recover herdr "$T" || muse_recover=$?
+    if [ "$muse_recover" -eq 0 ]; then
+      composer_state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) \
+        || composer_state=unknown
+    fi
   fi
   case "$composer_state" in
     empty) ;;

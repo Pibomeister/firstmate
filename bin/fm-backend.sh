@@ -1438,6 +1438,23 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
   return "$rc"
 }
 
+# fm_backend_muse_admission_recover: clear a Muse composer that is stuck
+# under the turn-admission banner. 0 when a non-empty composer was cleared.
+# 1 when this backend has no such recovery, or the pane shows no banner.
+# 2 when the banner is visible and the clear could not be verified.
+# Herdr is the only backend whose submit path drives Muse this way.
+fm_backend_muse_admission_recover() {  # <backend> <target>
+  local backend=$1
+  shift
+  case "$backend" in
+    herdr)
+      fm_backend_source herdr || return 1
+      fm_backend_herdr_muse_admission_recover "$@"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 # fm_backend_kill: remove the task's session endpoint. An already-gone target
 # is NOT an error and returns 0 silently, so ordinary cleanup of an
 # already-exited session stays quiet. A nonzero return means the close could

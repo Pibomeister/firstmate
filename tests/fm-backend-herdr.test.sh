@@ -5036,6 +5036,159 @@ test_send_text_submit_detects_swallowed_enter() {
   pass "fm_backend_herdr_send_text_submit: reports 'pending' when agent_status stays idle and the composer still holds unsent text after retried Enters (swallowed)"
 }
 
+# Muse 1.5.0 admission banner. The frozen and idle crops are the lab captures
+# in tests/fixtures/muse-1.5.0/, with the footer cwd shortened.
+muse_admission_frozen() {
+  cat "$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-admission-withheld.txt"
+}
+
+muse_admission_idle() {
+  cat "$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-idle-empty.txt"
+}
+
+muse_admission_draft() {
+  local idle
+  idle=$(muse_admission_idle)
+  printf '%s' "${idle/$'\n❯\n'/$'\n❯ hello captain\n'}"
+}
+
+test_send_text_submit_muse_admission_banner_is_send_failed() {
+  local dir log resp fb out enter_count clear_count
+  dir="$TMP_ROOT/submit-muse-banner"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+  printf '{"result":{"agent":{"agent":"muse","agent_status":"idle"}}}\n' > "$resp/1.out"
+  muse_admission_idle > "$resp/2.out"
+  printf '{"result":{"agent":{"agent_status":"idle"}}}\n' > "$resp/4.out"
+  printf '{"result":{"agent":{"agent_status":"idle"}}}\n' > "$resp/6.out"
+  muse_admission_frozen > "$resp/7.out"
+  muse_admission_frozen > "$resp/8.out"
+  muse_admission_idle > "$resp/10.out"
+  fb=$(make_herdr_fakebin "$dir")
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "hello captain" 3 0.01 0.01' "$ROOT" )
+  [ "$out" = send-failed ] || fail "a muse admission banner after Enter should report send-failed, got '$out'; log: $(cat "$log")"
+  enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log" || true)
+  clear_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''ctrl+u' "$log" || true)
+  [ "$enter_count" -eq 1 ] || fail "the admission banner must not get a second Enter, got $enter_count; log: $(cat "$log")"
+  [ "$clear_count" -ge 1 ] || fail "the stuck draft should be cleared with ctrl+u, got $clear_count; log: $(cat "$log")"
+  pass "fm_backend_herdr_send_text_submit: a muse admission banner after Enter is send-failed after one Enter and a ctrl+u clear"
+}
+
+test_send_text_submit_muse_preexisting_banner_clears_before_type() {
+  local dir log resp fb out enter_count clear_line text_line
+  dir="$TMP_ROOT/submit-muse-preclear"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+  printf '{"result":{"agent":{"agent":"muse","agent_status":"idle"}}}\n' > "$resp/1.out"
+  muse_admission_frozen > "$resp/2.out"
+  muse_admission_idle > "$resp/4.out"
+  printf '{"result":{"agent":{"agent_status":"idle"}}}\n' > "$resp/6.out"
+  printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/8.out"
+  fb=$(make_herdr_fakebin "$dir")
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "hello captain" 3 0.01 0.01' "$ROOT" )
+  [ "$out" = empty ] || fail "a cleared pre-existing muse banner should still submit once the agent is working, got '$out'; log: $(cat "$log")"
+  enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log" || true)
+  [ "$enter_count" -eq 1 ] || fail "the pre-cleared muse submit should need one Enter, got $enter_count; log: $(cat "$log")"
+  clear_line=$(grep -n $'\x1f''ctrl+u' "$log" | head -1 | cut -d: -f1)
+  text_line=$(grep -n $'\x1f''send-text' "$log" | head -1 | cut -d: -f1)
+  [ -n "$clear_line" ] && [ -n "$text_line" ] && [ "$clear_line" -lt "$text_line" ] \
+    || fail "ctrl+u must clear the stuck draft before send-text; log: $(cat "$log")"
+  pass "fm_backend_herdr_send_text_submit: a pre-existing muse admission banner is cleared before the new text is typed"
+}
+
+test_send_text_submit_muse_pending_without_banner_retries_enter() {
+  local dir log resp fb out enter_count clear_count
+  dir="$TMP_ROOT/submit-muse-swallow"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+  printf '{"result":{"agent":{"agent":"muse","agent_status":"idle"}}}\n' > "$resp/1.out"
+  muse_admission_idle > "$resp/2.out"
+  printf '{"result":{"agent":{"agent_status":"idle"}}}\n' > "$resp/4.out"
+  printf '{"result":{"agent":{"agent_status":"idle"}}}\n' > "$resp/6.out"
+  muse_admission_draft > "$resp/7.out"
+  muse_admission_draft > "$resp/8.out"
+  printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/10.out"
+  fb=$(make_herdr_fakebin "$dir")
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "hello captain" 3 0.01 0.01' "$ROOT" )
+  [ "$out" = empty ] || fail "muse pending text with no admission banner should retry Enter and land, got '$out'; log: $(cat "$log")"
+  enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log" || true)
+  clear_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''ctrl+u' "$log" || true)
+  [ "$enter_count" -eq 2 ] || fail "a muse swallow with no banner should send a second Enter, got $enter_count; log: $(cat "$log")"
+  [ "$clear_count" -eq 0 ] || fail "a real muse draft with no banner must not be cleared, got $clear_count ctrl+u; log: $(cat "$log")"
+  pass "fm_backend_herdr_send_text_submit: muse pending text without the admission banner still retries Enter and is not cleared"
+}
+
+test_muse_admission_recover_clears_or_refuses() {
+  local dir log resp fb out clear_count i frozen
+  dir="$TMP_ROOT/muse-recover"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+  frozen=$(muse_admission_frozen)
+  printf '%s' "$frozen" > "$resp/1.out"
+  muse_admission_idle > "$resp/3.out"
+  fb=$(make_herdr_fakebin "$dir")
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    bash -c '. "$0/bin/fm-backend.sh"
+      rc=0
+      fm_backend_muse_admission_recover herdr default:w1:p2 || rc=$?
+      printf "rc=%s\n" "$rc"' "$ROOT" )
+  [ "$out" = rc=0 ] || fail "recover should clear a non-empty composer under the banner, got '$out'; log: $(cat "$log")"
+  clear_count=$(grep -c $'\x1f''ctrl+u' "$log" || true)
+  [ "$clear_count" -ge 1 ] || fail "recover should press ctrl+u, got $clear_count"
+  [ "$(grep -c $'\x1f''enter' "$log" || true)" -eq 0 ] || fail "recover must not press Enter; log: $(cat "$log")"
+
+  : > "$log"; rm -f "$resp"/* "$resp"/.count; mkdir -p "$resp"
+  muse_admission_idle > "$resp/1.out"
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    bash -c '. "$0/bin/fm-backend.sh"
+      rc=0
+      fm_backend_muse_admission_recover herdr default:w1:p2 || rc=$?
+      printf "rc=%s\n" "$rc"' "$ROOT" )
+  [ "$out" = rc=1 ] || fail "recover should miss when the banner is absent, got '$out'; log: $(cat "$log")"
+  [ "$(grep -c $'\x1f''ctrl+u' "$log" || true)" -eq 0 ] || fail "an absent banner must not be cleared"
+
+  : > "$log"; rm -f "$resp"/* "$resp"/.count; mkdir -p "$resp"
+  printf '%s' "${frozen/❯ echo after freeze/❯}" > "$resp/1.out"
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    bash -c '. "$0/bin/fm-backend.sh"
+      rc=0
+      fm_backend_muse_admission_recover herdr default:w1:p2 || rc=$?
+      printf "rc=%s\n" "$rc"' "$ROOT" )
+  [ "$out" = rc=1 ] || fail "recover should leave an already-empty composer under the banner, got '$out'; log: $(cat "$log")"
+  [ "$(grep -c $'\x1f''ctrl+u' "$log" || true)" -eq 0 ] || fail "an empty composer under the banner must not be cleared"
+
+  : > "$log"; rm -f "$resp"/* "$resp"/.count; mkdir -p "$resp"
+  printf '1\n' > "$resp/1.exit"
+  printf '1\n' > "$resp/2.exit"
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    bash -c '. "$0/bin/fm-backend.sh"
+      rc=0
+      fm_backend_muse_admission_recover herdr default:w1:p2 || rc=$?
+      printf "rc=%s\n" "$rc"' "$ROOT" )
+  [ "$out" = rc=1 ] || fail "recover should miss when the pane cannot be read, got '$out'; log: $(cat "$log")"
+
+  : > "$log"; rm -f "$resp"/* "$resp"/.count; mkdir -p "$resp"
+  printf '%s' "$frozen" > "$resp/1.out"
+  i=1
+  while [ "$i" -le 20 ]; do
+    printf '%s' "$frozen" > "$resp/$((i * 2 + 1)).out"
+    i=$((i + 1))
+  done
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    bash -c '. "$0/bin/fm-backend.sh"
+      rc=0
+      fm_backend_muse_admission_recover herdr default:w1:p2 || rc=$?
+      printf "rc=%s\n" "$rc"' "$ROOT" )
+  [ "$out" = rc=2 ] || fail "recover should report an unverified clear, got '$out'; log: $(cat "$log")"
+  clear_count=$(grep -c $'\x1f''ctrl+u' "$log" || true)
+  [ "$clear_count" -eq 20 ] || fail "an unverified clear should use the press budget, got $clear_count ctrl+u"
+
+  : > "$log"
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    bash -c '. "$0/bin/fm-backend.sh"
+      rc=0
+      fm_backend_muse_admission_recover tmux nowhere:w1:p2 || rc=$?
+      printf "rc=%s\n" "$rc"' "$ROOT" )
+  [ "$out" = rc=1 ] || fail "a non-herdr backend has no muse admission recovery, got '$out'"
+  [ ! -s "$log" ] || fail "a non-herdr recover must not call herdr; log: $(cat "$log")"
+  pass "fm_backend_muse_admission_recover: clears a stuck muse draft, refuses an empty or unreadable pane, and stays off other backends"
+}
+
 test_send_text_submit_replays_literal_send_stderr() {
   local dir log resp fb out err
   dir="$TMP_ROOT/submit-send-stderr"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
@@ -6908,6 +7061,10 @@ test_wait_for_working_returns_unknown_when_never_readable
 test_wait_for_working_treats_blocked_as_submit_active
 test_send_text_submit_detects_landed_send
 test_send_text_submit_detects_swallowed_enter
+test_send_text_submit_muse_admission_banner_is_send_failed
+test_send_text_submit_muse_preexisting_banner_clears_before_type
+test_send_text_submit_muse_pending_without_banner_retries_enter
+test_muse_admission_recover_clears_or_refuses
 test_send_text_submit_replays_literal_send_stderr
 test_send_text_submit_popup_autocomplete_requires_second_enter
 test_send_text_submit_refuses_confirming_enter_on_exit_picker

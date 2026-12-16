@@ -283,3 +283,27 @@ Run inside a live Muse session that same suite reports `musescore` as Muse, beca
 
 [`sessionstart-nudge.md`](../sessionstart-nudge.md#muse) owns startup transport; [`turnend-guard.md`](../turnend-guard.md#compatibility-limits) and [`arm-pretool-check.md`](../arm-pretool-check.md#harness-wiring) own the hook limits.
 Secondmate on Muse was not proven by this lab and remains refused.
+
+## Muse 1.5.0 placeholder and admission banner, 2026-12-16
+
+On 2026-12-16 an isolated Herdr lab started Muse 1.5.0 with the echo provider.
+An idle pane drew a bare prompt glyph and no rotating suggestion, and the shared classifier read that pane empty.
+A typed draft in the same container stayed pending.
+Muse 1.4.14 still draws its catalogue suggestion on one row.
+A later pane can wrap that hint, or end it with an ellipsis.
+The classifier joins the rows between the glyph and the separator.
+It treats a truncated catalogue entry as empty only when the stem has at least 24 characters and is a unique proper prefix of one catalogue entry.
+A real draft stays pending, including one that extends a catalogue entry and has no ellipsis.
+
+The same lab reproduced the refused submit.
+Making the session log unwritable made the next submit draw a warning row that begins with an exclamation mark and contains "Message not sent", "turn admission intake is not durable", and "ack withheld".
+The draft stayed in the composer, and a second Enter failed the same way within a fraction of a second.
+Muse's own tracing records that refusal as a failed turn submit whose reason is persistence_failure.
+That is Muse's session-log durability gate.
+It is not a missing Muse flag, and it is not a dropped Firstmate or Herdr write.
+The Herdr adapter detects that warning row on a Muse pane.
+It clears the stuck draft with Ctrl+U and reports send-failed, so the doorbell keeps the message and does not press Enter again.
+A pane that only quotes the sentence, with no warning marker, is left alone.
+Ctrl+U stops when the composer reads empty.
+The warning row itself may remain above the composer.
+The portable pins are `test_matrix_muse_placeholder_wrap_ellipsis_and_admission` in `tests/fm-composer-lib.test.sh` and the Muse admission cases in `tests/fm-backend-herdr.test.sh`.

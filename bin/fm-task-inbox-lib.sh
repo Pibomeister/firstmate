@@ -760,7 +760,7 @@ _fm_task_inbox_submit_held_doorbell() {  # <backend> <target> <line> <label> <re
 }
 
 _fm_task_inbox_ring_once() {  # <backend> <target> <record-path> [expected-label]
-  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict err_file err=''
+  local backend=$1 target=$2 rec=$3 label=${4:-} line cstate verdict err_file err='' recover_rc=1
   case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
     dead|missing) return 3 ;;
   esac
@@ -772,12 +772,29 @@ _fm_task_inbox_ring_once() {  # <backend> <target> <record-path> [expected-label
   _fm_task_inbox_note_composer "$rec" "$cstate"
   case "$cstate" in
     pending)
-      if [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" = busy ]; then
-        [ "$(fm_task_inbox_record_harness "$rec")" = codex ] || return 1
+      # A Muse pane frozen on the admission banner holds the previous draft.
+      # Clear it and send this doorbell, instead of skipping for as long as
+      # the draft stays. A clear that cannot be verified is a failed send,
+      # so the watcher re-rings. Any other harness keeps the skip below.
+      if [ "$backend" = herdr ] && [ "$(fm_task_inbox_record_harness "$rec")" = muse ]; then
+        recover_rc=0
+        fm_backend_muse_admission_recover "$backend" "$target" || recover_rc=$?
+        case "$recover_rc" in
+          0) cstate=empty ;;
+          2)
+            _fm_task_inbox_ring_fail "send failed" "muse turn admission intake is not durable"
+            return 2
+            ;;
+        esac
       fi
-      fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" || return 1
-      _fm_task_inbox_submit_held_doorbell "$backend" "$target" "$line" "$label" "$rec"
-      return $?
+      if [ "$cstate" = pending ]; then
+        if [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" = busy ]; then
+          [ "$(fm_task_inbox_record_harness "$rec")" = codex ] || return 1
+        fi
+        fm_task_inbox_composer_holds "$backend" "$target" "$line" "$label" || return 1
+        _fm_task_inbox_submit_held_doorbell "$backend" "$target" "$line" "$label" "$rec"
+        return $?
+      fi
       ;;
   esac
   # A composer the classifier cannot prove pending can still provably hold

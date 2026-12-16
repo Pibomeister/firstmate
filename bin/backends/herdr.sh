@@ -3604,6 +3604,52 @@ fm_backend_herdr_rendered_busy_state() {  # <target> [harness] -> busy|idle|unkn
 # submit vocabulary. Empty means confirmed submitted for every backend; how
 # each backend confirms it is an internal decision.
 #
+# Muse 1.5.0 withholds the ack when its session-log intake is not durable
+# and draws `! Message not sent — turn admission intake is not durable; ack
+# withheld`, leaving the draft in the composer. A second Enter fails the
+# same way. On a muse pane, a visible banner is cleared with Ctrl+U before
+# a new type, and a banner that appears after Enter is not retried: the
+# draft is cleared and the verdict is send-failed so the inbox keeps the
+# message. Other harnesses do not take this read.
+#
+# fm_backend_herdr_muse_admission_recover: 0 when <target> shows Muse's
+# admission banner over a non-empty composer and Ctrl+U has cleared that
+# composer. 1 when there is no banner, the read failed, or the composer
+# was already empty. 2 when the banner is over a non-empty composer and
+# the clear could not be verified. Does not type Enter.
+fm_backend_herdr_muse_admission_capture() {  # <target> -> screen
+  local cap=''
+  if cap=$(fm_backend_herdr_visible_capture_ansi "$1" 2>/dev/null); then
+    printf '%s' "$cap"
+    return 0
+  fi
+  cap=$(fm_backend_herdr_visible_capture "$1" 2>/dev/null) || return 1
+  printf '%s' "$cap"
+}
+
+fm_backend_herdr_muse_admission_recover() {  # <target>
+  local target=$1 cap='' verdict=''
+  fm_backend_herdr_parse_target "$target" || return 1
+  cap=$(fm_backend_herdr_muse_admission_capture "$target") || return 1
+  fm_composer_muse_admission_withheld "$cap" || return 1
+  verdict=$(fm_composer_classify_screen $'styled=1\ncursor=0\nidentity=1' "$cap")
+  [ "$verdict" != empty ] || return 1
+  fm_backend_herdr_composer_clear "$target" "muse admission draft" || return 2
+  return 0
+}
+
+# fm_backend_herdr_muse_submit_banner: 0 when <target> shows the admission
+# banner. Ctrl+U clears the stuck draft first. 1 when the banner is absent
+# or the pane cannot be read. The caller reports send-failed and does not
+# send another Enter.
+fm_backend_herdr_muse_submit_banner() {  # <target> <text>
+  local cap=''
+  cap=$(fm_backend_herdr_muse_admission_capture "$1") || return 1
+  fm_composer_muse_admission_withheld "$cap" || return 1
+  fm_backend_herdr_composer_clear "$1" "$2" || true
+  return 0
+}
+#
 # fm_backend_herdr_queued_enter_busy: delivery-busy for the shared queued-Enter
 # conversion. Native agent_status=working is generating; blocked is not (a
 # permission prompt, or Cursor's always-blocked native state, is not a queued
@@ -3755,6 +3801,7 @@ fm_backend_herdr_composer_clear() {  # <target> <text>
 fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle>
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 i=0 verdict baseline confirm_sleep
   local raw_status footer_baseline='' allow_rendered=0 enter_sent=0 identity proof=0 content busy_harness=''
+  local muse=0 admission_cap=''
   fm_backend_herdr_parse_target "$target" || { printf 'unknown'; return 0; }
   # Claude on Herdr is the live-verified truncation shape: Enter is withheld
   # unless the composer, empty before the send, shows this payload. A suffix
@@ -3762,6 +3809,22 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
   # unproven type-then-Enter path.
   identity=$(fm_backend_herdr_agent_identity_raw "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE") || identity=
   [ "${identity%%$'\t'*}" != polytoken ] || busy_harness=polytoken
+  if [ "${identity%%$'\t'*}" = muse ]; then
+    muse=1
+    # A freeze already on the pane would concatenate the new text onto the
+    # stuck draft. Clear that draft first. A banner over an empty composer
+    # is not a draft, so the new text is typed as usual.
+    if admission_cap=$(fm_backend_herdr_muse_admission_capture "$target") \
+      && fm_composer_muse_admission_withheld "$admission_cap"; then
+      content=$(fm_composer_classify_screen $'styled=1\ncursor=0\nidentity=1' "$admission_cap")
+      if [ "$content" != empty ]; then
+        if ! fm_backend_herdr_composer_clear "$target" "$text"; then
+          printf 'send-failed'
+          return 0
+        fi
+      fi
+    fi
+  fi
   if [ "${identity%%$'\t'*}" = claude ]; then
     proof=1
     content=$(fm_backend_herdr_composer_content "$target") \
@@ -3827,7 +3890,12 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
       fi
       case "$verdict" in
         empty) printf 'empty'; return 0 ;;
-        pending|pending-unproven) ;;
+        pending|pending-unproven)
+          if [ "$muse" = 1 ] && fm_backend_herdr_muse_submit_banner "$target" "$text"; then
+            printf 'send-failed'
+            return 0
+          fi
+          ;;
         *) printf '%s' "$verdict"; return 0 ;;
       esac
     else
@@ -3835,6 +3903,11 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
       verdict=$(fm_backend_herdr_composer_state "$target")
       if fm_composer_blocking_dialog_noted >/dev/null; then
         printf 'unknown'
+        return 0
+      fi
+      if [ "$muse" = 1 ] && { [ "$verdict" = pending ] || [ "$verdict" = pending-unproven ]; } \
+        && fm_backend_herdr_muse_submit_banner "$target" "$text"; then
+        printf 'send-failed'
         return 0
       fi
       if [ "$verdict" = pending ] && [ "$raw_status" != working ] \
