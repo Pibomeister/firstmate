@@ -803,7 +803,7 @@ EOF
   local wake_n=0 wake_old='' note_n=0 note_old='' f m
   if [ -s "$st/.wake-queue" ]; then
     wake_n=$(awk 'NF' "$st/.wake-queue" | wc -l | tr -d ' ')
-    wake_old=$(awk -F'\t' 'NF && $1 ~ /^[0-9]+$/ { if (m == "" || $1 < m) m = $1 } END { print m }' "$st/.wake-queue")
+    wake_old=$(LC_ALL=C awk -F'\t' 'NF && $1 ~ /^[1-9][0-9]*$/ && length($1) <= 15 { if (m == "" || ($1 + 0) < (m + 0)) m = $1 } END { print m }' "$st/.wake-queue")
   fi
   for f in "$st"/inbox/*.note; do
     [ -f "$f" ] || continue
