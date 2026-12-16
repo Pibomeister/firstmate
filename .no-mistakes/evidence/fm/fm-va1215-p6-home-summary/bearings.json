@@ -1,0 +1,30 @@
+[
+  {
+    "surface": "backlog item bodies",
+    "reveal": "--fields bodies"
+  },
+  {
+    "surface": "task paths",
+    "reveal": "--fields paths"
+  },
+  {
+    "surface": "watch/steer actions",
+    "reveal": "--fields actions"
+  },
+  {
+    "surface": "healthy endpoint detail",
+    "reveal": "--fields endpoints"
+  },
+  {
+    "surface": "full scout-report inventory",
+    "reveal": "--all-reports"
+  },
+  {
+    "surface": "secondmate child stale task record(s) skipped: 74",
+    "reveal": "inspect state/*.meta in that home"
+  },
+  {
+    "surface": "live PR discovery + checks",
+    "reveal": "--include-prs"
+  }
+]

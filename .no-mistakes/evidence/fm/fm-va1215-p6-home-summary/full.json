@@ -1,0 +1,321 @@
+{
+  "count": 86,
+  "ids": [
+    "old00",
+    "old01",
+    "old02",
+    "old03",
+    "old04",
+    "old05",
+    "old06",
+    "old07",
+    "old08",
+    "old09",
+    "old10",
+    "old11",
+    "old12",
+    "old13",
+    "old14",
+    "old15",
+    "old16",
+    "old17",
+    "old18",
+    "old19",
+    "old20",
+    "old21",
+    "old22",
+    "old23",
+    "old24",
+    "old25",
+    "old26",
+    "old27",
+    "old28",
+    "old29",
+    "old30",
+    "old31",
+    "old32",
+    "old33",
+    "old34",
+    "old35",
+    "old36",
+    "old37",
+    "old38",
+    "old39",
+    "old40",
+    "old41",
+    "old42",
+    "old43",
+    "old44",
+    "old45",
+    "old46",
+    "old47",
+    "old48",
+    "old49",
+    "old50",
+    "old51",
+    "old52",
+    "old53",
+    "old54",
+    "old55",
+    "old56",
+    "old57",
+    "old58",
+    "old59",
+    "old60",
+    "old61",
+    "old62",
+    "old63",
+    "old64",
+    "old65",
+    "old66",
+    "old67",
+    "old68",
+    "old69",
+    "old70",
+    "old71",
+    "old72",
+    "old73",
+    "old74",
+    "old75",
+    "old76",
+    "old77",
+    "old78",
+    "old79",
+    "old80",
+    "old81",
+    "old82",
+    "old83",
+    "old84",
+    "old85"
+  ],
+  "examples": [
+    {
+      "id": "old00",
+      "kind": "ship",
+      "harness": "claude",
+      "mode": "no-mistakes",
+      "yolo": "",
+      "branch": "fm/old00",
+      "project": "old00",
+      "spawn_gen": "s1796943801.old00",
+      "backend": "tmux",
+      "remote": null,
+      "paths": {
+        "meta": {
+          "path": "{run-worktree}/.qa/child/state/old00.meta",
+          "present": true
+        },
+        "status_log": {
+          "path": "{run-worktree}/.qa/child/state/old00.status",
+          "present": true,
+          "kind": "event_history",
+          "last_event": {
+            "state": "working",
+            "note": "prior work",
+            "raw": "working [at=1796943801]: prior work",
+            "age_seconds": 432102
+          }
+        },
+        "worktree": {
+          "path": "{run-worktree}/.qa/child/projects/old00",
+          "present": true
+        },
+        "home": {
+          "path": null,
+          "present": false
+        },
+        "report": {
+          "path": "{run-worktree}/.qa/child/data/old00/report.md",
+          "present": false
+        }
+      },
+      "secondmate_projects": [],
+      "current_state": {
+        "state": "unknown",
+        "source": "pane",
+        "detail": "harness state unavailable (unknown missing)",
+        "raw": "state: unknown · source: pane · harness state unavailable (unknown missing)",
+        "observed_at": "2026-12-15T23:05:03Z",
+        "freshness": "fresh"
+      },
+      "endpoint": {
+        "target": "lab:old00",
+        "exists": true,
+        "agent_alive": "not_checked",
+        "status": "unknown",
+        "observed_at": "2026-12-15T23:05:03Z",
+        "freshness": "fresh"
+      },
+      "pr": {
+        "url": null,
+        "source": "absent",
+        "head": null
+      },
+      "hints": {
+        "pending_decision": false,
+        "blocked_event": false,
+        "open_decisions": [],
+        "scout_report_present": false,
+        "last_event_text": "working [at=1796943801]: prior work"
+      },
+      "actions": {
+        "watch": "bin/fm-peek.sh fm-old00",
+        "steer": "bin/fm-send.sh fm-old00 '<instruction>'",
+        "return_channel_note": null
+      },
+      "backlog": null
+    },
+    {
+      "id": "old07",
+      "kind": "ship",
+      "harness": "claude",
+      "mode": "no-mistakes",
+      "yolo": "",
+      "branch": "fm/old07",
+      "project": "old07",
+      "spawn_gen": "s1796943801.old07",
+      "backend": "tmux",
+      "remote": null,
+      "paths": {
+        "meta": {
+          "path": "{run-worktree}/.qa/child/state/old07.meta",
+          "present": true
+        },
+        "status_log": {
+          "path": "{run-worktree}/.qa/child/state/old07.status",
+          "present": true,
+          "kind": "event_history",
+          "last_event": {
+            "state": "working",
+            "note": "prior work",
+            "raw": "working [at=1796943801]: prior work",
+            "age_seconds": 432102
+          }
+        },
+        "worktree": {
+          "path": "{run-worktree}/.qa/child/projects/old07",
+          "present": true
+        },
+        "home": {
+          "path": null,
+          "present": false
+        },
+        "report": {
+          "path": "{run-worktree}/.qa/child/data/old07/report.md",
+          "present": false
+        }
+      },
+      "secondmate_projects": [],
+      "current_state": {
+        "state": "parked",
+        "source": "run-step",
+        "detail": "parked at review · run: LABRUN",
+        "raw": "state: parked · source: run-step · parked at review · run: LABRUN",
+        "observed_at": "2026-12-15T23:05:03Z",
+        "freshness": "fresh"
+      },
+      "endpoint": {
+        "target": "lab:old07",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:05:03Z",
+        "freshness": "fresh"
+      },
+      "pr": {
+        "url": null,
+        "source": "absent",
+        "head": null
+      },
+      "hints": {
+        "pending_decision": false,
+        "blocked_event": false,
+        "open_decisions": [],
+        "scout_report_present": false,
+        "last_event_text": "working [at=1796943801]: prior work"
+      },
+      "actions": {
+        "watch": "bin/fm-peek.sh fm-old07",
+        "steer": "bin/fm-send.sh fm-old07 '<instruction>'",
+        "return_channel_note": null
+      },
+      "backlog": null
+    },
+    {
+      "id": "old11",
+      "kind": "ship",
+      "harness": "claude",
+      "mode": "no-mistakes",
+      "yolo": "",
+      "branch": "fm/old11",
+      "project": "old11",
+      "spawn_gen": "s1797375880.new",
+      "backend": "tmux",
+      "remote": null,
+      "paths": {
+        "meta": {
+          "path": "{run-worktree}/.qa/child/state/old11.meta",
+          "present": true
+        },
+        "status_log": {
+          "path": "{run-worktree}/.qa/child/state/old11.status",
+          "present": true,
+          "kind": "event_history",
+          "last_event": {
+            "state": "working",
+            "note": "prior work",
+            "raw": "working [at=1796943801]: prior work",
+            "age_seconds": 432102
+          }
+        },
+        "worktree": {
+          "path": "{run-worktree}/.qa/child/projects/old11",
+          "present": true
+        },
+        "home": {
+          "path": null,
+          "present": false
+        },
+        "report": {
+          "path": "{run-worktree}/.qa/child/data/old11/report.md",
+          "present": false
+        }
+      },
+      "secondmate_projects": [],
+      "current_state": {
+        "state": "unknown",
+        "source": "pane",
+        "detail": "harness state unavailable (unknown missing)",
+        "raw": "state: unknown · source: pane · harness state unavailable (unknown missing)",
+        "observed_at": "2026-12-15T23:05:03Z",
+        "freshness": "fresh"
+      },
+      "endpoint": {
+        "target": "lab:old00",
+        "exists": true,
+        "agent_alive": "not_checked",
+        "status": "unknown",
+        "observed_at": "2026-12-15T23:05:03Z",
+        "freshness": "fresh"
+      },
+      "pr": {
+        "url": null,
+        "source": "absent",
+        "head": null
+      },
+      "hints": {
+        "pending_decision": false,
+        "blocked_event": false,
+        "open_decisions": [],
+        "scout_report_present": false,
+        "last_event_text": "working [at=1796943801]: prior work"
+      },
+      "actions": {
+        "watch": "bin/fm-peek.sh fm-old11",
+        "steer": "bin/fm-send.sh fm-old11 '<instruction>'",
+        "return_channel_note": null
+      },
+      "backlog": null
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+1..9
+ok - python helpers parse cleanly without mutating the repo tree
+ok - git-batch, heartbeat-batch, and preloaded lookup handle loose, packed, detached, and linked worktree refs
+ok - snapshot-prep backlog parser matches hold buckets, UTF-8 decode, malformed fallback, and local_note
+ok - private 0600 atomic publish refuses symlinks and scout_reports ignores symlinked dirs
+ok - fm-session-lock-lib /proc cache invalidates on PATH change, respects fake ps, and survives set -u missing pid
+ok - fm-pr-lib gh auth short-circuit skips doomed gh-axi while preserving fallbacks and GH_BIN
+ok - python _strip_ghost_screen matches awk fm_composer_strip_ghost and Unicode trim stays exact
+ok - security boundaries hold for git refs, git-heads TSV, transcript timestamps, select branch, tmux panes, and proc PIDs
+ok - stale-prescreen classifies age, PR, kind, remote, backend targets, mtime fallback, and symlinks
+FM_TEST_COMPLETE

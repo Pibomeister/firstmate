@@ -1,0 +1,18 @@
+{
+  "records": 86,
+  "baseline": {
+    "exit": 0,
+    "seconds": 20
+  },
+  "changed": {
+    "exit": 0,
+    "seconds": 13,
+    "valid": true,
+    "state": "no_active_work",
+    "skipped_stale": 86,
+    "endpoints": 0,
+    "stale_disclosure": [
+      86
+    ]
+  }
+}

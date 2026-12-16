@@ -1,0 +1,8 @@
+1..62
+ok - full captain questions survive local and generated secondmate projections
+ok - supplied secondmate questions preserve text with missing optional fields
+ok - task teardown during metadata capture is omitted without aborting the snapshot
+ok - current state and decision hints share one captured status observation
+ok - reused live state is discarded when task generation changes
+ok - large local snapshot overlaps local reads with byte-identical serial and concurrent projections
+Terminated: 15

@@ -1,0 +1,4 @@
+1..1
+ok - an endpoint probe timeout (error) never skips a task record as stale
+ok - inventory errors, unresolved decisions, relaunches and unreadable records prevent stale omission
+FM_TEST_COMPLETE

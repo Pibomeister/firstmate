@@ -1,0 +1,401 @@
+{
+  "schema": "fm-secondmate-home-summary.v1",
+  "hold_classifier_schema": "fm-captain-hold-buckets.v1",
+  "contributions": {
+    "known": 0,
+    "checked": 0,
+    "counts": {
+      "captain": 0,
+      "fleet": 0,
+      "maintainer": 0,
+      "nobody": 0
+    },
+    "unmeasured": 0,
+    "complete": true,
+    "proven_clear": true,
+    "stale_verdicts": 0,
+    "missing_verdicts": 0,
+    "unreadable_records": 0,
+    "valid_until": 900,
+    "captain": [],
+    "captain_omitted": 0
+  },
+  "generated": "2026-12-15T12:00:00Z",
+  "generated_epoch": 1797336000,
+  "home": "{run-worktree}/.home-summary-scale.V9i5jy/home",
+  "valid": false,
+  "reason": "child current state unavailable: stale-01, stale-02, stale-03, stale-04, stale-05, stale-06, stale-07, stale-08, stale-09, stale-10, stale-11, stale-12, stale-13, stale-14, stale-15, stale-16, stale-17, stale-18, stale-19, stale-20, stale-21, stale-22, stale-23, stale-24, stale-25, stale-26, stale-27, stale-28, stale-29, stale-30, stale-31, stale-32, stale-33, stale-34, stale-35, stale-36, stale-37, stale-38, stale-39, stale-40, stale-41, stale-42, stale-43, stale-44, stale-45, stale-46, stale-47, stale-48, stale-49, stale-50, stale-51, stale-52, stale-53, stale-54, stale-55, stale-56, stale-57, stale-58, stale-59, stale-60, stale-61, stale-62, stale-63, stale-64, stale-65, stale-66, stale-67, stale-68, stale-69, stale-70, stale-71, stale-72, stale-73, stale-74, stale-75, stale-76, stale-77, stale-78, stale-79, stale-80, stale-81, stale-82, stale-83, stale-84, stale-85, stale-86",
+  "invalidity": {
+    "kind": "child_current_unavailable",
+    "ids": [
+      "stale-01",
+      "stale-02",
+      "stale-03",
+      "stale-04",
+      "stale-05",
+      "stale-06",
+      "stale-07",
+      "stale-08",
+      "stale-09",
+      "stale-10",
+      "stale-11",
+      "stale-12",
+      "stale-13",
+      "stale-14",
+      "stale-15",
+      "stale-16",
+      "stale-17",
+      "stale-18",
+      "stale-19",
+      "stale-20",
+      "stale-21",
+      "stale-22",
+      "stale-23",
+      "stale-24",
+      "stale-25",
+      "stale-26",
+      "stale-27",
+      "stale-28",
+      "stale-29",
+      "stale-30",
+      "stale-31",
+      "stale-32",
+      "stale-33",
+      "stale-34",
+      "stale-35",
+      "stale-36",
+      "stale-37",
+      "stale-38",
+      "stale-39",
+      "stale-40",
+      "stale-41",
+      "stale-42",
+      "stale-43",
+      "stale-44",
+      "stale-45",
+      "stale-46",
+      "stale-47",
+      "stale-48",
+      "stale-49",
+      "stale-50",
+      "stale-51",
+      "stale-52",
+      "stale-53",
+      "stale-54",
+      "stale-55",
+      "stale-56",
+      "stale-57",
+      "stale-58",
+      "stale-59",
+      "stale-60",
+      "stale-61",
+      "stale-62",
+      "stale-63",
+      "stale-64",
+      "stale-65",
+      "stale-66",
+      "stale-67",
+      "stale-68",
+      "stale-69",
+      "stale-70",
+      "stale-71",
+      "stale-72",
+      "stale-73",
+      "stale-74",
+      "stale-75",
+      "stale-76",
+      "stale-77",
+      "stale-78",
+      "stale-79",
+      "stale-80",
+      "stale-81",
+      "stale-82",
+      "stale-83",
+      "stale-84",
+      "stale-85",
+      "stale-86"
+    ]
+  },
+  "state": "unknown",
+  "active_children": [],
+  "decisions_open": [],
+  "holds": [],
+  "queued": [],
+  "landed": [],
+  "endpoints": [
+    {
+      "id": "stale-01",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-01",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-02",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-02",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-03",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-03",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-04",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-04",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-05",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-05",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-06",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-06",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-07",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-07",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-08",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-08",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-09",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-09",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-10",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-10",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-11",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-11",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-12",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-12",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-13",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-13",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-14",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-14",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-15",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-15",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-16",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-16",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-17",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-17",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-18",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-18",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-19",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-19",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "stale-20",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "fmtest:fm-stale-20",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T12:00:00Z",
+        "freshness": "fresh"
+      }
+    }
+  ],
+  "counts": {
+    "active_children": 0,
+    "decisions_open": 0,
+    "holds": 0,
+    "queued": 0,
+    "landed": 0,
+    "endpoints": 86
+  },
+  "omitted": [
+    {
+      "surface": "endpoints",
+      "count": 66
+    }
+  ]
+}

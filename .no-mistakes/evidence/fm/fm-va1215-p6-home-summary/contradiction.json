@@ -1,0 +1,8 @@
+{
+  "id": "child",
+  "provenance": {
+    "selected": "unknown",
+    "structured_home": "{run-worktree}/.qa/child",
+    "parent_event_role": "fallback-only-not-current"
+  }
+}

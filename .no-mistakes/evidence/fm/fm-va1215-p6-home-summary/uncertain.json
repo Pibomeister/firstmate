@@ -1,0 +1,70 @@
+{
+  "schema": "fm-secondmate-home-summary.v1",
+  "hold_classifier_schema": "fm-captain-hold-buckets.v1",
+  "contributions": {
+    "known": 0,
+    "checked": 0,
+    "counts": {
+      "captain": 0,
+      "fleet": 0,
+      "maintainer": 0,
+      "nobody": 0
+    },
+    "unmeasured": 0,
+    "complete": true,
+    "proven_clear": true,
+    "stale_verdicts": 0,
+    "missing_verdicts": 0,
+    "unreadable_records": 0,
+    "valid_until": 900,
+    "captain": [],
+    "captain_omitted": 0
+  },
+  "generated": "2026-12-15T23:10:34Z",
+  "generated_epoch": 1797376234,
+  "home": "{run-worktree}/.qa/guard-home",
+  "valid": false,
+  "reason": "live child state has no in-flight backlog item: old30=unknown",
+  "invalidity": {
+    "kind": "unowned_current",
+    "ids": [
+      "old30"
+    ]
+  },
+  "state": "unknown",
+  "active_children": [],
+  "decisions_open": [],
+  "holds": [],
+  "queued": [],
+  "landed": [],
+  "endpoints": [
+    {
+      "id": "old30",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "lab:old30",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:10:34Z",
+        "freshness": "fresh"
+      }
+    }
+  ],
+  "counts": {
+    "active_children": 0,
+    "decisions_open": 0,
+    "holds": 0,
+    "queued": 0,
+    "landed": 0,
+    "endpoints": 1,
+    "skipped_stale": 1
+  },
+  "omitted": [
+    {
+      "surface": "stale_tasks",
+      "count": 1
+    }
+  ]
+}

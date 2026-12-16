@@ -1,0 +1,249 @@
+{
+  "schema": "fm-secondmate-home-summary.v1",
+  "hold_classifier_schema": "fm-captain-hold-buckets.v1",
+  "contributions": {
+    "known": 1,
+    "checked": 0,
+    "counts": {
+      "captain": 0,
+      "fleet": 1,
+      "maintainer": 0,
+      "nobody": 0
+    },
+    "unmeasured": 0,
+    "complete": false,
+    "proven_clear": false,
+    "stale_verdicts": 0,
+    "missing_verdicts": 0,
+    "unreadable_records": 0,
+    "valid_until": 900,
+    "captain": [],
+    "captain_omitted": 0
+  },
+  "generated": "2026-12-15T23:04:25Z",
+  "generated_epoch": 1797375865,
+  "home": "{run-worktree}/.qa/child",
+  "valid": false,
+  "reason": "live child state has no in-flight backlog item: old00=unknown, old01=unknown, old02=unknown, old03=unknown, old04=unknown, old05=unknown, old06=unknown, old07=parked, old08=unknown, old09=unknown, old10=unknown, old11=unknown",
+  "invalidity": {
+    "kind": "unowned_current",
+    "ids": [
+      "old00",
+      "old01",
+      "old02",
+      "old03",
+      "old04",
+      "old05",
+      "old06",
+      "old07",
+      "old08",
+      "old09",
+      "old10",
+      "old11"
+    ]
+  },
+  "state": "unknown",
+  "active_children": [],
+  "decisions_open": [
+    {
+      "id": "old01",
+      "key": "cost-gate",
+      "verb": "needs-decision",
+      "summary": "approve cost",
+      "reason": null,
+      "source": "status"
+    },
+    {
+      "id": "old02",
+      "key": "access",
+      "verb": "blocked",
+      "summary": "needs access",
+      "reason": null,
+      "source": "status"
+    },
+    {
+      "id": "old10",
+      "key": "late",
+      "verb": "blocked",
+      "summary": "new information",
+      "reason": null,
+      "source": "status"
+    }
+  ],
+  "holds": [],
+  "queued": [],
+  "landed": [],
+  "endpoints": [
+    {
+      "id": "old00",
+      "state": "unknown",
+      "source": "pane",
+      "endpoint": {
+        "target": "lab:old00",
+        "exists": true,
+        "agent_alive": "not_checked",
+        "status": "unknown",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "old01",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "lab:old01",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "old02",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "lab:old02",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "old03",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "lab:old03",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "old04",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "lab:old04",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "old05",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "lab:old05",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "old06",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "lab:old06",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "old07",
+      "state": "parked",
+      "source": "run-step",
+      "endpoint": {
+        "target": "lab:old07",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "old08",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "lab:old08",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "old09",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "lab:old09",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "old10",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "lab:old10",
+        "exists": false,
+        "agent_alive": "not_checked",
+        "status": "absent",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "old11",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "lab:old11",
+        "exists": null,
+        "agent_alive": "unknown",
+        "status": "unknown",
+        "observed_at": "2026-12-15T23:04:25Z",
+        "freshness": "fresh"
+      }
+    }
+  ],
+  "counts": {
+    "active_children": 0,
+    "decisions_open": 3,
+    "holds": 0,
+    "queued": 0,
+    "landed": 0,
+    "endpoints": 12,
+    "skipped_stale": 74
+  },
+  "omitted": [
+    {
+      "surface": "stale_tasks",
+      "count": 74
+    }
+  ]
+}
