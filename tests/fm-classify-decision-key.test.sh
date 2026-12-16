@@ -676,7 +676,7 @@ test_unread_steer_only_closes_on_matching_ack() {
   local f kind terminal expected
   expected=$'unread-steer-001\tblocked\tunread steer 001.msg: review release'
   for kind in ship scout; do
-    for terminal in done failed; do
+    for terminal in "done" "failed"; do
       f="$(case_dir "unread-$kind-$terminal")/task.status"
       printf 'kind=%s\n' "$kind" > "${f%.status}.meta"
       printf '%s\n' 'blocked [key=ordinary]: ordinary task' \
@@ -722,7 +722,7 @@ test_terminal_span_keeps_only_surviving_origins() {
   local f kind terminal record needs
   local blocker='blocked [key=unread-steer-001]: unread steer 001.msg: check release'
   for kind in ship scout; do
-    for terminal in done failed; do
+    for terminal in "done" "failed"; do
       f="$(case_dir "span-$kind-$terminal")/task.status"
       printf 'kind=%s\n' "$kind" > "${f%.status}.meta"
       printf '%s\n' 'needs-decision [key=release]: approve' "$blocker" "$terminal: shipped" > "$f"
@@ -740,7 +740,7 @@ test_terminal_span_keeps_only_surviving_origins
 test_inbox_events_leave_completion_visible() {
   local d kind terminal gen
   for kind in ship scout promoted; do
-    for terminal in done failed; do
+    for terminal in "done" "failed"; do
       d=$(case_dir "finished-$kind-$terminal")
       if [ "$kind" = promoted ]; then
         printf 'kind=ship\npromoted_status_lines=1\n' > "$d/task.meta"
