@@ -638,7 +638,7 @@ test_orca_enter_only_survives_orca_14310_empty_text_refusal() {
       footer) screen=$'›\ngpt-5.5 xhigh · Context 100% left'; draft=$FIXED ;;
     esac
     FAKE_SCREEN="$screen" FAKE_DRAFT="$draft" FAKE_ORCA_LOG="$log" FM_ORCA_CLI_CACHE=0 PATH="$bin:$PATH" \
-      FM_TEST_SEAM=1 FM_NUDGE_NOW=2000000000 FM_NUDGE_SEND_LOG= \
+      FM_TEST_SEAM=1 FM_NUDGE_NOW=2000000000 FM_NUDGE_SEND_LOG='' \
       "$NUDGE" once --config "$home/config/captain-nudge.json" || fail "orca observation failed: $scenario"
     if [[ $scenario = bare || $scenario = matching || $scenario = footer ]]; then
       assert_equals nudge "$(last_event "$home")" "matching prompt should submit: $scenario"
@@ -667,7 +667,7 @@ test_orca_nudges_idle_codex_0162() {
   GPT-6.1-Sol medium · fm/ak-kimi-toml-bun142 · Context 77% left · 33.8M in · 37.8K out · weekly 0% left
   ? for shortcuts                                    ⚠ 3 warnings · f2 to view'
   FAKE_SCREEN="$screen" FAKE_DRAFT='' FAKE_ORCA_LOG="$log" FM_ORCA_CLI_CACHE=0 PATH="$bin:$PATH" \
-    FM_TEST_SEAM=1 FM_NUDGE_NOW=2000000000 FM_NUDGE_SEND_LOG= \
+    FM_TEST_SEAM=1 FM_NUDGE_NOW=2000000000 FM_NUDGE_SEND_LOG='' \
     "$NUDGE" once --config "$home/config/captain-nudge.json" || fail "idle Codex nudge failed"
   assert_equals nudge "$(last_event "$home")" "Codex 0.162.1 placeholder should allow a fresh nudge"
   assert_equals "terminal send --terminal term-123 --text $FIXED --enter --json" "$(cat "$log")" \
