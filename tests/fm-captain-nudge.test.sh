@@ -640,7 +640,7 @@ test_orca_enter_only_survives_orca_14310_empty_text_refusal() {
     FAKE_SCREEN="$screen" FAKE_DRAFT="$draft" FAKE_ORCA_LOG="$log" FM_ORCA_CLI_CACHE=0 PATH="$bin:$PATH" \
       FM_TEST_SEAM=1 FM_NUDGE_NOW=2000000000 FM_NUDGE_SEND_LOG= \
       "$NUDGE" once --config "$home/config/captain-nudge.json" || fail "orca observation failed: $scenario"
-    if [[ $scenario = bare || $scenario = wrapped || $scenario = leading-space || $scenario = trailing-space || $scenario = matching || $scenario = footer ]]; then
+    if [[ $scenario = bare || $scenario = matching || $scenario = footer ]]; then
       assert_equals nudge "$(last_event "$home")" "matching prompt should submit: $scenario"
       assert_equals 'terminal send --terminal term-123 --enter --json' "$(cat "$log")" \
         "orca Enter-only must send --enter without --text"

@@ -370,7 +370,7 @@ send_enter_only() {  # <backend> <target> [session]
 }
 
 pending_is_fixed_prompt() {
-  local plain line glyph prefix='' row=-1 draft=${2:-'""'}
+  local plain line glyph visible='' row=-1 draft=${2:-'""'}
   ensure_classifiers
   plain=$(printf '%s.' "$1" | fm_composer_strip_ansi) || return 1
   plain=${plain%.}
@@ -385,8 +385,8 @@ pending_is_fixed_prompt() {
     elif [ "$row" -eq "$FM_COMPOSER_SELECTED_FIRST" ]; then
       fm_composer_leading_agent_glyph_var glyph "$line" || return 1
       [[ $line = "$glyph"* ]] || return 1
-      prefix=${line#"$glyph"}
-      prefix=${prefix# }
+      visible=${line#"$glyph"}
+      visible=${visible# }
     elif [[ $line = *[![:space:]]* ]]; then
       _fm_composer_codex_footer_run "$plain" "$row" || return 1
       break
@@ -394,8 +394,8 @@ pending_is_fixed_prompt() {
       [ -z "$2" ] || return 1
     fi
   done <<< "$plain"
-  jq -en --argjson draft "$draft" --arg prefix "$prefix" --arg text "$(fm_nudge_text)" '
-    ($draft | type == "string") and ($prefix + $draft == $text)
+  jq -en --argjson draft "$draft" --arg visible "$visible" --arg text "$(fm_nudge_text)" '
+    ($visible == $text and $draft == "") or ($visible == "" and $draft == $text)
   ' >/dev/null
 }
 
