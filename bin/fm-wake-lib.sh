@@ -2120,10 +2120,13 @@ fm_spawn_lock_task_set() {
   SPAWN_TASK_SET_LOCK_HELD=1
 }
 fm_spawn_check_away_cap() {
-  local cap counted relaunch=$1 priority=$2
+  local cap counted relaunch=$1 priority=${2:-}
   [ "$KIND" != secondmate ] || return 0
-  [ "$priority" -eq 0 ] || return 0
   [ -f "$STATE/.afk-contract" ] || return 0
+  if [ "$relaunch" -eq 1 ]; then
+    priority=$(fm_backend_meta_exact_value "$STATE/$ID.meta" priority) || priority=
+  fi
+  case "$priority" in [0-4]) return 0 ;; esac
   FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" validate >/dev/null 2>&1 || return 0
   [ "$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = away ] || return 0
   cap=$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" field spend_max_concurrent_workers 2>/dev/null || true)

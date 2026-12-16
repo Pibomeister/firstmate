@@ -2708,9 +2708,7 @@ fi
 . "$SCRIPT_DIR/fm-lease-lib.sh"
 if [ "$RELAUNCH" -ne 1 ]; then
   fm_lease_forbid_branch "new-task spawn (fm-spawn)" --away-relocated
-fi
-if [ "$RELAUNCH" -ne 1 ]; then
-  fm_spawn_check_away_cap "$RELAUNCH" "$PRIORITY_SET"
+  fm_spawn_check_away_cap "$RELAUNCH" "$PRIORITY"
 fi
 spawn_require_relocated_queued_work() {
   local actor
@@ -2767,7 +2765,7 @@ if [ "$RELAUNCH" -eq 0 ]; then
   # Refusing rather than waiting is the fail-closed direction: the home may be
   # moments from removal, so there is nothing worth waiting for.
   fm_spawn_lock_task_set
-  fm_spawn_check_away_cap "$RELAUNCH" "$PRIORITY_SET"
+  fm_spawn_check_away_cap "$RELAUNCH" "$PRIORITY"
   spawn_require_relocated_queued_work
   # A fresh second-mate spawn replaces or creates that mate's endpoint, so it
   # is a lifecycle action on the mate and holds the mate's lifecycle lock (the
@@ -3138,7 +3136,7 @@ FACTS
      [ -z "${FM_CONTROL_RELAUNCH_TX:-}" ] ||
      [ "$(fm_meta_get "$RELAUNCH_META" control_relaunch_tx)" != "$FM_CONTROL_RELAUNCH_TX" ] ||
      [ "$(cat "$(fm_task_set_lock_path "$STATE")/pid" 2>/dev/null)" != "$PPID" ]; then
-    fm_spawn_check_away_cap "$RELAUNCH" "$PRIORITY_SET"
+    fm_spawn_check_away_cap "$RELAUNCH"
   fi
   MODE=$(fm_meta_get "$RELAUNCH_META" mode)
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)

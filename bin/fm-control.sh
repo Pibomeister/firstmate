@@ -1880,7 +1880,7 @@ do_relaunch() {
     fi
   fi
   relaunch_branch_check
-  fm_spawn_check_away_cap 1 0
+  fm_spawn_check_away_cap 1
   safe_checkpoint
   [ -z "$RELAUNCH_BRANCH_TO" ] || CHECKPOINT_LINES+=("branch_correction=$RELAUNCH_BRANCH_FROM->$RELAUNCH_BRANCH_TO")
   cp -p "$META" "$META_PRIOR" || die "could not preserve task $ID's durable record before relaunching"
