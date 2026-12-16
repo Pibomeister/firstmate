@@ -1827,7 +1827,11 @@ fm_backend_endpoint_liveness() {
       ;;
     zellij|cmux|paseo)
       local rc=0
-      fm_backend_target_exists "$backend" "$target" "$expected_label" >/dev/null 2>&1 || rc=$?
+      if [ "$backend" = cmux ]; then
+        fm_backend_cmux_target_ready "$target" "$expected_label" --all-windows >/dev/null 2>&1 || rc=$?
+      else
+        fm_backend_target_exists "$backend" "$target" "$expected_label" >/dev/null 2>&1 || rc=$?
+      fi
       case "$rc" in
         0) printf 'live' ;;
         1) printf 'dead' ;;

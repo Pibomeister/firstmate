@@ -435,12 +435,16 @@ fm_backend_cmux_task_workspaces() {
 # fm_backend_cmux_surface_exists (never read-screen - see that function's
 # header for the fresh-surface pitfall this avoids). When the caller knows
 # the owning firstmate task label, refresh stale workspace/surface ids by label.
-fm_backend_cmux_target_ready() {  # <target> [expected-label]
+fm_backend_cmux_target_ready() {  # <target> [expected-label] [--all-windows]
   local expected_label=${2:-} expected_title list title wsid sfid
   fm_backend_cmux_parse_target "$1" || return 2
   if [ -n "$expected_label" ]; then
     expected_title=$(fm_backend_cmux_scoped_title "$expected_label") || return 2
-    list=$(fm_backend_cmux_task_workspaces) || return 2
+    if [ "${3:-}" = --all-windows ]; then
+      list=$(fm_backend_cmux_task_workspaces) || return 2
+    else
+      list=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null) || return 2
+    fi
     title=$(jq -er --arg id "$FM_BACKEND_CMUX_WORKSPACE" '
       .workspaces |
       if type != "array" or any(.[]; (.id|type) != "string" or (.title|type) != "string") then empty
@@ -611,9 +615,9 @@ fm_backend_cmux_send_text_submit() {  # <target> <text> <retries> <enter-sleep> 
 
 # fm_backend_cmux_window_of_workspace: echo "<window_id> <workspace_count>" for
 # the window that contains <workspace_id>, or nothing if it is not found live.
-# Both labeled target checks and window membership walk all windows because
-# an unscoped workspace list covers only the selected window. Labeled checks
-# return unknown if any window inventory is unreadable.
+# `workspace list --json` with no `--window` is scoped to the CURRENT window
+# only (verified live), so the containing window is found by walking every
+# window from `list-windows --json` and asking each for its own scoped list.
 # The count comes from the same scoped workspace list that confirms membership.
 fm_backend_cmux_window_of_workspace() {  # <workspace_id> -> "<window_id> <count>"
   local wsid=$1 wins wid wss count

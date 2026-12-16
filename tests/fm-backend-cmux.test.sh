@@ -565,9 +565,8 @@ test_target_ready_checks_expected_label() {
   local dir fb title
   dir="$TMP_ROOT/ready-label-ok"; mkdir -p "$dir/responses"
   title=$(cmux_expected_scoped_title fm-label)
-  cmux_windows_response "$dir" 1 window-1 1
-  cmux_workspace_list_response "$dir" 2 "aaaaaaaa-0000-0000-0000-000000000000" "$title"
-  cmux_panes_response "$dir" 3 "bbbbbbbb-1111-1111-1111-111111111111"
+  cmux_workspace_list_response "$dir" 1 "aaaaaaaa-0000-0000-0000-000000000000" "$title"
+  cmux_panes_response "$dir" 2 "bbbbbbbb-1111-1111-1111-111111111111"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
     bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_target_ready "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" fm-label' "$ROOT"
@@ -580,8 +579,7 @@ test_target_ready_checks_expected_label() {
 test_target_ready_rejects_label_mismatch() {
   local dir fb status
   dir="$TMP_ROOT/ready-label-mismatch"; mkdir -p "$dir/responses"
-  cmux_windows_response "$dir" 1 window-1 1
-  cmux_workspace_list_response "$dir" 2 "aaaaaaaa-0000-0000-0000-000000000000" "not-the-task"
+  cmux_workspace_list_response "$dir" 1 "aaaaaaaa-0000-0000-0000-000000000000" "not-the-task"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
     bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_target_ready "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" fm-label' "$ROOT"
@@ -628,6 +626,36 @@ SH
     done
   done
   pass "cmux liveness finds workers outside the selected window and requires readable inventories"
+}
+
+test_unreadable_window_does_not_block_selected_task() {
+  local dir="$TMP_ROOT/selected-task" target=worker:surface
+  mkdir -p "$dir"
+  cat > "$dir/cmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-windows) echo '[{"id":"B","selected":false},{"id":"A","selected":true}]' ;;
+  workspace)
+    [ "${!#}" != B ] || exit 1
+    printf '{"workspaces":[{"id":"worker","title":"%s"},{"id":"other","title":"other"}]}\n' "$TASK_TITLE" ;;
+  list-panes) echo '{"panes":[{"surface_ids":["surface"]}]}' ;;
+  send|send-key) [ "$3:$5" = worker:surface ] ;;
+  read-screen) printf '%s\n' '{"text":"__FM_CMUX_CWD_BEGIN__\n/project\n__FM_CMUX_CWD_END__"}' ;;
+  close-workspace) echo "$3" > "$CLOSED" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$dir/cmux"
+  local PATH="$dir:$PATH" TASK_TITLE CLOSED="$dir/closed"
+  TASK_TITLE=$(cmux_expected_scoped_title fm-label)
+  export PATH TASK_TITLE CLOSED
+  fm_backend_source cmux || fail "could not load cmux"
+  assert_equals unknown "$(fm_backend_endpoint_liveness cmux "$target" fm-label)" "B prevents a complete inventory"
+  fm_backend_target_exists cmux "$target" fm-label || fail "unreadable B hid the selected task in A"
+  assert_equals /project "$(fm_backend_cmux_current_path "$target" fm-label)" "path probe must send, submit and capture in A"
+  fm_backend_kill cmux "$target" "" fm-label || fail "could not close the task in A"
+  assert_equals worker "$(cat "$CLOSED")" "cleanup skipped the selected task workspace"
+  pass "unreadable B leaves liveness unknown without blocking operations in A"
 }
 
 test_capture_trims_locally() {
@@ -698,9 +726,8 @@ test_send_key_recovers_stale_target_by_label() {
   local dir fb title
   dir="$TMP_ROOT/sendkey-stale-target"; mkdir -p "$dir/responses"
   title=$(cmux_expected_scoped_title fm-label)
-  cmux_windows_response "$dir" 1 window-1 1
-  cmux_workspace_list_response "$dir" 2 "cccccccc-2222-2222-2222-222222222222" "$title"
-  cmux_panes_response "$dir" 3 "dddddddd-3333-3333-3333-333333333333"
+  cmux_workspace_list_response "$dir" 1 "cccccccc-2222-2222-2222-222222222222" "$title"
+  cmux_panes_response "$dir" 2 "dddddddd-3333-3333-3333-333333333333"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
     bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_key "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" Enter fm-label' "$ROOT"
@@ -1131,12 +1158,10 @@ test_kill_recovers_stale_target_by_label() {
   local dir fb title
   dir="$TMP_ROOT/kill-stale-target"; mkdir -p "$dir/responses"
   title=$(cmux_expected_scoped_title fm-label)
-  cmux_windows_response "$dir" 1 window-1 1
-  cmux_workspace_list_response "$dir" 2 "cccccccc-2222-2222-2222-222222222222" "$title"
-  cmux_panes_response "$dir" 3 "dddddddd-3333-3333-3333-333333333333"
-  # window_of_workspace on the REFRESHED id: 4 list-windows (not last), 5 workspace list --window.
-  cmux_windows_response "$dir" 4 "eeeeeeee-0000-0000-0000-000000000000" 2
-  cmux_workspace_list_response "$dir" 5 "cccccccc-2222-2222-2222-222222222222" "$title" "ffffffff-0000-0000-0000-000000000000" "other"
+  cmux_workspace_list_response "$dir" 1 "cccccccc-2222-2222-2222-222222222222" "$title"
+  cmux_panes_response "$dir" 2 "dddddddd-3333-3333-3333-333333333333"
+  cmux_windows_response "$dir" 3 "eeeeeeee-0000-0000-0000-000000000000" 2
+  cmux_workspace_list_response "$dir" 4 "cccccccc-2222-2222-2222-222222222222" "$title" "ffffffff-0000-0000-0000-000000000000" "other"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
     bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_kill "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "" fm-label' "$ROOT"
@@ -1222,6 +1247,7 @@ test_target_ready_fails_when_target_absent
 test_target_ready_checks_expected_label
 test_target_ready_rejects_label_mismatch
 test_liveness_checks_every_cmux_window
+test_unreadable_window_does_not_block_selected_task
 test_capture_trims_locally
 test_capture_fails_when_read_screen_fails_empty
 test_capture_fails_when_target_not_ready
