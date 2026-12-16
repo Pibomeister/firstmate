@@ -2135,7 +2135,7 @@ fm_spawn_check_away_cap() {
   esac
   if [ "$relaunch" -eq 1 ]; then
     fm_spawn_lock_task_set
-    counted=$( . "$SCRIPT_DIR/fm-afk-contract.sh" && fm_afk_contract_live_ordinary_workers "$STATE" "$ID" ) || counted=
+    counted=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers --replacing "$ID" 2>/dev/null) || counted=
   else
     counted=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers 2>/dev/null) || counted=
   fi

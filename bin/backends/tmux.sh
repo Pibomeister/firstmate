@@ -168,7 +168,10 @@ fm_backend_tmux_read_socket() {  # <socket> <out-file> <tmux-args...>
 
 fm_backend_tmux_recorded_server() {
   local sock=$1 spid=$2 sident=$3 recorded_alive=0 out rf rc=0
-  command -v tmux >/dev/null 2>&1 && command -v fm_pid_alive >/dev/null 2>&1 || { printf 'unproven\ttmux server identity checks unavailable'; return 0; }
+  if ! command -v tmux >/dev/null 2>&1 || ! command -v fm_pid_alive >/dev/null 2>&1; then
+    printf 'unproven\ttmux server identity checks unavailable'
+    return 0
+  fi
   case "$spid" in '' | 0* | *[!0-9]*) printf 'unproven\tinvalid tmux server pid'; return 0 ;; esac
   if fm_pid_alive "$spid"; then
     out=$(fm_pid_identity "$spid" 2>/dev/null) || out=
