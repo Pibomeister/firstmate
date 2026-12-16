@@ -98,6 +98,31 @@ test_busy_secondmate_recovery_counts_as_the_ring() {
   pass "a busy secondmate gets one recovery ring and a full grace period before filing"
 }
 
+test_busy_recovery_failure_releases_next_record() {
+  local dir state first second poll
+  dir=$(recover_case busy-first-failure "kind=secondmate" "harness=grok" "spawn_gen=g1")
+  state="$dir/state"
+  printf 'exit 1\n' >> "$dir/fakebin/fm-control"
+  printf 'BUSYTOKEN active\n' > "$dir/busy.capture"
+  first=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "first ask")
+  age_path "$first"
+  for poll in 1 2 3 4; do
+    FM_CONTROL_BIN="$dir/fakebin/fm-control" FM_CONTROL_LOG="$dir/control.log" busy_steer_check "$dir" ||
+      fail "busy recovery poll $poll failed"
+  done
+  [ "$(recover_interrupts "$dir")" = 1 ] && [ "$(recover_rings "$dir")" = 0 ] ||
+    fail "failed busy recovery repeated the interrupt or sent a doorbell"
+  [ "$(grep -c 'recovery interrupt failed' "$state/.wake-queue")" = 1 ] && [ "$(wc -l < "$state/.wake-queue")" -eq 1 ] ||
+    fail "the first failed recovery must raise exactly one alarm"
+  [ ! -s "$state/t1.status" ] || fail "failed recovery filed a blocker before delivery"
+  second=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "later ask")
+  age_path "$second"
+  busy_steer_check "$dir" "$(idle_capture "$dir")" || fail "later record poll failed"
+  [ "$(recover_rings "$dir")" = 1 ] && [ "$(cut -f1 "$state/t1.inbox/.ring-state")" = "${second##*/}" ] ||
+    fail "the failed record kept the later ask from ringing"
+  pass "a failed first busy recovery alarms once and releases the next record"
+}
+
 # A record behind an escalated one gets the watcher's own ladder. The newer
 # record here is the fm-send redirect the alarm recommends: it is rung, then
 # recovered past the bound with an interrupt and its redirect doorbell, and the
@@ -593,6 +618,7 @@ test_age_filing_failure_allows_recovery() {
 
 test_age_filing_failure_allows_recovery
 test_busy_secondmate_recovery_counts_as_the_ring
+test_busy_recovery_failure_releases_next_record
 test_watcher_busy_secondmate_is_recovered_before_alarm
 test_watcher_auto_recovers_a_secondmate_twice_then_alarms_once
 test_watcher_usage_limit_recover_does_not_interrupt

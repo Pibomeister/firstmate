@@ -1208,7 +1208,7 @@ inbox_steer_check() {  # <window> <task>
         esac
       fi
       if [ -z "$filed" ] && [ "$recover_rc" = 1 ]; then
-        inbox_steer_file_blocker "$task" "$rec" && filed=yes
+        if inbox_steer_file_blocker "$task" "$rec"; then filed=yes; else filed=no; fi
       fi
       if [ -z "$reason" ] && [ "$stuck_busy" -eq 1 ]; then
         reason="stale: $w (unread firstmate instruction: stuck-busy after $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; $(inbox_steer_recovery_action "$w" "$task" "$recover_rc"))"
@@ -1224,7 +1224,7 @@ inbox_steer_check() {  # <window> <task>
         return 0
       fi
       stale_wake_append "$w" "$reason" || exit 1
-      if [ "$filed" = yes ] && ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
+      if [ "$filed" != no ] && ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
         echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
         exit 1
       fi
