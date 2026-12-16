@@ -167,7 +167,7 @@ last_status_line() {  # <status-file> [<previous-event-var>]
     return
   fi
   [ -f "$f" ] && [ -r "$f" ] || return 0
-  scan=$(_fm_status_event_scan < "$f") || :
+  scan=$(_fm_status_event_scan "${3:-}" < "$f") || :
   printf -v "$2" '%s' "${scan%%$'\n'*}"
   printf '%s\n' "${scan##*$'\n'}"
 }
@@ -206,8 +206,8 @@ _fm_status_is_unread_steer() {
 last_status_line_without_key() {  # <status-file> <key>
   local f=$1 key=$2 scan=''
   [ -f "$f" ] && [ -r "$f" ] || return 0
-  if ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_drop_key "$key" | _fm_status_event_scan); then
-    scan=$(_fm_status_drop_key "$key" < "$f" | _fm_status_event_scan) || :
+  if ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_drop_key "$key" | _fm_status_event_scan "${3:-}"); then
+    scan=$(_fm_status_drop_key "$key" < "$f" | _fm_status_event_scan "${3:-}") || :
   fi
   printf '%s\n' "${scan##*$'\n'}"
 }

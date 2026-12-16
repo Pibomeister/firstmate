@@ -1256,7 +1256,8 @@ fm_task_inbox_file_blocker() {  # <state-dir> <task-id> <record-path>
       return 1
     fi
   fi
-  if ! open_set=$(status_open_decisions_incremental "$statusf" '' '' strict); then
+  if { [ -f "$statusf" ] && [ -s "$statusf" ] && ! tail -c 1 "$statusf" | grep -qx ''; } ||
+     ! open_set=$(status_open_decisions_incremental "$statusf" '' '' strict); then
     fm_lock_release "$lock"
     return 1
   fi
@@ -1286,7 +1287,8 @@ fm_task_inbox_close_acked_blockers() {  # <state-dir> <task-id>
     fm_lock_release "$lock"
     return 1
   fi
-  if ! open_set=$(status_open_decisions_incremental "$statusf" '' '' strict); then
+  if { [ -s "$statusf" ] && ! tail -c 1 "$statusf" | grep -qx ''; } ||
+     ! open_set=$(status_open_decisions_incremental "$statusf" '' '' strict); then
     fm_lock_release "$lock"
     return 1
   fi

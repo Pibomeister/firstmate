@@ -2650,7 +2650,7 @@ crew_auto_relaunch() {  # <window> <task> <idle-age> <dead|missing> <spawn-gen>
   wt=$(fm_meta_get "$meta" worktree 2>/dev/null || true)
   [ -n "$wt" ] && [ -d "$wt" ] || return 1
   statusf="$STATE/$task.status"
-  last=$(last_status_line "$statusf")
+  last=$(_fm_latest_status_event "$statusf" worker)
   ! status_is_terminal_verb "$last" || return 1
   if status_is_captain_held "$(status_declared_wait_line "$statusf")" || task_captain_call_open "$task"; then
     CREW_RELAUNCH_NOTE="; automatic relaunch skipped because the worker's decision is held for the captain"

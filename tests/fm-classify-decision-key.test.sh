@@ -719,7 +719,7 @@ test_unread_steer_preserves_worker_wait() {
 test_unread_steer_preserves_worker_wait
 
 test_inbox_events_leave_completion_visible() {
-  local d kind terminal
+  local d kind terminal gen
   for kind in ship scout promoted; do
     for terminal in done failed; do
       d=$(case_dir "finished-$kind-$terminal")
@@ -733,7 +733,27 @@ test_inbox_events_leave_completion_visible() {
       assert_contains "$(status_open_decisions "$d/task.status")" 'unread-steer-001' "completion lost the unread steer"
       printf 'resolved [key=unread-steer-001]: unread steer 001.msg acknowledged\n' >> "$d/task.status"
       fm_task_record_is_finished "$d/task.meta" || fail "acknowledgement reclaimed a finished $kind slot"
-      printf 'working: resumed\n' >> "$d/task.status"
+      if [ "$kind" = scout ]; then
+        mkdir -p "$d/work"
+        printf 'worktree=%s/work\nwindow=fm:fm-task\nharness=claude\n' "$d" >> "$d/task.meta"
+        printf '#!/bin/sh\necho fm-task\n' > "$d/tmux"
+        chmod +x "$d/tmux"
+        gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d" task)
+        "$ROOT/bin/fm-busy-event.sh" apply "$d" task idle --gen "$gen" --source claude-hook --event stop
+        assert_contains "$(PATH="$d:$PATH" GIT_CEILING_DIRECTORIES="$d" FM_HOME="$d" FM_STATE_OVERRIDE="$d" FM_CREW_STATE_NO_FORGE=1 \
+          "$ROOT/bin/fm-crew-state.sh" task)" "state: $terminal " "late acknowledgement hid $terminal from crew state"
+        (
+          export FM_HOME="$d" FM_STATE_OVERRIDE="$d" FM_CONTROL_BIN=/usr/bin/true
+          . "$ROOT/bin/fm-watch.sh"
+          crew_auto_relaunch fm-task task 300 dead s1 && exit 1
+          [ ! -e "$d/.crew-relaunch-task" ] || exit 1
+          printf 'working: resumed\n' >> "$d/task.status"
+          crew_auto_relaunch fm-task task 300 dead s1
+          [ -s "$d/.crew-relaunch-task" ]
+        ) || fail "automatic relaunch must wait for worker progress after $terminal"
+      else
+        printf 'working: resumed\n' >> "$d/task.status"
+      fi
       if fm_task_record_is_finished "$d/task.meta"; then fail "resumed $kind released its slot"; fi
     done
   done
@@ -777,6 +797,30 @@ test_worker_owns_nonnumeric_steer_keys() {
   pass "only fully numeric unread-steer keys belong to the inbox"
 }
 
+test_inbox_appends_wait_for_complete_lines() (
+  . "$ROOT/bin/fm-task-inbox-lib.sh"
+  local d f rec expected
+  d=$(case_dir interrupted)
+  f="$d/task.status"
+  rec=$(fm_task_inbox_write "$d" task 'review release') || fail "write steer"
+  expected=$'unread-steer-001\tblocked\tunread steer 001.msg: review release'
+  printf 'working: rebasing' > "$f"
+  fm_task_inbox_file_blocker "$d" task "$rec" && fail "filed into partial worker line"
+  printf '\n' >> "$f"
+  assert_fold "$f" '' 'deferred blocker'
+  fm_task_inbox_file_blocker "$d" task "$rec" || fail "retry blocker"
+  assert_fold "$f" "$expected" 'retried blocker'
+  mv "$rec" "$d/task.inbox/handled/"
+  printf 'working: checking' >> "$f"
+  fm_task_inbox_close_acked_blockers "$d" task && fail "closed into partial worker line"
+  printf '\n' >> "$f"
+  assert_fold "$f" "$expected" 'deferred acknowledgement'
+  fm_task_inbox_close_acked_blockers "$d" task || fail "retry acknowledgement"
+  assert_fold "$f" '' 'retried acknowledgement'
+  pass "both decision folds see separate blocker and acknowledgement events after interrupted writes"
+)
+
+test_inbox_appends_wait_for_complete_lines || exit 1
 test_inbox_events_leave_completion_visible
 test_handled_steer_ends_only_wedge_deferral
 test_worker_owns_nonnumeric_steer_keys
