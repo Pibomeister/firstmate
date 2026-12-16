@@ -565,9 +565,9 @@ test_target_ready_checks_expected_label() {
   local dir fb title
   dir="$TMP_ROOT/ready-label-ok"; mkdir -p "$dir/responses"
   title=$(cmux_expected_scoped_title fm-label)
-  cmux_workspace_list_response "$dir" 1 "aaaaaaaa-0000-0000-0000-000000000000" "$title"
-  # 2: list-panes --json --id-format uuids -> matching surface
-  cmux_panes_response "$dir" 2 "bbbbbbbb-1111-1111-1111-111111111111"
+  cmux_windows_response "$dir" 1 window-1 1
+  cmux_workspace_list_response "$dir" 2 "aaaaaaaa-0000-0000-0000-000000000000" "$title"
+  cmux_panes_response "$dir" 3 "bbbbbbbb-1111-1111-1111-111111111111"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
     bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_target_ready "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" fm-label' "$ROOT"
@@ -580,7 +580,8 @@ test_target_ready_checks_expected_label() {
 test_target_ready_rejects_label_mismatch() {
   local dir fb status
   dir="$TMP_ROOT/ready-label-mismatch"; mkdir -p "$dir/responses"
-  cmux_workspace_list_response "$dir" 1 "aaaaaaaa-0000-0000-0000-000000000000" "not-the-task"
+  cmux_windows_response "$dir" 1 window-1 1
+  cmux_workspace_list_response "$dir" 2 "aaaaaaaa-0000-0000-0000-000000000000" "not-the-task"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
     bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_target_ready "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" fm-label' "$ROOT"
@@ -589,6 +590,44 @@ test_target_ready_rejects_label_mismatch() {
   assert_not_contains "$(cat "$dir/log")" $'\x1f''list-panes' \
     "target_ready should not call list-panes after a label mismatch"
   pass "fm_backend_cmux_target_ready: rejects a workspace id reused under a different title"
+}
+
+test_liveness_checks_every_cmux_window() {
+  local dir target out
+  dir="$TMP_ROOT/window-liveness"
+  mkdir -p "$dir"
+  cat > "$dir/cmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-windows)
+    [ "$FAIL_READ" != windows ] || exit 1
+    echo '[{"id":"A","selected":false},{"id":"B","selected":true}]' ;;
+  workspace)
+    case "${!#}" in
+      A) printf '{"workspaces":[{"id":"worker","title":"%s"}]}\n' "$TASK_TITLE" ;;
+      *) [ "$FAIL_READ" != B ] || exit 1
+         echo '{"workspaces":[{"id":"other","title":"unrelated"}]}' ;;
+    esac ;;
+  list-panes)
+    [ "$3" = worker ] || exit 1
+    echo '{"panes":[{"surface_ids":["surface"]}]}' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$dir/cmux"
+  local PATH="$dir:$PATH" TASK_TITLE FAIL_READ=''
+  TASK_TITLE=$(cmux_expected_scoped_title fm-label)
+  export PATH TASK_TITLE FAIL_READ
+  for target in worker:surface stale:old; do
+    FAIL_READ=''
+    out=$(fm_backend_endpoint_liveness cmux "$target" fm-label)
+    assert_equals live "$out" "selecting B hid the worker in A for $target"
+    for FAIL_READ in windows B; do
+      out=$(fm_backend_endpoint_liveness cmux "$target" fm-label)
+      assert_equals unknown "$out" "unreadable $FAIL_READ inventory gave a definitive verdict for $target"
+    done
+  done
+  pass "cmux liveness finds workers outside the selected window and requires readable inventories"
 }
 
 test_capture_trims_locally() {
@@ -659,7 +698,7 @@ test_send_key_recovers_stale_target_by_label() {
   local dir fb title
   dir="$TMP_ROOT/sendkey-stale-target"; mkdir -p "$dir/responses"
   title=$(cmux_expected_scoped_title fm-label)
-  cmux_workspace_list_response "$dir" 1 "cccccccc-2222-2222-2222-222222222222" "$title"
+  cmux_windows_response "$dir" 1 window-1 1
   cmux_workspace_list_response "$dir" 2 "cccccccc-2222-2222-2222-222222222222" "$title"
   cmux_panes_response "$dir" 3 "dddddddd-3333-3333-3333-333333333333"
   fb=$(make_cmux_fakebin "$dir")
@@ -1092,9 +1131,7 @@ test_kill_recovers_stale_target_by_label() {
   local dir fb title
   dir="$TMP_ROOT/kill-stale-target"; mkdir -p "$dir/responses"
   title=$(cmux_expected_scoped_title fm-label)
-  # target_ready label recovery: 1 workspace list (title lookup, misses stale id),
-  # 2 workspace list (id-for-label -> refreshed id), 3 list-panes (surface id).
-  cmux_workspace_list_response "$dir" 1 "cccccccc-2222-2222-2222-222222222222" "$title"
+  cmux_windows_response "$dir" 1 window-1 1
   cmux_workspace_list_response "$dir" 2 "cccccccc-2222-2222-2222-222222222222" "$title"
   cmux_panes_response "$dir" 3 "dddddddd-3333-3333-3333-333333333333"
   # window_of_workspace on the REFRESHED id: 4 list-windows (not last), 5 workspace list --window.
@@ -1184,6 +1221,7 @@ test_create_task_creates_and_parses_ids
 test_target_ready_fails_when_target_absent
 test_target_ready_checks_expected_label
 test_target_ready_rejects_label_mismatch
+test_liveness_checks_every_cmux_window
 test_capture_trims_locally
 test_capture_fails_when_read_screen_fails_empty
 test_capture_fails_when_target_not_ready

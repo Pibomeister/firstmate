@@ -778,6 +778,7 @@ SH
     cat > "$fb/$backend" <<'SH'
 #!/usr/bin/env bash
 [ "$FM_TEST_LIST" != fail ] || exit 1
+if [ "$1" = list-windows ]; then echo '[{"id":"window-1"}]'; exit 0; fi
 if [ "$FM_TEST_LIST" = reused ]; then
   case "$1" in
     list-sessions) echo seat ;;

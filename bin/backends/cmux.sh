@@ -332,9 +332,11 @@ fm_backend_cmux_scoped_title() {  # <fm-task-label>
 # equals <label>, or empty. cmux enforces no title uniqueness (finding #6),
 # so this adopts the FIRST match `jq` returns, mirroring herdr's/zellij's own
 # duplicate-check posture.
-fm_backend_cmux_workspace_id_for_label() {  # <label>
-  local label=$1 list
-  list=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null) || return 2
+fm_backend_cmux_workspace_id_for_label() {
+  local label=$1 list=${2:-}
+  if [ -z "$list" ]; then
+    list=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null) || return 2
+  fi
   jq -er --arg want "$label" '
     .workspaces |
     if type != "array" or any(.[]; (.id|type) != "string" or (.title|type) != "string") then empty
@@ -413,6 +415,22 @@ fm_backend_cmux_surface_exists() {  # <workspace_id> <surface_id>
     | jq -e --arg s "$sfid" '[.panes[]? | select(.surface_ids // [] | index($s))] | length > 0' >/dev/null 2>&1
 }
 
+fm_backend_cmux_task_workspaces() {
+  local wins ids wid list rows=''
+  wins=$(fm_backend_cmux_cli list-windows --json --id-format uuids 2>/dev/null) || return 2
+  ids=$(jq -ers '
+    select(length == 1) | .[0] | select(type == "array") |
+    select(all(.[]; .id | type == "string" and test("^[a-zA-Z0-9-]+$"))) |
+    map(.id) | join("\n")' <<< "$wins" 2>/dev/null) || return 2
+  while IFS= read -r wid; do
+    [ -n "$wid" ] || continue
+    list=$(fm_backend_cmux_cli workspace list --json --id-format uuids --window "$wid" 2>/dev/null) || return 2
+    list=$(jq -ces 'select(length == 1) | .[0].workspaces | select(type == "array")' <<< "$list" 2>/dev/null) || return 2
+    rows+="$list"$'\n'
+  done <<< "$ids"
+  jq -cs '{workspaces: [.[][]]}' <<< "$rows"
+}
+
 # fm_backend_cmux_target_ready: parse the target and verify it is live via
 # fm_backend_cmux_surface_exists (never read-screen - see that function's
 # header for the fresh-surface pitfall this avoids). When the caller knows
@@ -422,7 +440,7 @@ fm_backend_cmux_target_ready() {  # <target> [expected-label]
   fm_backend_cmux_parse_target "$1" || return 2
   if [ -n "$expected_label" ]; then
     expected_title=$(fm_backend_cmux_scoped_title "$expected_label") || return 2
-    list=$(fm_backend_cmux_cli workspace list --json --id-format uuids 2>/dev/null) || return 2
+    list=$(fm_backend_cmux_task_workspaces) || return 2
     title=$(jq -er --arg id "$FM_BACKEND_CMUX_WORKSPACE" '
       .workspaces |
       if type != "array" or any(.[]; (.id|type) != "string" or (.title|type) != "string") then empty
@@ -433,7 +451,7 @@ fm_backend_cmux_target_ready() {  # <target> [expected-label]
     elif [ -n "$title" ]; then
       return 1
     else
-      wsid=$(fm_backend_cmux_workspace_id_for_label "$expected_title") || return 2
+      wsid=$(fm_backend_cmux_workspace_id_for_label "$expected_title" "$list") || return 2
       [ -n "$wsid" ] || return 1
       sfid=$(fm_backend_cmux_surface_id_for_workspace "$wsid") || return 2
     fi
@@ -593,9 +611,9 @@ fm_backend_cmux_send_text_submit() {  # <target> <text> <retries> <enter-sleep> 
 
 # fm_backend_cmux_window_of_workspace: echo "<window_id> <workspace_count>" for
 # the window that contains <workspace_id>, or nothing if it is not found live.
-# `workspace list --json` with no `--window` is scoped to the CURRENT window
-# only (verified live), so the containing window is found by walking every
-# window from `list-windows --json` and asking each for its own scoped list.
+# Both labeled target checks and window membership walk all windows because
+# an unscoped workspace list covers only the selected window. Labeled checks
+# return unknown if any window inventory is unreadable.
 # The count comes from the same scoped workspace list that confirms membership.
 fm_backend_cmux_window_of_workspace() {  # <workspace_id> -> "<window_id> <count>"
   local wsid=$1 wins wid wss count
