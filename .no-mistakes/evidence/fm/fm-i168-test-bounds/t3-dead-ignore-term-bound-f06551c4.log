@@ -1,0 +1,7 @@
+shutdown_bound_elapsed_seconds=26
+not ok - the fixture watcher ignored the stop after the dead-agent report
+
+adversarial_driver_exit=1 elapsed_seconds=31.327 cleaned_stub_pid=14855
+expected_failure_observed=True bounded_poll_completed=True outer_timeout=False
+oracle=the stop-resistant fixture must produce the new explicit failure and return, not hang; no fixed wall-clock duration is required by the intent
+scenario_result=PASS

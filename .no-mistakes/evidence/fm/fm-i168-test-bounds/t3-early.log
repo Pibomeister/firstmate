@@ -1,0 +1,10 @@
+f06551c4 tests/fm-backend-t3code.test.sh t3-early single case, real bin/fm-watch.sh, synthetic home
+SIGSTOP before TERM to prevent shutdown
+SIGSTOP on real agent dead output
+watcher=71746
+stale: mcp:6a0e1f2b-3c4d-4a5b-8c6d-0123456789ab (idle 1797457941s, agent dead - the endpoint is still there with no agent running in it, so this is not a wedge; reported once and not re-escalated while it stays that way - reconcile this record, and check for unlanded work before any cleanup)
+stop_stage_seconds=121
+71746 T    bash
+not ok - the fixture watcher ignored the stop after the dead-agent report
+exit 1 elapsed 171.28
+cleaning remaining fixture processes

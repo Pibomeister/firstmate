@@ -1,0 +1,10 @@
+f06551c4 tests/fm-inactive-reconcile.test.sh inactive-expiry single case, real bin/fm-watch.sh, synthetic home
+SIGSTOP before poll to prevent shutdown
+watcher=32776
+poll_iterations=40
+cat: {run-worktree}/.validate168/fm-inactive-reconcile.il1NSH/watcher/watch.out: No such file or directory
+stop_stage_seconds=10
+32776 T    bash
+not ok - the fixture watcher ignored the stop after the reconciliation poll
+exit 1 elapsed 36.78
+cleaning remaining fixture processes

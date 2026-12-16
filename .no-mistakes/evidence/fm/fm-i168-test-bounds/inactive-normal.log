@@ -1,0 +1,8 @@
+f06551c4 tests/fm-inactive-reconcile.test.sh inactive-normal single case, real bin/fm-watch.sh, synthetic home
+watcher=77685
+poll_iterations=23
+check: inactive-outcome
+stop_stage_seconds=6
+77685 S    bash
+ok - watcher hook wakes for terminal loss and preserves idle secondmate exemption
+exit 0 elapsed 12.72

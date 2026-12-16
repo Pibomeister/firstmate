@@ -1,0 +1,12 @@
+f06551c4 tests/fm-home-summary-refresh.test.sh ledger-frozen single case, real bin/fm-watch.sh, synthetic home
+SIGSTOP before TERM to prevent shutdown
+watcher=12419
+{
+  "generated": "2026-08-28T10:01:00Z",
+  "generated_epoch": 1787911260,
+  "schema": "fm-secondmate-home-summary.v1"
+}
+signal: {run-worktree}/.validate168/fm-home-summary-refresh.2BtS2r/mate-home/state/ledger-task.status
+stop_stage_seconds=15
+tests/.v168ledger.sh: line 755: kill: (12419) - No such process
+exit 3 elapsed 20.95

@@ -1,0 +1,11 @@
+f06551c4 tests/fm-home-summary-refresh.test.sh ledger-normal single case, real bin/fm-watch.sh, synthetic home
+watcher=70550
+{
+  "generated": "2026-08-28T10:01:00Z",
+  "generated_epoch": 1787911260,
+  "schema": "fm-secondmate-home-summary.v1"
+}
+signal: {run-worktree}/.validate168/fm-home-summary-refresh.A55Spx/mate-home/state/ledger-task.status
+stop_stage_seconds=20
+ok - watcher-carried status append publishes the real home summary
+exit 0 elapsed 32.28

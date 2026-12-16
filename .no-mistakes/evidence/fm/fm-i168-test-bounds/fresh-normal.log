@@ -1,0 +1,6 @@
+f06551c4 tests/fm-backend-t3code.test.sh fresh-normal single case, real bin/fm-watch.sh, synthetic home
+watcher=26580
+stale: mcp:6a0e1f2b-3c4d-4a5b-8c6d-0123456789ab (idle 1797457897s, agent dead - the endpoint is still there with no agent running in it, so this is not a wedge; reported once and not re-escalated while it stays that way - reconcile this record, and check for unlanded work before any cleanup)
+stop_stage_seconds=13
+ok - T3 stale watcher: harness=codex status=failed turn=fresh -> dead
+exit 0 elapsed 15.66

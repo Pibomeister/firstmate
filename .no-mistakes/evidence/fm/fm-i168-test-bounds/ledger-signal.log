@@ -1,0 +1,15 @@
+f06551c4 tests/fm-home-summary-refresh.test.sh ledger-signal single case, real bin/fm-watch.sh, synthetic home
+SIGSTOP before TERM to prevent shutdown
+watcher=80629
+SIGSTOP on real status signal
+{
+  "generated": "2026-08-28T10:01:00Z",
+  "generated_epoch": 1787911260,
+  "schema": "fm-secondmate-home-summary.v1"
+}
+signal: {run-worktree}/.validate168/fm-home-summary-refresh.2nfbAZ/mate-home/state/ledger-task.status
+stop_stage_seconds=15
+80629 T    bash
+not ok - the fixture watcher ignored the stop after the ledger refresh
+tests/lib.sh: line 378: 80629 Killed: 9               PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" FM_SNAPSHOT_NOW="$NOW_TWO" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_TWO" FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=9999999 FM_HEARTBEAT=9999999 "$WATCH" > "$TMP_ROOT/watch.out" 2> "$TMP_ROOT/watch.err"
+exit 1 elapsed 44.24
