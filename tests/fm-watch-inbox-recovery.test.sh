@@ -64,7 +64,7 @@ recover_check() {  # <case-dir>  (RECOVER_CAPTURE replaces the idle pane)
   # The age ceiling stays above these fixtures so its one-time report stays out
   # of their wake counts. RECOVER_AGE_SECS= selects the product default (300s).
   PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
-    FM_FAKE_TMUX_CAPTURE="${RECOVER_CAPTURE:-$(idle_capture "$1")}" FM_TASK_INBOX_GRACE_SECS=0 FM_TASK_INBOX_RING_MAX="${RECOVER_RING_MAX:-0}" \
+    FM_FAKE_TMUX_CAPTURE="${RECOVER_CAPTURE:-$(idle_capture "$1")}" FM_TASK_INBOX_GRACE_SECS="${RECOVER_GRACE_SECS:-0}" FM_TASK_INBOX_RING_MAX="${RECOVER_RING_MAX:-0}" \
     FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS="${RECOVER_AGE_SECS-999999999}" \
     FM_CONTROL_BIN="$1/fakebin/fm-control" FM_CONTROL_LOG="$1/control.log" FM_HOME="$1/home" \
     bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$1/check.out" 2>&1
@@ -485,6 +485,7 @@ test_due_action_age_ceiling_leaves_a_young_record_on_the_ladder() {
   fm_write_meta "$state/t1.meta" "window=sess:fm-t1" "kind=secondmate" "harness=grok"
   rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "old steer")
   age_by "$rec" 310
+  inbox_lib "$state" fm_task_inbox_record_ring "$state" t1 "$rec"
   out=$(FM_TASK_INBOX_GRACE_SECS=0 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
   case "$out" in
     escalate-age\ *) ;;
@@ -493,8 +494,8 @@ test_due_action_age_ceiling_leaves_a_young_record_on_the_ladder() {
   inbox_lib "$state" fm_task_inbox_record_age_escalated "$state" t1 "$rec"
   out=$(FM_TASK_INBOX_GRACE_SECS=0 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
   case "$out" in
-    ring\ *) ;;
-    *) fail "a reported aged secondmate record left the ring ladder: $out" ;;
+    escalate\ *) ;;
+    *) fail "an age report reset the spent ring budget: $out" ;;
   esac
 
   dir=$(setup_watch_case due-ship)
@@ -507,6 +508,24 @@ test_due_action_age_ceiling_leaves_a_young_record_on_the_ladder() {
     *) fail "a non-secondmate record hit the secondmate age ceiling: $out" ;;
   esac
   pass "due action escalates only an aged secondmate record and still rings a younger one"
+}
+
+test_secondmate_first_poll_past_ceiling_rings_before_filing() {
+  local dir rec status
+  local RECOVER_AGE_SECS='' RECOVER_RING_MAX=1 RECOVER_GRACE_SECS=90
+  dir=$(recover_case age-first-poll "kind=secondmate" "harness=codex" "spawn_gen=g1")
+  status="$dir/state/t1.status"
+  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "review release")
+  age_by "$rec" 310
+  recover_check "$dir" || fail "late first poll failed"
+  [ "$(recover_rings "$dir")" = 1 ] && [ ! -s "$status" ] || fail "age ceiling bypassed the first ring"
+  recover_check "$dir" || fail "post-ring poll failed"
+  [ ! -s "$status" ] && [ "$(recover_wakes "$dir")" = 0 ] || fail "age ceiling bypassed post-ring grace"
+  printf '001.msg\t1\t%s\n' "$(( $(date +%s) - 120 ))" > "$dir/state/t1.inbox/.ring-state"
+  recover_check "$dir" || fail "age escalation failed"
+  grep -qF 'unread steer 001.msg: review release' "$status" || fail "no blocker after post-ring grace"
+  [ "$(recover_rings "$dir")" = 1 ] && [ "$(recover_wakes "$dir")" = 1 ] || fail "age escalation repeated the ring or missed the wake"
+  pass "a late first secondmate poll rings once and allows a full grace period before filing"
 }
 
 test_secondmate_unread_age_ceiling_reports_once_then_recovers() {
@@ -564,6 +583,7 @@ test_watcher_recovery_doorbell_failure_alarms_at_once
 test_watcher_recovery_ladder_failure_spends_no_slot
 test_watcher_busy_bookkeeping_failure_never_recovers
 test_due_action_age_ceiling_leaves_a_young_record_on_the_ladder
+test_secondmate_first_poll_past_ceiling_rings_before_filing
 test_secondmate_unread_age_ceiling_reports_once_then_recovers
 
 # Drive the normal watcher poll with an enrolled home and a controlled Orca
@@ -731,9 +751,16 @@ SH
     fail "replacement could not acknowledge the already-rung wake"
   [ ! -s "$child/state/.wake-queue" ] || fail "acknowledged wake persisted"
   rec=$(fm_task_inbox_write "$state" mate "review the release notes") || fail "ordinary Droid steer failed"
-  FM_TASK_INBOX_GRACE_SECS=600 secondmate_wake_stall_tick || fail "ordinary Droid wake failed"
-  if grep -qF '[key=unread-steer-' "$state/mate.status" 2>/dev/null; then fail "Droid blocker filed during grace or for fire-and-forget"; fi
-  age_by "$rec" 120
+  age_by "$rec" 600
+  TRANSPORT_AVAILABLE=no
+  FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "failed transport poll failed"
+  if grep -qF '[key=unread-steer-' "$state/mate.status" 2>/dev/null; then fail "Droid blocker filed before delivery or for fire-and-forget"; fi
+  TRANSPORT_AVAILABLE=yes
+  FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "ordinary Droid wake failed"
+  [ "$(cat "$home/sends")" = $'term-2\nterm-2\nterm-3\nterm-3' ] || fail "Droid did not ring the old steer"
+  FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "Droid grace poll failed"
+  if grep -qF '[key=unread-steer-' "$state/mate.status" 2>/dev/null; then fail "Droid blocker filed during post-send grace"; fi
+  age_by "$state/.droid-wake-ring-mate" 120
   FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "Droid escalation failed"
   FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "duplicate Droid poll failed"
   [ "$(cat "$home/sends")" = $'term-2\nterm-2\nterm-3\nterm-3' ] || fail "Droid sent more than once for the same queue row"

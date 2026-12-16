@@ -1636,15 +1636,12 @@ droid_secondmate_enrolled_home() { # <task>
 
 # The ring checks for an enrolled Droid home, shared by the lock-free pre-check
 # and the locked re-check. Sets target, row, marker and proof in the caller.
-droid_secondmate_ring_ready() { # <task> <home>
-  local task=$1 home=$2 meta="$STATE/$1.meta" epoch seq generation busy_gen incarnation expected_process
-  fm_backend_validate_task_endpoint "$meta" "$task" || return 1
-  [ "$FM_BACKEND_VALIDATED_BACKEND" = orca ] || return 1
-  target=$FM_BACKEND_VALIDATED_TARGET
+droid_secondmate_ring_ready() { # <task> <home> <oldest-record-name>
+  local task=$1 home=$2 meta="$STATE/$1.meta" epoch seq generation busy_gen incarnation expected_process kind key record
   [ "$(droid_secondmate_enrolled_home "$task")" = "$home" ] || return 1
   row=$(secondmate_oldest_queue_row "$home/state/.wake-queue")
   [ -n "$row" ] || return 1
-  IFS=$'\t' read -r epoch seq _ <<< "$row"
+  IFS=$'\t' read -r epoch seq kind key _ <<< "$row"
   generation=$(fm_backend_meta_exact_value "$meta" spawn_gen) || return 1
   busy_gen=$(fm_backend_meta_exact_value "$meta" busy_gen) || return 1
   # A later qualified launch must publish these only after binding its hooks.
@@ -1654,7 +1651,20 @@ droid_secondmate_ring_ready() { # <task> <home>
   marker="$STATE/.droid-wake-ring-$task"
   [ ! -L "$marker" ] && { [ ! -e "$marker" ] || [ -f "$marker" ]; } || return 1
   proof="$generation $busy_gen $epoch-$seq"
-  [ "$(cat "$marker" 2>/dev/null)" != "$proof" ] || return 1
+  if [ "$(cat "$marker" 2>/dev/null)" = "$proof" ]; then
+    record="$STATE/$task.inbox/$3"
+    if [ "$kind" = check ] && [ "$key" = "parent-mail:$3" ] &&
+      [ -f "$record" ] && [ ! -L "$record" ] &&
+      [ "$(fm_path_age "$marker")" -ge "$(fm_task_inbox_grace_secs)" ] &&
+      [ "$(sed -n '1p' "$record")" = schema=fm-task-inbox.v1 ] &&
+      ! fm_task_inbox_is_fire_and_forget "$record"; then
+      inbox_steer_file_blocker "$task" "$record" || true
+    fi
+    return 1
+  fi
+  fm_backend_validate_task_endpoint "$meta" "$task" || return 1
+  [ "$FM_BACKEND_VALIDATED_BACKEND" = orca ] || return 1
+  target=$FM_BACKEND_VALIDATED_TARGET
   droid_secondmate_delivery_ready "$task" "$target" "$home" "$incarnation" "$expected_process" "$busy_gen"
 }
 
@@ -1670,34 +1680,23 @@ droid_secondmate_ring_ready() { # <task> <home>
 # same row again.
 droid_secondmate_wake_tick() ( # <task> <watcher-pid>
   local task=$1 delivery_owner_pid=$2 meta="$STATE/$1.meta" control="$STATE/.control-$1.lock"
-  local meta_lock home inbox rec row marker proof target verdict tmp grace ceiling age records
+  local meta_lock home inbox rec row marker proof target verdict tmp
   [ "$(cat "$STATE/.watch.lock/pid" 2>/dev/null)" = "$delivery_owner_pid" ] || return 0
   fm_watcher_lock_matches_pid "$STATE" "$WATCH_PATH" "$delivery_owner_pid" "$FM_HOME" || return 0
   home=$(droid_secondmate_enrolled_home "$task") || return 0
   inbox="$STATE/$task.inbox"
   droid_secondmate_child_watch_ensure "$home"
   fm_task_inbox_close_acked_blockers "$STATE" "$task" || true
-  grace=$(fm_task_inbox_grace_secs)
-  ceiling=$(fm_task_inbox_secondmate_escalate_secs)
-  records=$(fm_task_inbox_records_in "$inbox")
-  while IFS= read -r rec; do
-    rec="$inbox/$rec"
-    [ -f "$rec" ] && [ ! -L "$rec" ] || continue
-    [ "$(sed -n '1p' "$rec")" = schema=fm-task-inbox.v1 ] || continue
-    fm_task_inbox_is_fire_and_forget "$rec" && continue
-    age=$(fm_path_age "$rec")
-    [ "$age" -ge "$grace" ] || [ "$age" -ge "$ceiling" ] || continue
-    inbox_steer_file_blocker "$task" "$rec" || true
-  done <<< "$records"
-  rec=${records%%$'\n'*}
+  rec=$(fm_task_inbox_records_in "$inbox")
+  rec=${rec%%$'\n'*}
   [ -z "$rec" ] || droid_secondmate_parent_ingress "$home/state" "$inbox/$rec" || return 1
-  droid_secondmate_ring_ready "$task" "$home" || return 0
+  droid_secondmate_ring_ready "$task" "$home" "$rec" || return 0
   fm_lock_try_acquire "$control" || return 0
   meta_lock=
   trap '[ -z "$meta_lock" ] || fm_lock_release "$meta_lock"; fm_lock_release "$control"' EXIT
   meta_lock=$(fm_meta_lock_path "$meta") || return 1
   fm_lock_try_acquire "$meta_lock" || return 0
-  droid_secondmate_ring_ready "$task" "$home" || return 0
+  droid_secondmate_ring_ready "$task" "$home" "$rec" || return 0
   [ "$(cat "$STATE/.watch.lock/pid" 2>/dev/null)" = "$delivery_owner_pid" ] &&
     fm_watcher_lock_matches_pid "$STATE" "$WATCH_PATH" "$delivery_owner_pid" "$FM_HOME" || return 0
   [ "$(secondmate_oldest_queue_row "$home/state/.wake-queue")" = "$row" ] || return 0

@@ -94,7 +94,7 @@
 # dead or missing endpoint skips delivery and the ladder and escalates directly.
 # A secondmate's oldest unescalated record at or past
 # FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS (default 300) is due `escalate-age`
-# once, before grace and before the ring ladder, so the watcher surfaces it
+# once, after the ring budget and its grace period, so the watcher surfaces it
 # without another interrupt. That report is recorded in .age-escalated, not
 # .escalated, so the record then continues on the ring ladder and automatic
 # recovery. Younger records and other kinds stay on the ladder.
@@ -1023,7 +1023,7 @@ fm_task_inbox_clear_retry() {  # <state-dir> <task-id> <record-path>
 # An empty inbox also resets the ladder bookkeeping so the next message starts
 # a fresh ladder.
 fm_task_inbox_due_action() {  # <state-dir> <task-id>
-  local dir oldest base now grace max ladder rec_base count last age bound
+  local dir oldest base now grace max ladder rec_base count last age
   dir=$(fm_task_inbox_dir "$1" "$2")
   if ! oldest=$(fm_task_inbox_oldest_unhandled "$1" "$2"); then
     rm -f "$dir/.ring-state" "$dir/.escalated" "$dir/.age-escalated" "$dir/.busy-state" "$dir/.recover-state" 2>/dev/null || true
@@ -1049,17 +1049,9 @@ fm_task_inbox_due_action() {  # <state-dir> <task-id>
     return 0
   fi
   base=${oldest##*/}
-  if [ "$(fm_meta_get "$1/$2.meta" kind)" = secondmate ] \
-    && ! grep -Fqx -- "$base" "$dir/.age-escalated" 2>/dev/null; then
-    age=$(fm_path_age "$oldest")
-    bound=$(fm_task_inbox_secondmate_escalate_secs)
-    if [ "$age" -ge "$bound" ]; then
-      printf 'escalate-age %s %s' "$oldest" "$age"
-      return 0
-    fi
-  fi
   grace=$(fm_task_inbox_grace_secs)
-  if [ "$(fm_path_age "$oldest")" -lt "$grace" ]; then
+  age=$(fm_path_age "$oldest")
+  if [ "$age" -lt "$grace" ]; then
     printf 'quiet'
     return 0
   fi
@@ -1082,6 +1074,12 @@ EOF
   fi
   max=$(fm_task_inbox_ring_max)
   if [ "$count" -ge "$max" ]; then
+    if [ "$(fm_meta_get "$1/$2.meta" kind)" = secondmate ] \
+      && [ "$age" -ge "$(fm_task_inbox_secondmate_escalate_secs)" ] \
+      && ! grep -Fqx -- "$base" "$dir/.age-escalated" 2>/dev/null; then
+      printf 'escalate-age %s %s' "$oldest" "$age"
+      return 0
+    fi
     printf 'escalate %s %s' "$oldest" "$count"
     return 0
   fi
