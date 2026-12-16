@@ -3604,27 +3604,24 @@ fm_backend_herdr_rendered_busy_state() {  # <target> [harness] -> busy|idle|unkn
 # submit vocabulary. Empty means confirmed submitted for every backend; how
 # each backend confirms it is an internal decision.
 #
-fm_backend_herdr_muse_admission_capture() {  # <target> -> screen
-  local cap=''
-  if cap=$(fm_backend_herdr_visible_capture_ansi "$1" 2>/dev/null); then
-    printf '%s' "$cap"
-    return 0
-  fi
-  cap=$(fm_backend_herdr_visible_capture "$1" 2>/dev/null) || return 1
-  printf '%s' "$cap"
-}
-
 fm_backend_herdr_muse_admission_recover() {
   local target=$1 text=$2 cap plain body
-  cap=$(fm_backend_herdr_muse_admission_capture "$target") || return 1
-  fm_composer_muse_admission_withheld "$cap" || return 1
-  plain=$(printf '%s\n' "$cap" | fm_composer_strip_ansi)
+  if ! cap=$(fm_backend_herdr_visible_capture_ansi "$target" 2>/dev/null) || [ -z "$cap" ]; then
+    cap=$(fm_backend_herdr_visible_capture "$target" 2>/dev/null) || return 2
+  fi
+  plain=$(printf '%s\n' "$cap" | fm_composer_strip_ansi) || return 2
+  [ -n "${plain//[[:space:]]/}" ] || return 2
+  fm_composer_muse_admission_withheld "$plain" || return 1
   _fm_composer_muse_prompt_row "$plain" || return 2
-  body=$(_fm_composer_muse_body "$cap" "$FM_COMPOSER_MUSE_PROMPT_ROW")
+  body=$(_fm_composer_muse_body "$cap" "$FM_COMPOSER_MUSE_PROMPT_ROW") || return 2
   if [ -z "$body" ] || _fm_composer_muse_suggestion_matches "$body"; then
     return 1
   fi
-  [ "$body" = "$text" ] || return 2
+  if [ "${3:-}" = doorbell ]; then
+    fm_composer_is_doorbell_copies "$body" "$text" || return 2
+  else
+    [ "$body" = "$text" ] || return 2
+  fi
   fm_backend_herdr_composer_clear "$target" "$text" 1 || return 2
 }
 
@@ -3848,19 +3845,17 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
     if [ "$baseline" = idle ]; then
       verdict=$(fm_backend_herdr_wait_for_working "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE" \
         "$confirm_sleep" "$FM_BACKEND_HERDR_SUBMIT_POLLS")
-      case "$verdict" in
-        busy) printf 'empty'; return 0 ;;
-        unknown) printf 'unknown'; return 0 ;;
-      esac
     else
       sleep "$sleep_s"
     fi
-    verdict=$(fm_backend_herdr_composer_state "$target")
-    if fm_composer_blocking_dialog_noted >/dev/null; then
-      printf 'unknown'
-      return 0
+    if [ "$baseline" != idle ] || [ "$verdict" = idle ]; then
+      verdict=$(fm_backend_herdr_composer_state "$target")
+      if fm_composer_blocking_dialog_noted >/dev/null; then
+        printf 'unknown'
+        return 0
+      fi
     fi
-    if [ "$muse" = 1 ] && [ "$verdict" != empty ]; then
+    if [ "$muse" = 1 ]; then
       admission_rc=0
       fm_backend_herdr_muse_admission_recover "$target" "$text" || admission_rc=$?
       if [ "$admission_rc" -ne 1 ]; then

@@ -1441,10 +1441,10 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
 fm_backend_muse_admission_recover() {
   local identity
   [ "$1" = herdr ] || return 1
-  fm_backend_source herdr || return 1
+  fm_backend_source herdr || return 2
   identity=$(fm_backend_herdr_composer_identity "$2") || identity=''
   case "${identity%%$'\t'*}" in
-    muse|'') fm_backend_herdr_muse_admission_recover "$2" "$3" ;;
+    muse|'') fm_backend_herdr_muse_admission_recover "$2" "$3" "${4:-}" ;;
     *) return 2 ;;
   esac
 }

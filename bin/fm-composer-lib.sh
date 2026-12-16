@@ -888,6 +888,17 @@ EOF
   [ "$hits" -eq 1 ]
 }
 
+fm_composer_is_doorbell_copies() {
+  local held line
+  held=$(printf '%s' "$1" | tr -d '[:space:]') || return 1
+  line=$(printf '%s' "$2" | tr -d '[:space:]') || return 1
+  [ -n "$held" ] && [ -n "$line" ] || return 1
+  while [ "${held#"$line"}" != "$held" ]; do
+    held=${held#"$line"}
+  done
+  [ -z "$held" ]
+}
+
 # fm_composer_muse_admission_withheld: 0 when <screen> shows Muse's own
 # turn-admission banner. The captured 1.5.0 row is
 # `! Message not sent — turn admission intake is not durable; ack withheld`

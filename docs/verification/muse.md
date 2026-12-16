@@ -287,7 +287,8 @@ Secondmate on Muse was not proven by this lab and remains refused.
 ## Muse 1.5.0 placeholder and admission banner, 2026-12-16
 
 On 2026-12-16 an isolated Herdr lab started Muse 1.5.0 with the echo provider.
-An idle pane drew a bare prompt glyph and no rotating suggestion, and the shared classifier read that pane empty.
+One idle capture shows a bare glyph. A 75-column pane shows the catalogue hint “Type @ to search and insert workspace file paths”.
+Both captures already read empty on the base revision.
 A typed draft in the same container stayed pending.
 Muse 1.4.14 still draws its catalogue suggestion on one row.
 The wrapped and ellipsized cases use constructed screens. No captured hint reproduced the relaunch refusal on the base revision.

@@ -585,7 +585,7 @@ test_matrix_muse_placeholder_wrap_ellipsis_and_admission() {
   # rule, glyph row, and separator are the captured text. Before this
   # change an ellipsized catalogue hint and a wrapped hint read pending
   # or unknown, so relaunch treated the placeholder as unsent text.
-  local idle typed frozen screen out rule sep footer banner
+  local idle hint typed frozen screen out rule sep footer banner
   idle=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-idle-empty.txt")
   typed=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-typed-draft.txt")
   frozen=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-admission-withheld.txt")
@@ -594,6 +594,10 @@ test_matrix_muse_placeholder_wrap_ellipsis_and_admission() {
   footer='  echo · ~/ws · YOLO'
   banner='  ! Message not sent — turn admission intake is not durable; ack withheld'
   assert_screen "muse 1.5.0 idle capture" empty "$CAPS_STYLED" "$idle"
+  hint=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-catalogue-hint.txt")
+  assert_screen "muse 1.5.0 captured 75-column hint already reads empty on the base" empty "$CAPS_STYLED" "$hint"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$hint") || fail "Muse hint extraction failed"
+  [ -z "$out" ] || fail "captured Muse hint extracted as draft text: $out"
   assert_screen "muse 1.5.0 typed draft" pending "$CAPS_STYLED" "$typed"
   assert_screen "muse 1.5.0 admission freeze keeps the draft" pending "$CAPS_STYLED" "$frozen"
   fm_composer_muse_admission_withheld "$frozen" \
