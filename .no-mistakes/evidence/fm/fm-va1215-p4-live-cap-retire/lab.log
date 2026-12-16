@@ -1,0 +1,106 @@
+/private/tmp/fml.tEdqLo/tmux-501/default	73562	Wed Dec 16 02:21:36 2026     tmux -f /dev/null -S /tmp/fml.tEdqLo/tmux-501/default new-session -d -s lab -n keeper -x 120 -y 35 sleep 600
+Away posture recorded at 2026-12-16T02:21:37Z: hold-for-return only. No phone channel is configured; anything that needs you waits for your return. No away instructions were recorded; the away session acts on standing authority only, and anything that needs you waits for your return. Destructive, irreversible, and security-sensitive actions are never pre-authorizable, whatever the words say. Expected return: not given. Spend cap: 1 concurrent workers.
+Away posture (recorded):
+  entered: 2026-12-16T02:21:37Z
+  expected return: not given
+  spend cap: 1 concurrent workers
+  reach: hold-for-return only. No phone channel is configured; anything that needs you waits for your return.
+  your words: (none)
+@0 keeper sleep
+@1 fm-worker codex
+target 25d966d49181a820966044a92b7ebdc373039afa, isolated tmux, local GitHub GraphQL emulator
+5 ordinary records, 4 windows removed
+agent=alive
+live-workers=1 expected=1
+> bin/fm-spawn.sh next /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR/projects/demo --backend tmux --mode no-mistakes --yolo off
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  5 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+error: spawn refused - the away-posture record caps concurrent workers at 1 and 1 ordinary task(s) are live in this home; task next stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)
+exit=1
+> bin/fm-spawn.sh merged --relaunch
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 5s) - full banner already printed this episode.
+error: spawn refused - the away-posture record caps concurrent workers at 1 and 1 ordinary task(s) are live in this home; task merged stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)
+exit=1
+> bin/fm-teardown.sh worker --retire
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 16s) - full banner already printed this episode.
+/graphql 1 MERGED True
+lab - - [15/Dec/2026 20:22:00] "POST /graphql HTTP/1.1" 200 -
+REFUSED: retire of task worker: the recorded tmux endpoint lab:fm-worker is live; nothing was changed
+exit=1
+live-workers=0 expected=0
+> bin/fm-spawn.sh next /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR/projects/demo --backend tmux --mode no-mistakes --yolo off
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 28s) - full banner already printed this episode.
+error: task next has no brief at inaccessible data path /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR/data/next/brief.md
+exit=1
+damaged current window
+live-workers=1 expected=1
+> bin/fm-teardown.sh worker --retire
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR
+REFUSED: task worker has a missing, empty, or ambiguous window endpoint; preserving task state.
+exit=1
+> bin/fm-teardown.sh merged --retire
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 45s) - full banner already printed this episode.
+/graphql 1 MERGED True
+lab - - [15/Dec/2026 20:22:28] "POST /graphql HTTP/1.1" 200 -
+REFUSED: retire of task merged: unacknowledged steering instruction /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR/state/merged.inbox/001.msg; nothing was changed
+exit=1
+> bin/fm-teardown.sh merged --retire
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 48s) - full banner already printed this episode.
+/graphql 1 MERGED True
+lab - - [15/Dec/2026 20:22:31] "POST /graphql HTTP/1.1" 200 -
+retire merged complete (PR https://github.com/lab/demo/pull/1 merged; archived at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR/state/task-records/merged.1797387752; worktree, branch, and endpoint left untouched)
+Backlog: merged just finished (config/backlog-backend selects manual editing). Update /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR/data/backlog.md - move merged to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+exit=0
+Archive matches original metadata and status
+## fm/merged
+ M draft
+?? notes
+> bin/fm-teardown.sh closed --retire
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 57s) - full banner already printed this episode.
+/graphql 2 CLOSED False
+lab - - [15/Dec/2026 20:22:40] "POST /graphql HTTP/1.1" 200 -
+retire closed complete (PR https://github.com/lab/demo/pull/2 closed; archived at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR/state/task-records/closed.1797387761; worktree, branch, and endpoint left untouched)
+Backlog: closed just finished (config/backlog-backend selects manual editing). Update /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR/data/backlog.md - move closed to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+exit=0
+Archive matches original metadata and status
+## fm/closed
+ M draft
+?? notes
+> bin/fm-teardown.sh open --retire
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 69s) - full banner already printed this episode.
+/graphql 3 OPEN False
+lab - - [15/Dec/2026 20:22:53] "POST /graphql HTTP/1.1" 200 -
+REFUSED: retire of task open: PR https://github.com/lab/demo/pull/3 is still open; nothing was changed
+exit=1
+Active metadata and status unchanged
+## fm/open
+ M draft
+?? notes
+> bin/fm-teardown.sh conflict --retire
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-lab.TnuQDR
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 73s) - full banner already printed this episode.
+/graphql 4 OPEN True
+lab - - [15/Dec/2026 20:22:56] "POST /graphql HTTP/1.1" 200 -
+REFUSED: retire of task conflict: could not prove the state of PR https://github.com/lab/demo/pull/4 from the forge; nothing was changed
+exit=1
+Active metadata and status unchanged
+## fm/conflict
+ M draft
+?? notes
+@0 keeper
+.labtest/run: line 8: 73397 Terminated: 15          python3 .labtest/api.py
+API stopped rc=143

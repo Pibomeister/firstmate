@@ -1,0 +1,18 @@
+1..6
+warning: You appear to have cloned an empty repository.
+ok - a current tmux record with an empty window keeps its slot and refuses retirement
+warning: You appear to have cloned an empty repository.
+ok - retirement requires a task record and preserves reserved worktrees
+warning: You appear to have cloned an empty repository.
+ok - retire archives a merged PR task record and leaves worktree, branch, and endpoint untouched
+warning: You appear to have cloned an empty repository.
+ok - retire archives a closed unmerged PR task record without deleting branch, local copy, or unlanded work
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+ok - retire refuses open/unprovable/contradictory PRs, missing pr=, non-ship tasks, --force/--release, and failed archival
+warning: You appear to have cloned an empty repository.
+warning: You appear to have cloned an empty repository.
+ok - retire proves closed/merged state on non-GitHub forges via fm-pr-lib.sh
+FM_TEST_COMPLETE

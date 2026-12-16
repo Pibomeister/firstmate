@@ -1,0 +1,8 @@
+1..6
+ok - keep copies meta, status, and steering records and leaves the live records
+ok - a reused id gets a fresh entry and a task without records gets none
+ok - symlinked sources and a symlinked archive are never followed
+ok - retention removes only entries past their age
+ok - usage refusals and help
+ok - keep --print-path prints the published archive path and refuses unknown flags
+FM_TEST_COMPLETE

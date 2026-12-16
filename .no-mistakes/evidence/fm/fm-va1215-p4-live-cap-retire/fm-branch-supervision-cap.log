@@ -1,0 +1,4 @@
+1..2
+ok - the away spend cap excludes dead endpoints and counts unreadable workers on admission
+ok - the away spend cap is rechecked under the task-set lock so concurrent spawns cannot both publish
+FM_TEST_COMPLETE
