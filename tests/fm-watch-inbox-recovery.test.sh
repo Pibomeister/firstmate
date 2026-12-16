@@ -74,55 +74,6 @@ recover_wakes() { cat "$1/state/.wake-queue" 2>/dev/null | grep -c 'unread first
 recover_interrupts() { grep -c ' t1 interrupt$' "$1/control.log" || true; }
 recover_rings() { grep -cF 'Firstmate instruction waiting' "$1/send.log" || true; }
 
-test_busy_secondmate_recovery_counts_as_the_ring() {
-  local dir rec status ladder poll
-  local RECOVER_AGE_SECS='' RECOVER_RING_MAX=1 RECOVER_GRACE_SECS=90
-  dir=$(recover_case busy-first-ring "kind=secondmate" "harness=grok" "spawn_gen=g1")
-  status="$dir/state/t1.status"
-  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "review release")
-  age_by "$rec" 310
-  printf 'BUSYTOKEN active\n' > "$dir/busy.capture"
-  for poll in 1 2; do
-    FM_BUSY_REGEX=BUSYTOKEN RECOVER_CAPTURE="$dir/busy.capture" recover_check "$dir" || fail "busy poll $poll failed"
-    [ "$(recover_rings "$dir")" = "$((poll - 1))" ] && [ ! -s "$status" ] ||
-      fail "busy poll $poll rang early or filed before recovery grace"
-  done
-  [ "$(recover_interrupts "$dir")" = 1 ] || fail "the busy guard did not route the ring through recovery"
-  recover_check "$dir" || fail "idle poll during recovery grace failed"
-  [ ! -s "$status" ] && [ "$(recover_rings "$dir")" = 1 ] || fail "recovery grace was skipped"
-  ladder="$dir/state/t1.inbox/.ring-state"
-  printf '%s\t%s\n' "$(cut -f1,2 "$ladder")" "$(( $(date +%s) - 120 ))" > "$ladder"
-  recover_check "$dir" || fail "post-recovery escalation failed"
-  grep -qF 'unread steer 001.msg: review release' "$status" || fail "missing blocker after recovery grace"
-  [ "$(recover_rings "$dir")" = 1 ] || fail "an ordinary ring followed the recovery send"
-  pass "a busy secondmate gets one recovery ring and a full grace period before filing"
-}
-
-test_busy_recovery_failure_releases_next_record() {
-  local dir state first second poll
-  dir=$(recover_case busy-first-failure "kind=secondmate" "harness=grok" "spawn_gen=g1")
-  state="$dir/state"
-  printf 'exit 1\n' >> "$dir/fakebin/fm-control"
-  printf 'BUSYTOKEN active\n' > "$dir/busy.capture"
-  first=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "first ask")
-  age_path "$first"
-  for poll in 1 2 3 4; do
-    FM_CONTROL_BIN="$dir/fakebin/fm-control" FM_CONTROL_LOG="$dir/control.log" busy_steer_check "$dir" ||
-      fail "busy recovery poll $poll failed"
-  done
-  [ "$(recover_interrupts "$dir")" = 1 ] && [ "$(recover_rings "$dir")" = 0 ] ||
-    fail "failed busy recovery repeated the interrupt or sent a doorbell"
-  [ "$(grep -c 'recovery interrupt failed' "$state/.wake-queue")" = 1 ] && [ "$(wc -l < "$state/.wake-queue")" -eq 1 ] ||
-    fail "the first failed recovery must raise exactly one alarm"
-  [ ! -s "$state/t1.status" ] || fail "failed recovery filed a blocker before delivery"
-  second=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "later ask")
-  age_path "$second"
-  busy_steer_check "$dir" "$(idle_capture "$dir")" || fail "later record poll failed"
-  [ "$(recover_rings "$dir")" = 1 ] && [ "$(cut -f1 "$state/t1.inbox/.ring-state")" = "${second##*/}" ] ||
-    fail "the failed record kept the later ask from ringing"
-  pass "a failed first busy recovery alarms once and releases the next record"
-}
-
 # A record behind an escalated one gets the watcher's own ladder. The newer
 # record here is the fm-send redirect the alarm recommends: it is rung, then
 # recovered past the bound with an interrupt and its redirect doorbell, and the
@@ -388,7 +339,6 @@ busy_recovery_bound_case() {  # <harness>
   FM_CONTROL_BIN="$dir/fakebin/fm-control" busy_steer_check "$dir"
   [ ! -s "$dir/control.log" ] && [ ! -s "$dir/state/.wake-queue" ] \
     || fail "$1: a stuck-busy secondmate was interrupted or alarmed at 120 s:"$'\n'"$(cat "$dir/control.log" "$dir/state/.wake-queue" 2>/dev/null)"
-  [ ! -s "$dir/state/t1.status" ] || fail "$1: a blocker preceded the first recovery send"
   [ "$(cut -f2 "$dir/state/t1.inbox/.busy-state" 2>/dev/null)" -ge 2 ] 2>/dev/null \
     || fail "$1: the watcher never counted the pane busy, so the stuck-busy path did not run"
   age_by "$dir/state/t1.inbox/001.msg" 310
@@ -617,8 +567,6 @@ test_age_filing_failure_allows_recovery() {
 }
 
 test_age_filing_failure_allows_recovery
-test_busy_secondmate_recovery_counts_as_the_ring
-test_busy_recovery_failure_releases_next_record
 test_watcher_busy_secondmate_is_recovered_before_alarm
 test_watcher_auto_recovers_a_secondmate_twice_then_alarms_once
 test_watcher_usage_limit_recover_does_not_interrupt

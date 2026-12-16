@@ -1190,25 +1190,19 @@ inbox_steer_check() {  # <window> <task>
       triage_log "steer-inbox retry ring: $task ${rec##*/} result=$ring_rc"
       ;;
     escalate)
+      if [ -z "$filed" ]; then
+        inbox_steer_file_blocker "$task" "$rec" && filed=yes
+      fi
       if [ -z "$reason" ]; then
         recover_rc=0
         inbox_steer_recover "$w" "$task" "$rec" || recover_rc=$?
         case "$recover_rc" in
-          0)
-            if [ -n "$filed" ] || fm_task_inbox_record_ring "$STATE" "$task" "$rec"; then
-              return 0
-            fi
-            reason="stale: $w (steering-inbox ladder bookkeeping unwritable: cannot record the recovery doorbell for $rec in ${rec%/*}/.ring-state)"
-            ;;
-          4) return 0 ;;
+          0|4) return 0 ;;
           2) reason="stale: $w (steering-inbox recovery bookkeeping unwritable: ${rec%/*}/.ring-state, .busy-state or .recover-state cannot be written while $rec stays unhandled; no recovery slot was spent and no interrupt was sent - inspect the inbox directory)" ;;
           5) reason="stale: $w (steering-inbox recovery interrupt failed: bin/fm-control.sh $task interrupt exited $INBOX_RECOVER_INTERRUPT_RC while $rec stays unhandled, so no doorbell was typed; $(inbox_steer_recovery_action "$w" "$task" "$recover_rc"))" ;;
           6) reason="stale: $w (steering-inbox recovery doorbell failed: the redirect doorbell exited $INBOX_RECOVER_RING_RC, so $rec stays unhandled and was not redirected, and any composer text was left in place; $(inbox_steer_recovery_action "$w" "$task" "$recover_rc"))" ;;
           7) reason="stale: $w (usage-limit: $rec stays unhandled; $(inbox_steer_recovery_action "$w" "$task" "$recover_rc"))" ;;
         esac
-      fi
-      if [ -z "$filed" ] && [ "$recover_rc" = 1 ]; then
-        if inbox_steer_file_blocker "$task" "$rec"; then filed=yes; else filed=no; fi
       fi
       if [ -z "$reason" ] && [ "$stuck_busy" -eq 1 ]; then
         reason="stale: $w (unread firstmate instruction: stuck-busy after $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; $(inbox_steer_recovery_action "$w" "$task" "$recover_rc"))"
@@ -1224,7 +1218,7 @@ inbox_steer_check() {  # <window> <task>
         return 0
       fi
       stale_wake_append "$w" "$reason" || exit 1
-      if [ "$filed" != no ] && ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
+      if [ "$filed" = yes ] && ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
         echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
         exit 1
       fi
