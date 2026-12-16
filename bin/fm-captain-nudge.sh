@@ -369,7 +369,7 @@ send_enter_only() {  # <backend> <target> [session]
   esac
 }
 
-composer_matches() {
+pending_is_fixed_prompt() {
   local plain line glyph prefix='' row=-1 draft=${2:-'""'}
   ensure_classifiers
   plain=$(printf '%s.' "$1" | fm_composer_strip_ansi) || return 1
@@ -388,17 +388,13 @@ composer_matches() {
       prefix=${line#"$glyph"}
       prefix=${prefix# }
     elif [[ $line = *[![:space:]]* ]]; then
-      if [ -z "$3" ] && [ "$FM_COMPOSER_SCAN_PI_PAIR_FOUND" = 1 ] \
-        && [ "$FM_COMPOSER_SCAN_PI_OPEN" -eq "$((row - 2))" ] && [ "$FM_COMPOSER_SCAN_PI_CLOSE" -eq "$row" ]; then
-        break
-      fi
       _fm_composer_codex_footer_run "$plain" "$row" || return 1
       break
     else
-      [ -n "$3" ] && [ -z "$2" ] || return 1
+      [ -z "$2" ] || return 1
     fi
   done <<< "$plain"
-  jq -en --argjson draft "$draft" --arg prefix "$prefix" --arg text "$3" '
+  jq -en --argjson draft "$draft" --arg prefix "$prefix" --arg text "$(fm_nudge_text)" '
     ($draft | type == "string") and ($prefix + $draft == $text)
   ' >/dev/null
 }
@@ -591,15 +587,13 @@ process_captain() {  # <captain-json> [force]
   fi
   if [ -n "${OBS_DRAFT:-}" ]; then
     composer=pending
-  elif [ "$composer" = empty ] && [ -z "$dialog" ] && ! composer_matches "$OBS_SCREEN" "$OBS_DRAFT" ''; then
-    composer=unknown
   fi
   [ -n "$composer" ] || composer=unknown
 
   # Our own fixed prompt left unsent by an earlier pass: submit it (Enter only)
   # instead of reporting the composer as someone else's text.
   if [ "$composer" != empty ] && [ -z "$dialog" ] && [ "$last_nudge" -gt 0 ] \
-     && composer_matches "$OBS_SCREEN" "$OBS_DRAFT" "$(fm_nudge_text)"; then
+     && pending_is_fixed_prompt "$OBS_SCREEN" "$OBS_DRAFT"; then
     extra=$(jq -nc --arg t "${OBS_TARGET:-}" --arg b "$backend" '{target:$t, backend:$b}')
     decision=$(jq -nc '{event:"nudge",severity:"info",reason:"submitted own fixed prompt left unsent in composer (Enter only)",should_send:true}')
     if cfg_mode_is_act; then

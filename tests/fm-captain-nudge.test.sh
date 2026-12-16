@@ -575,15 +575,13 @@ test_a_forced_pane_read_failure_never_follows_the_live_handle() {
   pass "fm-captain-nudge: an explicitly forced pane fails its own read and never follows the live captain handle"
 }
 
-test_orca_enter_only_survives_orca_14310_empty_text_refusal() {
-  local bin log home scenario screen draft
-  bin="$TMP_ROOT/orca14310-bin"
-  log="$TMP_ROOT/orca14310.log"
+make_nudge_orca() {
+  local bin=$1
   mkdir -p "$bin"
   cat > "$bin/orca" <<'SH'
 #!/usr/bin/env bash
 case "$1 $2" in
-  "terminal list") echo '{"result":{"terminals":[{"id":"term-123"}]}}'; exit 0 ;;
+  "terminal list") echo '{"result":{"terminals":[{"id":"term-123","lastOutputAt":1999998500}]}}'; exit 0 ;;
   "terminal read")
     jq -nc --arg screen "$FAKE_SCREEN" --arg draft "$FAKE_DRAFT" \
       '{result:{terminal:{tail:($screen | split("\n")),draft:$draft}}}'
@@ -603,6 +601,11 @@ done
 printf '{"ok":true,"result":{}}\n'
 SH
   chmod +x "$bin/orca"
+}
+
+test_orca_enter_only_survives_orca_14310_empty_text_refusal() {
+  local bin="$TMP_ROOT/orca14310-bin" log="$TMP_ROOT/orca14310.log" home scenario screen draft
+  make_nudge_orca "$bin" || fail "orca setup failed"
   for scenario in edited history nested prior nested-draft continuation after-footer duplicate missing-space extra-space blank-edit split-edit \
     missing-separator multiline screen-break blank-split blank-footer bare wrapped leading-space trailing-space matching footer; do
     home=$(write_home "orca-$scenario" '[{"id":"alpha","backend":"orca","handle":"term-123","open_work":{"repos":[]}}]')
@@ -652,21 +655,24 @@ SH
   pass "fm-captain-nudge: orca Enter-only survives Orca 1.4.310 empty --text refusal"
 }
 
-test_nudge_refuses_ambiguous_empty_composer() {
-  local cap home screen scenario
-  for scenario in prior extra edited; do
-    case "$scenario" in
-      prior) screen=$'› my unfinished note\n  ›' ;;
-      extra) screen=$'›\nmy unfinished note' ;;
-      edited) screen='› my unfinished note' ;;
-    esac
-    cap=$(fixture_captain 25 true "" empty "$screen" 1999998500) || fail "fixture failed: $scenario"
-    home=$(write_home "empty-$scenario" "[$cap]") || fail "setup failed: $scenario"
-    run_once "$home" || fail "nudge failed: $scenario"
-    assert_equals blocker "$(last_event "$home")" "ambiguous composer must block: $scenario"
-    [ ! -s "$home/send.log" ] || fail "sent into ambiguous composer: $scenario"
-  done
-  pass "fm-captain-nudge: prior input, extra rows and edits prevent a fresh nudge"
+test_orca_nudges_idle_codex_0162() {
+  local bin="$TMP_ROOT/idle-orca-bin" log="$TMP_ROOT/idle-orca.log" home screen cap
+  make_nudge_orca "$bin" || fail "orca setup failed"
+  cap=$(jq -nc --arg q "$TMP_ROOT/idle-orca/queue/backlog.md" \
+    '[{id:"alpha",backend:"orca",handle:"term-123",open_work:{repos:[],queue_file:$q}}]') || fail "idle fixture failed"
+  home=$(write_home idle-orca "$cap") || fail "idle setup failed"
+  printf '%s\n' '- [ ] open item' > "$home/queue/backlog.md"
+  screen='• Worked for 14m 25s • 2:11 PM
+› Ask Codex to do anything
+  GPT-6.1-Sol medium · fm/ak-kimi-toml-bun142 · Context 77% left · 33.8M in · 37.8K out · weekly 0% left
+  ? for shortcuts                                    ⚠ 3 warnings · f2 to view'
+  FAKE_SCREEN="$screen" FAKE_DRAFT='' FAKE_ORCA_LOG="$log" FM_ORCA_CLI_CACHE=0 PATH="$bin:$PATH" \
+    FM_TEST_SEAM=1 FM_NUDGE_NOW=2000000000 FM_NUDGE_SEND_LOG= \
+    "$NUDGE" once --config "$home/config/captain-nudge.json" || fail "idle Codex nudge failed"
+  assert_equals nudge "$(last_event "$home")" "Codex 0.162.1 placeholder should allow a fresh nudge"
+  assert_equals "terminal send --terminal term-123 --text $FIXED --enter --json" "$(cat "$log")" \
+    "idle Codex should receive the fixed prompt and Enter once"
+  pass "fm-captain-nudge: idle Codex 0.162.1 receives the fixed prompt and Enter"
 }
 
 fm_test_run \
@@ -696,7 +702,7 @@ fm_test_run \
   test_expand_path_literal_tilde \
   test_herdr_idle_tracks_screen_change_not_heartbeat \
   test_once_submits_own_unsent_prompt_only \
-  test_nudge_refuses_ambiguous_empty_composer \
+  test_orca_nudges_idle_codex_0162 \
   test_herdr_dead_pin_follows_the_homes_live_captain_handle \
   test_a_forced_pane_read_failure_never_follows_the_live_handle \
   test_orca_enter_only_survives_orca_14310_empty_text_refusal
