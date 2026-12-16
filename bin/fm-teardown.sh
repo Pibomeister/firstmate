@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tear down a finished task: return the treehouse worktree, release the Orca
+# For record-only retirement see --retire below.
+# Ordinary teardown of a finished task: return the treehouse worktree, release the Orca
 # worktree, or retire a secondmate home; kill the recorded runtime endpoint,
 # clear volatile state, and transition this home's backlog item for ship and
 # scout tasks before reporting success (a secondmate teardown transitions none,
@@ -242,8 +243,8 @@
 #   captain has explicitly said to discard the work.
 #   --legacy-record accepts a task record that predates the spawn_gen field:
 #   teardown then proceeds only when the recorded endpoint is confirmed dead or
-#   agent-less (bin/fm-backend.sh's recovery-grade classifier), and without
-#   --force the worktree still passes the ordinary landed-work checks. The
+#   agent-less (bin/fm-backend.sh's recovery-grade classifier). Ordinary
+#   teardown without --force still checks for landed work. The
 #   accepted legacy incarnation is stamped into the record before its close is
 #   recorded and named in the teardown line; the flag never relaxes the
 #   unlanded-work refusal, which --force alone can authorize. A legacy- stamp
@@ -262,8 +263,8 @@
 #   endpoint validator as if it named the task's own window) is accepted as a
 #   missing-endpoint legacy record with or without --legacy-record; the shared
 #   endpoint validator is skipped so it cannot be read as the current window,
-#   kill is skipped, and a still-present worktree still faces the ordinary
-#   landed-work checks. Every other windowless record, including one with a
+#   kill is skipped, and ordinary teardown still checks a present worktree
+#   for landed work. Every other windowless record, including one with a
 #   spawn_gen, a non-tmux backend, or an ambiguous field, still faces the
 #   validator and refuses.
 #   --expect-spawn-gen refuses, with nothing changed, unless the record read
@@ -302,10 +303,11 @@
 #   --retire archives a ship task record out of the live set when its recorded
 #   PR/MR/change is proved merged or closed on the forge (bin/fm-pr-lib.sh's
 #   fm_pr_read_state_for_url). It is non-forced and cannot be combined with
-#   --force or --release. It refuses with nothing changed when the record is
-#   not a ship task, has a pending spawn rollback, carries no single valid
-#   canonical pr= URL, when the PR is still open or its forge state cannot be
-#   proved, or when archival through bin/fm-task-records.sh fails. It keeps the
+#   --force or --release. It requires a ship record with no pending spawn
+#   rollback and one canonical pr= URL. The endpoint must be proven dead or
+#   missing, including the legacy windowless case above. An unreadable inbox
+#   or any unacknowledged steering instruction blocks retirement. Retirement
+#   preserves the inbox and requires bin/fm-task-records.sh to publish the
 #   recoverable archive under state/task-records/<id>.<epoch>/ before removing
 #   live task records and landing the paired backlog transition (retaining any
 #   open captain call). It never touches, resets, returns, or deletes any
@@ -415,9 +417,8 @@
 # logs and orphaned staging files older than 30 completed days by mtime.
 # Pruning failures warn, never abort teardown, and leave other task data and
 # symlinks alone.
-# Before status, metadata, or inbox records are removed, bin/fm-task-records.sh
-# keeps a copy of them; it owns that archive and its retention, and a failure
-# only warns.
+# bin/fm-task-records.sh owns the archive and its retention. Teardown requests
+# a copy before removing records. Copy failure only warns outside --retire.
 # Opt-in config/record-export-root delegates the record archive transaction to
 # bin/fm-record-export.sh immediately before status, metadata, or inbox records
 # for the retiring task are removed. A failed commit retains those sources.

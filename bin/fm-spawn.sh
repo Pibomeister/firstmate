@@ -320,6 +320,11 @@
 #   Relaunch preserves that recorded priority and refuses --priority overrides.
 #   It never bypasses disk, backend, isolation, task token-budget, or other
 #   safety gates.
+#   Away spend cap: fm_spawn_check_away_cap in bin/fm-wake-lib.sh checks
+#   ordinary launches against bin/fm-afk-contract.sh's worker count under
+#   the home task-set lock. A relaunch through fm-control.sh or this script
+#   excludes the task it replaces and needs a free slot among the other
+#   workers unless the recorded priority grants the same exception.
 #   Project capacity: when this machine declares how many workers a project
 #   admits at once (config/project-capacity; bin/fm-project-capacity-lib.sh owns
 #   the declaration, what holds a place, and the race argument), an ordinary

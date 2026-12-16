@@ -55,7 +55,7 @@
 #   reach_channels: none
 #   reach_announced: <the one-sentence reach announcement>
 #   spend_max_concurrent_workers: <n>   without --spend, the ordinary worker
-#                                  records this home already holds at entry,
+#                                  count from live-workers at entry,
 #                                  and never fewer than the default
 #                                  (SPEND CAP below)
 #   confirmed: <UTC ISO 8601>       when this mandate was recorded; /afk itself
@@ -128,8 +128,8 @@
 #   fm-afk-contract.sh validate [--path <record>]  exit 0 when the record is readable and complete
 #   fm-afk-contract.sh live-workers
 #     Print the ordinary worker count this home holds right now (SPEND CAP
-#     below). Reads no record, so it answers before an entry as well as during
-#     one.
+#     below). It reads task records and probes endpoints without requiring
+#     an away record.
 #   fm-afk-contract.sh archive              move the record aside; print its path
 #   fm-afk-contract.sh archived <entered_epoch>   print that archived record's path
 #
@@ -154,17 +154,13 @@
 # both the number written at entry and the counting rule behind it).
 # bin/fm-spawn.sh owns admission against this cap, including its priority
 # exception; the cap is not an absolute bound on concurrent workers.
-# An ordinary worker record for this counting rule is
-# every state/*.meta whose kind is not secondmate, that is not finished
-# (fm_task_record_is_finished in bin/fm-classify-lib.sh owns that predicate:
-# a done or failed status outcome, a recorded PR handoff, or a written scout
-# report releases the slot), and whose recorded endpoint is not proven dead or
-# missing by its backend (bin/fm-backend.sh's fm_backend_endpoint_liveness:
-# `live` counts, `dead` is left out, and `unknown` still counts fail-safe so
-# an unreadable backend never raises the real worker count above the cap),
-# counted by fm_afk_contract_live_ordinary_workers and exposed as
-# `live-workers`, which is the one implementation both the entry default and
-# that refusal read, so the two can never count differently.
+# Entry and admission share fm_afk_contract_live_ordinary_workers, exposed
+# as live-workers. It skips secondmates. An ordinary task record reserves a
+# slot while a live process holds its spawn lock, even during replacement.
+# Otherwise finished records (fm_task_record_is_finished in bin/fm-classify-lib.sh)
+# and proven windowless tmux leftovers (fm_backend_windowless_tmux_record)
+# release their slots. Remaining records count unless the backend proves
+# the endpoint dead or missing. Unknown liveness still consumes a slot.
 # Without --spend, entry records the count standing at that moment, so away mode
 # never narrows work already under way; it never records less than
 # FM_AFK_CONTRACT_SPEND_DEFAULT, so an idle home still enters with the ordinary
