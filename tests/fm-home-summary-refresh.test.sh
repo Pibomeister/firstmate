@@ -987,11 +987,22 @@ SH
   fm_write_meta "$home/state/orca-gone.meta" "kind=scout" "backend=orca" "terminal=term-22" "spawn_gen=s${old_epoch}.orca"
   out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
     FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+    FM_SNAPSHOT_ENDPOINT_TIMEOUT=5 \
     FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
     "$SNAPSHOT" --secondmate-home-summary) || fail "confirmed endpoint absence prevented summary"
   jq -e '.counts.skipped_stale == 2 and .endpoints == []' <<< "$out" >/dev/null \
     || fail "absent Orca terminal or tmux server retained: $out"
   rm "$home/state/orca-gone.meta"
+
+  fm_write_meta "$home/state/other-socket.meta" "kind=scout" "backend=tmux" \
+    "window=fmtest:fm-other-socket" "tmux_socket=$home/private-tmux.sock" "spawn_gen=s${old_epoch}.sock"
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) || fail "recorded socket mismatch prevented summary"
+  jq -e '.counts.skipped_stale == 1 and [.endpoints[].id] == ["other-socket"]' <<< "$out" >/dev/null \
+    || fail "default-server absence hid a task on its recorded non-default socket: $out"
+  rm "$home/state/other-socket.meta"
+
   local evidence
   for evidence in parked unreadable; do
     : > "$home/status-reads"

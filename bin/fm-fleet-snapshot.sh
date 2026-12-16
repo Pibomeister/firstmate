@@ -124,6 +124,19 @@
 #     schemas; a live ledger or cached copy missing either declaration or declaring
 #     an unsupported version is unavailable even when it contains no captain holds.
 #     These schemas also accept v1 summaries from older producers.
+#     Only --secondmate-home-summary filters stale local ship and scout records.
+#     The age threshold in fm-classify-lib.sh makes a record a candidate.
+#     A recorded PR, a PR handoff in the latest done note, or an open decision
+#     or blocker keeps it visible. A named target requires a missing verdict.
+#     A probe error or timeout does not count as absence. Ships also require
+#     the status-absent verdict from fm-crew-state.sh. Metadata and status
+#     must still match the capture before omission.
+#     Skipped IDs still satisfy the in-flight metadata check but contribute
+#     no endpoint rows. A positive integer counts.skipped_stale requires exactly
+#     one matching stale_tasks count in omitted[]. Zero or a missing legacy
+#     counter requires no such entry. Bearings discloses skips per home.
+#     With any skips, an unmatched keyed parent event is inconclusive because
+#     the summary cannot establish that the corresponding child was absent.
 #   secondmate_landed: {records[],truncated[],unreadable[],partial[]} - the
 #     compatibility landed-work roll-up derived from secondmate_current. Readable
 #     structured homes are partial, not unreadable, when an unavailable child state

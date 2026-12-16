@@ -227,10 +227,8 @@
 # bin/fm-crew-state.sh <id> owns the reconciled current state, and the raw
 # state/<id>.meta and state/<id>.status files hold the full records. The
 # section header prints that pointer once, so no per-task tail is needed.
-# A stale task - endpoint dead or unknown, no recorded PR, and at least
-# FM_STALE_TASK_DAYS old - is condensed to an id:state:age:endpoint entry on one
-# shared line, so long-dead work costs a few words while staying visible to
-# recovery.
+# Tasks that pass fm-classify-lib.sh's fm_is_stale_task stay visible for
+# recovery as id:state:age:endpoint entries on one shared line.
 #
 # SIZE BUDGET: every primary handoff pays this digest, so on a large home it
 # stays under 30 KB (tests/fm-session-start.test.sh pins that on a fixture
@@ -980,7 +978,7 @@ fm_task_pr_url() {  # <meta> <status-file>
 }
 
 # fm_task_age <meta>: age since spawn (spawn_gen epoch, else the meta file's
-# mtime) as Nd/Nh/Nm, or "-" when neither is readable.
+# mtime) formatted by fm_task_age_from_epoch, or "-" when neither is readable.
 fm_task_age() {  # <meta>
   local meta=$1 gen epoch now mtime
   gen=$(fm_meta_get "$meta" spawn_gen)

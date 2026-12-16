@@ -3964,14 +3964,14 @@ stale_is_terminal() {  # <window> <state>
   [ -n "$last" ] && status_is_captain_relevant "$last"
 }
 
-# Single owner of the stale task record threshold and predicate shared by
-# bin/fm-session-start.sh (Work under way condensation) and
-# bin/fm-fleet-snapshot.sh (--secondmate-home-summary stale skipping).
+# Session start uses this predicate to condense Work under way.
+# The fleet snapshot header owns the additional checks for summary omissions.
 # A task record is stale when its endpoint is dead or unknown (never alive or
 # error), it has no recorded PR, and its age (from spawn_gen epoch, else meta
 # mtime) is at least FM_STALE_TASK_DAYS days.
 FM_STALE_TASK_DAYS=3
 
+# An explicit done: PR <url> handoff can use any forge's URL format.
 fm_dod_pr_url_from_done_note() {
   local note=$1 url
   case "$note" in

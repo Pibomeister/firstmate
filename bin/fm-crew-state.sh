@@ -26,6 +26,11 @@
 #
 #   state: <working|parked|done|blocked|paused|failed|unknown> · source: <run-step|pane|status-log|remote-endpoint|none> · <detail>
 #
+# For home-summary candidates, <id> --report-no-runs returns the single line
+# `status-absent` instead when status confirms zero runs on the crew branch.
+# This lets the snapshot reuse the run check without treating an unavailable
+# status read as evidence of absence.
+#
 # A run-step reading whose run came from inventory selection ends its detail
 # with a `run: <id>` field naming that run, and a terminal one appends
 # `pr=<url>` after it. The field is always the last clause of the detail so the
