@@ -1,0 +1,6 @@
+1..4
+ok - inject_msg: an Orca supervisor terminal receives the digest through the shared composer-confirmed submit
+ok - inject_msg: the rendered busy guard defers an Orca supervisor terminal before any send
+ok - inject_msg: Orca's native turn signal defers a captain whose frame shows no spinner
+ok - inject_msg: an Orca draft holds the alert back instead of merging into the captain's text
+FM_TEST_COMPLETE

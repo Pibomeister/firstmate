@@ -1,0 +1,57 @@
+Orca live PTY with synthetic composer input. First idle placeholder, then exact pending prompt above status footer.
+{"event":"nudge","reason":"idle with open work, composer empty, no modal","should_send":true}
+{"event":"nudge","reason":"submitted own fixed prompt left unsent in composer (Enter only)","should_send":true}
+Received lines, JSON encoded (empty line represents Enter alone)
+"Continue open work: pick next item, reroute quota if exhausted, never park self-servable work\n\n"
+Draft guard checks
+Scenario edit
+{"tail":["shell","› Continue open work: pick next item, reroute quota if exhausted, never park self-servable work edited","gpt-5.5 xhigh · Context 100% left"],"draft":null}
+{"event":"blocker","reason":"composer state unknown; refusing to type","should_send":false}
+Submitted lines: 0
+true
+Scenario nested
+{"tail":["› my unfinished note","  › Continue open work: pick next item, reroute quota if exhausted, never park self-servable work","gpt-5.5 xhigh · Context 100% left"],"draft":null}
+{"event":"blocker","reason":"composer state unknown; refusing to type","should_send":false}
+Submitted lines: 0
+true
+Scenario split
+{"tail":["› Continue"," open work: pick next item, reroute quota if exhausted, never park self-servable work","gpt-5.5 xhigh · Context 100% left"],"draft":null}
+{"event":"blocker","reason":"composer state unknown; refusing to type","should_send":false}
+Submitted lines: 0
+true
+Scenario blank
+{"tail":["","my note","gpt-5.5 xhigh · Context 100% left"],"draft":null}
+{"event":"blocker","reason":"composer state unknown; refusing to type","should_send":false}
+Submitted lines: 0
+true
+Scenario history
+{"tail":["› Continue open work: pick next item, reroute quota if exhausted, never park self-servable work","› my note","gpt-5.5 xhigh · Context 100% left"],"draft":null}
+{"event":"blocker","reason":"composer state unknown; refusing to type","should_send":false}
+Submitted lines: 0
+true
+Herdr lab. Values after decisions show received line and byte counts.
+fm-lab-enter-95127-19974
+viewer attached to fm-lab-enter-95127-19974 (pid 4565)
+Lab viewer pid=4565 tty=ttys220
+› Continue open work: pick next item, reroute quota if exhausted, never park self-servable work
+gpt-5.5 xhigh · Context 100% left
+{"event":"nudge","reason":"submitted own fixed prompt left unsent in composer (Enter only)","should_send":true}
+       1       1
+› unfinished
+  › Continue open work: pick next item, reroute quota if exhausted, never park self-servable work
+gpt-5.5 xhigh · Context 100% left
+{"event":"blocker","reason":"composer state unknown; refusing to type","should_send":false}
+       0       0
+fm-lab-enter-95334-4412
+viewer attached to fm-lab-enter-95334-4412 (pid 98633)
+› Continue open work: pick next item, reroute quota if exhausted, never park self-servable wo
+rk
+gpt-5.5 xhigh · Context 100% left
+{"event":"blocker","reason":"composer state unknown; refusing to type","should_send":false}
+       0       0
+› unfinished
+  › Continue open work: pick next item, reroute quota if exhausted, never park self-servable
+work
+gpt-5.5 xhigh · Context 100% left
+{"event":"blocker","reason":"composer state unknown; refusing to type","should_send":false}
+       0       0

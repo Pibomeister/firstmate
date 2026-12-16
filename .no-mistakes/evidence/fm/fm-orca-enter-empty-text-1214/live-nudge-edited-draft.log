@@ -1,0 +1,22 @@
+nudge_rc=0
+event=skipped_input_not_empty
+reason=composer holds typed text
+submission_observed=no
+before_draft=Continue open work: pick next item, reroute quota if exhausted, never park self-servable work and more from eduardo
+before_terminal:
+  >_ OpenAI Codex (v0.162.1)
+     ~/.no-mistakes/worktrees/075d7f40c28a/01M9TRFSAS3TQYB536GBBQSDX1
+›
+  GPT-5.5 xhigh · ~/.no-mistakes/worktrees/075d7f40c28a/01M9TRFSAS3TQYB536GBBQSDX1 · Context 100% left
+                                                                                                                              ⚠ 1 warning · f2 to view
+nudge_stdout:
+nudge_stderr:
+after_draft=Continue open work: pick next item, reroute quota if exhausted, never park self-servable work and more from eduardo
+after_terminal:
+  >_ OpenAI Codex (v0.162.1)
+     ~/.no-mistakes/worktrees/075d7f40c28a/01M9TRFSAS3TQYB536GBBQSDX1
+›
+  GPT-5.5 xhigh · ~/.no-mistakes/worktrees/075d7f40c28a/01M9TRFSAS3TQYB536GBBQSDX1 · Context 100% left
+                                                                                                                              ⚠ 1 warning · f2 to view
+latest_event:
+{"ts":"2026-12-15T21:08:19-06:00","host":"nm-live-orca","captain":"live-codex","event":"skipped_input_not_empty","severity":"info","owner":"nm-test","reason":"composer holds typed text","idle_min":0,"open_work":"queue has open items ({run-worktree}/.tmp-fm-orca-live/nudge-home/queue/backlog.md)","epoch":1797390499,"should_send":false,"dry_run":false,"target":"term_19be1a8c-fa7e-4e0b-8935-d20e12a210b9","backend":"orca"}

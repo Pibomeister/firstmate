@@ -1,0 +1,7 @@
+1..5
+ok - Orca sends a recorded Droid task Escape and Ctrl+U as exact PTY bytes
+ok - fm_backend_orca_send_text_submit: verifies empty composer after Enter with one bounded read
+ok - fm_backend_orca_send_text_submit: retries Enter while composer remains pending
+ok - fm_backend_orca_send_literal: sends text without submitting
+ok - fm_backend_orca_send_key: Enter maps to enter without text, C-c maps to interrupt
+FM_TEST_COMPLETE

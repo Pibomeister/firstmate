@@ -1,0 +1,30 @@
+Orca 1.4.310, local isolated orcad. Waiting shell command: echo LAUNCHED > proof
+Original empty --text call (repeated with no pending input):
+{
+  "id": "local",
+  "ok": false,
+  "error": {
+    "code": "invalid_argument",
+    "message": "Missing value for --text"
+  },
+  "_meta": {
+    "runtimeId": null
+  }
+}
+exit 1
+bin/fm-send.sh demo --key Enter -> proof
+LAUNCHED
+Firstmate launch transport, current and previous CLI
+1.4.310
+Worker command typed, no process output
+worker-ready
+1.4.309
+worker-ready
+legacy-ready
+Grok-configured task inbox and received terminal line
+schema=fm-task-inbox.v1
+at=2026-12-16T02:33:56Z
+body-terminator=1
+--
+Synthetic lab message
+: Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'demo.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/.
