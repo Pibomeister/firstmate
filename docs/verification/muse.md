@@ -290,7 +290,7 @@ On 2026-12-16 an isolated Herdr lab started Muse 1.5.0 with the echo provider.
 An idle pane drew a bare prompt glyph and no rotating suggestion, and the shared classifier read that pane empty.
 A typed draft in the same container stayed pending.
 Muse 1.4.14 still draws its catalogue suggestion on one row.
-A later pane can wrap that hint, or end it with an ellipsis.
+The wrapped and ellipsized cases use constructed screens. No captured hint reproduced the relaunch refusal on the base revision.
 The classifier joins the rows between the glyph and the separator.
 It treats a truncated catalogue entry as empty only when the stem has at least 24 characters and is a unique proper prefix of one catalogue entry.
 A real draft stays pending, including one that extends a catalogue entry and has no ellipsis.
@@ -302,8 +302,8 @@ Muse's own tracing records that refusal as a failed turn submit whose reason is 
 That is Muse's session-log durability gate.
 It is not a missing Muse flag, and it is not a dropped Firstmate or Herdr write.
 The Herdr adapter detects that warning row on a Muse pane.
-It clears the stuck draft with Ctrl+U and reports send-failed, so the doorbell keeps the message and does not press Enter again.
+After Enter it reports send-failed and keeps the inbox message. It sends Ctrl+U once only when the visible draft matches the submitted text.
 A pane that only quotes the sentence, with no warning marker, is left alone.
-Ctrl+U stops when the composer reads empty.
+The adapter checks for an empty composer after Ctrl+U.
 The warning row itself may remain above the composer.
 The portable pins are `test_matrix_muse_placeholder_wrap_ellipsis_and_admission` in `tests/fm-composer-lib.test.sh` and the Muse admission cases in `tests/fm-backend-herdr.test.sh`.

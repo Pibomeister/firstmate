@@ -802,8 +802,7 @@ FM_COMPOSER_BARE_PLACEHOLDERS_DEFAULT=$(printf '%s\t%s\n' '›' 'Ask Codex to do
 # `pending` and every doorbell was deferred. The catalogue is consulted
 # ONLY on a prompt row proven to sit inside Muse's own container
 # (_fm_composer_muse_prompt_row: Voice-input rule, prompt row and its
-# wraps, solid rule, status footer last, or an admission banner after
-# that footer); the same bytes anywhere else, and any other
+# wraps, solid rule, status footer last); the same bytes anywhere else, and any other
 # text inside that container, keep their ordinary verdict. Matching is
 # exact after _fm_composer_muse_normalize on both sides: case-insensitive
 # (1.4.14 renders `Ctrl+B` as `ctrl+b`) and with Muse's rendered Alt
@@ -925,16 +924,10 @@ EOF
 # _fm_composer_muse_prompt_row: 0 when <plain-screen> holds Muse's composer
 # container, and set FM_COMPOSER_MUSE_PROMPT_ROW and
 # FM_COMPOSER_MUSE_BODY_LAST to that container's glyph row and last body
-# row. The container is the Voice-input rule (one row, or a wrap whose
-# next row closes `to start)`), an agent-glyph prompt row, any wrap rows
-# before the solid separator, and a middle-dot status footer. The footer
-# is the screen's last non-blank row, or the only rows after it are Muse's
-# admission banner, so a Muse frame quoted above a live composer proves
-# nothing. Called directly, not in a command substitution: the row indexes
-# would not survive one.
+# row.
 _fm_composer_muse_prompt_row() {  # <plain-screen>
-  local plain=$1 line trimmed n=0 i title_end glyph sep footer_row
-  local glyph_char='' last_nonblank=-1 trailing='' j candidate=-1 body_last=-1
+  local plain=$1 line trimmed n=0 i glyph sep footer_row
+  local glyph_char='' last_nonblank=-1
   local -a rows=()
   FM_COMPOSER_MUSE_PROMPT_ROW=-1
   FM_COMPOSER_MUSE_BODY_LAST=-1
@@ -955,24 +948,11 @@ $plain
 EOF
   i=0
   while [ "$i" -lt "$n" ]; do
-    title_end=-1
     case "${rows[i]}" in
-      '──'*'Voice input ('*'to start)'*)
-        title_end=$i
-        ;;
-      '──'*'Voice input ('*)
-        if [ $((i + 1)) -lt "$n" ]; then
-          case "${rows[i+1]}" in
-            *'to start)'*) title_end=$((i + 1)) ;;
-          esac
-        fi
-        ;;
+      '──'*'Voice input ('*'to start)'*) ;;
+      *) i=$((i + 1)); continue ;;
     esac
-    if [ "$title_end" -lt 0 ]; then
-      i=$((i + 1))
-      continue
-    fi
-    glyph=$((title_end + 1))
+    glyph=$((i + 1))
     if [ "$glyph" -ge "$n" ] \
       || ! fm_composer_leading_agent_glyph_var glyph_char "${rows[glyph]}" \
       || [ -z "$glyph_char" ]; then
@@ -1006,28 +986,14 @@ EOF
         continue
         ;;
     esac
-    if [ "$footer_row" -lt "$last_nonblank" ]; then
-      trailing=''
-      j=$((footer_row + 1))
-      while [ "$j" -le "$last_nonblank" ]; do
-        if [ -n "${rows[j]}" ]; then
-          trailing="${trailing}${rows[j]}"$'\n'
-        fi
-        j=$((j + 1))
-      done
-      if ! fm_composer_muse_admission_withheld "$trailing"; then
-        i=$((i + 1))
-        continue
-      fi
+    if [ "$footer_row" -eq "$last_nonblank" ]; then
+      FM_COMPOSER_MUSE_PROMPT_ROW=$glyph
+      FM_COMPOSER_MUSE_BODY_LAST=$((sep - 1))
+      return 0
     fi
-    candidate=$glyph
-    body_last=$((sep - 1))
     i=$((i + 1))
   done
-  [ "$candidate" -ge 0 ] || return 1
-  FM_COMPOSER_MUSE_PROMPT_ROW=$candidate
-  FM_COMPOSER_MUSE_BODY_LAST=$body_last
-  return 0
+  return 1
 }
 
 # _fm_composer_muse_body: print the prompt body (glyph stripped, wrap

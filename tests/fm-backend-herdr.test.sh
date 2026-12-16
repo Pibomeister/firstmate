@@ -5064,7 +5064,7 @@ test_send_text_submit_muse_admission_banner_is_send_failed() {
   muse_admission_idle > "$resp/10.out"
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
-    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "hello captain" 3 0.01 0.01' "$ROOT" )
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "echo after freeze" 3 0.01 0.01' "$ROOT" )
   [ "$out" = send-failed ] || fail "a muse admission banner after Enter should report send-failed, got '$out'; log: $(cat "$log")"
   enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log" || true)
   clear_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''ctrl+u' "$log" || true)
@@ -5083,7 +5083,7 @@ test_send_text_submit_muse_preexisting_banner_clears_before_type() {
   printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/8.out"
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
-    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "hello captain" 3 0.01 0.01' "$ROOT" )
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "echo after freeze" 3 0.01 0.01' "$ROOT" )
   [ "$out" = empty ] || fail "a cleared pre-existing muse banner should still submit once the agent is working, got '$out'; log: $(cat "$log")"
   enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log" || true)
   [ "$enter_count" -eq 1 ] || fail "the pre-cleared muse submit should need one Enter, got $enter_count; log: $(cat "$log")"
@@ -5116,16 +5116,16 @@ test_send_text_submit_muse_pending_without_banner_retries_enter() {
 }
 
 test_muse_admission_recover_clears_or_refuses() {
-  local dir log resp fb out clear_count i frozen
+  local dir log resp fb out clear_count frozen
   dir="$TMP_ROOT/muse-recover"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
   frozen=$(muse_admission_frozen)
   printf '%s' "$frozen" > "$resp/1.out"
   muse_admission_idle > "$resp/3.out"
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
-    bash -c '. "$0/bin/fm-backend.sh"
+    bash -c '. "$0/bin/backends/herdr.sh"
       rc=0
-      fm_backend_muse_admission_recover herdr default:w1:p2 || rc=$?
+      fm_backend_herdr_muse_admission_recover default:w1:p2 "echo after freeze" || rc=$?
       printf "rc=%s\n" "$rc"' "$ROOT" )
   [ "$out" = rc=0 ] || fail "recover should clear a non-empty composer under the banner, got '$out'; log: $(cat "$log")"
   clear_count=$(grep -c $'\x1f''ctrl+u' "$log" || true)
@@ -5135,9 +5135,9 @@ test_muse_admission_recover_clears_or_refuses() {
   : > "$log"; rm -f "$resp"/* "$resp"/.count; mkdir -p "$resp"
   muse_admission_idle > "$resp/1.out"
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
-    bash -c '. "$0/bin/fm-backend.sh"
+    bash -c '. "$0/bin/backends/herdr.sh"
       rc=0
-      fm_backend_muse_admission_recover herdr default:w1:p2 || rc=$?
+      fm_backend_herdr_muse_admission_recover default:w1:p2 "echo after freeze" || rc=$?
       printf "rc=%s\n" "$rc"' "$ROOT" )
   [ "$out" = rc=1 ] || fail "recover should miss when the banner is absent, got '$out'; log: $(cat "$log")"
   [ "$(grep -c $'\x1f''ctrl+u' "$log" || true)" -eq 0 ] || fail "an absent banner must not be cleared"
@@ -5145,9 +5145,9 @@ test_muse_admission_recover_clears_or_refuses() {
   : > "$log"; rm -f "$resp"/* "$resp"/.count; mkdir -p "$resp"
   printf '%s' "${frozen/❯ echo after freeze/❯}" > "$resp/1.out"
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
-    bash -c '. "$0/bin/fm-backend.sh"
+    bash -c '. "$0/bin/backends/herdr.sh"
       rc=0
-      fm_backend_muse_admission_recover herdr default:w1:p2 || rc=$?
+      fm_backend_herdr_muse_admission_recover default:w1:p2 "echo after freeze" || rc=$?
       printf "rc=%s\n" "$rc"' "$ROOT" )
   [ "$out" = rc=1 ] || fail "recover should leave an already-empty composer under the banner, got '$out'; log: $(cat "$log")"
   [ "$(grep -c $'\x1f''ctrl+u' "$log" || true)" -eq 0 ] || fail "an empty composer under the banner must not be cleared"
@@ -5156,27 +5156,23 @@ test_muse_admission_recover_clears_or_refuses() {
   printf '1\n' > "$resp/1.exit"
   printf '1\n' > "$resp/2.exit"
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
-    bash -c '. "$0/bin/fm-backend.sh"
+    bash -c '. "$0/bin/backends/herdr.sh"
       rc=0
-      fm_backend_muse_admission_recover herdr default:w1:p2 || rc=$?
+      fm_backend_herdr_muse_admission_recover default:w1:p2 "echo after freeze" || rc=$?
       printf "rc=%s\n" "$rc"' "$ROOT" )
   [ "$out" = rc=1 ] || fail "recover should miss when the pane cannot be read, got '$out'; log: $(cat "$log")"
 
   : > "$log"; rm -f "$resp"/* "$resp"/.count; mkdir -p "$resp"
   printf '%s' "$frozen" > "$resp/1.out"
-  i=1
-  while [ "$i" -le 20 ]; do
-    printf '%s' "$frozen" > "$resp/$((i * 2 + 1)).out"
-    i=$((i + 1))
-  done
+  muse_admission_draft > "$resp/3.out"
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
-    bash -c '. "$0/bin/fm-backend.sh"
+    bash -c '. "$0/bin/backends/herdr.sh"
       rc=0
-      fm_backend_muse_admission_recover herdr default:w1:p2 || rc=$?
+      fm_backend_herdr_muse_admission_recover default:w1:p2 "echo after freeze" || rc=$?
       printf "rc=%s\n" "$rc"' "$ROOT" )
   [ "$out" = rc=2 ] || fail "recover should report an unverified clear, got '$out'; log: $(cat "$log")"
   clear_count=$(grep -c $'\x1f''ctrl+u' "$log" || true)
-  [ "$clear_count" -eq 20 ] || fail "an unverified clear should use the press budget, got $clear_count ctrl+u"
+  [ "$clear_count" -eq 1 ] || fail "a changed draft must not receive another clear, got $clear_count ctrl+u"
 
   : > "$log"
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
@@ -5187,6 +5183,88 @@ test_muse_admission_recover_clears_or_refuses() {
   [ "$out" = rc=1 ] || fail "a non-herdr backend has no muse admission recovery, got '$out'"
   [ ! -s "$log" ] || fail "a non-herdr recover must not call herdr; log: $(cat "$log")"
   pass "fm_backend_muse_admission_recover: clears a stuck muse draft, refuses an empty or unreadable pane, and stays off other backends"
+}
+
+test_muse_admission_preserves_unproven_text() {
+  local dir log resp fb out shape frozen
+  frozen=$(muse_admission_frozen)
+  for shape in foreign unknown; do
+    dir="$TMP_ROOT/muse-$shape"; resp="$dir/responses"; log="$dir/log"
+    mkdir -p "$resp"
+    fb=$(make_herdr_fakebin "$dir")
+    printf '{"result":{"agent":{"agent":"muse"}}}\n' > "$resp/1.out"
+    case "$shape" in
+      foreign) printf '%s' "${frozen/echo after freeze/unrelated draft}" > "$resp/2.out" ;;
+      unknown) printf '%s\nmodal' "$frozen" > "$resp/2.out" ;;
+    esac
+    out=$(PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+      bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "echo after freeze" 2 0.01 0.01' "$ROOT")
+    [ "$out" = send-failed ] || fail "$shape draft under stale banner returned $out"
+    grep -Eq 'send-keys|send-text' "$log" && fail "$shape draft received input: $(cat "$log")"
+  done
+  pass "Muse preserves unrelated and unrecognized drafts under a stale warning"
+}
+
+test_muse_admission_missing_native_identity() {
+  local dir resp log fb out baseline
+  for baseline in idle working; do
+    dir="$TMP_ROOT/muse-no-id-$baseline"; resp="$dir/responses"; log="$dir/log"
+    mkdir -p "$resp"
+    fb=$(make_herdr_fakebin "$dir")
+    if [ "$baseline" = idle ]; then
+      printf '1\n' > "$resp/1.exit"
+      printf '{"result":{"agent":{"agent_status":"idle"}}}\n' > "$resp/6.out"
+    else
+      printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/1.out"
+      muse_admission_idle > "$resp/5.out"
+    fi
+    muse_admission_idle > "$resp/2.out"
+    printf '{"result":{"agent":{"agent_status":"%s"}}}\n' "$baseline" > "$resp/4.out"
+    muse_admission_frozen > "$resp/7.out"
+    muse_admission_frozen > "$resp/8.out"
+    out=$(PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+      FM_COMPOSER_HARNESS=muse bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "different text" 2 0.01 0.01' "$ROOT")
+    [ "$out" = send-failed ] && [ "$(grep -c 'send-keys' "$log")" -eq 1 ] \
+      || fail "$baseline missing identity must stop after one Enter without clearing changed text: $out $(cat "$log")"
+  done
+  pass "recorded Muse harness protects both submit paths when native identity is missing"
+}
+
+test_muse_admission_held_doorbell() {
+  local dir rec line frozen held_frame state refusal_at
+  for state in pending unknown; do
+    dir="$TMP_ROOT/muse-held-$state"; rec="$dir/task.inbox/001.msg"
+    mkdir -p "${rec%/*}"
+    printf 'harness=muse\n' > "$dir/task.meta"
+    (
+      local held_dir=$dir rc
+      . "$ROOT/bin/fm-backend.sh"
+      . "$ROOT/bin/fm-task-inbox-lib.sh"
+      fm_backend_source herdr
+      line=$(fm_task_inbox_doorbell_line "$rec")
+      frozen=$(muse_admission_frozen)
+      frozen=${frozen/echo after freeze/"$line"}
+      held_frame=${frozen#*$'\n\n'}
+      refusal_at=1
+      [ "$state" = pending ] || refusal_at=2
+      fm_backend_agent_state() { printf alive; }
+      fm_backend_busy_state() { printf idle; }
+      fm_backend_composer_state() { printf '%s' "$state"; }
+      fm_backend_capture() { printf '%s' "$held_frame"; }
+      fm_backend_herdr_agent_identity_raw() { return 1; }
+      fm_backend_herdr_visible_capture_ansi() {
+        if grep -q C-u "$held_dir/keys"; then muse_admission_idle
+        elif [ "$(grep -c Enter "$held_dir/keys")" -ge "$refusal_at" ]; then printf '%s' "$frozen"
+        else printf '%s' "$held_frame"; fi
+      }
+      fm_backend_herdr_send_key() { printf '%s\n' "$2" >> "$held_dir/keys"; }
+      : > "$held_dir/keys"
+      rc=0
+      _fm_task_inbox_ring_once herdr default:w1:p2 "$rec" || rc=$?
+      [ "$rc" = 2 ] && [ "$(grep -c Enter "$held_dir/keys")" -eq "$refusal_at" ] && [ "$(tail -1 "$held_dir/keys")" = C-u ]
+    ) || fail "held $state doorbell should report refusal and stop: $(cat "$dir/keys")"
+  done
+  pass "held Muse doorbells stop on admission refusal after either Enter"
 }
 
 test_send_text_submit_replays_literal_send_stderr() {
@@ -7065,6 +7143,9 @@ test_send_text_submit_muse_admission_banner_is_send_failed
 test_send_text_submit_muse_preexisting_banner_clears_before_type
 test_send_text_submit_muse_pending_without_banner_retries_enter
 test_muse_admission_recover_clears_or_refuses
+test_muse_admission_preserves_unproven_text
+test_muse_admission_missing_native_identity
+test_muse_admission_held_doorbell
 test_send_text_submit_replays_literal_send_stderr
 test_send_text_submit_popup_autocomplete_requires_second_enter
 test_send_text_submit_refuses_confirming_enter_on_exit_picker

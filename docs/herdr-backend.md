@@ -718,11 +718,14 @@ Dated measurement: docs/verification/runtime-backends.md "Claude payload proof u
 Other harnesses, and panes with no native identity, skip this proof and keep the type-then-Enter path.
 They skip it because their paste placeholders and composer shapes are not live-verified.
 
-Muse is the one exception on the Herdr submit path.
-A Muse pane that shows the turn-admission warning is not given another Enter.
-The adapter clears the stuck draft with Ctrl+U and reports send-failed, both before a new type and after Enter when the warning appears.
-A Muse composer that is already empty under that warning is typed as usual.
-Any other harness does not take this read.
+For Muse, Herdr uses the recorded harness when the native identity is missing.
+A warning can remain after the rejected draft is gone.
+Before typing, the adapter proceeds if the composer is already empty.
+If the warning covers the exact outgoing text, the adapter sends Ctrl+U once and continues only after it verifies an empty composer.
+It leaves unrelated or unrecognized drafts untouched and returns `send-failed`.
+After Enter, a refusal with a retained draft returns `send-failed` even if clearing the matching draft succeeds.
+A held inbox doorbell also stops on a refusal before or after either Enter.
+Exit and relaunch preserve pending drafts because they cannot prove who submitted them.
 
 ### Submit confirmation
 

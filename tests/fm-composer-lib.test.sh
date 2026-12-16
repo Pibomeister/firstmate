@@ -624,12 +624,6 @@ test_matrix_muse_placeholder_wrap_ellipsis_and_admission() {
   [ "$out" = unknown ] || fail "cursor off a wrapped muse body must stay unknown, got '$out'"
   out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
   [ -z "$out" ] || fail "a wrapped muse suggestion must extract as no content, got '$out'"
-  screen=$'── Voice input (⌥ + v\nto start) ────────\n❯\n'"$sep"$'\n'"$footer"
-  assert_screen "muse wrapped voice-input title" empty "$CAPS_STYLED" "$screen"
-  screen="$rule"$'\n❯ Ask to monitor a running build or log and get pinged on changes\n'"$sep"$'\n'"$footer"$'\n'"$banner"
-  assert_screen "muse suggestion with the admission banner below the footer" empty "$CAPS_STYLED" "$screen"
-  screen="$rule"$'\n❯ real draft text\n'"$sep"$'\n'"$footer"$'\n'"$banner"
-  assert_screen "muse typed draft with the admission banner below the footer" pending "$CAPS_STYLED" "$screen"
   screen="$rule"$'\n❯ Ask to monitor a running build or log and get pinged on changes right now\n'"$sep"$'\n'"$footer"
   assert_screen "muse extended suggestion stays pending" pending "$CAPS_STYLED" "$screen"
   screen="$rule"$'\n❯ fix the login bug\nwas typed across two rows\n'"$sep"$'\n'"$footer"
