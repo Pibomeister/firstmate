@@ -432,9 +432,9 @@ status_is_paused_or_captain_held() {  # <status-line>
 # including the stated default key a keyless decision shares - does not end the
 # pause. Only a resolved line for the pause's own phase key (the keyed
 # activity fold's key, where a keyless line is its own phase) retracts it, as
-# does any other later event. A captain-held line counts only while it is the
-# latest event. Bounded like last_status_line: only a tail window made wholly of
-# resolved events widens the read to the whole file.
+# does any other later worker event. A captain-held line counts only while it
+# is the latest worker event. Both scans skip unread-steer events and widen
+# the read when the tail lacks the worker event needed to decide the wait.
 status_declared_wait_line() {  # <status-file>
   local f=$1 last verb resolve legacy_re
   last=$(_fm_latest_status_event "$f" worker)
@@ -702,7 +702,9 @@ status_event_recorded() {  # <status-file> <new-status-line>
 # statement of the status-fold contract that fixes this - a needs-decision/blocked
 # line OPENS a keyed decision, and an explicit resolution or a verified
 # captain-held backlog transfer referencing that key CLOSES it.
-# Ship/scout terminal declarations supersede stale log decisions; a secondmate's
+# Ship/scout terminal declarations supersede stale worker decisions. The inbox
+# reserves unread-steer-<digits> across terminal events until the matching
+# acknowledgement from bin/fm-task-inbox-lib.sh. A secondmate's
 # terminal event may describe other work and cannot close an unrelated decision.
 # Who WRITES the closing line is owned elsewhere: the answering firstmate closes
 # at answer time through fm-send's --resolve-key (bin/fm-send.sh header), and a
@@ -1190,11 +1192,13 @@ status_open_decisions() {  # <status-file> [<kind>]
 }
 
 # Resolve the log's current declaration at one boundary for crew-state consumers.
-# Any decision the fold still holds open wins over unrelated events, and the
+# In worker mode, ignore unread-steer blockers and acknowledgements so delivery
+# bookkeeping cannot mask a worker declaration.
+# Any remaining open decision wins over unrelated events, and the
 # fold's most recently opened record supplies it; a standing declared wait, then
 # the latest recognized event, stands when nothing is open.
 # Actual run/pane evidence is still reconciled by fm-crew-state.sh.
-status_current_line() {  # <status-file> <kind>
+status_current_line() {  # <status-file> <kind> [worker]
   local open='' key verb note current=''
   status_open_decisions_into open "$1" "$2"
   while IFS=$'\t' read -r key verb note; do
@@ -1259,7 +1263,7 @@ fm_task_record_is_finished() {  # <meta-file>
 # pending-reply escalation or a refuted-claim blocker), a
 # `remote-reply-continuity-` key is the parent's own blocker about a broken
 # remote reply mirror
-# (bin/fm-procevent-remote-reply.sh), an `unread-steer-` key is the supervisor's
+# (bin/fm-procevent-remote-reply.sh), an `unread-steer-<digits>` key is the supervisor's
 # blocker for an unacknowledged steering-inbox record (bin/fm-task-inbox-lib.sh),
 # a `captain-hold-` key relays a child
 # decision a secondmate escalated to the captain (bin/fm-captain-hold.sh) while
@@ -1319,7 +1323,7 @@ EOF
 # 0, printing `blocked` or `needs-decision`, when the task's newest status event
 # is a line of that verb that the worker wrote and that is still open: its key
 # must still hold that verb in status_open_decisions after excluding reserved
-# namespaces, remote-reply-continuity-, unread-steer-, and captain-hold-. Unlike
+# namespaces, remote-reply-continuity-, unread-steer-<digits>, and captain-hold-. Unlike
 # status_own_open_decisions, this includes a worker's `human-step-` key, so an
 # idle worker whose last line reports one is bounded like any blocker.
 # Only the newest event is read, so any later line ends it - a

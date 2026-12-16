@@ -194,7 +194,8 @@
 #      reading that row could not be bound to, so a single line never labels one
 #      run's outcome with another run's identity, and never asserts a second,
 #      earlier run the unbindable row does not prove.
-#   3. Reconcile the status log through fm-classify-lib.sh's status_current_line:
+#   3. Reconcile the status log through fm-classify-lib.sh's status_current_line
+#      in worker mode:
 #      open decisions survive unrelated events and continuation prose cannot
 #      hide a declaration. Ship/scout terminal declarations supersede stale log
 #      decisions. If it says needs-decision/blocked but

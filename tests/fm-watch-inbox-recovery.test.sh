@@ -67,7 +67,14 @@ recover_check() {  # <case-dir>  (RECOVER_CAPTURE replaces the idle pane)
     FM_FAKE_TMUX_CAPTURE="${RECOVER_CAPTURE:-$(idle_capture "$1")}" FM_TASK_INBOX_GRACE_SECS="${RECOVER_GRACE_SECS:-0}" FM_TASK_INBOX_RING_MAX="${RECOVER_RING_MAX:-0}" \
     FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS="${RECOVER_AGE_SECS-999999999}" \
     FM_CONTROL_BIN="$1/fakebin/fm-control" FM_CONTROL_LOG="$1/control.log" FM_HOME="$1/home" \
-    bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$1/check.out" 2>&1
+    bash -c '
+      . "$1" || exit 1
+      if [ -n "$2" ]; then
+        frozen_now=$2
+        fm_epoch_seconds_to() { printf -v "$1" "%s" "$frozen_now"; }
+      fi
+      inbox_steer_check sess:fm-t1 t1
+    ' _ "$WATCH" "${2:-}" > "$1/check.out" 2>&1
 }
 
 recover_wakes() { cat "$1/state/.wake-queue" 2>/dev/null | grep -c 'unread firstmate instruction' || true; }
@@ -286,11 +293,13 @@ age_by() {  # <path> <seconds>: set the mtime that many seconds in the past
 # (no slot, no interrupt, no doorbell, no alarm) and the first recovery
 # follows once the record is past the default 300 s bound.
 test_watcher_recovery_waits_for_the_charter_bound() {
-  local dir rec
+  local dir rec now
   dir=$(recover_case recover-bound "kind=secondmate" "harness=codex")
   rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "routed ask")
+  # Keep both polls before the deadline even on a slow host.
   age_by "$rec" 290
-  recover_check "$dir"; recover_check "$dir"
+  now=$(python3 -c 'import os, sys; print(int(os.stat(sys.argv[1]).st_mtime) + 290)' "$rec")
+  recover_check "$dir" "$now"; recover_check "$dir" "$now"
   [ "$(recover_interrupts "$dir")" = 0 ] && [ "$(recover_rings "$dir")" = 0 ] && [ "$(recover_wakes "$dir")" = 0 ] \
     || fail "a 290 s record was interrupted, rung or alarmed before the bound:"$'\n'"$(cat "$dir/control.log" "$dir/send.log" "$dir/state/.wake-queue" 2>/dev/null)"
   [ ! -e "$dir/state/t1.inbox/.recover-state" ] || fail "a record younger than the bound claimed a recovery slot"

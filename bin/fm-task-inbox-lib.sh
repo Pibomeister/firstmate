@@ -33,7 +33,7 @@
 #                              one per line, so later polls suppress another
 #                              escalation for them and move to the next record
 #   <task>.inbox/.age-escalated  names of secondmate records already reported
-#                              at the age ceiling; they stay on the ladder
+#                              by age; they remain eligible for recovery
 #   <task>.inbox/.retry-ring   name of a fire-and-forget record still owed its
 #                              one retry ring (fm_task_inbox_mark_retry)
 #   <task>.inbox/.recover-state  automatic secondmate recovery budget:
@@ -96,8 +96,7 @@
 # FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS (default 300) is due `escalate-age`
 # once, after the ring budget and its grace period, so the watcher surfaces it
 # without another interrupt. That report is recorded in .age-escalated, not
-# .escalated, so the record then continues on the ring ladder and automatic
-# recovery. Younger records and other kinds stay on the ladder.
+# .escalated, so the record remains eligible for automatic recovery.
 # Fire-and-forget retries stay outside that ceiling.
 # This library owns the schedule, durable budgets, and escalation marker.
 #
@@ -107,9 +106,9 @@
 # FM_TASK_INBOX_RECOVER_MAX (2) times for the same ladder record of the same
 # worker generation, and never before that record is
 # FM_TASK_INBOX_RECOVER_AFTER seconds old (the charter's 5-minute
-# acknowledgement allowance, bin/fm-brief.sh). Each recovery is persisted
-# before it runs and renews grace, so the acknowledgement stays the
-# only progress proof and a crash can never repeat a slot. The first slot
+# acknowledgement allowance, bin/fm-brief.sh). Persisting each slot before
+# recovery prevents a crash from repeating it. Recovery renews grace without
+# resetting the re-ring count. Only acknowledgement proves progress. The first slot
 # rings without interrupting when the parent channel already proves an answer
 # to that exact record (fm_task_inbox_record_answered). With both slots spent,
 # the ordinary single escalation follows. Records are never moved, edited or
@@ -1018,7 +1017,7 @@ fm_task_inbox_clear_retry() {  # <state-dir> <task-id> <record-path>
 #                             or every waiting record already escalated)
 #   ring <record-path>        one doorbell re-ring is due
 #   escalate <record-path> <count>   attempt budget spent; surface as stale
-#   escalate-age <record-path> <seconds>  secondmate age ceiling; report once, ladder continues
+#   escalate-age <record-path> <seconds>  report secondmate age once before recovery
 #   retry <record-path>       a fire-and-forget record's one retry ring is due
 # An empty inbox also resets the ladder bookkeeping so the next message starts
 # a fresh ladder.
@@ -1093,7 +1092,7 @@ EOF
 # A concurrently removed inbox is a successful no-op; otherwise failure means
 # the caller must surface the unwritable ladder while the record remains
 # unhandled.
-fm_task_inbox_record_ring() {  # <state-dir> <task-id> <record-path>
+fm_task_inbox_record_ring() {  # <state-dir> <task-id> <record-path> [increment]
   local dir base ladder rec_base count last increment=${4:-1}
   dir=$(fm_task_inbox_dir "$1" "$2")
   base=${3##*/}
@@ -1145,7 +1144,7 @@ fm_task_inbox_recover_next() {  # <state-dir> <task-id> <record-path> <spawn-gen
   count=$(_fm_task_inbox_recover_count "$1" "$2" "$3" "$gen")
   [ "$count" -lt "$FM_TASK_INBOX_RECOVER_MAX" ] || return 1
   now=$(date +%s)
-  # The slot is written last, so a failed restart never leaves it claimed.
+  # Write the slot last so a failed grace or busy reset leaves it unclaimed.
   fm_task_inbox_record_ring "$1" "$2" "$3" 0 || return 2
   rm -f "$dir/.busy-state" 2>/dev/null || return 2
   { printf '%s\t%s\t%s\t%s\n' "$base" "$((count + 1))" "$now" "$gen" > "$dir/.recover-state"; } 2>/dev/null || return 2
