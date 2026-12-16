@@ -3988,7 +3988,7 @@ status_latest_done_pr_into() {
   if [ -f "$2" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
       status_line_verb "$line" verb
-      if [ "$verb" = done ]; then ready=$line; fi
+      if [ "$verb" = "done" ]; then ready=$line; fi
     done < "$2" || return 1
     if [ -n "$ready" ]; then
       status_line_note "$ready" note

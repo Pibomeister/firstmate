@@ -1439,7 +1439,7 @@ snapshot_prescreen_stale_metas() {
 }
 
 snapshot_filter_stale_metas() {
-  local meta id status_file captured kept=0
+  local meta id status_file captured
   local -a retained=()
   for meta in ${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"}; do
     snapshot_meta_id_into id "$meta"
@@ -1461,11 +1461,10 @@ snapshot_filter_stale_metas() {
         fi
       fi
     fi
-    retained[kept]=$meta
-    kept=$((kept + 1))
+    retained+=("$meta")
   done
   SNAPSHOT_TASK_METAS=(${retained[@]+"${retained[@]}"})
-  SNAPSHOT_TASK_META_COUNT=$kept
+  SNAPSHOT_TASK_META_COUNT=${#retained[@]}
 }
 
 # Current-state and endpoint reads are independent observations. Start each
