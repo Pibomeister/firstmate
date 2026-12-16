@@ -1568,7 +1568,7 @@ if [ "$HAVE_RUN" = 1 ]; then
   # without touching the shared daemon.
   case "$LOG_VERB" in
     needs-decision|blocked)
-      LOG_LATEST=$(last_status_line "$LOG")
+      LOG_LATEST=$(_fm_latest_status_event "$LOG" worker)
       if [ "$LOG_VERB" = blocked ] \
         && [ "$(status_line_verb "$LOG_LATEST")" = blocked ] \
         && log_reports_daemon_socket_down "$LOG_LATEST"; then

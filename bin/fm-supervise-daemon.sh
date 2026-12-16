@@ -484,7 +484,7 @@ classify_stale() {  # <window> <state> [<span-record> <span-status>]
       "$(overdue_delivered_key "$state" "$task")")
     rc=$?
   fi
-  last=$(last_status_line "$state/$task.status")
+  last=$(_fm_latest_status_event "$state/$task.status" worker)
   if [ "$rc" -eq 2 ]; then
     printf 'escalate|unreadable status span for %s' "$task"
     return
@@ -1958,7 +1958,7 @@ handle_wake() {  # <reason> <state>
       # wake, escalates a wedge.
       if [ "$kind" = "stale" ]; then
         task=$(window_to_task "$arg" "$state")
-        last=$(last_status_line "$state/$task.status")
+        last=$(_fm_latest_status_event "$state/$task.status" worker)
         # Clear wedge aging only for terminal (or legacy free-text) captain lines.
         # Nonterminal progress verbs keep possible-wedge markers even if free text
         # once looked captain-relevant or was written into a seen marker.

@@ -3571,13 +3571,13 @@ _fm_status_open_decision_origins() {  # <status-file> [<kind>]
           esac
         fi
         ;;
-      "$resolve"|"$held")
-        _fm_open_set_has "$after" "$key" || origins=$(_fm_decision_origin_drop "$origins" "$key")
-        ;;
     esac
     open=$after
   done < "$f"
-  printf '%s' "$origins"
+  while IFS=$'\t' read -r key number; do
+    _fm_open_set_has "$open" "$key" || continue
+    printf '%s\t%s\n' "$key" "$number"
+  done <<< "$origins"
 }
 
 status_span_first_actionable_record() {  # <status-file> <start-offset> [record-var] [needs-decision-var] [ignored-blocked-key]
@@ -4021,6 +4021,6 @@ signal_crew_provably_working() {  # <file> ...
 # while the away-mode daemon applies its persistence recheck.
 stale_is_terminal() {  # <window> <state>
   local win=$1 state=$2 last
-  last=$(last_status_line "$state/$(window_to_task "$win" "$state").status")
+  last=$(_fm_latest_status_event "$state/$(window_to_task "$win" "$state").status" worker)
   [ -n "$last" ] && status_is_captain_relevant "$last"
 }

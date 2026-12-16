@@ -718,6 +718,25 @@ test_unread_steer_preserves_worker_wait() {
 
 test_unread_steer_preserves_worker_wait
 
+test_terminal_span_keeps_only_surviving_origins() {
+  local f kind terminal record needs
+  local blocker='blocked [key=unread-steer-001]: unread steer 001.msg: check release'
+  for kind in ship scout; do
+    for terminal in done failed; do
+      f="$(case_dir "span-$kind-$terminal")/task.status"
+      printf 'kind=%s\n' "$kind" > "${f%.status}.meta"
+      printf '%s\n' 'needs-decision [key=release]: approve' "$blocker" "$terminal: shipped" > "$f"
+      assert_equals $'unread-steer-001\t2' "$(_fm_status_open_decision_origins "$f" "$kind")" "closed release origin survived $terminal"
+      status_span_first_actionable_record "$f" 0 record needs || fail "missing $kind terminal span"
+      assert_equals "$blocker ; $terminal: shipped" "$(printf '%s' "$record" | cut -f3-)" "closed decision surfaced after $terminal"
+      assert_equals 0 "$needs" "closed release decision requested an answer"
+    done
+  done
+  pass "ship and scout terminal spans report only surviving decision origins"
+}
+
+test_terminal_span_keeps_only_surviving_origins
+
 test_inbox_events_leave_completion_visible() {
   local d kind terminal gen
   for kind in ship scout promoted; do
