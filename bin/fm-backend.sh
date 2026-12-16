@@ -1777,8 +1777,12 @@ fm_backend_windowless_tmux_record() (
     0:|1:tmux) ;;
     *) return 1 ;;
   esac
+  case "$(grep -c '^spawn_gen=' "$meta"):$(fm_meta_get "$meta" spawn_gen)" in
+    0:|1:legacy-?*) ;;
+    *) return 1 ;;
+  esac
   for be in $FM_BACKEND_KNOWN; do
-    [ "$be" = tmux ] || keys="$keys|^${be}_"
+    keys="$keys|^${be}_"
   done
   LC_ALL=C grep -Eq "$keys" "$meta" || rc=$?
   [ "$rc" = 1 ] || return 1

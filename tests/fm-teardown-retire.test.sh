@@ -118,6 +118,25 @@ run_retire() {  # <case-dir> <args...>
     bash "$TEARDOWN" "$@"
 }
 
+test_current_tmux_record_with_empty_window_keeps_its_slot_and_refuses_retirement() {
+  local case_dir id=task-merged meta out
+  case_dir=$(make_retire_case damaged-window "$id" https://github.com/o/r/pull/42)
+  install_fake_gh "$case_dir/fakebin" merged
+  meta="$case_dir/state/$id.meta"
+  sed 's/^window=.*/window=/' "$meta" > "$case_dir/damaged.meta"
+  sed '/^pr=/d' "$case_dir/damaged.meta" > "$meta"
+  rm "$case_dir/state/$id.status"
+  out=$(FM_HOME="$case_dir" bash "$ROOT/bin/fm-afk-contract.sh" live-workers) || fail "worker count failed"
+  assert_equals 1 "$out" "empty window released a current tmux worker's slot"
+  cp "$case_dir/damaged.meta" "$meta"
+  if out=$(FM_TEST_ENDPOINT=live run_retire "$case_dir" "$id" --retire 2>&1); then
+    fail "retired a current tmux record with no window name"
+  fi
+  assert_contains "$out" "missing, empty, or ambiguous window endpoint" "retirement skipped endpoint validation: $out"
+  cmp -s "$case_dir/damaged.meta" "$meta" || fail "refusal changed the damaged record"
+  pass "a current tmux record with an empty window keeps its slot and refuses retirement"
+}
+
 test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched() {
   local case_dir id=task-merged url="https://github.com/o/r/pull/42" sha out rc=0 archive
   case_dir=$(make_retire_case merged "$id" "$url")
@@ -356,6 +375,7 @@ test_retire_preserves_unlaunched_reservation() {
 }
 
 fm_test_run \
+  test_current_tmux_record_with_empty_window_keeps_its_slot_and_refuses_retirement \
   test_retire_preserves_unlaunched_reservation \
   test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched \
   test_retire_archives_closed_unmerged_pr_without_deleting_unlanded_work \
