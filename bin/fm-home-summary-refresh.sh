@@ -423,8 +423,11 @@ if [ "$HOME_SUMMARY_MODE" = record-deadline ]; then
   case "$record_now" in ''|*[!0-9]*) exit 0 ;; esac
   fm_lock_try_acquire "$REFRESH_LOCK" || exit 0
   backoff_read
-  # One second of slack covers the parent starting just before the worker.
-  if [ "$BACKOFF_NEXT" -le $((record_now - attempt_age - 1)) ]; then
+  # A failure recorded during this attempt is due at least BACKOFF_BASE after
+  # the attempt started, so an earlier due (an expired backoff that let this
+  # attempt start, even in that same second) means nothing was recorded. One
+  # second of slack covers the parent starting just before the worker.
+  if [ "$BACKOFF_NEXT" -lt $((record_now - attempt_age + BACKOFF_BASE - 1)) ]; then
     backoff_record_failure "$record_now"
   fi
   fm_lock_release "$REFRESH_LOCK" || true
