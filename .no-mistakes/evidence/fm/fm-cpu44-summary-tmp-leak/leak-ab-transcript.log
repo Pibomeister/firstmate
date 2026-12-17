@@ -1,0 +1,46 @@
+== 1. SIGKILL the worker 5 times mid-collection (4 lanes, real producer)
+BEFORE: rc=137 leaked=2 rc=137 leaked=4 rc=137 leaked=6 rc=137 leaked=8 rc=137 leaked=10
+BEFORE: next refresh exit=0 leaked=10 ledger_mode=600 lanes_in_ledger=0 valid_json=fm-secondmate-home-summary.v1
+    .fleet-observation-secondmate-home-summary
+    .home-summary-error.A9JnZD
+    .home-summary-error.ALQRqi
+    .home-summary-error.FCOBQF
+    .home-summary-error.J80CyX
+    .home-summary-error.tKhP4j
+    .home-summary.json.LqbSgk
+    .home-summary.json.NgW8tt
+    .home-summary.json.UYkFTV
+    .home-summary.json.eaeKgi
+    .home-summary.json.xFLN6J
+    home-summary.json
+AFTER: rc=137 leaked=2 rc=137 leaked=2 rc=137 leaked=2 rc=137 leaked=2 rc=137 leaked=2
+AFTER: next refresh exit=0 leaked=0 ledger_mode=600 lanes_in_ledger=0 valid_json=fm-secondmate-home-summary.v1
+    .fleet-observation-secondmate-home-summary
+    home-summary.json
+== 2. Deadline grace-KILL: chmod hangs ignoring TERM during publish (--best-effort, 6s deadline); failure record must stay
+BEFORE: attempt 1 exit=0 leaked=1
+BEFORE: attempt 2 exit=0 leaked=2
+BEFORE: attempt 3 exit=0 leaked=3
+    log: [2026-12-17T18:51:22Z] refresh exceeded its 6-second deadline in stage publish (stages: lock-wait@0 producer@1 backlog@1 task-observation@1 task-rows@1 contributions@1 summary@1 validate@1 publish@1)
+    log: [2026-12-17T18:51:32Z] refresh exceeded its 6-second deadline in stage publish (stages: lock-wait@0 producer@0 backlog@0 task-observation@1 task-rows@1 contributions@1 summary@1 validate@1 publish@1)
+    log: [2026-12-17T18:51:41Z] refresh exceeded its 6-second deadline in stage publish (stages: lock-wait@0 producer@0 backlog@0 task-observation@0 task-rows@0 contributions@0 summary@0 validate@1 publish@1)
+AFTER: attempt 1 exit=0 leaked=1
+AFTER: attempt 2 exit=0 leaked=1
+AFTER: attempt 3 exit=0 leaked=1
+    log: [2026-12-17T18:51:22Z] refresh exceeded its 6-second deadline in stage publish (stages: lock-wait@0 producer@1 backlog@1 task-observation@1 task-rows@1 contributions@1 summary@1 validate@1 publish@1)
+    log: [2026-12-17T18:51:32Z] refresh exceeded its 6-second deadline in stage publish (stages: lock-wait@0 producer@0 backlog@0 task-observation@0 task-rows@1 contributions@1 summary@1 validate@1 publish@1)
+    log: [2026-12-17T18:51:41Z] refresh exceeded its 6-second deadline in stage publish (stages: lock-wait@0 producer@0 backlog@0 task-observation@0 task-rows@0 contributions@0 summary@0 validate@1 publish@1)
+== 3. Existing leaked files, log, backoff, locks in a home are not deleted (AFTER)
+ rc=137
+refresh exit=0
+old files remaining=400 (seeded 400), contents+log unchanged=yes
+failed best-effort exit=0 backoff: failures=1 next=1797533545 ; log lines=2; old files=400
+attempt during backoff: skipped, record kept
+== 4. Contention (AFTER): 8 direct + 8 best-effort refreshes racing 8 fleet snapshots
+non-zero exits=0 stderr=[] log=[] backoff=none temps=0 ledger=fm-secondmate-home-summary.v1
+== 5. Symlink planted at the fixed name (AFTER)
+exit=0 victim=[precious] ledger is regular file=yes temps=0
+
+real	1m15.448s
+user	0m46.537s
+sys	1m13.290s

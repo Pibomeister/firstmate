@@ -1,0 +1,11 @@
+1..1
+.home-summary-error.EZILdS
+.home-summary-error.XzcKnd
+.home-summary-error.rb5zwo
+.home-summary-refresh.lock
+.home-summary-refresh.lock.owner.tfk7Si
+.home-summary.json.7OhCBd
+.home-summary.json.QCoeLg
+.home-summary.json.sfxCyz
+not ok - three KILLed refresh workers left 6 publication temporaries in state/
+rc=1

@@ -1,0 +1,10 @@
+version lanes process_starts_per_refresh   cpu_ms_mean  wall_ms_mean
+BEFORE  0     median 168 [168-168]         821          794
+AFTER   0     median 169 [169-169]         817          785
+BEFORE  4     median 448 [448-451]         2752         1496
+AFTER   4     median 451 [448-455]         2824         1520
+BEFORE  8     median 720 [719-721]         5540         1991
+AFTER   8     median 721 [719-729]         5327         1931
+BEFORE per lane (8-lane minus 0-lane, /8): 69.0 process starts, 590 ms CPU per refresh
+AFTER per lane (8-lane minus 0-lane, /8): 69.0 process starts, 564 ms CPU per refresh
+ledger check (8 lanes, AFTER): {"state":"unknown","valid":false,"counts":{"active_children":0,"decisions_open":0,"holds":0,"queued":0,"landed":0,"endpoints":8}}
