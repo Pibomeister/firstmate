@@ -231,6 +231,13 @@
 #   check: rejected unauthenticated PR poll retirement receipts: <paths>
 #                          invalid pending retirements were preserved without
 #                          running a check or removing poll artifacts
+#   check: ak learn <problem>
+#                          the heartbeat read the ak learn scheduled tick's
+#                          health.json and found its failure alert raised, no
+#                          tick for FM_AK_LEARN_STALE_SECS, or no usable record
+#                          although ak learn is set up; primary home only, once
+#                          per episode (fm_health_ak_learn_episode in
+#                          bin/fm-health-lib.sh), and silent without ak learn
 #   heartbeat              fleet-scan backstop found an unsurfaced captain-relevant
 #                          status, unless afk is active
 #   check: inactive-outcome bounded poll-loop reconciliation found a suspicious
@@ -533,6 +540,10 @@ WATCHER_STALE_GRACE=${FM_WATCHER_STALE_GRACE:-${FM_GUARD_GRACE:-$(fm_poll_derive
 WATCHER_STALL_BOUND=$(fm_watcher_stall_bound "$POLL")
 HEARTBEAT=${FM_HEARTBEAT:-600}        # base seconds between heartbeat scans
 HEARTBEAT_MAX=${FM_HEARTBEAT_MAX:-7200}  # heartbeat backoff cap
+# ak learn's runtime directory, resolved as ak learn does; set but empty is off.
+AK_LEARN_DIR=${FM_AK_LEARN_DIR-${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/agent-kit/learn}
+AK_LEARN_STALE_SECS=${FM_AK_LEARN_STALE_SECS:-3600}  # its tick runs every 15 minutes
+case "$AK_LEARN_STALE_SECS" in *[!0-9]*|0*) AK_LEARN_STALE_SECS=3600 ;; esac
 CHECK_INTERVAL=${FM_CHECK_INTERVAL:-300}  # seconds between *.check.sh sweeps
 CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}     # seconds allowed per *.check.sh
 # Expensive idle collection (the home summary and the heartbeat ledger) runs on
@@ -5574,6 +5585,26 @@ heartbeat_open_work() {
   fm_health_open_work "$FM_HOME" "$(fm_watch_now)" "$STATE"
 }
 
+# heartbeat_ak_learn_check: raise one check wake per ak learn health episode.
+# state/.ak-learn-alarm holds the episode already reported and goes away when
+# the tick is healthy again, so the next problem is reported afresh.
+heartbeat_ak_learn_check() {
+  local marker="$STATE/.ak-learn-alarm" now seen='' reason
+  [ ! -e "$FM_HOME/.fm-secondmate-parent" ] || return 0
+  fm_watch_now now
+  fm_health_ak_learn_episode "$AK_LEARN_DIR" "$now" "$AK_LEARN_STALE_SECS"
+  if [ -z "$FM_AK_LEARN_EPISODE" ]; then
+    [ ! -e "$marker" ] || rm -f "$marker"
+    return 0
+  fi
+  [ ! -f "$marker" ] || IFS= read -r seen < "$marker" || true
+  [ "$seen" != "$FM_AK_LEARN_EPISODE" ] || return 0
+  reason="check: $FM_AK_LEARN_REASON"
+  fm_wake_append check ak-learn-health "$reason" || exit 1
+  printf '%s\n' "$FM_AK_LEARN_EPISODE" > "$marker" || exit 1
+  wake "$reason"
+}
+
 heartbeat_scan_finds_actionable() {
   local f task record rest endpoint ident rc found=1 sig marker exclude
   # Same self-home exclusion as scan_signals: a remote mate's parent channel
@@ -7481,6 +7512,8 @@ EOF
     fi
   fi
   if [ "$(age_of "$STATE/.last-heartbeat")" -ge "$hb" ]; then
+    # Before the schedule advances, so an alarm's exit leaves this heartbeat due.
+    heartbeat_ak_learn_check
     # Triage: in always-on mode a heartbeat is benign unless the cheap fleet-scan
     # turns up a captain-relevant status the per-wake path missed. Absorb the
     # no-change case (advance the schedule and back off exactly as wake() would,
