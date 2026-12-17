@@ -101,8 +101,8 @@ wait_summary_cycles() {  # <home> <pid> <count> [limit-ticks]
   done
 }
 
-assert_summary_idle_launches() {  # <jitter|failure|busy|loaded-idle|loaded-status>
-  local mode=$1 home runs hook interval jitter wanted i=0 first_beat last_beat gaps epoch
+assert_summary_idle_launches() {  # <jitter|failure|busy|busy-paced|loaded-idle|loaded-status>
+  local mode=$1 home runs hook interval jitter wanted i=0 first_beat last_beat gaps epoch busy_launches=0
   home=$TMP_ROOT/scheduler-$mode
   runs=$home/refresh-starts
   hook=$home/refresh-boundary.sh
@@ -135,7 +135,9 @@ fm_test_refresh_boundary() {
         epoch=${FM_WATCH_NOW:-$(date +%s)}
         printf '%s\n' "$epoch" >> "$FM_TEST_SUMMARY_RUNS"
         [ "$FM_TEST_SUMMARY_MODE" != failure ] || exit 1
-        [ "$FM_TEST_SUMMARY_MODE" != busy ] || [ ! -e "$FM_HOME/busy" ] || exit 75
+        case "$FM_TEST_SUMMARY_MODE" in
+          busy|busy-paced) [ ! -e "$FM_HOME/busy" ] || exit 75 ;;
+        esac
         jq --argjson epoch "$epoch" '.generated_epoch=$epoch' \
           "$FM_HOME/seed-summary.json" > "$FM_HOME/state/home-summary.next" || exit 1
         mv "$FM_HOME/state/home-summary.next" "$FM_HOME/state/home-summary.json"
@@ -156,6 +158,7 @@ SH
   interval=30 jitter=25 wanted=2
   [ "$mode" != failure ] || { interval=6; jitter=0; wanted=3; }
   [ "$mode" != busy ] || { interval=999; jitter=0; wanted=4; : > "$home/busy"; }
+  [ "$mode" != busy-paced ] || { interval=8; jitter=0; wanted=4; : > "$home/busy"; }
   epoch=$(date +%s)
   set_summary_clock "$home" "$epoch"
   printf '10 0.00 0.00\n' > "$home/load"
@@ -255,6 +258,30 @@ SH
       done
       [ -e "$home/state/home-summary.json" ] || fail "the summary never published once the other snapshot finished"
       ;;
+    busy-paced)
+      i=0
+      while [ ! -s "$runs" ] && [ "$i" -lt 300 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ -s "$runs" ] || fail "the paced busy summary never made its first launch"
+      # Every launch in these polls exits 75, as when another collection holds
+      # the home for a long time. Count polls, not seconds: a fixture poll can
+      # take several seconds on a loaded host.
+      wait_summary_cycles "$home" "$WATCH_PID" 12 \
+        || fail "the paced busy summary watcher stopped completing polls"
+      busy_launches=$(wc -l < "$runs" | tr -d ' ')
+      rm -f "$home/busy"
+      i=0
+      while [ ! -e "$home/state/home-summary.json" ] && [ "$i" -lt 300 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ -e "$home/state/home-summary.json" ] \
+        || fail "a paced busy summary did not publish within the summary interval once the other snapshot finished"
+      ;;
     *)
       i=0
       while [ "$(wc -l < "$runs" | tr -d ' ')" -lt "$wanted" ] && [ "$i" -lt 700 ]; do
@@ -275,6 +302,12 @@ SH
     [ ! -e "$home/state/home-summary.json" ] || fail "a failed summary refresh published a ledger"
     [ -z "$(awk 'NR>1 && $1-prev < 5 { print $1-prev } { prev=$1 }' "$runs")" ] \
       || fail "failed refreshes retried before the six-second idle gap: $gaps"
+  elif [ "$mode" = busy-paced ]; then
+    # Retrying at every poll would launch about 13 times in these 12 polls;
+    # the paced retries (the next poll, then waits of 1, 2, 4 ... seconds,
+    # capped at the 8-second interval) launch about 5 times.
+    [ "$busy_launches" -ge 3 ] && [ "$busy_launches" -le 8 ] \
+      || fail "consecutive busy summary exits were not paced: $busy_launches launches in 12 polls ($gaps)"
   elif [ "$mode" = jitter ]; then
     # Seed 42 shortens the first 30-second interval. The minimum allows one
     # clock-boundary second; a per-poll launch or absent jitter fails here.
@@ -620,6 +653,11 @@ test_busy_summary_refresh_retries_next_poll() {
   pass "a summary launch skipped behind another snapshot retries at the next poll"
 }
 
+test_busy_summary_retries_are_paced() {
+  assert_summary_idle_launches busy-paced
+  pass "consecutive busy summary launches back off up to the summary interval and publish once free"
+}
+
 test_summary_idle_pacing_follows_load() {
   assert_summary_idle_launches loaded-idle
   pass "summary idle refreshes slow above load 200 and resume ordinary pacing below it"
@@ -931,6 +969,7 @@ test_worker_termination_status
 test_summary_idle_pacing_follows_load
 test_summary_status_pacing_follows_load
 test_busy_summary_refresh_retries_next_poll
+test_busy_summary_retries_are_paced
 
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false
