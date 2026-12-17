@@ -123,7 +123,7 @@ fm_test_refresh_boundary() {
   case "$0" in
     */fm-watch.sh)
       case "$FM_TEST_SUMMARY_MODE" in
-        loaded-*|busy-inherit)
+        loaded-*|busy-inherit|busy-paced)
           export FM_WATCH_NOW
           read -r FM_WATCH_NOW < "$FM_HOME/clock"
           trap 'read -r FM_WATCH_NOW < "$FM_HOME/clock"' DEBUG
@@ -305,12 +305,17 @@ SH
       done
       [ -s "$runs" ] || fail "the paced busy summary never made its first launch"
       # Every launch in these polls exits 75, as when another collection holds
-      # the home for a long time. Count polls, not seconds: a fixture poll can
-      # take several seconds on a loaded host.
-      wait_summary_cycles "$home" "$WATCH_PID" 12 \
-        || fail "the paced busy summary watcher stopped completing polls"
+      # the home for a long time. The controlled clock moves one second per
+      # completed poll, so slow fixture polls on a loaded host cannot let the
+      # paced waits expire early.
+      for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        wait_summary_cycles "$home" "$WATCH_PID" 1 \
+          || fail "the paced busy summary watcher stopped completing polls"
+        set_summary_clock "$home" "$((epoch + i))"
+      done
       busy_launches=$(wc -l < "$runs" | tr -d ' ')
       rm -f "$home/busy"
+      set_summary_clock "$home" "$((epoch + 30))"
       i=0
       while [ ! -e "$home/state/home-summary.json" ] && [ "$i" -lt 300 ]; do
         kill -0 "$WATCH_PID" 2>/dev/null || break
@@ -468,7 +473,7 @@ SH
 # parent records it instead, so the next trigger does not start another full
 # attempt at once, and a worker that did record is never counted twice.
 test_killed_deadline_records_backoff() {
-  local code home lib attempts hook expected actual stall
+  local code home lib attempts hook expected actual stall want
   . "$ROOT/bin/fm-timeout-lib.sh"
   code="$TMP_ROOT/killed-deadline-code"
   hook="$TMP_ROOT/killed-deadline-hook.sh"
@@ -491,11 +496,18 @@ mv() {
   command mv "$@"
 }
 SH
-  for stall in stalled clean; do
+  # expired: the previous backoff fell due in the very second this attempt
+  # started, so its KILLed deadline is a second failure in the streak.
+  for stall in stalled clean expired; do
     home="$TMP_ROOT/killed-deadline-$stall"
     attempts="$home/attempts"
     mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
     : > "$attempts"
+    want=$(printf 'failures=1\nnext=1030')
+    if [ "$stall" = expired ]; then
+      printf 'failures=1\nnext=1000\n' > "$home/state/.home-summary-refresh.backoff"
+      want=$(printf 'failures=2\nnext=1060')
+    fi
     set --
     [ "$stall" != stalled ] || set -- "$home/backoff-stalled"
     BASH_ENV="$hook" FM_TEST_STALL_BACKOFF="${1:-}" FM_TEST_ATTEMPTS="$attempts" \
@@ -506,10 +518,10 @@ SH
     [ "$stall" != stalled ] || [ -e "$home/backoff-stalled" ] \
       || fail "the stalled worker never reached its backoff record"
     actual=$(cat "$home/state/.home-summary-refresh.backoff" 2>/dev/null)
-    if [ "$actual" != "$(printf 'failures=1\nnext=1030')" ]; then
+    if [ "$actual" != "$want" ]; then
       printf 'backoff after a %s deadline: <%s>\n' "$stall" "$actual" >&2
       cat "$home/refresh.err" "$home/state/.home-summary-refresh.log" >&2
-      fail "a $stall deadline did not record exactly one failure"
+      fail "a $stall deadline did not record exactly one more failure"
     fi
     expected=$(wc -l < "$attempts" | tr -d ' ')
     FM_TEST_ATTEMPTS="$attempts" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
