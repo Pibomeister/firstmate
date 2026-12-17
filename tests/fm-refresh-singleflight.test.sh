@@ -281,6 +281,7 @@ test_snapshot_stale_observation_is_served_while_revalidating() {
   cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$1" >> "$FM_HOME/entries"
+if [ -f "$FM_HOME/answer" ]; then cat "$FM_HOME/answer"; exit 0; fi
 printf 'state: paused · source: status-log · fixture pause\n'
 SH
   chmod +x "$mirror/bin/fm-crew-state.sh"
@@ -310,6 +311,20 @@ SH
     "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/expired.json" || fail "expired snapshot failed"
   jq -e '.tasks[0].current_state.freshness == "fresh"' "$fixture_home/expired.json" >/dev/null \
     || fail "an observation past the hard bound was served instead of observed again"
+  # The window closes without a new status line: the refresh reads unknown,
+  # which is not kept, and the older working observation is dropped with it.
+  printf 'state: unknown · source: backend · backend target gone\n' > "$fixture_home/answer"
+  sleep 2
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=60 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "contradicted stale snapshot failed"
+  i=0
+  while [ -e "$fixture_home/state/.fleet-observation-cache/task.obs" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ ! -e "$fixture_home/state/.fleet-observation-cache/task.obs" ] || fail "a refresh that read unknown kept the older observation"
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=60 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/gone.json" || fail "post-contradiction snapshot failed"
+  jq -e '.tasks[0].current_state.state == "unknown"' "$fixture_home/gone.json" >/dev/null \
+    || fail "an older observation a refresh contradicted was still served"
+  rm -f "$fixture_home/answer"
   : > "$fixture_home/state/.fleet-observation-cache/.obs.killed"
   touch -t 202001010000 "$fixture_home/state/.fleet-observation-cache/.obs.killed"
   printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/next.meta"
