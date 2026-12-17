@@ -72,6 +72,26 @@ procs=$(table) || { echo "mcp-reap: cannot read the process table" >&2; exit 1; 
 
 orphans_from_table() {
   awk -v init="$init_pid" -v me="$me" -v min="$min_age" '
+  function next_word(start,   i) {
+    for (i = start; i <= n; i++) {
+      if (w[i] ~ /^-/) {
+        if (w[i] ~ /^(--from|--with|-r|--require|-e|--mcp-config|--config)$/) i++
+        continue
+      }
+      return i
+    }
+    return n + 1
+  }
+  function basename(word,   base) {
+    base = word
+    sub(/^.*\//, "", base)
+    return base
+  }
+  function mcp_word(word,   base) {
+    if (word == "mcp") return 1
+    base = basename(word)
+    return base ~ /^mcp[-_]/ || base ~ /-mcp$/
+  }
   function secs(t,   d, a, n) {
     d = 0
     if (t ~ /-/) { d = t; sub(/-.*/, "", d); sub(/^[0-9]+-/, "", t) }
@@ -81,16 +101,12 @@ orphans_from_table() {
   $2 == init && $3 == me && ($5 == "node" || $5 == "uv" || $5 == "uvx") {
     args = $0
     sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]*/, "", args)
-    hit = 0
     n = split(tolower(args), w, /[ \t]+/)
-    for (i = 1; i <= n; i++) {
-      if (w[i] ~ /^-/) break
-      if (w[i] == "mcp") { hit = 1; break }
-      base = w[i]
-      sub(/^.*\//, "", base)
-      if (base ~ /^mcp[-_]/ || base ~ /-mcp$/) { hit = 1; break }
+    i = next_word(2)
+    while (i <= n && basename(w[i]) ~ /^(tool|uvx|npx|gitnexus)$/) {
+      i = next_word(i + 1)
     }
-    if (!hit) next
+    if (i > n || !mcp_word(w[i])) next
     age = secs($4)
     if (age >= min + 0) printf "%s %s %s\n", $1, age, args
   }'

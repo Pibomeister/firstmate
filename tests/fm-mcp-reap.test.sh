@@ -28,11 +28,13 @@ reap() {  # [args...]
 }
 
 test_only_orphaned_mcp_servers_are_stopped() {
-  local gitnexus bridge proxy suffix child live_parent no_mcp young other_uid agent node_agent directory_agent config_value_agent
+  local gitnexus bridge proxy suffix node_flags uv_from child live_parent no_mcp young other_uid agent node_agent directory_agent config_value_agent require_agent
   spawn; gitnexus=$LAST
   spawn; bridge=$LAST
   spawn; proxy=$LAST
   spawn; suffix=$LAST
+  spawn; node_flags=$LAST
+  spawn; uv_from=$LAST
   spawn; child=$LAST
   spawn; live_parent=$LAST
   spawn; no_mcp=$LAST
@@ -42,11 +44,14 @@ test_only_orphaned_mcp_servers_are_stopped() {
   spawn; node_agent=$LAST
   spawn; directory_agent=$LAST
   spawn; config_value_agent=$LAST
+  spawn; require_agent=$LAST
   cat > "$TMP_ROOT/ps" <<EOF
 $gitnexus 4242 $ME 1-02:00:00 node /usr/bin/node /home/u/.npm/_npx/x/node_modules/.bin/gitnexus mcp
 $bridge 4242 $ME 03:00:00 node /usr/bin/node /home/u/plugins/omc/bridge/mcp-server.cjs
 $proxy 4242 $ME 10:00 uv /home/u/.local/bin/uv tool uvx mcp-proxy-for-aws@latest https://example.invalid/mcp
 $suffix 4242 $ME 20:00 node node /home/u/tools/server-mcp
+$node_flags 4242 $ME 20:00 node node --enable-source-maps /p/mcp-server.cjs
+$uv_from 4242 $ME 20:00 uvx uvx --from package mcp-server
 $child $proxy $ME 10:00 python3 python3 -m mcp_proxy
 $live_parent 999 $ME 5-00:00:00 node /usr/bin/node /home/u/bin/gitnexus mcp
 $no_mcp 4242 $ME 5-00:00:00 node node /home/u/agent-browser/dist/daemon.js
@@ -56,16 +61,17 @@ $agent 4242 $ME 5-00:00:00 claude claude --mcp-config /home/u/mcp.json
 $node_agent 4242 $ME 5-00:00:00 node node /home/u/agent.js --mcp-config /home/u/mcp/config.json
 $directory_agent 4242 $ME 5-00:00:00 node node /home/u/mcp/agent.js
 $config_value_agent 4242 $ME 5-00:00:00 node node /home/u/agent.js --config /home/u/mcp-server.cjs
+$require_agent 4242 $ME 5-00:00:00 node node --require /home/u/mcp-server.cjs /home/u/agent.js
 EOF
   reap --dry-run
   assert_equals 0 "$RC" "a dry run exits 0"
-  assert_contains "$OUT" "mcp-reap: found=4 reaped=0 survived=0" "a dry run finds the four orphaned servers"
+  assert_contains "$OUT" "mcp-reap: found=6 reaped=0 survived=0" "a dry run finds the six orphaned servers"
   alive "$gitnexus" || fail "a dry run signalled a process"
   reap
   assert_equals 0 "$RC" "the reap exits 0 when nothing survives: $OUT"
-  assert_contains "$OUT" "mcp-reap: found=4 reaped=4 survived=0" "the four orphaned servers are reaped"
+  assert_contains "$OUT" "mcp-reap: found=6 reaped=6 survived=0" "the six orphaned servers are reaped"
   sleep 0.5
-  for p in "$gitnexus" "$bridge" "$proxy" "$suffix" "$child"; do
+  for p in "$gitnexus" "$bridge" "$proxy" "$suffix" "$node_flags" "$uv_from" "$child"; do
     alive "$p" && fail "orphaned server or its child $p is still running"
   done
   alive "$live_parent" || fail "a server whose parent is alive was stopped"
@@ -76,6 +82,7 @@ EOF
   alive "$node_agent" || fail "a Node agent CLI with MCP configuration was stopped"
   alive "$directory_agent" || fail "an agent CLI under an MCP directory was stopped"
   alive "$config_value_agent" || fail "an agent CLI with an MCP-named option value was stopped"
+  alive "$require_agent" || fail "an agent CLI with an MCP-named preload was stopped"
   pass "only this user's orphaned node or uv MCP servers past the age floor, with their children, are stopped"
 }
 
