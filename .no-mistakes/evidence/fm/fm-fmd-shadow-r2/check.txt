@@ -1,0 +1,2 @@
+fm-fmd-check: skip mode=legacy (no fmd binary; bash is the supported posture)
+exit 0

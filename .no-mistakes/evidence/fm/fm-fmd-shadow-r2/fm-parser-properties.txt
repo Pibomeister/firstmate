@@ -1,0 +1,7 @@
+1..4
+ok - tests/lib.sh scrubs ambient harness/session vars, preserves test controls, and honors FM_TEST_KEEP_AMBIENT_ENV=1
+ok - bin/fm-classify-lib.sh single-line parser satisfies commutation, equivalence, and strictness across 180 seeded cases (seed=20261208)
+ok - bin/fm-classify-lib.sh whole, incremental, and reference oracle agree across 12 seeded histories (24 snapshots; fmd binary absent; seed=20261208)
+ok - bin/fm-brief-heading-lib.sh satisfies fenced-code invariance, round-trip extraction, and stdin/file parity across 16 seeded briefs (seed=20261208)
+FM_TEST_COMPLETE
+exit=0

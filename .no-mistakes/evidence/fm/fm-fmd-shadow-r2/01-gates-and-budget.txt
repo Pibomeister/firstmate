@@ -1,0 +1,84 @@
+### A. bash answers for a 3-lane home (lane3 has no task record)
+$ bin/fm-fmd-shadow.sh answers --state LAB/home/state
+#fmd-answers	v1
+lane1	records	meta=file,status=file
+lane1	owner	local
+lane1	generation	4
+lane1	kind	ship
+lane1	own_open	db,ci
+lane1	open.db	needs-decision pick db
+lane1	open.ci	blocked ci down
+lane1	last_verb	blocked
+lane1	elig.terminal	yes
+lane1	elig.captain	yes
+lane1	elig.decision	yes
+lane1	elig.worker_wait	blocked
+lane1	last_at	1796150100
+lane2	records	meta=file,status=file
+lane2	owner	remote:m4
+lane2	generation	2
+lane2	kind	ship
+lane2	own_open	-
+lane2	last_verb	done
+lane2	elig.terminal	yes
+lane2	elig.captain	yes
+lane2	elig.decision	no
+lane2	elig.worker_wait	-
+lane2	last_at	1796150200
+lane3	records	meta=none,status=file
+lane3	owner	unknown
+lane3	generation	unknown
+lane3	kind	unknown
+lane3	own_open	-
+lane3	last_verb	failed
+lane3	elig.terminal	yes
+lane3	elig.captain	yes
+lane3	elig.decision	no
+lane3	elig.worker_wait	-
+lane3	last_at	-
+[exit 0]
+
+### B. opt-in and binary gates
+$ bin/fm-fmd-shadow.sh run --home LAB/home --out LAB/o1
+fm-fmd-shadow: LAB/home is not opted in: config/supervision must say shadow
+[exit 1]
+$ bin/fm-fmd-shadow.sh run --home LAB/home --out LAB/o1
+fm-fmd-shadow: LAB/home is not opted in: config/supervision must say shadow
+[exit 1]
+$ bin/fm-fmd-shadow.sh run --home LAB/home --out LAB/o1
+fm-fmd-shadow: no usable fmd binary; build it on this host first (fmd/README.md)
+[exit 1]
+$ bin/fm-fmd-soak.sh run --out LAB/soakrun
+fm-fmd-soak: no usable fmd binary; build it on this host first (fmd/README.md)
+[exit 1]
+$ bash -c . bin/fm-fmd-seam.sh; fm_fmd_mode LAB/home; fm_fmd_defer LAB/home && echo DEFERS || echo 'bash keeps control (no defer)'
+shadow
+bash keeps control (no defer)
+[exit 0]
+LAB has: drive.sh
+LAB has: home
+home bytes and mtimes unchanged
+
+### C. kernel budget: an over-budget sidecar (stand-in busy loop, 1 s + 2 s cap)
+$ bin/fm-fmd-shadow.sh run --home LAB/home --out LAB/burn-out --duration 60 --cpu-pct 1
+bin/fm-fmd-shadow.sh: line 252: 2687078 Killed                     ( ulimit -t "$CPU_CAP" || { printf 'fm-fmd-shadow: cannot set the CPU cap\n' 1>&2; exit 1; }; if [ "$(uname -s)" = Linux ]; then
+    ulimit -v $((MEM_MB * 1024)) || { printf 'fm-fmd-shadow: cannot set the memory cap\n' 1>&2; exit 1; };
+fi; exec nice -n 19 "$BIN" shadow --home "$HOME_ARG" --state "$STATE" --out "$real_out" --duration "$DURATION" --interval "$INTERVAL" --cpu-pct "$CPU_PCT" --max-frames "$MAX_FRAMES" )
+fm-fmd-shadow: run exit=137 out=LAB/burn-out
+[exit 137]
+$ jq -c {budget,exit} LAB/burn-out/run.json
+{"budget":{"duration_s":60,"interval_s":5,"cpu_pct":1,"cpu_cap_s":3,"mem_mb":64,"max_frames":5000},"exit":137}
+[exit 0]
+$ bin/fm-fmd-shadow.sh compare --out LAB/burn-out
+fm-fmd-shadow: budget-exceeded, incomplete, no-frames report=LAB/burn-out/report.md
+[exit 3]
+
+### D. memory budget: stand-in allocating 400 MB under a 64 MiB cap
+    b=bytearray(400*1024*1024); print("ALLOCATED")
+MemoryError
+fm-fmd-shadow: run exit=1 out=LAB/hog-out
+[exit 1]
+$ bin/fm-fmd-shadow.sh run --home LAB/home --out LAB/hog2-out --duration 60 --mem-mb 2048
+ALLOCATED
+fm-fmd-shadow: run exit=0 out=LAB/hog2-out
+[exit 0]

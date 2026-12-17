@@ -1,0 +1,60 @@
+### G. soak scenarios (defaults) and scorer; event logs are SYNTHETIC, derived from the scenario (no fmd on this host)
+fm-fmd-soak: scenario steps=265 expected=225
+seed 1 repeats byte-for-byte
+expected=225 wakes=225 matched=225 precision=1.0000 recall=1.0000 misses=0 duplicates=0 spurious=0 out_of_order=0 relevance_disagreements=0 latency_ms_p50=90 latency_ms_p95=90 latency_ms_max=90 fm-fmd-soak: ok
+flawless exit 0
+recall=0.9956
+misses=1
+miss	soak-5	line	working: step 136	step=136
+fm-fmd-soak: FAIL
+one missed wake: exit 1
+precision=0.9956
+spurious=1
+spurious	soak-1	line	blocked: never injected
+fm-fmd-soak: FAIL
+one invented wake: exit 1
+silent core: exit 1
+fm-fmd-soak: scenario steps=265 expected=218
+seed 2 repeats byte-for-byte
+expected=218 wakes=218 matched=218 precision=1.0000 recall=1.0000 misses=0 duplicates=0 spurious=0 out_of_order=0 relevance_disagreements=0 latency_ms_p50=90 latency_ms_p95=90 latency_ms_max=90 fm-fmd-soak: ok
+flawless exit 0
+recall=0.9954
+misses=1
+miss	soak-3	line	note: nothing yet 137	step=137
+fm-fmd-soak: FAIL
+one missed wake: exit 1
+precision=0.9954
+spurious=1
+spurious	soak-1	line	blocked: never injected
+fm-fmd-soak: FAIL
+one invented wake: exit 1
+silent core: exit 1
+fm-fmd-soak: scenario steps=265 expected=221
+seed 3 repeats byte-for-byte
+expected=221 wakes=221 matched=221 precision=1.0000 recall=1.0000 misses=0 duplicates=0 spurious=0 out_of_order=0 relevance_disagreements=0 latency_ms_p50=90 latency_ms_p95=90 latency_ms_max=90 fm-fmd-soak: ok
+flawless exit 0
+recall=0.9955
+misses=1
+miss	soak-7	line	blocked corr=x: bad token 132	step=132
+fm-fmd-soak: FAIL
+one missed wake: exit 1
+precision=0.9955
+spurious=1
+spurious	soak-1	line	blocked: never injected
+fm-fmd-soak: FAIL
+one invented wake: exit 1
+silent core: exit 1
+225
+    238 append
+      9 link
+     18 meta
+      9 remove
+      9 replace
+      9 rewrite
+      8 seed
+      1 seed=1
+     99 settle
+      9 target
+lower threshold flag:
+fm-fmd-soak: unknown argument --min-recall for score
+exit 2

@@ -1,0 +1,11 @@
+1..8
+ok - bash answers equal the golden file cargo test holds fmd to
+ok - each class is assigned, with timestamp-only and unknown-state taking precedence
+ok - run refuses homes not opted in, a missing binary, and an --out that touches the home
+ok - run sets the CPU, memory, and nice limits, and a matching run compares clean
+ok - compare separates timestamp-only, real, unclassified, and over-budget runs
+ok - compare calls a run incomplete for every kind of missing coverage
+ok - soak scenarios repeat by seed and take their labels from the bash event rules
+ok - the scorer fails on a miss, duplicate, spurious wake, wrong relevance, and bad order
+FM_TEST_COMPLETE
+exit=0

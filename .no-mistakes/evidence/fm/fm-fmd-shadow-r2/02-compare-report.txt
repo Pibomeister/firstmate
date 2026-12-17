@@ -1,0 +1,101 @@
+### E. comparison report, SYNTHETIC frames (no fmd on this host): frame 0 matches bash, frame 1 has one planted difference per class
+$ bin/fm-fmd-shadow.sh run --home LAB/home --out LAB/cmp --duration 10
+fm-fmd-shadow: run exit=0 out=LAB/cmp
+[exit 0]
+$ bin/fm-fmd-shadow.sh compare --out LAB/cmp
+fm-fmd-shadow: clean report=LAB/cmp/report.md
+[exit 0]
+-- timestamp only:
+$ bin/fm-fmd-shadow.sh compare --out LAB/cmp
+fm-fmd-shadow: clean report=LAB/cmp/report.md
+[exit 0]
+-- one per class:
+$ bin/fm-fmd-shadow.sh compare --out LAB/cmp
+fm-fmd-shadow: differences report=LAB/cmp/report.md
+[exit 3]
+# fmd shadow report
+
+## Verdict
+
+differences: 5 differences that are not timestamp-only, across 2 frames; shadow exit 0.
+
+## Counts per class
+
+| Class | Differences | Tasks |
+|---|---|---|
+| ownership | 1 | 1 |
+| open-decisions | 1 | 1 |
+| generation | 1 | 1 |
+| unknown-state | 1 | 1 |
+| action-eligibility | 1 | 1 |
+| timestamp-only | 1 | 1 |
+| unclassified | 0 | 0 |
+
+## Budget
+
+| Measure | Used | Budget |
+|---|---|---|
+| CPU share of one core | 0.070% (7 ms over 10000 ms) | 1% plus a 2 s start allowance |
+| Largest cycle CPU (us) | 900 | - |
+| Cycles | 2 | - |
+| Frames | 2 | 5000 |
+| Peak memory (bytes) | not supplied | 67108864 |
+
+## Differences
+
+| Class | Task | Field | Bash | fmd | First frame | Last frame | Frames |
+|---|---|---|---|---|---|---|---|
+| action-eligibility | lane1 | elig.terminal | yes | no | 000001 | 000001 | 1 |
+| generation | lane2 | generation | 2 | 3 | 000001 | 000001 | 1 |
+| open-decisions | lane1 | open.db | needs-decision pick db | absent | 000001 | 000001 | 1 |
+| ownership | lane2 | owner | remote:m4 | local | 000001 | 000001 | 1 |
+| timestamp-only | lane1 | last_at | 1796150100 | - | 000001 | 000001 | 1 |
+| unknown-state | lane3 | kind | unknown | ship | 000001 | 000001 | 1 |
+
+## Coverage
+
+Tasks answered: 3.
+
+| Not compared | Count |
+|---|---|
+| Tasks over the task cap, most at once | 0 |
+| Changes dropped at the frame cap | 0 |
+| Failed reads of the state directory | 0 |
+| Changed tasks left when the run ended | 0 |
+| Frames without fmd answers | 0 |
+
+| Event | Count | Wakes |
+|---|---|---|
+| line | 1 | 1 |
+
+| Answer field | Tasks where it held a non-default value |
+|---|---|
+| records | 1 |
+| owner | 1 |
+| own_open | 1 |
+| open.* | 1 |
+| generation | 2 |
+| kind | 0 |
+| last_verb | 3 |
+| elig.terminal | 3 |
+| elig.captain | 3 |
+| elig.decision | 1 |
+| elig.worker_wait | 1 |
+| last_at | 2 |
+-- a frame file tampered into a non-answer:
+$ bin/fm-fmd-shadow.sh compare --out LAB/cmp
+fm-fmd-shadow: not an answer file: LAB/cmp/frames/000001/bash.tsv or LAB/cmp/frames/000001/fmd.tsv
+fm-fmd-shadow: cannot classify frame 000001
+[exit 1]
+
+### F. operator interrupts the run (TERM to the runner only, mid-run)
+runner exit 143
+$ jq -c {finished_at,exit} LAB/intr/run.json
+{"finished_at":null,"exit":null}
+[exit 0]
+$ bin/fm-fmd-shadow.sh compare --out LAB/intr
+fm-fmd-shadow: incomplete report=LAB/intr/report.md
+[exit 3]
+$ bin/fm-fmd-shadow.sh compare --out LAB/intr
+fm-fmd-shadow: incomplete report=LAB/intr/report.md
+[exit 3]
