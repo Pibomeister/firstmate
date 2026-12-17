@@ -45,7 +45,10 @@
 # A refresh that fails while holding the publication lock records backoff
 # before releasing it, delaying the next --best-effort attempt: the
 # delay doubles after each consecutive failure, from 30 seconds up to
-# 1800 seconds. Eligibility is rechecked under that lock, and a publication
+# 1800 seconds. A worker KILLed at the deadline after it took that lock, before
+# it could record the failure, has it recorded by its parent under the same
+# lock, so a refresh that hit its deadline never restarts at the next trigger.
+# Eligibility is rechecked under that lock, and a publication
 # clears the record. An attempt skipped for a busy lock or active backoff
 # leaves the record unchanged.
 # The record is state/.home-summary-refresh.backoff (failures and the next
@@ -63,7 +66,7 @@
 # another collection still holds it (producer exit 75), the attempt is skipped
 # without a logged failure or backoff: the ledger keeps its last good summary,
 # and the command exits zero, or 75 with FM_HOME_SUMMARY_IF_IDLE=1 so the
-# watcher retries at its next poll. Explicit synchronous callers
+# watcher retries (bin/fm-watch.sh paces consecutive retries). Explicit synchronous callers
 # keep the publication-lock wait and failure contract above.
 set -u
 
@@ -113,6 +116,7 @@ case "${1:-}" in
     ;;
   --_log-failure) HOME_SUMMARY_MODE=log-failure ;;
   --_stage-note) HOME_SUMMARY_MODE=stage-note ;;
+  --_record-deadline) HOME_SUMMARY_MODE=record-deadline ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -178,7 +182,7 @@ if [ "$HOME_SUMMARY_MODE" = worker ] && backoff_active; then
   exit 0
 fi
 
-if [ "$HOME_SUMMARY_MODE" = worker ]; then
+if [ "$HOME_SUMMARY_MODE" = worker ] || [ "$HOME_SUMMARY_MODE" = record-deadline ]; then
   # shellcheck source=bin/fm-wake-lib.sh
   # shellcheck disable=SC1091
   . "$SCRIPT_DIR/fm-wake-lib.sh"
@@ -401,6 +405,32 @@ if [ "$HOME_SUMMARY_MODE" = stage-note ]; then
   exit 0
 fi
 
+# A worker KILLed at the deadline before its own cleanup (its stop outlasted
+# the timer's grace, as on a heavily loaded host) never recorded its failure,
+# so the next trigger would start a full attempt at once. Run by the parent
+# under its own short limit after a deadline: when the worker's stage file
+# shows it reached the producer, it held the publication lock, and when the
+# backoff record still predates the attempt (FM_HOME_SUMMARY_ATTEMPT_AGE
+# seconds ago), the failure was not recorded. Record it under that lock,
+# which the dead worker no longer holds; a live holder is a newer attempt and
+# is left alone.
+if [ "$HOME_SUMMARY_MODE" = record-deadline ]; then
+  attempt_age=${FM_HOME_SUMMARY_ATTEMPT_AGE:-}
+  case "$attempt_age" in ''|*[!0-9]*) exit 0 ;; esac
+  home_summary_stage_path_ok "${2:-}" || exit 0
+  grep -q "^producer"$'\t' "$2" 2>/dev/null || exit 0
+  record_now=$(fm_now 2>/dev/null) || exit 0
+  case "$record_now" in ''|*[!0-9]*) exit 0 ;; esac
+  fm_lock_try_acquire "$REFRESH_LOCK" || exit 0
+  backoff_read
+  # One second of slack covers the parent starting just before the worker.
+  if [ "$BACKOFF_NEXT" -le $((record_now - attempt_age - 1)) ]; then
+    backoff_record_failure "$record_now"
+  fi
+  fm_lock_release "$REFRESH_LOCK" || true
+  exit 0
+fi
+
 # Remove a stage file without letting a stalled filesystem hold the caller.
 home_summary_stage_remove() {  # <path>
   [ -n "$1" ] || return 0
@@ -508,6 +538,10 @@ if [ "$HOME_SUMMARY_MODE" = parent ]; then
     fi
   else
     stage_note=" (stage unreadable)"
+  fi
+  if fm_timed_out "$refresh_rc"; then
+    fm_run_timed 2 env FM_HOME_SUMMARY_ATTEMPT_AGE="$SECONDS" \
+      "$SCRIPT_DIR/fm-home-summary-refresh.sh" --_record-deadline "$stage_file" >/dev/null 2>&1 || true
   fi
   home_summary_stage_remove "$stage_file"
   stage_file=
