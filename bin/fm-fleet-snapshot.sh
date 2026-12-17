@@ -1176,6 +1176,25 @@ snapshot_reuse_refresh() {  # <captured-meta> <id> <lock>
   fi
 }
 
+# The cache holds one file per live task: entries and refresh locks of tasks whose
+# metadata is gone are removed, as is a temporary file older than this pass,
+# which only a killed writer leaves behind.
+snapshot_reuse_prune() {
+  local entry id
+  [ -d "$SNAPSHOT_REUSE_DIR" ] && [ ! -L "$SNAPSHOT_REUSE_DIR" ] || return 0
+  for entry in "$SNAPSHOT_REUSE_DIR"/*.obs "$SNAPSHOT_REUSE_DIR"/.*.revalidate "$SNAPSHOT_REUSE_DIR"/.obs.*; do
+    id=${entry##*/}
+    case "$id" in
+      .obs.*) [ ! "$entry" -ot "$SNAPSHOT_TASK_DIR" ] || rm -f -- "$entry" ;;
+      .*.revalidate)
+        id=${id#.}
+        [ ! -d "$entry" ] || [ -e "$STATE/${id%.revalidate}.meta" ] || rmdir -- "$entry" 2>/dev/null || true
+        ;;
+      *) [ ! -f "$entry" ] || [ -e "$STATE/${id%.obs}.meta" ] || rm -f -- "$entry" ;;
+    esac
+  done
+}
+
 prefetch_task_observations() {  # <meta> <id>
   local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
   local status_log status_capture report_path report_capture
@@ -1501,6 +1520,7 @@ prefetch_task_current_states() {
     snapshot_task_cleanup
     return 1
   fi
+  snapshot_reuse_prune
 }
 
 # One task row, composed from the captured observations. It never touches
