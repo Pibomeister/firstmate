@@ -1078,7 +1078,7 @@ fm_nm_runs_newest_for_branch() {  # <branch> <runs-list-output>
 # non-positive value falls back to the CLI.
 # The snapshot holds only one no-mistakes database's own rows plus that
 # database's path, which every home of the same account reading the same
-# daemon shares, so it lives in bin/fm-host-cache-lib.sh's per-user directory,
+# daemon shares, so it lives in fm_host_cache_dir_into's per-user directory,
 # partitioned by account (uid) and daemon (the resolved state database path);
 # every such home then shares one capture per FM_NM_SNAPSHOT_TTL. When that
 # directory is off or unusable, or no one database covers the read, the per-home
@@ -1096,9 +1096,32 @@ case "$_FM_NM_RUN_LIB_DIR" in
   /*) FM_NM_SNAPSHOT_PY="${_FM_NM_RUN_LIB_DIR%/}/fm-nm-snapshot.py" ;;
   *)  FM_NM_SNAPSHOT_PY="$(CDPATH='' cd -- "$_FM_NM_RUN_LIB_DIR" 2>/dev/null && pwd)/fm-nm-snapshot.py" ;;
 esac
-# shellcheck source=bin/fm-host-cache-lib.sh
-. "$_FM_NM_RUN_LIB_DIR/fm-host-cache-lib.sh"
 unset _FM_NM_RUN_LIB_DIR
+
+# Set <out-var> to the per-user, machine-wide cache directory every Firstmate home
+# on this host shares, creating it owner-only (mode 700) on first use; an
+# existing directory costs no process. It is FM_HOST_CACHE_DIR when set, else
+# ${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/host-cache. Fails when
+# FM_HOST_CACHE_DIR=off or the directory is unusable (not a directory, a symlink,
+# or not owned by this user), so the caller falls back to its per-home copy. Only
+# inputs that are the same for every home belong there, never anything private to
+# one home, and each writer renames a complete file into place.
+fm_host_cache_dir_into() {  # <out-var>
+  local dir=${FM_HOST_CACHE_DIR:-} base
+  [ "$dir" != off ] || return 1
+  if [ -z "$dir" ]; then
+    base=${XDG_STATE_HOME:-}
+    case "$base" in /*) ;; *) base=${HOME:+$HOME/.local/state} ;; esac
+    case "$base" in /*) ;; *) return 1 ;; esac
+    dir=$base/firstmate/host-cache
+  fi
+  case "$dir" in /*) ;; *) return 1 ;; esac
+  if [ ! -d "$dir" ]; then
+    (umask 077; mkdir -p -- "$dir") 2>/dev/null || return 1
+  fi
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 1
+  printf -v "$1" '%s' "$dir"
+}
 
 # The host-wide partition name is this account's uid plus the database path with
 # "%" and "/" escaped, so two databases never share a file; a path too long for

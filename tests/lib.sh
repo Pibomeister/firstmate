@@ -53,7 +53,7 @@ export FM_GATE_REFUSE_BYPASS=1
 # leaked harness pin alone stays inert outside a suite.
 export FM_TEST_SEAM=1
 
-# Keep suites off the host-wide cache (bin/fm-host-cache-lib.sh), so a run never
+# Keep suites off the host-wide cache (bin/fm-nm-run-lib.sh), so a run never
 # shares or overwrites a real fleet's host copy. A case that covers sharing
 # points FM_HOST_CACHE_DIR at its own directory.
 export FM_HOST_CACHE_DIR=off
