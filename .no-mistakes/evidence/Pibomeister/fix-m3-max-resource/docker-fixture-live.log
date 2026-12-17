@@ -1,0 +1,9 @@
+memory-gate: verdict=admit mem_free_pct=60 swap_used_mb=0 min_free_pct=25 max_swap_mb=4096
+memory-gate: verdict=admit mem_free_pct=60 swap_used_mb=0 min_free_pct=25 max_swap_mb=4096
+two live shards share base nm-live-77710; distinct labels nm-live-77710-78615-1333024647 and nm-live-77710-78625-168598073
+Error response from daemon: removal of container 3c169f4ac4364d26223865ef6fa2adbdf4bdd0575c2fc65b33841f85fea5f5f6 is already in progress
+fm-gate-fixture: could not remove every container labelled nm-live-77710-78615-1333024647
+first exit removed its container; other shard's container remains running
+Error response from daemon: removal of container b7efbbacace7ef033c2c3954adb7ec3d004567bda8f06c5eb84cbab44f3932f0 is already in progress
+fm-gate-fixture: could not remove every container labelled nm-live-77710-78625-168598073
+second exit removed its own container

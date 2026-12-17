@@ -1,0 +1,6 @@
+valid: exit=0; memory-gate: verdict=admit mem_free_pct=30 swap_used_mb=0 min_free_pct=25 max_swap_mb=4096; 
+swap-nonnumeric: exit=75; memory-gate: verdict=defer mem_free_pct=30 swap_used_mb=unknown min_free_pct=25 max_swap_mb=4096; deferred: memory: swap use is unreadable
+swap-inconsistent: exit=75; memory-gate: verdict=defer mem_free_pct=30 swap_used_mb=unknown min_free_pct=25 max_swap_mb=4096; deferred: memory: swap use is unreadable
+swap-wrong-unit: exit=75; memory-gate: verdict=defer mem_free_pct=30 swap_used_mb=unknown min_free_pct=25 max_swap_mb=4096; deferred: memory: swap use is unreadable
+memory-wrong-unit: exit=75; memory-gate: verdict=defer mem_free_pct=unknown swap_used_mb=0 min_free_pct=25 max_swap_mb=4096; deferred: memory: free memory is unreadable
+memory-inconsistent: exit=75; memory-gate: verdict=defer mem_free_pct=unknown swap_used_mb=0 min_free_pct=25 max_swap_mb=4096; deferred: memory: free memory is unreadable
