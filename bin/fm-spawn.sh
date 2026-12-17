@@ -2671,6 +2671,8 @@ done
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
   disk_gate_rc=0
   "$SCRIPT_DIR/fm-disk-alarm.sh" --gate crew >/dev/null || disk_gate_rc=$?
+  # Print-only. bin/fm-test-queue.sh owns the alarm contract.
+  "$SCRIPT_DIR/fm-test-queue.sh" alarms >&2 || true
   if [ "$disk_gate_rc" -ne 0 ]; then
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-disk-retry.sh" record "$ID" "$@" \
       || echo "warning: the disk-alarm refusal of $ID was not recorded; it will not be dispatched again by itself when the alarm clears" >&2
