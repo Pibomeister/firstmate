@@ -599,6 +599,11 @@ else
 fi
 [ "$refresh_rc" -ne 124 ] || exit 124
 if [ "$refresh_rc" -eq 75 ]; then
+  # The temporaries have fixed names, so remove them while this worker still
+  # holds the lock: once it is released they may already be the next holder's.
+  rm -f -- "$LEDGER_TMP" "$PRODUCER_ERR_TMP" 2>/dev/null || true
+  HOME_SUMMARY_TMP=
+  HOME_SUMMARY_ERR_TMP=
   fm_lock_release "$REFRESH_LOCK" || true
   HOME_SUMMARY_LOCK_HELD=0
   [ "$HOME_SUMMARY_IF_IDLE" -eq 0 ] || exit 75
