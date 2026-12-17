@@ -425,6 +425,65 @@ SH
   pass "every lock-held deadline records bounded backoff before admission resumes"
 }
 
+# A worker whose stop outlasts the timer's grace (its failure record stalls,
+# as on a heavily loaded host) is KILLed before it records its backoff. The
+# parent records it instead, so the next trigger does not start another full
+# attempt at once, and a worker that did record is never counted twice.
+test_killed_deadline_records_backoff() {
+  local code home lib attempts hook expected actual stall
+  . "$ROOT/bin/fm-timeout-lib.sh"
+  code="$TMP_ROOT/killed-deadline-code"
+  hook="$TMP_ROOT/killed-deadline-hook.sh"
+  mkdir -p "$code/bin"
+  ln -s "$WRITER" "$code/bin/fm-home-summary-refresh.sh"
+  for lib in fm-timeout-lib.sh fm-clock-lib.sh fm-wake-lib.sh fm-bash-compat-lib.sh fm-path-lib.sh; do
+    ln -s "$ROOT/bin/$lib" "$code/bin/$lib"
+  done
+  cat > "$code/bin/fm-fleet-snapshot.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'attempt\n' >> "$FM_TEST_ATTEMPTS"
+exec sleep 120
+SH
+  chmod +x "$code/bin/fm-fleet-snapshot.sh"
+  cat > "$hook" <<'SH'
+mv() {
+  if [ "${HOME_SUMMARY_MODE:-}" = worker ] && [ -n "${FM_TEST_STALL_BACKOFF:-}" ]; then
+    case "${@: -1}" in */.home-summary-refresh.backoff) : > "$FM_TEST_STALL_BACKOFF"; sleep 60 ;; esac
+  fi
+  command mv "$@"
+}
+SH
+  for stall in stalled clean; do
+    home="$TMP_ROOT/killed-deadline-$stall"
+    attempts="$home/attempts"
+    mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+    : > "$attempts"
+    set --
+    [ "$stall" != stalled ] || set -- "$home/backoff-stalled"
+    BASH_ENV="$hook" FM_TEST_STALL_BACKOFF="${1:-}" FM_TEST_ATTEMPTS="$attempts" \
+      FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_HOME_SUMMARY_TIMEOUT=3 \
+      FM_TEST_SEAM=1 FM_NOW=1000 \
+      fm_run_timed 30 "$code/bin/fm-home-summary-refresh.sh" --best-effort \
+      2> "$home/refresh.err" || fail "a $stall deadline changed the best-effort caller result"
+    [ "$stall" != stalled ] || [ -e "$home/backoff-stalled" ] \
+      || fail "the stalled worker never reached its backoff record"
+    actual=$(cat "$home/state/.home-summary-refresh.backoff" 2>/dev/null)
+    if [ "$actual" != "$(printf 'failures=1\nnext=1030')" ]; then
+      printf 'backoff after a %s deadline: <%s>\n' "$stall" "$actual" >&2
+      cat "$home/refresh.err" "$home/state/.home-summary-refresh.log" >&2
+      fail "a $stall deadline did not record exactly one failure"
+    fi
+    expected=$(wc -l < "$attempts" | tr -d ' ')
+    FM_TEST_ATTEMPTS="$attempts" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+      FM_HOME_SUMMARY_TIMEOUT=3 FM_TEST_SEAM=1 FM_NOW=1001 \
+      "$code/bin/fm-home-summary-refresh.sh" --best-effort \
+      || fail "the retry after a $stall deadline changed the caller result"
+    [ "$(wc -l < "$attempts" | tr -d ' ')" -eq "$expected" ] \
+      || fail "a $stall deadline let the next trigger restart the producer at once"
+  done
+  pass "a refresh KILLed at its deadline still backs off, and is never counted twice"
+}
+
 test_refresh_without_external_timer() {
   local home no_timer_env
   home="$TMP_ROOT/no-external-timer-home"
@@ -963,6 +1022,7 @@ pass "live watcher cadence bounds publication staleness without signals"
 test_summary_jitter_shortens_idle_launches
 test_failed_summary_refresh_waits_for_idle
 test_locked_deadlines_record_backoff
+test_killed_deadline_records_backoff
 test_refresh_without_external_timer
 test_parent_cancellation
 test_worker_termination_status
