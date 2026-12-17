@@ -15,8 +15,7 @@ unset FM_CAPTAIN_RE FM_CONFIG_OVERRIDE FM_STATE_OVERRIDE FM_FMD_BIN \
 
 SHADOW="$ROOT/bin/fm-fmd-shadow.sh"
 SOAK="$ROOT/bin/fm-fmd-soak.sh"
-TMP=$(cd -P "$(mktemp -d "${TMPDIR:-/tmp}/fm-fmd-shadow-test.XXXXXX")" && pwd -P) || exit 1
-trap 'rm -rf "$TMP"' EXIT
+TMP=$(cd -P "$(fm_test_tmproot fm-fmd-shadow)" && pwd -P) || exit 1
 
 # make_home <name> <mode>: a home with one task. Sets HOME_DIR.
 make_home() {

@@ -438,7 +438,7 @@ cmd_parity() {
   [ -n "$bin" ] || die 'no usable fmd binary'
   load_bash_readers
   PARITY_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-fmd-parity.XXXXXX") || exit 1
-  trap 'rm -rf "$PARITY_TMP"' EXIT
+  trap 'rm -f "$PARITY_TMP/bash.tsv" "$PARITY_TMP/fmd.tsv"; rmdir "$PARITY_TMP"' EXIT
   bash_answers "$state" > "$PARITY_TMP/bash.tsv" || die 'bash answers failed'
   "$bin" answers --state "$state" > "$PARITY_TMP/fmd.tsv" || die 'fmd answers failed'
   diff=$(classify "$PARITY_TMP/bash.tsv" "$PARITY_TMP/fmd.tsv") || exit 1
