@@ -556,6 +556,49 @@ SH
   pass "KILLed refresh workers leave a bounded set of temporaries that the next publication clears"
 }
 
+# The temporaries have fixed names, so a worker may only remove them while it
+# holds the refresh lock: after release they can already be the next holder's.
+# A busy producer (exit 75) is the path that releases the lock early.
+test_busy_worker_removes_temporaries_under_lock() {
+  local code home lib hook
+  code="$TMP_ROOT/busy-temps-code"
+  home="$TMP_ROOT/busy-temps-home"
+  hook="$TMP_ROOT/busy-temps-hook.sh"
+  mkdir -p "$code/bin" "$home/state" "$home/data" "$home/config" "$home/projects"
+  ln -s "$WRITER" "$code/bin/fm-home-summary-refresh.sh"
+  for lib in fm-timeout-lib.sh fm-clock-lib.sh fm-wake-lib.sh fm-bash-compat-lib.sh fm-path-lib.sh; do
+    ln -s "$ROOT/bin/$lib" "$code/bin/$lib"
+  done
+  printf '#!/usr/bin/env bash\nexit 75\n' > "$code/bin/fm-fleet-snapshot.sh"
+  chmod +x "$code/bin/fm-fleet-snapshot.sh"
+  cat > "$hook" <<'SH'
+rm() {
+  if [ "${HOME_SUMMARY_MODE:-}" = worker ]; then
+    case " $* " in
+      *"/.home-summary.json.tmp "*|*"/.home-summary-error.tmp "*)
+        if [ "$(cat "$FM_HOME/state/.home-summary-refresh.lock/pid" 2>/dev/null)" = "$$" ]; then
+          builtin printf 'held\n' >> "$FM_TEST_REMOVALS"
+        else
+          builtin printf 'released\n' >> "$FM_TEST_REMOVALS"
+        fi ;;
+    esac
+  fi
+  command rm "$@"
+}
+SH
+  : > "$home/removals"
+  BASH_ENV="$hook" FM_TEST_REMOVALS="$home/removals" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+    "$code/bin/fm-home-summary-refresh.sh" --best-effort \
+    || fail "a busy producer changed the best-effort caller result"
+  grep -q held "$home/removals" || fail "a busy worker never removed its temporaries under the lock"
+  if grep -q released "$home/removals"; then
+    fail "a busy worker removed the fixed temporaries after releasing the refresh lock"
+  fi
+  [ -z "$(find "$home/state" -maxdepth 1 \( -name '.home-summary.json.*' -o -name '.home-summary-error.*' \))" ] \
+    || fail "a busy worker left its temporaries behind"
+  pass "a busy worker removes its fixed temporaries before it releases the refresh lock"
+}
+
 test_parent_cancellation() {
   local mechanism signal home cancel_bin marker release prior expected i validator real_ps
   real_ps=$(command -v ps)
@@ -998,6 +1041,7 @@ test_refresh_without_external_timer
 test_parent_cancellation
 test_worker_termination_status
 test_killed_worker_temporaries_stay_bounded
+test_busy_worker_removes_temporaries_under_lock
 test_summary_idle_pacing_follows_load
 test_summary_status_pacing_follows_load
 test_busy_summary_refresh_retries_next_poll
