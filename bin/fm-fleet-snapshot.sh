@@ -1144,9 +1144,12 @@ snapshot_reuse_store() {  # <key> <id> <epoch> <iso> <current-file> <endpoint-ex
 
 # One detached refresh per task at a time: a stale entry is served now and this
 # replaces it for the next pass. Its streams are detached so no caller waits on
-# it, and an abandoned lock older than the stale bound is reclaimed.
+# it, and an abandoned lock older than the stale bound is reclaimed. The refresh
+# outlives this pass, so it gets a private copy of the metadata and of the reads
+# this pass already batched for the task.
 snapshot_reuse_revalidate() {  # <captured-meta> <id>
-  local meta=$1 id=$2 lock work
+  local meta=$1 id=$2 lock work file
+  local -a batched=()
   lock="$SNAPSHOT_REUSE_DIR/.$id.revalidate"
   if ! mkdir -- "$lock" 2>/dev/null; then
     perl -e 'my @s = lstat($ARGV[0]); exit !(@s && time - $s[9] > $ARGV[1])' "$lock" "$FM_SNAPSHOT_REUSE_MAX_SECS" 2>/dev/null \
@@ -1154,26 +1157,36 @@ snapshot_reuse_revalidate() {  # <captured-meta> <id>
     rmdir -- "$lock" 2>/dev/null || return 0
     mkdir -- "$lock" 2>/dev/null || return 0
   fi
-  snapshot_reuse_refresh "$meta" "$id" "$lock" </dev/null >/dev/null 2>&1 &
+  work=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-fleet-revalidate.XXXXXX") || { rmdir -- "$lock"; return 0; }
+  for file in "${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_NM_BATCH_DIR/$id}".* \
+    "${SNAPSHOT_TMUX_TAIL40_DIR:+$SNAPSHOT_TMUX_TAIL40_DIR/$id}".tail40*; do
+    case "$file" in /*) [ ! -f "$file" ] || batched[${#batched[@]}]=$file ;; esac
+  done
+  if ! (umask 077; mkdir "$work/batched") || ! cp -- "$meta" "$work/$id.meta" \
+    || { [ "${#batched[@]}" -gt 0 ] && ! cp -- "${batched[@]}" "$work/batched/"; } \
+    || { [ -n "$SNAPSHOT_TMUX_PANES_FILE" ] && ! cp -- "$SNAPSHOT_TMUX_PANES_FILE" "$work/tmux-panes.list"; } \
+    || { [ -n "$SNAPSHOT_GIT_PRELOAD_FILE" ] && ! cp -- "$SNAPSHOT_GIT_PRELOAD_FILE" "$work/git-heads.tsv"; }; then
+    rm -rf -- "$work"
+    rmdir -- "$lock" 2>/dev/null
+    return 0
+  fi
+  snapshot_reuse_refresh "$id" "$lock" "$work" </dev/null >/dev/null 2>&1 &
 }
 
-# The detached refresh body: a private copy of the metadata, a forced live read,
-# and the lock released however it ends.
-snapshot_reuse_refresh() {  # <captured-meta> <id> <lock>
-  local meta=$1 id=$2 lock=$3 work
-  local SNAPSHOT_TASK_DIR SNAPSHOT_REUSE_FORCE_LIVE=1 SNAPSHOT_REUSE_CLOCK SNAPSHOT_NOW
-  # This refresh outlives the pass, whose preloaded reads are removed with it, so
-  # it reads everything for itself.
-  local SNAPSHOT_NM_BATCH_DIR='' SNAPSHOT_TMUX_PANES_FILE='' SNAPSHOT_TMUX_TAIL40_DIR='' SNAPSHOT_GIT_PRELOAD_FILE=''
-  work=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-fleet-revalidate.XXXXXX") || { rmdir -- "$lock"; return 0; }
+# The detached refresh body: a forced live read in its private directory, with
+# the directory and the lock removed however it ends.
+snapshot_reuse_refresh() {  # <id> <lock> <private-dir>
+  local id=$1 lock=$2 work=$3
+  local SNAPSHOT_TASK_DIR=$work SNAPSHOT_REUSE_FORCE_LIVE=1 SNAPSHOT_REUSE_CLOCK SNAPSHOT_NOW
   # The paths are bound now: the trap runs after this function's locals are gone.
   # shellcheck disable=SC2064
   trap "rm -rf -- $(printf '%q' "$work"); rmdir -- $(printf '%q' "$lock") 2>/dev/null" EXIT
-  if cp -- "$meta" "$work/$id.meta"; then
-    SNAPSHOT_TASK_DIR=$work
-    read -r SNAPSHOT_REUSE_CLOCK SNAPSHOT_NOW < <(date -u '+%s %Y-%m-%dT%H:%M:%SZ')
-    prefetch_task_observations "$work/$id.meta" "$id" || true
-  fi
+  local SNAPSHOT_NM_BATCH_DIR=${SNAPSHOT_NM_BATCH_DIR:+$work/batched}
+  local SNAPSHOT_TMUX_TAIL40_DIR=${SNAPSHOT_TMUX_TAIL40_DIR:+$work/batched}
+  local SNAPSHOT_TMUX_PANES_FILE=${SNAPSHOT_TMUX_PANES_FILE:+$work/tmux-panes.list}
+  local SNAPSHOT_GIT_PRELOAD_FILE=${SNAPSHOT_GIT_PRELOAD_FILE:+$work/git-heads.tsv}
+  read -r SNAPSHOT_REUSE_CLOCK SNAPSHOT_NOW < <(date -u '+%s %Y-%m-%dT%H:%M:%SZ')
+  prefetch_task_observations "$work/$id.meta" "$id" || true
 }
 
 # The cache holds one file per live task: entries and refresh locks of tasks whose
