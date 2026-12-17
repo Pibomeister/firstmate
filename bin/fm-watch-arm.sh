@@ -1256,10 +1256,16 @@ owned_stall_watchdog() {
         ref_at=
       fi
     fi
-    sleep "$STALL_CHECK" &
-    nap=$!
-    wait "$nap"
-    nap=
+    # A builtin nap lets the TERM trap run at once; a child sleep is waited
+    # on in the background so the trap can still stop it.
+    if fm_nap_builtin; then
+      fm_nap "$STALL_CHECK"
+    else
+      sleep "$STALL_CHECK" &
+      nap=$!
+      wait "$nap"
+      nap=
+    fi
   done
   rm -f "$ref" 2>/dev/null
   exit 0

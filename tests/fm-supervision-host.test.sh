@@ -16,10 +16,25 @@ set -u
 # shellcheck source=tests/supervision-host-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/supervision-host-helpers.sh"
 
-test_park_exit_probe_uses_half_second_child_sleeps() {
-  local home host_pid
-  home=$(make_home park-cadence attended)
-  cat > "$home/fakebin/sleep" <<'SH'
+# Whether the PATH bash, which runs the host, naps without a child process.
+host_bash_naps_builtin() {
+  # shellcheck disable=SC2016 # expanded by the probed bash
+  bash -c '[ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }'
+}
+
+# Whether <log> holds at least <count> naps by <pid>.
+host_naps_at_least() {  # <log> <pid> <count>
+  [ "$(awk -v p="$2" '$1 == p' "$1" 2>/dev/null | wc -l)" -ge "$3" ]
+}
+
+# The parked host probes its arm's exit every half second. Where the shell
+# allows it those waits start no process (bin/fm-wake-lib.sh fm_nap); the Bash
+# 3.2 path, forced here through its test seam, keeps ordinary child sleeps.
+test_park_exit_probe_waits_half_seconds_without_child_sleeps() {
+  local home host_pid mode force want_mode naps
+  for mode in native forced-sleep; do
+    home=$(make_home "park-cadence-$mode" attended)
+    cat > "$home/fakebin/sleep" <<'SH'
 #!/bin/bash
 pid=''
 if [ -f "$FM_HOME/probe-host" ]; then
@@ -30,16 +45,33 @@ if [ -f "$FM_HOME/probe-host" ]; then
 fi
 exec /bin/sleep "$@"
 SH
-  chmod +x "$home/fakebin/sleep"
-  start_host "$home"
-  wait_until 150 watcher_live "$home" || fail "park-cadence: no watcher started"
-  host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
-  [ -n "$host_pid" ] || fail "park-cadence: no recorded host"
-  printf '%s\n' "$host_pid" > "$home/probe-host"
-  wait_until 100 test -s "$home/park-sleeps" || fail "park-cadence: no child sleep observed"
-  [ "$(sort -u "$home/park-sleeps")" = 0.5 ] || fail "park-cadence: exit probing did not use half-second sleeps"
-  stop_home_processes "$home"
-  pass "host: parked child-exit sampling uses ordinary half-second sleeps"
+    chmod +x "$home/fakebin/sleep"
+    force=
+    want_mode='sleep'
+    if [ "$mode" = forced-sleep ]; then
+      force=1
+    elif host_bash_naps_builtin; then
+      want_mode='builtin'
+    fi
+    FM_TEST_NAP_LOG="$home/naps" FM_TEST_NAP_SLEEP="$force" start_host "$home"
+    wait_until 150 watcher_live "$home" || fail "park-cadence ($mode): no watcher started"
+    host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
+    [ -n "$host_pid" ] || fail "park-cadence ($mode): no recorded host"
+    printf '%s\n' "$host_pid" > "$home/probe-host"
+    : > "$home/naps"
+    wait_until 100 host_naps_at_least "$home/naps" "$host_pid" 4 \
+      || fail "park-cadence ($mode): the host did not keep probing its arm"
+    naps=$(awk -v p="$host_pid" '$1 == p { print $2, $3 }' "$home/naps" | sort -u)
+    [ "$naps" = "0.5 $want_mode" ] || fail "park-cadence ($mode): exit probing waited '$naps', expected '0.5 $want_mode'"
+    if [ "$want_mode" = builtin ]; then
+      [ ! -s "$home/park-sleeps" ] || fail "park-cadence ($mode): the host still started child sleeps: $(sort -u "$home/park-sleeps" | tr '\n' ' ')"
+    else
+      wait_until 100 test -s "$home/park-sleeps" || fail "park-cadence ($mode): no child sleep observed"
+      [ "$(sort -u "$home/park-sleeps")" = 0.5 ] || fail "park-cadence ($mode): exit probing did not use half-second sleeps"
+    fi
+    stop_home_processes "$home"
+  done
+  pass "host: parked child-exit sampling waits half a second, without child sleeps where the shell allows it"
 }
 
 test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main() {
@@ -669,7 +701,7 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
 }
 
 fm_test_run \
-  test_park_exit_probe_uses_half_second_child_sleeps \
+  test_park_exit_probe_waits_half_seconds_without_child_sleeps \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
   test_engine_in_another_time_zone_handles_its_granted_rows \
