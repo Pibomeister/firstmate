@@ -3776,7 +3776,7 @@ fm_backend_herdr_composer_clear() {  # <target> <text>
 fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle>
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 i=0 verdict baseline confirm_sleep
   local raw_status footer_baseline='' allow_rendered=0 enter_sent=0 identity proof=0 content busy_harness=''
-  local muse=0 agent admission_rc
+  local muse=0 agent admission_rc ownership=${7:-}
   fm_backend_herdr_parse_target "$target" || { printf 'unknown'; return 0; }
   # Claude on Herdr is the live-verified truncation shape: Enter is withheld
   # unless the composer, empty before the send, shows this payload. A suffix
@@ -3788,7 +3788,7 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
   if [ "${agent:-${FM_COMPOSER_HARNESS:-}}" = muse ]; then
     muse=1
     admission_rc=0
-    fm_backend_herdr_muse_admission_recover "$target" "$text" || admission_rc=$?
+    fm_backend_herdr_muse_admission_recover "$target" "$text" "$ownership" || admission_rc=$?
     if [ "$admission_rc" -eq 2 ]; then
       printf 'send-failed'
       return 0
@@ -3857,7 +3857,7 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
     fi
     if [ "$muse" = 1 ]; then
       admission_rc=0
-      fm_backend_herdr_muse_admission_recover "$target" "$text" || admission_rc=$?
+      fm_backend_herdr_muse_admission_recover "$target" "$text" "$ownership" || admission_rc=$?
       if [ "$admission_rc" -ne 1 ]; then
         printf 'send-failed'
         return 0

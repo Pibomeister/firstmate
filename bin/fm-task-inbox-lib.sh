@@ -825,7 +825,7 @@ _fm_task_inbox_ring_once() {  # <backend> <target> <record-path> [expected-label
   # stops this child mid-submit.
   err_file=/dev/null
   [ -z "${_FM_TASK_INBOX_RING_REASON_FILE:-}" ] || err_file="$_FM_TASK_INBOX_RING_REASON_FILE.submit"
-  if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" 2>"$err_file"); then
+  if ! verdict=$(fm_backend_send_text_submit "$backend" "$target" "$line" 2 0.4 0.3 "$label" doorbell 2>"$err_file"); then
     [ "$err_file" = /dev/null ] || err=$(cat "$err_file" 2>/dev/null)
     _fm_task_inbox_ring_fail "submit failed" "$err"
     return 2

@@ -608,6 +608,14 @@ test_matrix_muse_placeholder_wrap_ellipsis_and_admission() {
   screen=${screen//—/-}
   fm_composer_muse_admission_withheld "$screen" \
     || fail "a hyphenated admission banner must be detected"
+  screen=$'! Message not sent —\nturn admission intake is not\ndurable; ack withheld'
+  fm_composer_muse_admission_withheld "$screen" || fail "three rows still form one Muse refusal"
+  screen=$'\033[31m! Mes\nsage not sent - turn admis\nsion intake is not du\nrable; ack with\nheld\033[0m'
+  fm_composer_muse_admission_withheld "$screen" || fail "hard wraps must preserve the styled refusal"
+  screen=$'! Message not sent —\n\nturn admission intake is not durable; ack withheld'
+  fm_composer_muse_admission_withheld "$screen" && fail "blank rows separate unrelated messages"
+  screen=$'! Message not sent —\nother output\nturn admission intake is not durable; ack withheld'
+  fm_composer_muse_admission_withheld "$screen" && fail "transcript content must break a warning"
   screen=$'The note quoted Message not sent - turn admission intake is not durable; ack withheld\n'"$rule"$'\n❯ real draft text\n'"$sep"$'\n'"$footer"
   fm_composer_muse_admission_withheld "$screen" \
     && fail "a quoted admission sentence with no warning marker must not match"

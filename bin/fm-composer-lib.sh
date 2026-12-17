@@ -906,26 +906,27 @@ fm_composer_is_doorbell_copies() {
 # warning marker keeps a launch brief that merely quotes the sentence from
 # matching. A miss returns 1.
 fm_composer_muse_admission_withheld() {  # <screen>
-  local plain=$1 line prev='' joined
+  local plain=$1 line joined='' prefix='! Message not sent - turn admission intake is not durable'
+  local warning="${prefix}; ack withheld" retained="${prefix}; retained source unproven; ack withheld"
+  warning=${warning// /}
+  retained=${retained// /}
   [ -n "$plain" ] || return 1
   plain=$(printf '%s\n' "$plain" | fm_composer_strip_ansi)
   while IFS= read -r line || [ -n "$line" ]; do
     fm_composer_normalize_trim_var line
-    [ -n "$line" ] || continue
     case "$line" in
-      '!'*'Message not sent'*'turn admission intake is not durable'*'ack withheld'*)
-        return 0
-        ;;
+      '') joined=''; continue ;;
+      '!'*) joined='' ;;
+      *) [ -n "$joined" ] || continue ;;
     esac
-    if [ -n "$prev" ]; then
-      joined="$prev $line"
-      case "$joined" in
-        '!'*'Message not sent'*'turn admission intake is not durable'*'ack withheld'*)
-          return 0
-          ;;
-      esac
+    line=${line//[[:space:]]/}
+    joined="$joined${line//—/-}"
+    case "$joined" in
+      "$warning"*|"$retained"*) return 0 ;;
+    esac
+    if [[ $warning != "$joined"* && $retained != "$joined"* ]]; then
+      joined=''
     fi
-    prev=$line
   done <<EOF
 $plain
 EOF

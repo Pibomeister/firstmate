@@ -724,8 +724,8 @@ Before typing, the adapter proceeds if the composer is already empty.
 If the warning covers the exact outgoing text, the adapter sends Ctrl+U once and continues only after it verifies an empty composer.
 It leaves unrelated or unrecognized drafts untouched and returns `send-failed`.
 After Enter, a refusal with a retained draft returns `send-failed` even if clearing the matching draft succeeds.
-A held inbox doorbell also stops on a refusal before or after either Enter.
-Recovery checks the current pane for one or more complete copies of the doorbell, ignoring whitespace from line wrapping.
+For fresh and held inbox doorbells, recovery checks the current pane for one or more complete copies of the doorbell, ignoring whitespace from line wrapping.
+The warning can span consecutive rows. Blank rows or unrelated text break the match.
 Extra text prevents clearing.
 An unreadable admission check stops input and returns `send-failed`, even if native status indicates activity.
 Exit and relaunch preserve pending drafts because they cannot prove who submitted them.

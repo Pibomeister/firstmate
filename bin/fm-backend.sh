@@ -1438,6 +1438,19 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
   return "$rc"
 }
 
+fm_backend_primary_harness() {
+  local state=$1 backend=$2 target=$3 record=$1/.lock-session pid verdict
+  [ "$backend" = herdr ] || return 1
+  [ -f "$record" ] && [ ! -L "$record" ] && [ -f "$state/.lock" ] && [ ! -L "$state/.lock" ] || return 1
+  [ "$(fm_meta_get "$record" backend)" = "$backend" ] && [ "$(fm_meta_get "$record" terminal)" = "$target" ] || return 1
+  [ -n "$(fm_meta_get "$record" anchor_start)" ] || return 1
+  pid=$(fm_meta_get "$record" anchor_pid)
+  fm_backend_source herdr || return 1
+  fm_session_lock_anchor_instance_matches "$state" || return 1
+  verdict=$("$FM_BACKEND_LIB_DIR/fm-harness.sh" process "$pid" 2>/dev/null) || return 1
+  printf '%s' "${verdict##* }"
+}
+
 fm_backend_muse_admission_recover() {
   local identity
   [ "$1" = herdr ] || return 1

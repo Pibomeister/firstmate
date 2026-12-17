@@ -5267,6 +5267,74 @@ test_muse_admission_overrides_native_status() {
   pass "Muse checks refusal before accepting native status or retrying an unreadable pane"
 }
 
+test_muse_admission_fresh_doorbell() {
+  local stage inbox rec keys frozen wrapped rc expected
+  for stage in before after; do
+    inbox="$TMP_ROOT/muse-fresh-$stage/task.inbox"
+    mkdir -p "$inbox"
+    rec="$inbox/001.msg"
+    keys="$inbox/keys"
+    printf 'harness=muse\n' > "${inbox%/*}/task.meta"
+    : > "$keys"
+    (
+      . "$ROOT/bin/fm-task-inbox-lib.sh"
+      fm_backend_source herdr
+      wrapped=$(fm_task_inbox_doorbell_line "$rec")
+      wrapped=${wrapped/Firstmate/$'First\nmate'}
+      frozen=$(muse_admission_frozen)
+      frozen=${frozen/echo after freeze/"$wrapped"}
+      frozen=${frozen/turn admission intake is not durable/$'\nturn admission intake is not\ndurable'}
+      fm_backend_agent_state() { printf alive; }
+      fm_backend_capture() { muse_admission_idle; }
+      fm_backend_herdr_agent_identity_raw() { return 1; }
+      fm_backend_herdr_agent_status_raw() { printf idle; }
+      fm_backend_herdr_wait_for_working() { printf busy; }
+      fm_backend_herdr_visible_capture_ansi() {
+        if [ "$stage" = before ] && [ ! -s "$keys" ]; then
+          printf 'prior\n' > "$keys"
+          muse_admission_idle
+        elif [ ! -s "$keys" ] || grep -q C-u "$keys"; then
+          muse_admission_idle
+        elif [ "$stage" = before ] || grep -q Enter "$keys"; then
+          printf '%s' "$frozen"
+        else
+          muse_admission_idle
+        fi
+      }
+      fm_backend_herdr_send_literal() { printf 'type\n' >> "$keys"; }
+      fm_backend_herdr_send_key() { printf '%s\n' "$2" >> "$keys"; }
+      rc=0
+      _fm_task_inbox_ring_once herdr default:w1:p2 "$rec" || rc=$?
+      case "$stage" in
+        before) expected=$'0:prior\nC-u\ntype\nEnter' ;;
+        after) expected=$'2:type\nEnter\nC-u' ;;
+      esac
+      [ "$rc:$(cat "$keys")" = "$expected" ]
+    ) || fail "fresh wrapped doorbell recovery $stage Enter: $(cat "$keys")"
+  done
+  pass "fresh Muse doorbells recover wrapped copies before typing and on first refusal"
+}
+
+test_muse_primary_endpoint_harness() {
+  local dir start got
+  dir="$TMP_ROOT/muse-primary"
+  mkdir -p "$dir"
+  start=$(bash -c '. "$0/bin/fm-session-lock-lib.sh"; fm_session_process_start "$1"' "$ROOT" "$$") || fail "missing process start"
+  printf '%s\n' "$$" > "$dir/.lock"
+  printf 'session\nanchor_pid=%s\nanchor_start=%s\nbackend=herdr\nterminal=default:w1:p2\n' "$$" "$start" > "$dir/.lock-session"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo muse-bin-1.5.0' > "$dir/ps"
+  chmod +x "$dir/ps"
+  got=$(PATH="$dir:$PATH" bash -c '
+    . "$0/bin/fm-backend.sh"
+    fm_backend_primary_harness "$1" herdr default:w1:p2
+    fm_backend_primary_harness "$1" herdr default:w1:p3 || :
+    printf "0\n" > "$1/.lock"
+    fm_backend_primary_harness "$1" herdr default:w1:p2 || :
+  ' "$ROOT" "$dir")
+  [ "$got" = muse ] || fail "only the current owner of the matching endpoint should supply Muse, got $got"
+  pass "a versioned Muse primary supplies identity only for its verified Herdr endpoint"
+}
+
 test_muse_admission_held_doorbell() {
   local dir rec line frozen held_frame state refusal_at scenario
   for scenario in single repeated wrapped changed unreadable; do
@@ -7197,6 +7265,8 @@ test_muse_admission_recover_clears_or_refuses
 test_muse_admission_preserves_unproven_text
 test_muse_admission_missing_native_identity
 test_muse_admission_overrides_native_status
+test_muse_admission_fresh_doorbell
+test_muse_primary_endpoint_harness
 test_muse_admission_held_doorbell
 test_send_text_submit_replays_literal_send_stderr
 test_send_text_submit_popup_autocomplete_requires_second_enter
