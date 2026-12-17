@@ -73,11 +73,13 @@ case "$os" in
     is_uint "$v" && swap_mb=$v
     ;;
   Linux)
+    # Each pair must be two whole kB counts with the part no larger than the
+    # whole; anything else leaves the reading unknown so the gate defers.
     v=$(awk '$1 == "MemTotal:" { t = $2 } $1 == "MemAvailable:" { a = $2 }
-      END { if (t > 0 && a != "") printf "%d\n", a * 100 / t }' "$meminfo" 2>/dev/null)
+      END { if (t ~ /^[0-9]+$/ && a ~ /^[0-9]+$/ && t + 0 > 0 && a + 0 <= t + 0) printf "%d\n", a * 100 / t }' "$meminfo" 2>/dev/null)
     is_uint "$v" && free_pct=$v
-    v=$(awk '$1 == "SwapTotal:" { t = $2; ht = 1 } $1 == "SwapFree:" { f = $2; hf = 1 }
-      END { if (ht && hf) { u = t - f; if (u < 0) u = 0; printf "%d\n", u / 1024 } }' "$meminfo" 2>/dev/null)
+    v=$(awk '$1 == "SwapTotal:" { t = $2 } $1 == "SwapFree:" { f = $2 }
+      END { if (t ~ /^[0-9]+$/ && f ~ /^[0-9]+$/ && f + 0 <= t + 0) printf "%d\n", (t - f) / 1024 }' "$meminfo" 2>/dev/null)
     is_uint "$v" && swap_mb=$v
     ;;
 esac

@@ -68,7 +68,21 @@ test_linux_reader() {
   printf 'MemTotal: 1000000 kB\nMemAvailable: 300000 kB\nSwapTotal: 8388608 kB\nSwapFree: 2097152 kB\n' > "$TMP_ROOT/meminfo"
   gate '' '' Linux
   assert_equals 75 "$RC" "6 GiB of Linux swap must defer"
-  pass "the Linux reader uses MemAvailable and SwapTotal - SwapFree"
+  local bad
+  for bad in 'SwapTotal: bogus kB\nSwapFree: 0 kB' 'SwapTotal: 8388608 kB\nSwapFree: -1 kB' \
+    'SwapTotal: 1024 kB\nSwapFree: 1500 kB' 'SwapTotal: 8388608 kB'; do
+    printf 'MemTotal: 1000000 kB\nMemAvailable: 300000 kB\n%b\n' "$bad" > "$TMP_ROOT/meminfo"
+    gate '' '' Linux
+    assert_equals 75 "$RC" "malformed or inconsistent swap must defer: $bad"
+    assert_contains "$OUT" "swap use is unreadable" "the swap reading stays unknown: $bad"
+  done
+  for bad in 'MemTotal: x kB\nMemAvailable: 300000 kB' 'MemTotal: 1000 kB\nMemAvailable: 2000 kB'; do
+    printf '%b\nSwapTotal: 0 kB\nSwapFree: 0 kB\n' "$bad" > "$TMP_ROOT/meminfo"
+    gate '' '' Linux
+    assert_equals 75 "$RC" "malformed or inconsistent memory must defer: $bad"
+    assert_contains "$OUT" "free memory is unreadable" "the memory reading stays unknown: $bad"
+  done
+  pass "the Linux reader uses MemAvailable and SwapTotal - SwapFree and refuses malformed or inconsistent fields"
 }
 
 test_unreadable_defers() {
