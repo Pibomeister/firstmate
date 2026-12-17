@@ -1,0 +1,7 @@
+tree            lanes |  host+arm starts/min  host+arm CPU ms/s |  whole-lane starts/min whole-lane CPU ms/s
+before              1 |                  947              119.2 |                   1528               224.7
+after               1 |                  290               24.3 |                    991               127.2
+before              4 |                 3956              372.3 |                   7144               777.2
+after               4 |                 1168               93.9 |                   4824               582.7
+before              9 |                 9135              766.1 |                  17041              1719.4
+after               9 |                 2696              168.7 |                  10918              1117.5

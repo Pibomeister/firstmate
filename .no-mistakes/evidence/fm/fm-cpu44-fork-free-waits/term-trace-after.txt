@@ -1,0 +1,17 @@
+t=9ms host=S    poll_schedule_timeout.constprop.0 arm=S    anon_pipe_read watcher=S arm-children=[bash {run-worktree}/bi;]
+t=1283ms host=S    poll_schedule_timeout.constprop.0 arm=Z    - watcher= arm-children=[]
+t=3564ms host=S    poll_schedule_timeout.constprop.0 arm=Z    - watcher= arm-children=[]
+t=6809ms host=S    poll_schedule_timeout.constprop.0 arm=Z    - watcher= arm-children=[]
+t=12085ms host= arm= watcher= arm-children=[]
+rc=1
+naps since TERM:
+    100 HOST 0.1 builtin
+host.out:
+watcher: started pid=3512367 (beacon fresh)
+supervision-host: watcher arm 3512191 did not finish retirement; retaining its capture and process record
+claude.err:
+log:
+1797541875	init	stop-predecessor
+1797541875	init	stop-arms
+1797541875	init	release-leases
+1797541875	start	gen=host-3511255-1797541875	primary=claude

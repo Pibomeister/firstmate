@@ -1,0 +1,8 @@
+guard phase: fresh read 6.302-6.324s, expiry 8s, two full intervals could not finish before 18.302s (deadline 17s)
+guard bound: lease=7s check=6s reaped 13.1s after the last owner activity, documented bound 15s
+ok - an orphaned runner is reaped within the lease plus ONE check interval
+decimal interval: 08 halves to 4s and its listener started
+decimal interval: 010 halves to 5s and its listener started
+ok - a zero-prefixed decimal interval starts its listener and halves as decimal
+ok - one unreadable read does not end a live runner
+rc=0

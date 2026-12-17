@@ -1,0 +1,24 @@
+before bash=5.3.9(1)-release arm-killed: host reacted after 92ms (arm replaced)
+before bash=5.3.9(1)-release host-TERM: exited rc=143 after 1863ms; still alive: none; nap dirs left: 0
+before bash=5.3.9(1)-release arm-killed: host reacted after 185ms (arm replaced)
+before bash=5.3.9(1)-release host-TERM: exited rc=143 after 1756ms; still alive: none; nap dirs left: 0
+before bash=5.3.9(1)-release arm-killed: host reacted after 471ms (arm replaced)
+before bash=5.3.9(1)-release host-TERM: exited rc=143 after 1429ms; still alive: none; nap dirs left: 0
+before bash=5.3.9(1)-release arm-killed: host reacted after 332ms (arm replaced)
+before bash=5.3.9(1)-release host-TERM: exited rc=143 after 1422ms; still alive: none; nap dirs left: 0
+after bash=5.3.9(1)-release arm-killed: host reacted after 486ms (arm replaced)
+after bash=5.3.9(1)-release host-TERM: exited rc=1 after 10485ms; still alive: none; nap dirs left: 0
+after bash=5.3.9(1)-release arm-killed: host reacted after 271ms (arm replaced)
+after bash=5.3.9(1)-release host-TERM: exited rc=1 after 10387ms; still alive: none; nap dirs left: 0
+after bash=5.3.9(1)-release arm-killed: host reacted after 276ms (arm replaced)
+after bash=5.3.9(1)-release host-TERM: exited rc=1 after 10361ms; still alive: none; nap dirs left: 0
+after bash=5.3.9(1)-release arm-killed: host reacted after 173ms (arm replaced)
+after bash=5.3.9(1)-release host-TERM: exited rc=1 after 10396ms; still alive: none; nap dirs left: 0
+after-3.2 bash=3.2.57(3)-release arm-killed: host reacted after 294ms (arm replaced)
+after-3.2 bash=3.2.57(3)-release host-TERM: exited rc=143 after 1652ms; still alive: none; nap dirs left: 0
+after-3.2 bash=3.2.57(3)-release arm-killed: host reacted after 545ms (arm replaced)
+after-3.2 bash=3.2.57(3)-release host-TERM: exited rc=143 after 1521ms; still alive: none; nap dirs left: 0
+after-3.2 bash=3.2.57(3)-release arm-killed: host reacted after 490ms (arm replaced)
+after-3.2 bash=3.2.57(3)-release host-TERM: exited rc=143 after 1307ms; still alive: none; nap dirs left: 0
+after-3.2 bash=3.2.57(3)-release arm-killed: host reacted after 560ms (arm replaced)
+after-3.2 bash=3.2.57(3)-release host-TERM: exited rc=143 after 1740ms; still alive: none; nap dirs left: 0

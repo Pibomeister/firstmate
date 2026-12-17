@@ -1,0 +1,21 @@
+before bash=5.3.9(1)-release arm-killed: host reacted after 202ms (arm replaced)
+before bash=5.3.9(1)-release host-TERM: exited rc=143 after 1409ms; still alive: none; nap dirs left: 0
+before bash=5.3.9(1)-release arm-killed: host reacted after 469ms (arm replaced)
+before bash=5.3.9(1)-release host-TERM: exited rc=143 after 1288ms; still alive: none; nap dirs left: 0
+before bash=5.3.9(1)-release arm-killed: host reacted after 378ms (arm replaced)
+before bash=5.3.9(1)-release host-TERM: exited rc=143 after 1294ms; still alive: none; nap dirs left: 0
+after bash=5.3.9(1)-release arm-killed: host reacted after 106ms (arm replaced)
+after bash=5.3.9(1)-release host-TERM: exited rc=143 after 1096ms; still alive: none; nap dirs left: 0
+after bash=5.3.9(1)-release arm-killed: host reacted after 485ms (arm replaced)
+after bash=5.3.9(1)-release host-TERM: exited rc=143 after 969ms; still alive: none; nap dirs left: 0
+after bash=5.3.9(1)-release arm-killed: host reacted after 369ms (arm replaced)
+after bash=5.3.9(1)-release host-TERM: exited rc=143 after 859ms; still alive: none; nap dirs left: 0
+after bash=5.3.9(1)-release arm-killed: host reacted after 315ms (arm replaced)
+after bash=5.3.9(1)-release host-TERM: exited rc=143 after 859ms; still alive: none; nap dirs left: 0
+after bash=5.3.9(1)-release arm-killed: host reacted after 126ms (arm replaced)
+after bash=5.3.9(1)-release host-TERM: exited rc=143 after 965ms; still alive: none; nap dirs left: 0
+before bash=5.3.9(1)-release host-TERM during engine turn: exited rc=143 after 1279ms; still alive: none; 
+before bash=5.3.9(1)-release host-TERM during engine turn: exited rc=143 after 1706ms; still alive: none; 
+after bash=5.3.9(1)-release host-TERM during engine turn: exited rc=143 after 1495ms; still alive: none; 
+after bash=5.3.9(1)-release host-TERM during engine turn: exited rc=143 after 1613ms; still alive: none; 
+after bash=5.3.9(1)-release host-TERM during engine turn: exited rc=143 after 1490ms; still alive: none; 

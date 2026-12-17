@@ -1,0 +1,6 @@
+bash 3.2.57(3)-release: ten 0.2s naps took 2087ms via child sleep; stderr clean
+TERM during a 5s nap: trap ran after 5027ms
+exit 7
+bash 5.3.9(1)-release: ten 0.2s naps took 2041ms via builtin; stderr clean
+TERM during a 5s nap: trap ran after 1004ms
+exit 7

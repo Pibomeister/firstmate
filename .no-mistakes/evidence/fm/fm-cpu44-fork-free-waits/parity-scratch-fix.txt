@@ -1,0 +1,4 @@
+scratch-fix bash=5.3.9(1)-release arm-killed: host reacted after 77ms (arm replaced)
+scratch-fix bash=5.3.9(1)-release host-TERM: exited rc=143 after 967ms; still alive: none; nap dirs left: 0
+scratch-fix bash=5.3.9(1)-release arm-killed: host reacted after 376ms (arm replaced)
+scratch-fix bash=5.3.9(1)-release host-TERM: exited rc=143 after 1086ms; still alive: none; nap dirs left: 0

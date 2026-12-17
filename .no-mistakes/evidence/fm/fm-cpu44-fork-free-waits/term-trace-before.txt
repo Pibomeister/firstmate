@@ -1,0 +1,17 @@
+~/.no-mistakes/evidence/01MA2V4TD0459KQN2P6J4NT30V/term-trace.sh: line 7: /tmp/fmlive/tr.35eFZH/fm-supervision-host.ptWCzp/t/naps: No such file or directory
+t=8ms host=S    do_wait arm=S    do_wait watcher=S arm-children=[bash /tmp/fmlive/base/bin/fm-watch.sh;bash /tmp/fmlive/base/bin/fm-watch-arm.sh;]
+t=1296ms host= arm= watcher= arm-children=[]
+t=3552ms host= arm= watcher= arm-children=[]
+t=6805ms host= arm= watcher= arm-children=[]
+t=12085ms host= arm= watcher= arm-children=[]
+rc=143
+naps since TERM:
+tail: cannot open '/tmp/fmlive/tr.35eFZH/fm-supervision-host.ptWCzp/t/naps' for reading: No such file or directory
+host.out:
+watcher: started pid=3512354 (beacon fresh)
+claude.err:
+log:
+1797541875	init	stop-predecessor
+1797541875	init	stop-arms
+1797541875	init	release-leases
+1797541875	start	gen=host-3511250-1797541875	primary=claude

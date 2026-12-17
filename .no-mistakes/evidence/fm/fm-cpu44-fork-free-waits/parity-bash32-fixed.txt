@@ -1,0 +1,4 @@
+after-3.2 bash=3.2.57(4)-release arm-killed: host reacted after 596ms (arm replaced)
+after-3.2 bash=3.2.57(4)-release host-TERM: exited rc=143 after 1673ms; still alive: none; nap dirs left: 0
+after-3.2 bash=3.2.57(4)-release arm-killed: host reacted after 180ms (arm replaced)
+after-3.2 bash=3.2.57(4)-release host-TERM: exited rc=143 after 2013ms; still alive: none; nap dirs left: 0
