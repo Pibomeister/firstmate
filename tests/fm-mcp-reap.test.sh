@@ -24,11 +24,11 @@ alive() { kill -0 "$1" 2>/dev/null; }
 OUT='' RC=0
 reap() {  # [args...]
   RC=0
-  OUT=$(FM_TEST_SEAM=1 FM_MCP_REAP_PS="$TMP_ROOT/ps" FM_MCP_REAP_INIT_PID=4242 FM_MCP_REAP_MIN_AGE=600 "$REAP" "$@" 2>&1) || RC=$?
+  OUT=$(FM_TEST_SEAM=1 FM_MCP_REAP_PS="$TMP_ROOT/ps" FM_MCP_REAP_PS_LIVE="${LIVE_PS:-}" FM_MCP_REAP_INIT_PID=4242 FM_MCP_REAP_MIN_AGE=600 "$REAP" "$@" 2>&1) || RC=$?
 }
 
 test_only_orphaned_mcp_servers_are_stopped() {
-  local gitnexus bridge proxy child live_parent no_mcp young other_uid agent
+  local gitnexus bridge proxy child live_parent no_mcp young other_uid agent node_agent
   spawn; gitnexus=$LAST
   spawn; bridge=$LAST
   spawn; proxy=$LAST
@@ -38,6 +38,7 @@ test_only_orphaned_mcp_servers_are_stopped() {
   spawn; young=$LAST
   spawn; other_uid=$LAST
   spawn; agent=$LAST
+  spawn; node_agent=$LAST
   cat > "$TMP_ROOT/ps" <<EOF
 $gitnexus 4242 $ME 1-02:00:00 node /usr/bin/node /home/u/.npm/_npx/x/node_modules/.bin/gitnexus mcp
 $bridge 4242 $ME 03:00:00 node /usr/bin/node /home/u/plugins/omc/bridge/mcp-server.cjs
@@ -48,6 +49,7 @@ $no_mcp 4242 $ME 5-00:00:00 node node /home/u/agent-browser/dist/daemon.js
 $young 4242 $ME 09:59 node /usr/bin/node /home/u/bin/gitnexus mcp
 $other_uid 4242 $((ME + 1)) 5-00:00:00 node /usr/bin/node /home/u/bin/gitnexus mcp
 $agent 4242 $ME 5-00:00:00 claude claude --mcp-config /home/u/mcp.json
+$node_agent 4242 $ME 5-00:00:00 node node /home/u/agent.js --mcp-config /home/u/mcp.json
 EOF
   reap --dry-run
   assert_equals 0 "$RC" "a dry run exits 0"
@@ -65,7 +67,39 @@ EOF
   alive "$young" || fail "an orphan younger than 10 minutes was stopped"
   alive "$other_uid" || fail "another user's process was stopped"
   alive "$agent" || fail "an agent CLI was stopped"
+  alive "$node_agent" || fail "a Node agent CLI with MCP configuration was stopped"
   pass "only this user's orphaned node or uv MCP servers past the age floor, with their children, are stopped"
+}
+
+test_replaced_process_is_not_signalled() {
+  local server
+  spawn; server=$LAST
+  printf '%s\n' "$server 4242 $ME 20:00 node node /home/u/mcp-server.cjs" > "$TMP_ROOT/ps"
+  printf '%s\n' "$server 4242 $ME 20:00 node node /home/u/agent.js --mcp-config /home/u/mcp.json" > "$TMP_ROOT/live-ps"
+  LIVE_PS="$TMP_ROOT/live-ps" reap
+  assert_equals 0 "$RC" "a replaced process is skipped"
+  alive "$server" || fail "a replacement agent process was stopped"
+  pass "a process that changes identity after the snapshot is not signalled"
+}
+
+test_wide_process_table_keeps_long_server_arguments() {
+  local shim out rc
+  mkdir -p "$TMP_ROOT/shim"
+  shim="$TMP_ROOT/shim/ps"
+  cat > "$shim" <<'EOF'
+#!/usr/bin/env bash
+case " $* " in
+  *' -ww '*) cat "$FM_MCP_REAP_PS_TABLE" ;;
+  *) sed 's@/mcp-server.cjs@@' "$FM_MCP_REAP_PS_TABLE" ;;
+esac
+EOF
+  chmod +x "$shim"
+  printf '%s\n' "99999 4242 $ME 20:00 node node /home/u/$(printf 'x%.0s' {1..250})/mcp-server.cjs" > "$TMP_ROOT/wide-ps"
+  rc=0
+  out=$(PATH="$TMP_ROOT/shim:$PATH" FM_TEST_SEAM=1 FM_MCP_REAP_INIT_PID=4242 FM_MCP_REAP_PS_TABLE="$TMP_ROOT/wide-ps" "$REAP" --dry-run 2>&1) || rc=$?
+  assert_equals 0 "$rc" "the wide process table is readable"
+  assert_contains "$out" "mcp-reap: found=1 reaped=0 survived=0" "a long server command remains identifiable"
+  pass "the live process snapshot requests wide arguments"
 }
 
 test_usage_and_unreadable_table() {
@@ -85,4 +119,6 @@ fi
 
 fm_test_run \
   test_only_orphaned_mcp_servers_are_stopped \
+  test_replaced_process_is_not_signalled \
+  test_wide_process_table_keeps_long_server_arguments \
   test_usage_and_unreadable_table

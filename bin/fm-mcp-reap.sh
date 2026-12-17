@@ -50,18 +50,19 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ] || { echo "usage: fm-mcp-reap.sh [--dry-run]" >&2; exit 2; }
 
-init_pid=1 min_age=600 ps_file=
+init_pid=1 min_age=600 ps_file= live_ps_file=
 if [ "${FM_TEST_SEAM:-}" = 1 ]; then
   init_pid=${FM_MCP_REAP_INIT_PID:-1}
   min_age=${FM_MCP_REAP_MIN_AGE:-600}
   ps_file=${FM_MCP_REAP_PS:-}
+  live_ps_file=${FM_MCP_REAP_PS_LIVE:-}
 fi
 comm_field="comm"
 [ "$(uname -s)" = Darwin ] && comm_field="ucomm"
 me=$(id -u)
 
 table() {
-  if [ -n "$ps_file" ]; then cat "$ps_file"; else ps -axo "pid=,ppid=,uid=,etime=,$comm_field=,args="; fi
+  if [ -n "$ps_file" ]; then cat "$ps_file"; else ps -ww -axo "pid=,ppid=,uid=,etime=,$comm_field=,args="; fi
 }
 
 # start_of <pid>: the process start time, empty when it is gone.
@@ -70,8 +71,8 @@ start_of() { ps -o lstart= -p "$1" 2>/dev/null; }
 procs=$(table) || { echo "mcp-reap: cannot read the process table" >&2; exit 1; }
 [ -n "$procs" ] || { echo "mcp-reap: the process table is empty" >&2; exit 1; }
 
-# Prints "pid age args" for each orphaned MCP server.
-orphans=$(printf '%s\n' "$procs" | awk -v init="$init_pid" -v me="$me" -v min="$min_age" '
+orphans_from_table() {
+  awk -v init="$init_pid" -v me="$me" -v min="$min_age" '
   function secs(t,   d, a, n) {
     d = 0
     if (t ~ /-/) { d = t; sub(/-.*/, "", d); sub(/^[0-9]+-/, "", t) }
@@ -83,11 +84,34 @@ orphans=$(printf '%s\n' "$procs" | awk -v init="$init_pid" -v me="$me" -v min="$
     sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]*/, "", args)
     hit = 0
     n = split(tolower(args), w, /[ \/]/)
-    for (i = 1; i <= n; i++) if (w[i] == "mcp" || w[i] ~ /^mcp[-_]/ || w[i] ~ /[-_]mcp([-_.]|$)/) hit = 1
+    for (i = 1; i <= n; i++) if (w[i] == "mcp" || w[i] ~ /^mcp[-_]/) hit = 1
     if (!hit) next
     age = secs($4)
     if (age >= min + 0) printf "%s %s %s\n", $1, age, args
-  }')
+  }'
+}
+
+orphans=$(printf '%s\n' "$procs" | orphans_from_table)
+
+current_row() {
+  if [ -n "$live_ps_file" ]; then
+    awk -v p="$1" '$1 == p { print; exit }' "$live_ps_file"
+  elif [ -n "$ps_file" ]; then
+    awk -v p="$1" '$1 == p { print; exit }' "$ps_file"
+  else
+    ps -ww -o "pid=,ppid=,uid=,etime=,$comm_field=,args=" -p "$1" 2>/dev/null
+  fi
+}
+
+same_target() {
+  local before now
+  before=$(printf '%s\n' "$procs" | awk -v p="$1" '$1 == p { $4 = ""; print; exit }')
+  now=$(current_row "$1" | awk '{ $4 = ""; print; exit }')
+  [ -n "$before" ] && [ "$now" = "$before" ] || return 1
+  if [ "$1" = "$2" ]; then
+    current_row "$1" | orphans_from_table | awk -v p="$1" '$1 == p { found = 1 } END { exit !found }'
+  fi
+}
 
 # descendants <pid>: the pid and every descendant, from the table read above.
 descendants() {
@@ -109,16 +133,23 @@ while read -r pid age args; do
     echo "would-reap pid=$pid age=$age $short"
     continue
   fi
+  same_target "$pid" "$pid" || continue
   tree=$(descendants "$pid")
   starts=
-  for p in $tree; do starts="$starts$p	$(start_of "$p")
-"; done
-  for p in $tree; do kill -TERM "$p" 2>/dev/null || true; done
+  for p in $tree; do
+    same_target "$p" "$pid" || continue
+    started=$(start_of "$p")
+    [ -n "$started" ] || continue
+    same_target "$p" "$pid" || continue
+    starts="$starts$p	$started
+"
+    kill -TERM "$p" 2>/dev/null || true
+  done
   sleep 5
   left=0
   for p in $tree; do
     was=$(printf '%s' "$starts" | awk -F'\t' -v p="$p" '$1 == p { print $2; exit }')
-    [ -n "$was" ] && [ "$(start_of "$p")" = "$was" ] || continue
+    [ -n "$was" ] && [ "$(start_of "$p")" = "$was" ] && same_target "$p" "$pid" || continue
     kill -KILL "$p" 2>/dev/null || true
     sleep 0.2
     [ "$(start_of "$p")" = "$was" ] && left=1
