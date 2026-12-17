@@ -21,7 +21,7 @@
 #     basename beginning mcp- or mcp_ or ending -mcp, matched without case;
 #   - it has run for at least 10 minutes, so a server in the middle of a
 #     normal hand-off is never judged.
-# Each such server, and every descendant of it, gets TERM; any that is still
+# Each such server gets TERM; any that is still
 # the same process (same pid and start time) 5 seconds later gets KILL.
 # Nothing else is ever signalled: not a server whose parent is alive, not an
 # agent CLI, and not a daemon with no MCP argument.
@@ -129,20 +129,7 @@ same_target() {
   before=$(printf '%s\n' "$procs" | awk -v p="$1" '$1 == p { $4 = ""; print; exit }')
   now=$(current_row "$1" | awk '{ $4 = ""; print; exit }')
   [ -n "$before" ] && [ "$now" = "$before" ] || return 1
-  if [ "$1" = "$2" ]; then
-    current_row "$1" | orphans_from_table | awk -v p="$1" '$1 == p { found = 1 } END { exit !found }'
-  fi
-}
-
-# descendants <pid>: the pid and every descendant, from the table read above.
-descendants() {
-  printf '%s\n' "$procs" | awk -v root="$1" '
-    { parent[$1] = $2 }
-    END {
-      keep[root] = 1; changed = 1
-      while (changed) { changed = 0; for (p in parent) if (!(p in keep) && (parent[p] in keep)) { keep[p] = 1; changed = 1 } }
-      for (p in keep) print p
-    }'
+  current_row "$1" | orphans_from_table | awk -v p="$1" '$1 == p { found = 1 } END { exit !found }'
 }
 
 found=0 reaped=0 survived=0
@@ -154,27 +141,17 @@ while read -r pid age args; do
     echo "would-reap pid=$pid age=$age $short"
     continue
   fi
-  same_target "$pid" "$pid" || continue
-  tree=$(descendants "$pid")
-  starts=
-  for p in $tree; do
-    same_target "$p" "$pid" || continue
-    started=$(start_of "$p")
-    [ -n "$started" ] || continue
-    same_target "$p" "$pid" || continue
-    starts="$starts$p	$started
-"
-    kill -TERM "$p" 2>/dev/null || true
-  done
+  same_target "$pid" || continue
+  started=$(start_of "$pid")
+  [ -n "$started" ] && same_target "$pid" || continue
+  kill -TERM "$pid" 2>/dev/null || true
   sleep 5
   left=0
-  for p in $tree; do
-    was=$(printf '%s' "$starts" | awk -F'\t' -v p="$p" '$1 == p { print $2; exit }')
-    [ -n "$was" ] && [ "$(start_of "$p")" = "$was" ] && same_target "$p" "$pid" || continue
-    kill -KILL "$p" 2>/dev/null || true
+  if [ "$(start_of "$pid")" = "$started" ] && same_target "$pid"; then
+    kill -KILL "$pid" 2>/dev/null || true
     sleep 0.2
-    [ "$(start_of "$p")" = "$was" ] && left=1
-  done
+    [ "$(start_of "$pid")" = "$started" ] && left=1
+  fi
   if [ "$left" = 0 ]; then
     reaped=$((reaped + 1)); echo "reaped pid=$pid age=$age $short"
   else

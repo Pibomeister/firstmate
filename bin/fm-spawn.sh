@@ -5307,9 +5307,9 @@ fi
 # task stays queued; exit 75 is that deferral and exit 1 its unreadable-config
 # refusal. With config/lane-capacity absent the verdict admits and nothing
 # changes. A relaunch and a secondmate spawn are never gated here.
-# An explicit --priority is admitted past the exit-75 deferral, as it is past
-# project capacity, and stops no live lane; it still refuses on exit 1, because
-# an unreadable limit is not permission.
+# An explicit --priority is admitted past load and lane-cap exit-75 deferrals,
+# but not a `deferred: memory-start:` hold, and stops no live lane; it still
+# refuses on exit 1, because an unreadable limit is not permission.
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
   lane_admit_rc=0
   lane_admit_msg=$( { FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
@@ -5317,7 +5317,7 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
   case "$lane_admit_rc" in
     0) [ -z "$lane_admit_msg" ] || printf '%s\n' "$lane_admit_msg" >&2 ;;
     75)
-      if [ "$PRIORITY_SET" -eq 1 ]; then
+      if [ "$PRIORITY_SET" -eq 1 ] && [[ "$lane_admit_msg" != deferred:\ memory-start:* ]]; then
         echo "note: explicit --priority $PRIORITY admitted past the lane capacity deferral" >&2
       else
         printf '%s\n' "$lane_admit_msg" >&2

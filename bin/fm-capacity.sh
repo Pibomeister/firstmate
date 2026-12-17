@@ -130,7 +130,8 @@
 # one held for an open decision or captain hold - to reserve room for paused
 # workers. An unreadable load or core
 # probe imposes no load hold; a malformed config/load-relief makes the gate
-# exit 1. Otherwise it exits 75 with one `deferred:` line naming the cause.
+# exit 1. Otherwise it exits 75 with one `deferred:` line naming the cause;
+# `deferred: memory-start:` marks a memory hold that --priority cannot bypass.
 # With min-mem-free-pct or max-swap-mb set it also requires
 # bin/fm-memory-gate.sh, which owns that memory start check, to admit with
 # those limits (an unset one keeps that script's default).
@@ -380,12 +381,17 @@ if [ "$mode" = spawn-gate ]; then
       gate_reasons="${gate_reasons:+$gate_reasons; }load: $load1 at or over its ceiling $gate_ceiling ($gate_basis)"
     fi
   fi
+  memory_hold=0
   if [ -n "$min_mem_free_pct$max_swap_mb" ]; then
     mem_gate_err=$("$SCRIPT_DIR/fm-memory-gate.sh" ${min_mem_free_pct:+--min-free-pct "$min_mem_free_pct"} ${max_swap_mb:+--max-swap-mb "$max_swap_mb"} 2>&1 >/dev/null) \
-      || gate_reasons="${gate_reasons:+$gate_reasons; }${mem_gate_err#deferred: }"
+      || { memory_hold=1; gate_reasons="${gate_reasons:+$gate_reasons; }${mem_gate_err#deferred: }"; }
   fi
   [ -n "$gate_reasons" ] || exit 0
-  echo "deferred: lane capacity of this home ($LANE_CONFIG) does not admit another lane: $gate_reasons" >&2
+  if [ "$memory_hold" = 1 ]; then
+    echo "deferred: memory-start: lane capacity of this home ($LANE_CONFIG) does not admit another lane: $gate_reasons" >&2
+  else
+    echo "deferred: lane capacity of this home ($LANE_CONFIG) does not admit another lane: $gate_reasons" >&2
+  fi
   exit 75
 fi
 

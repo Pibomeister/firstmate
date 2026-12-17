@@ -28,7 +28,7 @@ reap() {  # [args...]
 }
 
 test_only_orphaned_mcp_servers_are_stopped() {
-  local gitnexus bridge proxy suffix node_flags uv_from child live_parent no_mcp young other_uid agent node_agent directory_agent config_value_agent require_agent
+  local gitnexus bridge proxy suffix node_flags uv_from child agent_child live_parent no_mcp young other_uid agent node_agent directory_agent config_value_agent require_agent
   spawn; gitnexus=$LAST
   spawn; bridge=$LAST
   spawn; proxy=$LAST
@@ -36,6 +36,7 @@ test_only_orphaned_mcp_servers_are_stopped() {
   spawn; node_flags=$LAST
   spawn; uv_from=$LAST
   spawn; child=$LAST
+  spawn; agent_child=$LAST
   spawn; live_parent=$LAST
   spawn; no_mcp=$LAST
   spawn; young=$LAST
@@ -53,6 +54,7 @@ $suffix 4242 $ME 20:00 node node /home/u/tools/server-mcp
 $node_flags 4242 $ME 20:00 node node --enable-source-maps /p/mcp-server.cjs
 $uv_from 4242 $ME 20:00 uvx uvx --from package mcp-server
 $child $proxy $ME 10:00 python3 python3 -m mcp_proxy
+$agent_child $proxy $ME 10:00 claude claude --mcp-config /home/u/mcp/config.json
 $live_parent 999 $ME 5-00:00:00 node /usr/bin/node /home/u/bin/gitnexus mcp
 $no_mcp 4242 $ME 5-00:00:00 node node /home/u/agent-browser/dist/daemon.js
 $young 4242 $ME 09:59 node /usr/bin/node /home/u/bin/gitnexus mcp
@@ -71,9 +73,11 @@ EOF
   assert_equals 0 "$RC" "the reap exits 0 when nothing survives: $OUT"
   assert_contains "$OUT" "mcp-reap: found=6 reaped=6 survived=0" "the six orphaned servers are reaped"
   sleep 0.5
-  for p in "$gitnexus" "$bridge" "$proxy" "$suffix" "$node_flags" "$uv_from" "$child"; do
-    alive "$p" && fail "orphaned server or its child $p is still running"
+  for p in "$gitnexus" "$bridge" "$proxy" "$suffix" "$node_flags" "$uv_from"; do
+    alive "$p" && fail "orphaned server $p is still running"
   done
+  alive "$child" || fail "an orphaned server's ordinary child was stopped"
+  alive "$agent_child" || fail "an orphaned server's agent CLI child was stopped"
   alive "$live_parent" || fail "a server whose parent is alive was stopped"
   alive "$no_mcp" || fail "an orphan with no MCP argument was stopped"
   alive "$young" || fail "an orphan younger than 10 minutes was stopped"
@@ -83,7 +87,7 @@ EOF
   alive "$directory_agent" || fail "an agent CLI under an MCP directory was stopped"
   alive "$config_value_agent" || fail "an agent CLI with an MCP-named option value was stopped"
   alive "$require_agent" || fail "an agent CLI with an MCP-named preload was stopped"
-  pass "only this user's orphaned node or uv MCP servers past the age floor, with their children, are stopped"
+  pass "only this user's orphaned node or uv MCP servers past the age floor are stopped"
 }
 
 test_replaced_process_is_not_signalled() {
