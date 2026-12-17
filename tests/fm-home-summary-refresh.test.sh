@@ -315,7 +315,12 @@ SH
       done
       busy_launches=$(wc -l < "$runs" | tr -d ' ')
       rm -f "$home/busy"
+      # A busy launch still in flight is reaped at this time and holds the
+      # next retry for at most the 8-second interval; then move past that hold.
       set_summary_clock "$home" "$((epoch + 30))"
+      wait_summary_cycles "$home" "$WATCH_PID" 2 \
+        || fail "the paced busy summary watcher stopped completing polls once the other snapshot finished"
+      set_summary_clock "$home" "$((epoch + 60))"
       i=0
       while [ ! -e "$home/state/home-summary.json" ] && [ "$i" -lt 300 ]; do
         kill -0 "$WATCH_PID" 2>/dev/null || break
