@@ -41,6 +41,7 @@ A custom `FM_CAPTAIN_RE` is a regular expression fmd cannot evaluate, so the com
 It only reads the home, writes only under its output directory, and ends itself.
 Nothing acts on its answers, and no supervision script starts it or reads it.
 Its CPU and memory budget is fixed and does not grow with the number of tasks.
+Only Linux enforces the memory part; on macOS, measure the peak and pass it to `compare`, or the report does not check it.
 Each change is frozen into a frame holding the exact bytes fmd answered from.
 `bin/fm-fmd-shadow.sh compare` later answers the same frames with the bash functions supervision uses, so a difference is a logic difference and never a read race.
 That script's header owns the answer fields, the class of every difference, the budget defaults, and the exit codes.
@@ -59,7 +60,7 @@ fmd replaces invalid UTF-8 with U+FFFD and treats only ASCII whitespace as space
 `src/events.rs` turns state-file changes into ordered events by polling `lstat`, with no fork and no write; its header owns the cursor and wake rules.
 Only the shadow and the soak use it.
 `bin/fm-fmd-soak.sh run --out <dir>` scores its wake precision, recall, order, relevance, and latency against injected events on a throwaway home.
-The expected wakes are labelled by the bash event rules, and any miss, duplicate, or spurious wake fails the run.
+The expected wakes are labelled by the bash event rules, and any missed, duplicate, spurious, out-of-order, or wrongly classified wake fails the run; latency is only reported.
 
 ## Verification status
 

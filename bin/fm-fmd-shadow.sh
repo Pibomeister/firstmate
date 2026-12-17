@@ -18,7 +18,8 @@
 #       The budget is fixed: nice 19, a kernel CPU-seconds cap, and on Linux a
 #       kernel address-space cap. macOS has no such cap, so measure peak memory
 #       there with `/usr/bin/time -l` and pass it to compare.
-#       Exit: the shadow's own code (0 done, 3 over its CPU budget), else 1.
+#       Exit: the shadow's own code (0 done, 3 over its CPU budget), 137 or 152
+#       when the kernel CPU cap ended it, 2 for bad usage, else 1.
 #   fm-fmd-shadow.sh compare --out <dir> [--peak-rss-bytes <n>]
 #       Answer every frame with bash, classify every difference, and write
 #       <dir>/compare.tsv and <dir>/report.md.
