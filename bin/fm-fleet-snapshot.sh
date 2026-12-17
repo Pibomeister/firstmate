@@ -6,12 +6,13 @@
 # The command does not acquire the session lock, drain wakes, arm watchers,
 # mutate backlog state, or write reports. Its default ledger collector may
 # atomically refresh parent-side cached copies of remote home summaries under
-# state/secondmate-summary-cache; those cached copies and the home-local
-# observation lock/results below are its only fleet-state writes.
+# state/secondmate-summary-cache; those cached copies, the home-local
+# observation lock/results, and the per-task observation cache below are its
+# only fleet-state writes.
 # Concurrent equivalent readers share the complete observation produced while
 # they waited. Independent later calls compose a new snapshot, reusing each
 # task's recent current-state and endpoint observation while that task's
-# metadata, status log, and turn-ended marker are unchanged (see "Per-task
+# metadata, status log, turn-ended marker, and no-mistakes run are unchanged (see "Per-task
 # observation reuse" below; FM_SNAPSHOT_REUSE_SECS=0 turns it off). Worker-observing
 # modes share one per-home collector lock, so heartbeat and summary readers
 # cannot multiply per-task probes. Contribution-only inventory uses a separate
