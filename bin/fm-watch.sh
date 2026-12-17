@@ -507,7 +507,9 @@ fm_watch_now() {  # [output-variable]
 # read with builtins so the per-cycle marker and lock reads fork nothing.
 # Trailing newlines are dropped as a command substitution drops them. Returns 1
 # with an empty value where cat would fail: a missing, unreadable, or directory
-# path. These files hold one short text line, and a NUL byte ends the read.
+# path. It reads marker and lock lines as well as multi-line pane captures and
+# check output; a NUL byte ends the read, where `$(cat)` would drop the NUL and
+# keep the text after it.
 watch_file_into() {  # <out-var> <file>
   local __wfi_text=''
   # A failed redirection is not negated by `!`, so the read's status is tested
@@ -7507,8 +7509,7 @@ EOF
         # recorded it, or the re-surface throttle it depends on would be erased and
         # the pause would re-surface every poll instead of once per long cadence.
         busy_task=
-        window_to_task_into busy_task "$w" "$STATE"
-        if [ "$paused_bound" -ne 0 ] && [ -e "$pf" ] && { [ "$n" -ge 2 ] || ! watch_in_declared_wait "$STATE/$busy_task.status"; }; then
+        if [ "$paused_bound" -ne 0 ] && [ -e "$pf" ] && { [ "$n" -ge 2 ] || { window_to_task_into busy_task "$w" "$STATE"; ! watch_in_declared_wait "$STATE/$busy_task.status"; }; }; then
           clear_pause_tracking "$key"
         fi
       fi
