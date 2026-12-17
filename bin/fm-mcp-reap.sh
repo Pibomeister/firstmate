@@ -17,9 +17,8 @@
 #   - it belongs to this user;
 #   - its executable name (ucomm on macOS, comm elsewhere) is node, uv, or
 #     uvx;
-#   - a word of its arguments, split at spaces and slashes, names MCP: mcp
-#     alone, or mcp joined to a word by - or _ (gitnexus mcp,
-#     bridge/mcp-server.cjs, mcp-proxy-for-aws), matched without case;
+#   - a positional argument names MCP: a bare mcp subcommand, or a program
+#     basename beginning mcp- or mcp_ or ending -mcp, matched without case;
 #   - it has run for at least 10 minutes, so a server in the middle of a
 #     normal hand-off is never judged.
 # Each such server, and every descendant of it, gets TERM; any that is still
@@ -83,8 +82,14 @@ orphans_from_table() {
     args = $0
     sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]*/, "", args)
     hit = 0
-    n = split(tolower(args), w, /[ \/]/)
-    for (i = 1; i <= n; i++) if (w[i] == "mcp" || w[i] ~ /^mcp[-_]/) hit = 1
+    n = split(tolower(args), w, /[ \t]+/)
+    for (i = 1; i <= n; i++) {
+      if (w[i] ~ /^-/) break
+      if (w[i] == "mcp") { hit = 1; break }
+      base = w[i]
+      sub(/^.*\//, "", base)
+      if (base ~ /^mcp[-_]/ || base ~ /-mcp$/) { hit = 1; break }
+    }
     if (!hit) next
     age = secs($4)
     if (age >= min + 0) printf "%s %s %s\n", $1, age, args
