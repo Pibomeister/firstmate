@@ -496,8 +496,9 @@ mv() {
   command mv "$@"
 }
 SH
-  # expired: the previous backoff fell due in the very second this attempt
-  # started, so its KILLed deadline is a second failure in the streak.
+  # expired: the worker stalls as in stalled, and the previous backoff fell due
+  # in the very second this attempt started, so its KILLed deadline is a second
+  # failure in the streak.
   for stall in stalled clean expired; do
     home="$TMP_ROOT/killed-deadline-$stall"
     attempts="$home/attempts"
@@ -509,13 +510,13 @@ SH
       want=$(printf 'failures=2\nnext=1060')
     fi
     set --
-    [ "$stall" != stalled ] || set -- "$home/backoff-stalled"
+    [ "$stall" = clean ] || set -- "$home/backoff-stalled"
     BASH_ENV="$hook" FM_TEST_STALL_BACKOFF="${1:-}" FM_TEST_ATTEMPTS="$attempts" \
       FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_HOME_SUMMARY_TIMEOUT=3 \
       FM_TEST_SEAM=1 FM_NOW=1000 \
       fm_run_timed 30 "$code/bin/fm-home-summary-refresh.sh" --best-effort \
       2> "$home/refresh.err" || fail "a $stall deadline changed the best-effort caller result"
-    [ "$stall" != stalled ] || [ -e "$home/backoff-stalled" ] \
+    [ "$stall" = clean ] || [ -e "$home/backoff-stalled" ] \
       || fail "the stalled worker never reached its backoff record"
     actual=$(cat "$home/state/.home-summary-refresh.backoff" 2>/dev/null)
     if [ "$actual" != "$want" ]; then
