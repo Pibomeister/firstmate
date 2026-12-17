@@ -8,6 +8,8 @@
 //! - The first scan is the baseline: every cursor starts at the current end
 //!   and no event is emitted. A task first seen later is new, so every line
 //!   it holds is an event.
+//! - A task that was present but left out by `max_tasks` is not new when it
+//!   gets a slot: its cursor starts at the current end.
 //! - Growth of the same file reads only the new bytes, bounded per scan, and
 //!   emits one `line` event per completed line.
 //! - A file whose consumed bytes are unchanged after a replacement continues
@@ -142,6 +144,9 @@ impl Cursor {
 
 #[derive(Debug, Default)]
 struct Task {
+    /// Its status log predates tracking and no read has settled it yet, so
+    /// the cursor starts at the current end.
+    history: bool,
     status_sig: Option<Sig>,
     cursor: Option<Cursor>,
     /// The last read failed with a permission or I/O error, so the file is
@@ -199,6 +204,8 @@ pub struct Core {
     state_dir: PathBuf,
     limits: Limits,
     tasks: BTreeMap<String, Task>,
+    /// Tasks the previous scan left out because of `max_tasks`.
+    untracked: BTreeSet<String>,
     primed: bool,
 }
 
@@ -262,7 +269,6 @@ impl Task {
         id: &str,
         path: &Path,
         sig: &Sig,
-        baseline: bool,
         limits: &Limits,
         events: &mut Vec<Event>,
     ) -> io::Result<Advance> {
@@ -271,7 +277,7 @@ impl Task {
         };
         let mut cursor = match self.cursor.take() {
             Some(cursor) => cursor,
-            None if baseline => {
+            None if self.history => {
                 self.cursor = Some(cursor_at_end(&mut file, sig, limits)?);
                 return Ok(Advance::Done);
             }
@@ -323,7 +329,6 @@ impl Task {
         id: &str,
         path: &Path,
         seen: Option<Sig>,
-        baseline: bool,
         limits: &Limits,
         events: &mut Vec<Event>,
     ) -> bool {
@@ -331,16 +336,18 @@ impl Task {
             let had = self.status_sig.take().is_some();
             self.cursor = None;
             self.unreadable = false;
+            self.history = false;
             return had;
         };
         let changed = self.status_sig != Some(sig);
         if sig.kind != FileType::Regular {
             let was = self.status_sig.map(|s| s.kind);
-            if was != Some(sig.kind) && !baseline {
+            if was != Some(sig.kind) && !self.history {
                 events.push(Event::note(id, "skipped", "not a regular file"));
             }
             self.cursor = None;
             self.unreadable = false;
+            self.history = false;
             self.status_sig = Some(sig);
             return changed;
         }
@@ -351,7 +358,7 @@ impl Task {
         // An unreadable file seen at baseline has no cursor yet, so its first
         // successful read takes the `reset` path, never a replay.
         let outcome = self
-            .advance(id, path, &sig, baseline, limits, events)
+            .advance(id, path, &sig, limits, events)
             .unwrap_or_else(|e| match e.kind() {
                 io::ErrorKind::NotFound => Advance::Retry,
                 _ => Advance::Failed,
@@ -359,14 +366,16 @@ impl Task {
         match outcome {
             Advance::Done => {
                 self.unreadable = false;
+                self.history = false;
                 self.status_sig = Some(sig);
             }
             Advance::Retry => {}
             Advance::Failed => {
-                if !self.unreadable && !baseline {
+                if !self.unreadable && !self.history {
                     events.push(Event::note(id, "skipped", "unreadable"));
                 }
                 self.unreadable = true;
+                self.history = false;
                 self.status_sig = Some(sig);
             }
         }
@@ -410,6 +419,7 @@ impl Core {
             state_dir: state_dir.to_path_buf(),
             limits,
             tasks: BTreeMap::new(),
+            untracked: BTreeSet::new(),
             primed: false,
         }
     }
@@ -450,15 +460,22 @@ impl Core {
             self.tasks.remove(&id);
             tick.events.push(Event::note(&id, "gone", ""));
         }
+        let mut untracked = BTreeSet::new();
         for id in &seen {
             if !self.tasks.contains_key(id) {
                 if self.tasks.len() >= self.limits.max_tasks {
-                    tick.untracked += 1;
+                    untracked.insert(id.clone());
                     continue;
                 }
-                self.tasks.insert(id.clone(), Task::default());
+                let task = Task {
+                    history: baseline || self.untracked.contains(id),
+                    ..Task::default()
+                };
+                self.tasks.insert(id.clone(), task);
             }
         }
+        tick.untracked = untracked.len();
+        self.untracked = untracked;
 
         for (id, task) in &mut self.tasks {
             let status_path = self.state_dir.join(format!("{id}.status"));
@@ -475,7 +492,6 @@ impl Core {
                 id,
                 &status_path,
                 sig_of(&status_path),
-                baseline,
                 &self.limits,
                 &mut tick.events,
             );
@@ -653,6 +669,71 @@ mod tests {
         let tick = h.core.scan().unwrap();
         assert_eq!((tick.untracked, h.core.tracked()), (1, 1));
         assert_eq!(tick.changed, ["a"]);
+    }
+
+    #[test]
+    fn untracked_task_starts_at_the_end_when_a_slot_frees_up() {
+        let mut h = Home::new(
+            "adopt",
+            Limits {
+                max_tasks: 1,
+                ..limits()
+            },
+        );
+        h.append("a.status", "note: 1\n");
+        h.append("b.status", "blocked: at baseline\n");
+        assert_eq!(h.scan(), NONE);
+        h.append("b.status", "blocked: while untracked\n");
+        h.append("c.status", "blocked: first seen while full\n");
+        assert_eq!(h.scan(), NONE);
+        fs::remove_file(h.dir.join("a.status")).unwrap();
+        assert_eq!(h.scan(), ["gone:"]);
+        h.append("b.status", "done: b\n");
+        assert_eq!(h.scan(), ["line!:done: b"]);
+        fs::remove_file(h.dir.join("b.status")).unwrap();
+        assert_eq!(h.scan(), ["gone:"]);
+        h.append("c.status", "done: c\n");
+        assert_eq!(h.scan(), ["line!:done: c"]);
+    }
+
+    #[test]
+    fn untracked_task_that_left_is_new_when_it_returns() {
+        let mut h = Home::new(
+            "return",
+            Limits {
+                max_tasks: 1,
+                ..limits()
+            },
+        );
+        h.append("a.status", "note: 1\n");
+        h.append("b.status", "blocked: old\n");
+        assert_eq!(h.scan(), NONE);
+        fs::remove_file(h.dir.join("b.status")).unwrap();
+        assert_eq!(h.scan(), NONE);
+        fs::remove_file(h.dir.join("a.status")).unwrap();
+        h.append("b.status", "blocked: new\n");
+        assert_eq!(h.scan(), ["gone:", "line!:blocked: new"]);
+    }
+
+    #[test]
+    fn baseline_read_that_lost_a_race_does_not_replay() {
+        let h = Home::new("race", limits());
+        h.append("a.status", "blocked: old\n");
+        let path = h.dir.join("a.status");
+        let stale = sig_of(&path);
+        h.swap("a.status", "blocked: old\nblocked: swapped in\n");
+        let mut task = Task {
+            history: true,
+            ..Task::default()
+        };
+        let mut events = Vec::new();
+        assert!(task.scan_status("a", &path, stale, &limits(), &mut events));
+        assert!(task.cursor.is_none());
+        assert!(task.scan_status("a", &path, sig_of(&path), &limits(), &mut events));
+        assert!(events.is_empty());
+        h.append("a.status", "done: x\n");
+        task.scan_status("a", &path, sig_of(&path), &limits(), &mut events);
+        assert_eq!(events, [Event::line("a", "done: x".to_string())]);
     }
 
     #[test]

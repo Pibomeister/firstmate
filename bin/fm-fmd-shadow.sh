@@ -24,6 +24,8 @@
 #       <dir>/compare.tsv and <dir>/report.md.
 #       Exit: 0 clean, 3 real differences, a broken budget, or an incomplete
 #       run, 1 an unclassified field or unusable input.
+#       A run is incomplete when the shadow ended early, its log has no summary,
+#       or the report's Coverage section counts anything it did not compare.
 #   fm-fmd-shadow.sh answers --state <dir>
 #       Print bash's answers for a state directory.
 #   fm-fmd-shadow.sh classify <bash.tsv> <fmd.tsv>
@@ -309,8 +311,9 @@ summary_value() { # <shadow.log> <name>
     END { print (v == "" ? "unknown" : v) }' "$1"
 }
 
-write_report() { # <out> <peak-rss-bytes or empty>; prints the verdict
-  local out=$1 peak=$2 rc mem_limit real_diffs frames verdict='' wall cpu pct cpu_share
+write_report() { # <out> <peak-rss-bytes or empty> <unanswered frames>; prints the verdict
+  local out=$1 peak=$2 unanswered=$3 rc mem_limit real_diffs frames verdict='' wall cpu pct cpu_share
+  local untracked capped read_errors unfrozen gap incomplete=''
   rc=$(jq -r 'if .exit == null then "none" else .exit end' "$out/run.json") || return 1
   pct=$(jq -r '.budget.cpu_pct' "$out/run.json") || return 1
   mem_limit=$(jq -r '.budget.mem_mb * 1048576' "$out/run.json") || return 1
@@ -318,6 +321,10 @@ write_report() { # <out> <peak-rss-bytes or empty>; prints the verdict
   real_diffs=$(awk -F '\t' '$4 != "timestamp-only"' "$out/compare.tsv" | awk 'END { print NR }')
   wall=$(summary_value "$out/shadow.log" wall_ms)
   cpu=$(summary_value "$out/shadow.log" cpu_ms)
+  untracked=$(summary_value "$out/shadow.log" untracked)
+  capped=$(summary_value "$out/shadow.log" frames_capped)
+  read_errors=$(summary_value "$out/shadow.log" read_errors)
+  unfrozen=$(summary_value "$out/shadow.log" unfrozen)
   cpu_share=$(awk -v c="$cpu" -v w="$wall" 'BEGIN { if (w + 0 > 0) printf "%.3f%%", 100 * c / w; else printf "unknown" }')
 
   [ "$real_diffs" = 0 ] || verdict=differences
@@ -325,11 +332,15 @@ write_report() { # <out> <peak-rss-bytes or empty>; prints the verdict
   case "$rc" in
     0) ;;
     3|137|152) verdict="$verdict${verdict:+, }budget-exceeded" ;;
-    *) verdict="$verdict${verdict:+, }incomplete" ;;
+    *) incomplete=1 ;;
   esac
   if [ -n "$peak" ] && [ "$peak" -gt "$mem_limit" ]; then
     case "$verdict" in *budget-exceeded*) ;; *) verdict="$verdict${verdict:+, }budget-exceeded" ;; esac
   fi
+  for gap in "$untracked" "$capped" "$read_errors" "$unfrozen" "$unanswered"; do
+    [ "$gap" = 0 ] || incomplete=1
+  done
+  [ -z "$incomplete" ] || verdict="$verdict${verdict:+, }incomplete"
   [ "$frames" != 0 ] || verdict="$verdict${verdict:+, }no-frames"
   [ -n "$verdict" ] || verdict=clean
 
@@ -363,6 +374,12 @@ write_report() { # <out> <peak-rss-bytes or empty>; prints the verdict
       printf 'None.\n'
     fi
     printf '\n## Coverage\n\nTasks answered: %s.\n' "$(awk -F '\t' '!($1 in s) { s[$1] = 1; n++ } END { print n + 0 }' "$out/.coverage")"
+    printf '\n| Not compared | Count |\n|---|---|\n'
+    printf '| Tasks over the task cap, most at once | %s |\n' "$untracked"
+    printf '| Changes dropped at the frame cap | %s |\n' "$capped"
+    printf '| Failed reads of the state directory | %s |\n' "$read_errors"
+    printf '| Changed tasks left when the run ended | %s |\n' "$unfrozen"
+    printf '| Frames without fmd answers | %s |\n' "$unanswered"
     printf '\n| Event | Count | Wakes |\n|---|---|---|\n'
     awk -F '\t' '{ n[$3]++; if ($4 == "yes") w[$3]++ }
       END { for (k in n) printf "| %s | %d | %d |\n", k, n[k], w[k] }' "$out/events.tsv" | LC_ALL=C sort
@@ -378,7 +395,7 @@ write_report() { # <out> <peak-rss-bytes or empty>; prints the verdict
 }
 
 cmd_compare() {
-  local out='' peak='' frame seq verdict
+  local out='' peak='' frame seq verdict unanswered=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --out) need_value $# "$1"; out=$2 ;;
@@ -404,7 +421,7 @@ cmd_compare() {
     frame=${frame%/}
     [ -d "$frame" ] || continue
     # A run the kernel stopped can leave its last frame without answers.
-    [ -f "$frame/fmd.tsv" ] || continue
+    [ -f "$frame/fmd.tsv" ] || { unanswered=$((unanswered + 1)); continue; }
     seq=${frame##*/}
     printf '%s\n' "$seq" >> "$out/.frames"
     bash_answers "$frame/state" > "$frame/bash.tsv" || die "cannot answer frame $seq"
@@ -413,7 +430,7 @@ cmd_compare() {
     rm -f "$frame/.diff"
     sed 1d "$frame/bash.tsv" >> "$out/.coverage"
   done
-  verdict=$(write_report "$out" "$peak") || die 'cannot write the report'
+  verdict=$(write_report "$out" "$peak" "$unanswered") || die 'cannot write the report'
   printf 'fm-fmd-shadow: %s report=%s/report.md\n' "$verdict" "$out"
   if awk -F '\t' '$4 == "unclassified" { found = 1 } END { exit !found }' "$out/compare.tsv"; then
     printf 'fm-fmd-shadow: a field has no class; add it to the table in this script\n' >&2

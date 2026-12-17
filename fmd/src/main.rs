@@ -31,7 +31,6 @@ fn usage() -> &'static str {
      \x20 fmd answers --home <FM_HOME> [--state <dir>]\n\
      \x20 fmd shadow --home <FM_HOME> [--state <dir>] --out <dir>\n\
      \x20     [--duration <s>] [--interval <s>] [--cpu-pct <n>] [--max-frames <n>]\n\
-     \x20     [--max-tasks <n>] [--max-read-bytes <n>] [--max-status-bytes <n>]\n\
      \x20 fmd soak --scenario <file> --out <dir> [--interval-ms <n>]\n\
      \n\
      shadow only watches a home whose config/supervision says shadow, writes\n\
@@ -132,9 +131,6 @@ fn cmd_shadow(args: &Args) -> Result<ExitCode, String> {
             "--interval",
             "--cpu-pct",
             "--max-frames",
-            "--max-tasks",
-            "--max-read-bytes",
-            "--max-status-bytes",
         ],
     )?;
     let mib = 1024 * 1024;
@@ -147,9 +143,9 @@ fn cmd_shadow(args: &Args) -> Result<ExitCode, String> {
         cpu_pct: opts.number("--cpu-pct", 1, 100)?,
         max_frames: opts.number("--max-frames", 5000, 100_000)?,
         limits: events::Limits {
-            max_tasks: opts.number("--max-tasks", 256, 4096)? as usize,
-            max_read: opts.number("--max-read-bytes", mib / 4, 16 * mib)?,
-            max_status: opts.number("--max-status-bytes", mib, 16 * mib)?,
+            max_tasks: 256,
+            max_read: mib / 4,
+            max_status: mib,
             max_meta: mib / 16,
         },
     };

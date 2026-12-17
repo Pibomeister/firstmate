@@ -9,12 +9,12 @@
 #       Write <dir>/scenario.tsv and <dir>/expected.tsv. The same seed, steps,
 #       and tasks always give the same files. Defaults: seed 1, 240 steps,
 #       8 tasks. The first 29 steps after the seeds cover every line shape once.
-#   fm-fmd-soak.sh score --out <dir> [--min-precision <f>] [--min-recall <f>]
+#   fm-fmd-soak.sh score --out <dir>
 #       Score <dir>/events.tsv and <dir>/inject.tsv against expected.tsv and
-#       write <dir>/score.txt. Exit 1 below a minimum (default 1.0 each, since
-#       the core is deterministic), or when a matched wake carries the wrong
-#       captain relevance or arrives out of order.
-#   fm-fmd-soak.sh run --out <dir> [--interval-ms <n>] [scenario and score options]
+#       write <dir>/score.txt. The core is deterministic, so exit 1 unless
+#       precision and recall are both exactly 1.0, and when a matched wake
+#       carries the wrong captain relevance or arrives out of order.
+#   fm-fmd-soak.sh run --out <dir> [--interval-ms <n>] [scenario options]
 #       scenario, then `fmd soak`, then score. Needs a usable fmd binary
 #       (bin/fm-fmd-seam.sh). Default interval 200 ms.
 #
@@ -216,7 +216,7 @@ cmd_scenario() { # uses OUT SEED STEPS TASKS
 
 # --- score ------------------------------------------------------------------
 
-cmd_score() { # uses OUT MIN_PRECISION MIN_RECALL
+cmd_score() { # uses OUT
   local name
   for name in expected.tsv inject.tsv events.tsv; do
     [ -f "$OUT/$name" ] || die "$OUT has no $name"
@@ -263,10 +263,9 @@ cmd_score() { # uses OUT MIN_PRECISION MIN_RECALL
   cat "$OUT/.latency.detail" >> "$OUT/score.txt" 2>/dev/null
   rm -f "$OUT/.latency" "$OUT/.latency.detail"
   cat "$OUT/score.txt"
-  awk -F = -v p="$MIN_PRECISION" -v r="$MIN_RECALL" '
-    $1 == "precision" && $2 + 0 < p + 0 { bad = 1 }
-    $1 == "recall" && $2 + 0 < r + 0 { bad = 1 }
-    ($1 == "out_of_order" || $1 == "relevance_disagreements") && $2 + 0 > 0 { bad = 1 }
+  awk -F = '
+    $1 == "matched" && $2 + 0 == 0 { bad = 1 }
+    $1 ~ /^(misses|duplicates|spurious|out_of_order|relevance_disagreements)$/ && $2 + 0 > 0 { bad = 1 }
     END { exit bad }' "$OUT/score.txt" \
     || { printf 'fm-fmd-soak: FAIL\n' >&2; return 1; }
   printf 'fm-fmd-soak: ok\n'
@@ -290,7 +289,7 @@ case "$cmd" in
   *) die "unknown command '$cmd'; see --help" 2 ;;
 esac
 
-OUT='' SEED=1 STEPS=240 TASKS=8 MIN_PRECISION=1.0 MIN_RECALL=1.0 INTERVAL_MS=200
+OUT='' SEED=1 STEPS=240 TASKS=8 INTERVAL_MS=200
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || die "$1 needs a value" 2
   case "$cmd:$1" in
@@ -299,8 +298,6 @@ while [ $# -gt 0 ]; do
     scenario:--steps|run:--steps) STEPS=$2 ;;
     scenario:--tasks|run:--tasks) TASKS=$2 ;;
     run:--interval-ms) INTERVAL_MS=$2 ;;
-    score:--min-precision|run:--min-precision) MIN_PRECISION=$2 ;;
-    score:--min-recall|run:--min-recall) MIN_RECALL=$2 ;;
     *) die "unknown argument $1 for $cmd" 2 ;;
   esac
   shift 2
@@ -308,8 +305,5 @@ done
 [ -n "$OUT" ] || die "$cmd needs --out" 2
 for value in "$SEED" "$STEPS" "$TASKS" "$INTERVAL_MS"; do
   case "$value" in ''|*[!0-9]*|0*|??????????*) die "not a whole number from 1: '$value'" 2 ;; esac
-done
-for value in "$MIN_PRECISION" "$MIN_RECALL"; do
-  case "$value" in 0|1|0.[0-9]*|1.0) ;; *) die "a minimum must be between 0 and 1: '$value'" 2 ;; esac
 done
 "cmd_$cmd"

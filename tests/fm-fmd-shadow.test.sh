@@ -42,7 +42,7 @@ done
 mkdir -p "\$out/frames/000000" && cp -R "\$state" "\$out/frames/000000/state"
 cp "$1.tsv" "\$out/frames/000000/fmd.tsv"
 printf '10\ta\tline\tyes\tyes\tblocked: x\n' > "\$out/events.tsv"
-printf 'summary cycles=2 wall_ms=1000 cpu_ms=5 max_cycle_cpu_us=900 frames=1\n' > "\$out/shadow.log"
+printf 'summary cycles=2 wall_ms=1000 cpu_ms=5 max_cycle_cpu_us=900 frames=1 untracked=0 frames_capped=0 read_errors=0 unfrozen=0\n' > "\$out/shadow.log"
 printf '%s %s %s\n' "\$(ulimit -t)" "\$(ulimit -v)" "\$(nice)" > "\$out/limits"
 exit "\${FAKE_EXIT:-0}"
 FAKE
@@ -199,6 +199,40 @@ test_compare_verdicts() {
   pass "compare separates timestamp-only, real, unclassified, and over-budget runs"
 }
 
+# expect_incomplete <dir> <label> <report row>
+expect_incomplete() {
+  local rc
+  "$SHADOW" compare --out "$1" >/dev/null 2>&1 && rc=0 || rc=$?
+  [ "$rc" = 3 ] || fail "$2: compare exit $rc, want 3"
+  grep -q '^incomplete: 0 differences' "$1/report.md" || fail "$2: $(cat "$1/report.md")"
+  grep -Fqx "$3" "$1/report.md" || fail "$2: want row '$3' in: $(cat "$1/report.md")"
+}
+
+test_compare_is_never_clean_when_coverage_is_incomplete() {
+  local out field row
+  make_home gaps shadow
+  fake_fmd "$TMP/fmd-gaps"
+  out="$TMP/gaps/out"
+  FM_FMD_BIN="$TMP/fmd-gaps" "$SHADOW" run --home "$HOME_DIR" --out "$out" >/dev/null 2>&1 || fail "run failed"
+  cp "$out/shadow.log" "$TMP/gaps/good.log"
+  while IFS='=' read -r field row; do
+    sed "s/ $field=0/ $field=44/" "$TMP/gaps/good.log" > "$out/shadow.log"
+    expect_incomplete "$out" "$field" "| $row | 44 |"
+  done <<'GAPS'
+untracked=Tasks over the task cap, most at once
+frames_capped=Changes dropped at the frame cap
+read_errors=Failed reads of the state directory
+unfrozen=Changed tasks left when the run ended
+GAPS
+  printf 'cycle=1 ms=0 changed=1\n' > "$out/shadow.log"
+  expect_incomplete "$out" 'no summary line' '| Changed tasks left when the run ended | unknown |'
+  cp "$TMP/gaps/good.log" "$out/shadow.log"
+  "$SHADOW" compare --out "$out" >/dev/null 2>&1 || fail "full coverage must be clean again"
+  mkdir -p "$out/frames/000001/state"
+  expect_incomplete "$out" 'a frame without answers' '| Frames without fmd answers | 1 |'
+  pass "compare calls a run incomplete for every kind of missing coverage"
+}
+
 # perfect_events <dir>: what a flawless observer would log for a scenario.
 perfect_events() {
   awk -F '\t' '!/^#/ && $3 != "settle" && $3 != "seed" { print $1 "\t" $1 * 100 "\t" $3 "\t" $4 }' \
@@ -242,7 +276,6 @@ test_soak_scorer_counts_every_failure() {
   sed 1d "$d/good.tsv" > "$d/events.tsv"
   if "$SOAK" score --out "$d" >/dev/null 2>&1; then fail "a miss must fail"; fi
   score_line "$d" 'misses=1' miss
-  "$SOAK" score --out "$d" --min-recall 0.5 >/dev/null || fail "a lower minimum must be honored"
 
   { cat "$d/good.tsv"; printf '%s\n' "$first"; } > "$d/events.tsv"
   if "$SOAK" score --out "$d" >/dev/null 2>&1; then fail "a duplicate must fail"; fi
@@ -273,5 +306,6 @@ fm_test_run \
   test_run_refuses_unless_opted_in_and_out_is_separate \
   test_run_applies_the_fixed_budget_and_compare_is_clean \
   test_compare_verdicts \
+  test_compare_is_never_clean_when_coverage_is_incomplete \
   test_soak_scenario_is_deterministic_and_labelled_by_bash \
   test_soak_scorer_counts_every_failure

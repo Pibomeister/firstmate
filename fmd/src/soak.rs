@@ -124,9 +124,10 @@ fn inject(home: &Path, s: &Step) -> io::Result<()> {
 
 /// Wait until the observer has finished `SETTLE_SCANS` more scans, so the
 /// next change can never merge with the previous one, however slow the host.
-fn settle(scans: &AtomicU64, observer_done: &AtomicBool) {
+/// Returns at once when the observer has ended for any reason.
+fn settle(scans: &AtomicU64, observer: &thread::ScopedJoinHandle<'_, io::Result<()>>) {
     let target = scans.load(Ordering::SeqCst) + SETTLE_SCANS;
-    while scans.load(Ordering::SeqCst) < target && !observer_done.load(Ordering::SeqCst) {
+    while scans.load(Ordering::SeqCst) < target && !observer.is_finished() {
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -189,16 +190,11 @@ fn drive(steps: &[Step], out: &Path, home: &Path, interval: Duration) -> io::Res
     let start = Instant::now();
     let scans = AtomicU64::new(0);
     let stop = AtomicBool::new(false);
-    let observer_done = AtomicBool::new(false);
     thread::scope(|scope| {
-        let observer = scope.spawn(|| {
-            let result = observe(core, event_log, start, interval, &scans, &stop);
-            observer_done.store(true, Ordering::SeqCst);
-            result
-        });
+        let observer = scope.spawn(|| observe(core, event_log, start, interval, &scans, &stop));
         let injected = steps[seeds..].iter().try_for_each(|s| {
             if s.op == "settle" {
-                settle(&scans, &observer_done);
+                settle(&scans, &observer);
                 return Ok(());
             }
             thread::sleep(s.delay);
@@ -206,7 +202,7 @@ fn drive(steps: &[Step], out: &Path, home: &Path, interval: Duration) -> io::Res
             inject(home, s)?;
             writeln!(inject_log, "{}\t{ms}\t{}\t{}", s.step, s.op, s.id)
         });
-        settle(&scans, &observer_done);
+        settle(&scans, &observer);
         stop.store(true, Ordering::SeqCst);
         let observed = observer
             .join()
@@ -229,6 +225,15 @@ mod tests {
         assert!(parse("1\t0\texplode\ta\t\n").is_err());
         assert!(parse("1\t0\tappend\t../a\t\n").is_err());
         assert!(parse("1\t0\tappend\ta\tx\\q\n").is_err());
+    }
+
+    #[test]
+    fn settle_returns_when_the_observer_panicked() {
+        thread::scope(|scope| {
+            let observer = scope.spawn(|| -> io::Result<()> { panic!("core fault") });
+            settle(&AtomicU64::new(0), &observer);
+            assert!(observer.join().is_err());
+        });
     }
 
     #[test]

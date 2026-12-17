@@ -179,7 +179,49 @@ struct Run<'a> {
     dirty: BTreeSet<String>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    fn new(cfg: &'a Config, out: PathBuf) -> io::Result<Run<'a>> {
+        fs::create_dir_all(out.join("frames"))?;
+        Ok(Run {
+            cfg,
+            log: fs::File::create(out.join("shadow.log"))?,
+            events: fs::File::create(out.join("events.tsv"))?,
+            out,
+            frames: 0,
+            event_count: 0,
+            wake_count: 0,
+            dirty: BTreeSet::new(),
+        })
+    }
+
+    /// Whether the process has used more CPU than its share of the run so far.
+    fn over_budget(&mut self, start: Instant) -> io::Result<bool> {
+        let cpu = cpu_time();
+        let allowed = start.elapsed().mul_f64(self.cfg.cpu_pct as f64 / 100.0) + CPU_GRACE;
+        if cpu <= allowed {
+            return Ok(false);
+        }
+        writeln!(
+            self.log,
+            "budget-exceeded cpu cpu_ms={} allowed_ms={}",
+            cpu.as_millis(),
+            allowed.as_millis()
+        )?;
+        Ok(true)
+    }
+
+    /// Freeze the tasks the per-cycle bound left over when the run ends on
+    /// time. Returns whether the run stayed inside its CPU budget.
+    fn drain(&mut self, start: Instant) -> io::Result<bool> {
+        while !self.dirty.is_empty() && self.frames < self.cfg.max_frames {
+            self.write_frame()?;
+            if self.over_budget(start)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Freeze changed tasks into one frame and answer from it. After the
     /// first frame, stops once the per-cycle byte bound is reached and
     /// leaves the rest for the next cycle. Returns the tasks frozen.
@@ -234,25 +276,15 @@ pub fn run(cfg: &Config) -> Result<bool, String> {
 }
 
 fn run_loop(cfg: &Config, out: PathBuf) -> io::Result<bool> {
-    fs::create_dir_all(out.join("frames"))?;
-    let mut run = Run {
-        cfg,
-        log: fs::File::create(out.join("shadow.log"))?,
-        events: fs::File::create(out.join("events.tsv"))?,
-        out,
-        frames: 0,
-        event_count: 0,
-        wake_count: 0,
-        dirty: BTreeSet::new(),
-    };
+    let mut run = Run::new(cfg, out)?;
     let mut core = Core::new(&cfg.state, cfg.limits.clone());
     let start = Instant::now();
     let mut cycles = 0u64;
     let mut max_cycle = Duration::ZERO;
     let mut read_errors = 0u64;
-    let mut frames_capped = false;
-    let mut within_budget = true;
-    loop {
+    let mut frames_capped = 0usize;
+    let mut untracked = 0usize;
+    let within_budget = loop {
         let cpu_before = cpu_time();
         cycles += 1;
         match core.scan() {
@@ -267,12 +299,13 @@ fn run_loop(cfg: &Config, out: PathBuf) -> io::Result<bool> {
                 run.events.write_all(rows.as_bytes())?;
                 let changed = tick.changed.len();
                 run.dirty.extend(tick.changed);
-                if run.frames >= cfg.max_frames {
-                    run.dirty.clear();
-                    if changed > 0 && !frames_capped {
-                        frames_capped = true;
+                untracked = untracked.max(tick.untracked);
+                if !run.dirty.is_empty() && run.frames >= cfg.max_frames {
+                    if frames_capped == 0 {
                         writeln!(run.log, "frames-capped ms={ms} frames={}", run.frames)?;
                     }
+                    frames_capped += run.dirty.len();
+                    run.dirty.clear();
                 } else if !run.dirty.is_empty() {
                     let frozen = run.write_frame()?;
                     let beat = state::beat_age_seconds(&cfg.state)
@@ -296,39 +329,29 @@ fn run_loop(cfg: &Config, out: PathBuf) -> io::Result<bool> {
                 }
             }
         }
-        let cpu = cpu_time();
-        max_cycle = max_cycle.max(cpu.saturating_sub(cpu_before));
-        let elapsed = start.elapsed();
-        let allowed = elapsed.mul_f64(cfg.cpu_pct as f64 / 100.0) + CPU_GRACE;
-        if cpu > allowed {
-            within_budget = false;
-            writeln!(
-                run.log,
-                "budget-exceeded cpu cpu_ms={} allowed_ms={}",
-                cpu.as_millis(),
-                allowed.as_millis()
-            )?;
-            break;
+        max_cycle = max_cycle.max(cpu_time().saturating_sub(cpu_before));
+        if run.over_budget(start)? {
+            break false;
         }
-        let Some(left) = cfg.duration.checked_sub(elapsed) else {
-            break;
-        };
+        let left = cfg.duration.saturating_sub(start.elapsed());
         if left.is_zero() {
-            break;
+            break run.drain(start)?;
         }
         thread::sleep(cfg.interval.min(left));
-    }
+    };
     writeln!(
         run.log,
         "summary cycles={cycles} wall_ms={} cpu_ms={} max_cycle_cpu_us={} frames={} \
-         tasks={} events={} wakes={} read_errors={read_errors}",
+         tasks={} events={} wakes={} untracked={untracked} \
+         frames_capped={frames_capped} read_errors={read_errors} unfrozen={}",
         start.elapsed().as_millis(),
         cpu_time().as_millis(),
         max_cycle.as_micros(),
         run.frames,
         core.tracked(),
         run.event_count,
-        run.wake_count
+        run.wake_count,
+        run.dirty.len()
     )?;
     Ok(within_budget)
 }
@@ -389,6 +412,55 @@ mod tests {
         assert!(!dir.join("out/frames/000001").exists());
         let again = run(&config(&dir, "out")).unwrap_err();
         assert!(again.contains("already holds"), "{again}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn summary_counts_what_the_run_did_not_cover() {
+        let dir = scratch("coverage");
+        for id in ["a", "b", "c"] {
+            fs::write(dir.join(format!("home/state/{id}.status")), "done: x\n").unwrap();
+        }
+        let summary = |out: &str| {
+            let log = fs::read_to_string(dir.join(out).join("shadow.log")).unwrap();
+            log.lines().last().unwrap().to_string()
+        };
+        assert!(run(&config(&dir, "full")).unwrap());
+        let line = summary("full");
+        assert!(
+            line.ends_with(" untracked=0 frames_capped=0 read_errors=0 unfrozen=0"),
+            "{line}"
+        );
+        let mut cfg = config(&dir, "part");
+        cfg.limits.max_tasks = 1;
+        cfg.max_frames = 0;
+        assert!(run(&cfg).unwrap());
+        let line = summary("part");
+        assert!(
+            line.ends_with(" untracked=2 frames_capped=1 read_errors=0 unfrozen=0"),
+            "{line}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn drain_freezes_leftovers_up_to_the_frame_cap() {
+        let dir = scratch("drain");
+        for id in ["a", "b", "c"] {
+            fs::write(dir.join(format!("home/state/{id}.status")), "done: x\n").unwrap();
+        }
+        let mut cfg = config(&dir, "out");
+        cfg.limits.max_read = 1;
+        cfg.max_frames = 3;
+        let mut run = Run::new(&cfg, dir.join("out")).unwrap();
+        run.frames = 1;
+        run.dirty = ["a", "b", "c"].map(String::from).into();
+        run.drain(Instant::now()).unwrap();
+        assert_eq!(run.dirty, BTreeSet::from(["c".to_string()]));
+        for (frame, id) in [("000001", "a"), ("000002", "b")] {
+            let tsv = fs::read_to_string(dir.join("out/frames").join(frame).join("fmd.tsv"));
+            assert!(tsv.unwrap().contains(&format!("{id}\tlast_verb\tdone\n")));
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
