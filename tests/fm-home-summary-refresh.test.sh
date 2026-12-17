@@ -317,8 +317,7 @@ fm_test_stall() {
     mkdir:mkdir|chmod:chmod) ;;
     # The diagnostic file's removal after the producer, not a temporary's creation.
     rm:rm) [ -n "${HOME_SUMMARY_ERR_TMP:-}" ] || return 0 ;;
-    ledger-temp:rm) case "${@: -1}" in */.home-summary.json.tmp) ;; *) return 0 ;; esac ;;
-    error-temp:rm) case "${@: -1}" in */.home-summary-error.tmp) ;; *) return 0 ;; esac ;;
+    temps:rm) case " $* " in *"/.home-summary.json.tmp "*) ;; *) return 0 ;; esac ;;
     replace:mv) case "${@: -1}" in */home-summary.json) ;; *) return 0 ;; esac ;;
     stage:printf) [ "${3:-}" = producer ] || return 0 ;;
     log:printf) [ -n "${HOME_SUMMARY_ERROR:-}" ] || return 0 ;;
@@ -335,7 +334,7 @@ mv() { fm_test_stall mv "$@"; command mv "$@"; }
 printf() { fm_test_stall printf "$@"; builtin printf "$@"; }
 SH
   . "$ROOT/bin/fm-timeout-lib.sh"
-  for operation in stage mkdir ledger-temp error-temp rm chmod replace log; do
+  for operation in stage mkdir temps rm chmod replace log; do
     home="$TMP_ROOT/locked-deadline-$operation"
     attempts="$home/attempts"
     mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"

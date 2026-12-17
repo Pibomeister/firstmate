@@ -256,15 +256,17 @@ home_summary_fail() {
   return 1
 }
 
-# Create <path> afresh as an empty mode-0600 file. The publication temporaries
-# have one fixed name per home, created only under the publication lock, so the
-# pair a KILLed attempt leaves behind is replaced by the next attempt instead of
-# accumulating. Removing first gives each attempt a new inode, so output still
-# arriving from a stopped attempt's producer lands in the unlinked file, and
-# the exclusive create refuses anything that reappeared at the path meanwhile.
-home_summary_temp_create() {  # <path>
-  rm -f -- "$1" 2>/dev/null || return 1
-  (umask 077; set -C; : > "$1") 2>/dev/null
+# Create the publication and producer-diagnostic temporaries afresh as empty
+# mode-0600 files. They have one fixed name each per home and are created only
+# under the publication lock, so the pair a KILLed attempt leaves behind is
+# replaced by the next attempt instead of accumulating. Removing first gives
+# each attempt new inodes, so output still arriving from a stopped attempt's
+# producer lands in the unlinked files, and the exclusive create refuses
+# anything that reappeared at either path meanwhile. One removal and one
+# subshell cover both files, the same two processes the two mktemp calls cost.
+home_summary_temps_create() {
+  rm -f -- "$LEDGER_TMP" "$PRODUCER_ERR_TMP" 2>/dev/null || return 1
+  (umask 077; set -C; : > "$LEDGER_TMP" && : > "$PRODUCER_ERR_TMP") 2>/dev/null
 }
 
 home_summary_refresh_once() {
@@ -273,15 +275,11 @@ home_summary_refresh_once() {
     home_summary_fail "state directory is unavailable: $STATE"
     return 1
   fi
-  home_summary_temp_create "$LEDGER_TMP" || {
-    home_summary_fail "could not create an atomic publication file in $STATE"
+  home_summary_temps_create || {
+    home_summary_fail "could not create the atomic publication and producer diagnostic files in $STATE"
     return 1
   }
   HOME_SUMMARY_TMP=$LEDGER_TMP
-  home_summary_temp_create "$PRODUCER_ERR_TMP" || {
-    home_summary_fail "could not create a producer diagnostic file in $STATE"
-    return 1
-  }
   HOME_SUMMARY_ERR_TMP=$PRODUCER_ERR_TMP
 
   home_summary_stage producer
