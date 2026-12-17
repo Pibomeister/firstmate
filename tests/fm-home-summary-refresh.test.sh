@@ -101,7 +101,7 @@ wait_summary_cycles() {  # <home> <pid> <count> [limit-ticks]
   done
 }
 
-assert_summary_idle_launches() {  # <jitter|failure|busy|busy-paced|loaded-idle|loaded-status>
+assert_summary_idle_launches() {  # <jitter|failure|busy|busy-paced|busy-inherit|loaded-idle|loaded-status>
   local mode=$1 home runs hook interval jitter wanted i=0 first_beat last_beat gaps epoch busy_launches=0
   home=$TMP_ROOT/scheduler-$mode
   runs=$home/refresh-starts
@@ -136,7 +136,7 @@ fm_test_refresh_boundary() {
         printf '%s\n' "$epoch" >> "$FM_TEST_SUMMARY_RUNS"
         [ "$FM_TEST_SUMMARY_MODE" != failure ] || exit 1
         case "$FM_TEST_SUMMARY_MODE" in
-          busy|busy-paced) [ ! -e "$FM_HOME/busy" ] || exit 75 ;;
+          busy|busy-paced|busy-inherit) [ ! -e "$FM_HOME/busy" ] || exit 75 ;;
         esac
         jq --argjson epoch "$epoch" '.generated_epoch=$epoch' \
           "$FM_HOME/seed-summary.json" > "$FM_HOME/state/home-summary.next" || exit 1
@@ -159,6 +159,14 @@ SH
   [ "$mode" != failure ] || { interval=6; jitter=0; wanted=3; }
   [ "$mode" != busy ] || { interval=999; jitter=0; wanted=4; : > "$home/busy"; }
   [ "$mode" != busy-paced ] || { interval=8; jitter=0; wanted=4; : > "$home/busy"; }
+  if [ "$mode" = busy-inherit ]; then
+    # A previous watcher generation just recorded its sixth consecutive busy
+    # exit: the next retry is owed only after 16 seconds (one poll doubled four
+    # times, under the 60-second interval).
+    interval=60 jitter=0 wanted=1
+    : > "$home/busy"
+    printf '6 %s\n' "$(date +%s)" > "$home/state/.home-summary-busy"
+  fi
   epoch=$(date +%s)
   set_summary_clock "$home" "$epoch"
   printf '10 0.00 0.00\n' > "$home/load"
@@ -257,6 +265,29 @@ SH
         i=$((i + 1))
       done
       [ -e "$home/state/home-summary.json" ] || fail "the summary never published once the other snapshot finished"
+      ;;
+    busy-inherit)
+      wait_summary_cycles "$home" "$WATCH_PID" 6 \
+        || fail "the inheriting busy watcher stopped completing polls"
+      busy_launches=$(wc -l < "$runs" | tr -d ' ')
+      [ "$busy_launches" -eq 0 ] \
+        || fail "a watcher that inherited a busy streak launched at once: $busy_launches launches in 6 polls"
+      rm -f "$home/busy"
+      i=0
+      while [ ! -e "$home/state/home-summary.json" ] && [ "$i" -lt 400 ]; do
+        kill -0 "$WATCH_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ -e "$home/state/home-summary.json" ] \
+        || fail "the inherited busy retry never published once the other snapshot finished"
+      i=0
+      while [ -e "$home/state/.home-summary-busy" ] && [ "$i" -lt 100 ]; do
+        sleep 0.1
+        i=$((i + 1))
+      done
+      [ ! -e "$home/state/.home-summary-busy" ] \
+        || fail "a published summary did not end the recorded busy streak"
       ;;
     busy-paced)
       i=0
@@ -717,6 +748,11 @@ test_busy_summary_retries_are_paced() {
   pass "consecutive busy summary launches back off up to the summary interval and publish once free"
 }
 
+test_busy_summary_pacing_survives_watcher_relaunch() {
+  assert_summary_idle_launches busy-inherit
+  pass "a relaunched watcher keeps its predecessor's busy summary pacing and clears it on publication"
+}
+
 test_summary_idle_pacing_follows_load() {
   assert_summary_idle_launches loaded-idle
   pass "summary idle refreshes slow above load 200 and resume ordinary pacing below it"
@@ -1030,6 +1066,7 @@ test_summary_idle_pacing_follows_load
 test_summary_status_pacing_follows_load
 test_busy_summary_refresh_retries_next_poll
 test_busy_summary_retries_are_paced
+test_busy_summary_pacing_survives_watcher_relaunch
 
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false
