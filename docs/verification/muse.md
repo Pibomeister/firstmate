@@ -287,24 +287,16 @@ Secondmate on Muse was not proven by this lab and remains refused.
 ## Muse 1.5.0 placeholder and admission banner, 2026-12-16
 
 On 2026-12-16 an isolated Herdr lab started Muse 1.5.0 with the echo provider.
-One idle capture shows a bare glyph. A 75-column pane shows the catalogue hint “Type @ to search and insert workspace file paths”.
-Both captures already read empty on the base revision.
+The [pane captures](../../tests/fixtures/muse-1.5.0/) show a bare idle glyph and the catalogue hint “Type @ to search and insert workspace file paths” in a 75-column pane.
+Both already read `empty` before the change.
 A typed draft in the same container stayed pending.
-Muse 1.4.14 still draws its catalogue suggestion on one row.
-The wrapped and ellipsized cases use constructed screens. No captured hint reproduced the relaunch refusal on the base revision.
-The classifier joins the rows between the glyph and the separator.
-It treats a truncated catalogue entry as empty only when the stem has at least 24 characters and is a unique proper prefix of one catalogue entry.
-A real draft stays pending, including one that extends a catalogue entry and has no ellipsis.
+No captured hint reproduced the relaunch refusal.
+Constructed screens exercise the [composer classifier](../../bin/fm-composer-lib.sh) with wrapped and ellipsized hints, a word split across rows and typed extensions that stay pending.
 
 The same lab reproduced the refused submit.
 Making the session log unwritable made the next submit draw a warning row that begins with an exclamation mark and contains "Message not sent", "turn admission intake is not durable", and "ack withheld".
 The draft stayed in the composer, and a second Enter failed the same way within a fraction of a second.
-Muse's own tracing records that refusal as a failed turn submit whose reason is persistence_failure.
-That is Muse's session-log durability gate.
-It is not a missing Muse flag, and it is not a dropped Firstmate or Herdr write.
-The Herdr adapter detects that warning row on a Muse pane.
-After Enter it reports send-failed and keeps the inbox message. It sends Ctrl+U once only when the visible draft matches the submitted text.
-A pane that only quotes the sentence, with no warning marker, is left alone.
-The adapter checks for an empty composer after Ctrl+U.
-The warning row itself may remain above the composer.
+Muse recorded `persistence_failure` for the submitted turn, confirming that input reached Muse and failed at its session-log durability check.
+The warning could remain above the empty composer after Ctrl+U.
+See [Muse turn admission](../herdr-backend.md#muse-turn-admission) for the adapter's recovery rules.
 The portable pins are `test_matrix_muse_placeholder_wrap_ellipsis_and_admission` in `tests/fm-composer-lib.test.sh` and the Muse admission cases in `tests/fm-backend-herdr.test.sh`.

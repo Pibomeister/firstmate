@@ -5237,7 +5237,7 @@ test_muse_admission_missing_native_identity() {
 
 test_muse_admission_overrides_native_status() {
   local dir resp log fb out status expected payload
-  for status in working blocked unknown unreadable exit; do
+  for status in working blocked unknown unreadable exit shell_exit; do
     expected=send-failed
     payload='echo after freeze'
     dir="$TMP_ROOT/muse-status-$status"; resp="$dir/responses"; log="$dir/log"
@@ -5254,6 +5254,15 @@ test_muse_admission_overrides_native_status() {
         printf '1\n' > "$resp/8.exit"
         printf '1\n' > "$resp/9.exit"
         ;;
+      shell_exit)
+        # Muse exited into its launching shell. A prior warning in scrollback
+        # must not abort fm-control before its endpoint check.
+        expected=unknown
+        payload=/exit
+        printf '1\n' > "$resp/6.exit"
+        printf '  ! Message not sent — turn admission intake is not durable; ack withheld\n\nTo continue this session, run muse resume example\nws %% ' > "$resp/7.out"
+        shell_only_process_info "$$" > "$resp/8.out"
+        ;;
       exit)
         expected=unknown
         payload=/exit
@@ -5263,7 +5272,7 @@ test_muse_admission_overrides_native_status() {
         ;;
       *) printf '{"result":{"agent":{"agent_status":"%s"}}}\n' "$status" > "$resp/6.out" ;;
     esac
-    if [ "$status" != exit ]; then muse_admission_frozen > "$resp/7.out"; fi
+    if [ "$status" != exit ] && [ "$status" != shell_exit ]; then muse_admission_frozen > "$resp/7.out"; fi
     if [ "$expected" = send-failed ]; then muse_admission_idle > "$resp/9.out"; fi
     out=$(PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
       bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 2 0.01 0.01' "$ROOT" "$payload")

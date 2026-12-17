@@ -3616,7 +3616,15 @@ fm_backend_herdr_muse_admission_recover() {
     [ "$retry" = 1 ] || return 1
     unproven=3
   fi
-  _fm_composer_muse_prompt_row "$plain" || return "$unproven"
+  if ! _fm_composer_muse_prompt_row "$plain"; then
+    # A successful exit can leave an earlier warning above the shell prompt.
+    # After Enter, let the caller verify absence instead of declaring refusal.
+    if [ -n "${4:-}" ] && fm_backend_herdr_parse_target "$target" &&
+        [ "$(fm_backend_herdr_pane_process_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" = shell ]; then
+      return 3
+    fi
+    return "$unproven"
+  fi
   body=$(_fm_composer_muse_body "$cap" "$FM_COMPOSER_MUSE_PROMPT_ROW") || return "$unproven"
   if [ -z "$body" ] || _fm_composer_muse_suggestion_matches "$body"; then
     [ "$retry" = 0 ] || return 3
@@ -3759,8 +3767,9 @@ fm_backend_herdr_composer_await_payload() {  # <target> <text> <interval>
 # as delete-to-line-start, repeated across lines of a multiline draft; Ctrl+C
 # is not used because it interrupts a running turn. Live Claude deletes one
 # wrapped screen row per press, so a single-line leftover can need several
-# presses. The press count comes from fm_backend_herdr_proof_lines, which
-# sizes it from the payload length, not from the viewport read.
+# presses. By default fm_backend_herdr_proof_lines sizes the press budget
+# from the payload length. Muse limits it to one because the original
+# ownership check cannot authorize clearing a changed draft.
 # 0 only when the composer is verified empty again.
 # Call it only for text the composer has already shown. Pressing into a
 # composer that has not drawn the payload yet stops at the first stale empty
@@ -3768,7 +3777,7 @@ fm_backend_herdr_composer_await_payload() {  # <target> <text> <interval>
 # row; the head left behind is foreign pending text to every later doorbell
 # ring (measured with Claude 2.1.332 in a tmux lab, docs/verification/
 # runtime-backends.md "Claude payload proof under a stalled render").
-fm_backend_herdr_composer_clear() {  # <target> <text>
+fm_backend_herdr_composer_clear() {  # <target> <text> [press-budget]
   local target=$1 text=$2 presses=${3:-} i=0
   [ -n "$presses" ] || presses=$(fm_backend_herdr_proof_lines "$text")
   while [ "$i" -lt "$presses" ]; do
@@ -3779,7 +3788,7 @@ fm_backend_herdr_composer_clear() {  # <target> <text>
   return 1
 }
 
-fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle>
+fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label] [doorbell]
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 i=0 verdict baseline confirm_sleep
   local raw_status footer_baseline='' allow_rendered=0 enter_sent=0 identity proof=0 content busy_harness=''
   local muse=0 agent admission_rc ownership=${7:-}
