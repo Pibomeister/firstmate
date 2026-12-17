@@ -1,0 +1,32 @@
+Live one-cycle A/B (real tmux on private socket, lab home, FM_WATCH_ONCE=1, LD_PRELOAD fork/exec counter; whole watcher process tree incl. startup)
+== base-busy-1
+rc=0 cpu=7.940 wall=9.98 OUT: forks=728 execs=631
+rc=0 cpu=6.978 wall=8.07 OUT: forks=723 execs=628
+rc=0 cpu=9.049 wall=15.86 OUT: forks=810 execs=726
+== base-busy-4
+rc=0 cpu=10.820 wall=9.61 OUT: forks=1515 execs=1156
+rc=0 cpu=10.306 wall=8.93 OUT: forks=1594 execs=1247
+rc=0 cpu=9.484 wall=8.22 OUT: forks=1512 execs=1154
+== base-busy-9
+rc=0 cpu=16.067 wall=13.49 OUT: forks=2832 execs=2034
+rc=0 cpu=17.657 wall=14.98 OUT: forks=2919 execs=2127
+rc=0 cpu=17.115 wall=14.49 OUT: forks=2835 execs=2036
+== base-mixed-4
+rc=0 cpu=7.732 wall=6.67 OUT: forks=1410 execs=1123
+rc=0 cpu=6.566 wall=5.82 OUT:stale: crew:lane2 (blocked-on-prompt: Claude background-task exit picker)| forks=1174 execs=1019
+== head-busy-1
+rc=0 cpu=4.233 wall=4.37 OUT: forks=547 execs=563
+rc=0 cpu=6.335 wall=9.59 OUT: forks=551 execs=567
+rc=0 cpu=5.324 wall=5.50 OUT: forks=548 execs=564
+== head-busy-4
+rc=0 cpu=6.807 wall=6.14 OUT: forks=1056 execs=1015
+rc=0 cpu=5.523 wall=4.99 OUT: forks=1055 execs=1014
+rc=0 cpu=6.256 wall=5.64 OUT: forks=1055 execs=1014
+== head-busy-9
+rc=0 cpu=12.774 wall=11.43 OUT: forks=1906 execs=1770
+rc=0 cpu=8.385 wall=7.43 OUT: forks=1903 execs=1767
+rc=0 cpu=10.612 wall=9.75 OUT: forks=1988 execs=1859
+== head-mixed-4
+rc=0 cpu=7.131 wall=6.68 OUT: forks=985 execs=992
+rc=0 cpu=4.983 wall=4.54 OUT:stale: crew:lane2 (blocked-on-prompt: Claude background-task exit picker)| forks=913 execs=935
+state-file footprint identical base vs head for busy-1/4/9 and mixed-4

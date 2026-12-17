@@ -1,0 +1,17 @@
+ok - away mode points a paused worker at a gate it can answer without waking anyone else
+ok - away mode hands a declared pause on an ask-user gate to the daemon as a parked run, not as a pause
+ok - away mode leaves a declared pause alone while its run is still executing
+ok - a load-relief pause on a parked run is left to load relief, and its worker is not rung to answer the gate
+ok - away mode gives the parked-gate read to the pane read least recently, so a later paused pane is not starved
+ok - away mode bounds the parked-gate read, so a hung no-mistakes neither holds the scan nor starves the next paused pane
+ok - crew_line_parked_gate: only a parked run step is a gate, and only the minted ask-user component makes a human its owner
+ok - a firstmate park absorbs a quiet pane until its declared time, like a worker's own pause
+ok - attended/worker notices each new pause once, including identical verdicts and declarations
+ok - attended/human notices each new pause once, including identical verdicts and declarations
+ok - away/worker notices each new pause once, including identical verdicts and declarations
+ok - away/human notices each new pause once, including identical verdicts and declarations
+ok - a blocked worker that turns busy and then idle again alarms afresh; an idle-only tick stays absorbed
+ok - a blocked worker's idle pane alarms at first sight, absorbs ticks inside the cadence, rechecks after it, and a new append or resolution ends the bound
+ok - a worker's own open decision request keeps alarming on every new pane hash
+ok - a paused external PR check without a watch wakes supervision
+ok - live and unhandled references cover; mismatches warn once; no-mistakes stays separate
