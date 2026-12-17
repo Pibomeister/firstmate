@@ -2268,13 +2268,6 @@ families_for_changed_path() {
     bin/fm-x-*|bin/fm-check*|bin/fm-pipeline-spend.sh)
       printf '%s\n' pr-forge
       ;;
-    bin/fm-host-cache-lib.sh)
-      # The host-wide cache directory owner: bin/fm-nm-run-lib.sh's status
-      # snapshot (fm-crew-state.test.sh, pure-contract-unit) and the snapshot
-      # readers that share it (snapshot-bearings).
-      printf '%s\n' pure-contract-unit
-      printf '%s\n' snapshot-bearings
-      ;;
     bin/fm-nm-run-lib.sh|bin/fm-nm-snapshot.py)
       # Shared no-mistakes run-attribution primitives and read-only SQLite
       # snapshot helper, used by bin/fm-crew-state.sh (pure-contract-unit),

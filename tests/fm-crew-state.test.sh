@@ -7213,7 +7213,7 @@ EOF
 }
 
 # Every home of one account reading one no-mistakes daemon shares its status
-# snapshot (bin/fm-host-cache-lib.sh): a crew read in a second home reuses the
+# snapshot (bin/fm-nm-run-lib.sh): a crew read in a second home reuses the
 # first home's capture instead of reading the database again, another daemon's
 # database gets its own partition, and an unusable host directory falls back to
 # the per-home copy.
