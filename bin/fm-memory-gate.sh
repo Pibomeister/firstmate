@@ -75,11 +75,11 @@ case "$os" in
   Linux)
     # Each pair must be two whole kB counts with the part no larger than the
     # whole; anything else leaves the reading unknown so the gate defers.
-    v=$(awk '$1 == "MemTotal:" { t = $2 } $1 == "MemAvailable:" { a = $2 }
-      END { if (t ~ /^[0-9]+$/ && a ~ /^[0-9]+$/ && t + 0 > 0 && a + 0 <= t + 0) printf "%d\n", a * 100 / t }' "$meminfo" 2>/dev/null)
+    v=$(awk '$1 == "MemTotal:" { t = $2; tu = $3; tn = NF } $1 == "MemAvailable:" { a = $2; au = $3; an = NF }
+      END { if (t ~ /^[0-9]+$/ && a ~ /^[0-9]+$/ && tu == "kB" && au == "kB" && tn == 3 && an == 3 && t + 0 > 0 && a + 0 <= t + 0) printf "%d\n", a * 100 / t }' "$meminfo" 2>/dev/null)
     is_uint "$v" && free_pct=$v
-    v=$(awk '$1 == "SwapTotal:" { t = $2 } $1 == "SwapFree:" { f = $2 }
-      END { if (t ~ /^[0-9]+$/ && f ~ /^[0-9]+$/ && f + 0 <= t + 0) printf "%d\n", (t - f) / 1024 }' "$meminfo" 2>/dev/null)
+    v=$(awk '$1 == "SwapTotal:" { t = $2; tu = $3; tn = NF } $1 == "SwapFree:" { f = $2; fu = $3; fn = NF }
+      END { if (t ~ /^[0-9]+$/ && f ~ /^[0-9]+$/ && tu == "kB" && fu == "kB" && tn == 3 && fn == 3 && f + 0 <= t + 0) printf "%d\n", (t - f) / 1024 }' "$meminfo" 2>/dev/null)
     is_uint "$v" && swap_mb=$v
     ;;
 esac

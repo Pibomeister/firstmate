@@ -70,13 +70,17 @@ test_linux_reader() {
   assert_equals 75 "$RC" "6 GiB of Linux swap must defer"
   local bad
   for bad in 'SwapTotal: bogus kB\nSwapFree: 0 kB' 'SwapTotal: 8388608 kB\nSwapFree: -1 kB' \
-    'SwapTotal: 1024 kB\nSwapFree: 1500 kB' 'SwapTotal: 8388608 kB'; do
+    'SwapTotal: 1024 kB\nSwapFree: 1500 kB' 'SwapTotal: 8388608 kB' \
+    'SwapTotal: 8388608 MB\nSwapFree: 8388608 MB' \
+    'SwapTotal: 8388608 kB\nSwapFree: 8388608 MB'; do
     printf 'MemTotal: 1000000 kB\nMemAvailable: 300000 kB\n%b\n' "$bad" > "$TMP_ROOT/meminfo"
     gate '' '' Linux
     assert_equals 75 "$RC" "malformed or inconsistent swap must defer: $bad"
     assert_contains "$OUT" "swap use is unreadable" "the swap reading stays unknown: $bad"
   done
-  for bad in 'MemTotal: x kB\nMemAvailable: 300000 kB' 'MemTotal: 1000 kB\nMemAvailable: 2000 kB'; do
+  for bad in 'MemTotal: x kB\nMemAvailable: 300000 kB' 'MemTotal: 1000 kB\nMemAvailable: 2000 kB' \
+    'MemTotal: 1000000 MB\nMemAvailable: 300000 MB' \
+    'MemTotal: 1000000 kB\nMemAvailable: 300000 MB'; do
     printf '%b\nSwapTotal: 0 kB\nSwapFree: 0 kB\n' "$bad" > "$TMP_ROOT/meminfo"
     gate '' '' Linux
     assert_equals 75 "$RC" "malformed or inconsistent memory must defer: $bad"
