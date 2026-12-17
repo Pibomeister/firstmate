@@ -751,6 +751,7 @@ _fm_task_inbox_submit_held_doorbell() {  # <backend> <target> <line> <label> <re
     if [ "$muse" = 1 ]; then
       rc=0
       fm_backend_muse_admission_recover "$1" "$2" "$3" doorbell || rc=$?
+      if [ "$rc" = 3 ] && [ "$attempt" -gt 0 ]; then return 0; fi
       if [ "$rc" -ne 1 ]; then
         _fm_task_inbox_ring_fail "send failed" "Muse turn admission could not be confirmed"
         return 2

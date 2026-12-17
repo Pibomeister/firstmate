@@ -636,6 +636,15 @@ test_matrix_muse_placeholder_wrap_ellipsis_and_admission() {
   [ "$out" = unknown ] || fail "cursor off a wrapped muse body must stay unknown, got '$out'"
   out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
   [ -z "$out" ] || fail "a wrapped muse suggestion must extract as no content, got '$out'"
+  screen=${screen/monitor/$'moni\ntor'}
+  assert_screen "Muse catalogue hint split inside a word" empty "$CAPS_STYLED" "$screen"
+  assert_screen "Muse cursor on hard wrap" empty "$CAPS_TMUX" "$screen" 2
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
+  [ -z "$out" ] || fail "a split catalogue word must not become draft text"
+  screen=${screen/$'\npinged on changes'/...}
+  assert_screen "Muse truncated hint with a hard wrap" empty "$CAPS_STYLED" "$screen"
+  screen=${screen/$'moni\ntor'/moni tor}
+  assert_screen "typed spaces inside catalogue words survive" pending "$CAPS_STYLED" "$screen"
   screen="$rule"$'\n❯ Ask to monitor a running build or log and get pinged on changes right now\n'"$sep"$'\n'"$footer"
   assert_screen "muse extended suggestion stays pending" pending "$CAPS_STYLED" "$screen"
   screen="$rule"$'\n❯ fix the login bug\nwas typed across two rows\n'"$sep"$'\n'"$footer"

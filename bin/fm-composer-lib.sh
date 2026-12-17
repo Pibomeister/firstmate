@@ -851,6 +851,22 @@ _fm_composer_muse_normalize() {  # <text>
   printf '%s' "$text"
 }
 
+_fm_composer_muse_match_rows() {
+  local body=$1 rest=$2 row
+  while [[ $body == *$'\n'* ]]; do
+    row=${body%%$'\n'*}
+    [[ $rest == "$row"* ]] || return 1
+    rest=${rest#"$row"}
+    rest=${rest# }
+    body=${body#*$'\n'}
+  done
+  if [ "${3:-}" = prefix ]; then
+    [[ $rest == "$body"?* ]] && [ "$(( ${#2} - ${#rest} + ${#body} ))" -ge 24 ]
+  else
+    [ "$rest" = "$body" ]
+  fi
+}
+
 FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED=''
 _fm_composer_muse_suggestion_matches() {  # <body>
   local entry body_norm stem hits=0
@@ -860,7 +876,7 @@ _fm_composer_muse_suggestion_matches() {  # <body>
   body_norm=$(_fm_composer_muse_normalize "$1")
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
-    [ "$body_norm" = "$entry" ] && return 0
+    _fm_composer_muse_match_rows "$body_norm" "$entry" && return 0
   done <<EOF
 $FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED
 EOF
@@ -873,15 +889,11 @@ EOF
     *…) stem=${body_norm%…} ;;
     *) return 1 ;;
   esac
-  [ "${#stem}" -ge 24 ] || return 1
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
-    case "$entry" in
-      "$stem"*)
-        [ "$entry" = "$stem" ] && return 1
-        hits=$((hits + 1))
-        ;;
-    esac
+    if _fm_composer_muse_match_rows "$stem" "$entry" prefix; then
+      hits=$((hits + 1))
+    fi
   done <<EOF
 $FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED
 EOF
@@ -902,14 +914,12 @@ fm_composer_is_doorbell_copies() {
 # fm_composer_muse_admission_withheld: 0 when <screen> shows Muse's own
 # turn-admission banner. The captured 1.5.0 row is
 # `! Message not sent — turn admission intake is not durable; ack withheld`
-# (em dash or hyphen, and the `retained source unproven` variant). The
+# (em dash or hyphen). The
 # warning marker keeps a launch brief that merely quotes the sentence from
 # matching. A miss returns 1.
 fm_composer_muse_admission_withheld() {  # <screen>
-  local plain=$1 line joined='' prefix='! Message not sent - turn admission intake is not durable'
-  local warning="${prefix}; ack withheld" retained="${prefix}; retained source unproven; ack withheld"
+  local plain=$1 line joined='' warning='! Message not sent - turn admission intake is not durable; ack withheld'
   warning=${warning// /}
-  retained=${retained// /}
   [ -n "$plain" ] || return 1
   plain=$(printf '%s\n' "$plain" | fm_composer_strip_ansi)
   while IFS= read -r line || [ -n "$line" ]; do
@@ -921,10 +931,8 @@ fm_composer_muse_admission_withheld() {  # <screen>
     esac
     line=${line//[[:space:]]/}
     joined="$joined${line//—/-}"
-    case "$joined" in
-      "$warning"*|"$retained"*) return 0 ;;
-    esac
-    if [[ $warning != "$joined"* && $retained != "$joined"* ]]; then
+    [[ $joined == "$warning"* ]] && return 0
+    if [[ $warning != "$joined"* ]]; then
       joined=''
     fi
   done <<EOF
@@ -1009,7 +1017,7 @@ EOF
 }
 
 # _fm_composer_muse_body: print the prompt body (glyph stripped, wrap
-# rows between the glyph and the separator joined with a space) of the
+# rows between the glyph and the separator preserved) of the
 # container _fm_composer_muse_prompt_row just proved in <screen>. The
 # plain row is authoritative: Muse's suggestion and its typed text are
 # drawn in the same unstripped style, so styling proves neither.
@@ -1030,13 +1038,9 @@ _fm_composer_muse_body() {  # <screen> <prompt-row>
       fm_composer_normalize_trim_var part
     fi
     if [ -n "$joined" ] && [ -n "$part" ]; then
-      case "$joined" in
-        *[[:space:]]) joined="${joined}${part}" ;;
-        *) joined="${joined} ${part}" ;;
-      esac
-    else
-      joined="${joined}${part}"
+      joined+=$'\n'
     fi
+    joined+="$part"
     row=$((row + 1))
   done
   printf '%s' "$joined"
@@ -2798,7 +2802,7 @@ EOF
     muse_row=$FM_COMPOSER_MUSE_PROMPT_ROW
     muse_body=$(_fm_composer_muse_body "$screen" "$muse_row")
     if [ -n "$muse_body" ] && ! _fm_composer_muse_suggestion_matches "$muse_body"; then
-      printf '%s' "$muse_body"
+      printf '%s' "${muse_body//$'\n'/ }"
     fi
     return 0
   fi

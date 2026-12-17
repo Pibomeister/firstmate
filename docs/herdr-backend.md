@@ -727,7 +727,9 @@ After Enter, a refusal with a retained draft returns `send-failed` even if clear
 For fresh and held inbox doorbells, recovery checks the current pane for one or more complete copies of the doorbell, ignoring whitespace from line wrapping.
 The warning can span consecutive rows. Blank rows or unrelated text break the match.
 Extra text prevents clearing.
-An unreadable admission check stops input and returns `send-failed`, even if native status indicates activity.
+Before Enter, an unreadable admission check stops input and returns `send-failed`.
+After Enter, an unreadable pane stops retries and returns `unknown`. This lets the exit guard check whether the endpoint disappeared.
+Even without a warning, a doorbell retry requires a fresh match against complete copies.
 Exit and relaunch preserve pending drafts because they cannot prove who submitted them.
 
 ### Submit confirmation

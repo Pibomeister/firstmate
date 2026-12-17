@@ -3605,23 +3605,29 @@ fm_backend_herdr_rendered_busy_state() {  # <target> [harness] -> busy|idle|unkn
 # each backend confirms it is an internal decision.
 #
 fm_backend_herdr_muse_admission_recover() {
-  local target=$1 text=$2 cap plain body
+  local target=$1 text=$2 cap plain body unproven=2 retry=0
   if ! cap=$(fm_backend_herdr_visible_capture_ansi "$target" 2>/dev/null) || [ -z "$cap" ]; then
-    cap=$(fm_backend_herdr_visible_capture "$target" 2>/dev/null) || return 2
+    cap=$(fm_backend_herdr_visible_capture "$target" 2>/dev/null) || return 3
   fi
-  plain=$(printf '%s\n' "$cap" | fm_composer_strip_ansi) || return 2
-  [ -n "${plain//[[:space:]]/}" ] || return 2
-  fm_composer_muse_admission_withheld "$plain" || return 1
-  _fm_composer_muse_prompt_row "$plain" || return 2
-  body=$(_fm_composer_muse_body "$cap" "$FM_COMPOSER_MUSE_PROMPT_ROW") || return 2
+  plain=$(printf '%s\n' "$cap" | fm_composer_strip_ansi) || return 3
+  [ -n "${plain//[[:space:]]/}" ] || return 3
+  case "${3:-}:${4:-}" in doorbell:pending|doorbell:pending-unproven) retry=1 ;; esac
+  if ! fm_composer_muse_admission_withheld "$plain"; then
+    [ "$retry" = 1 ] || return 1
+    unproven=3
+  fi
+  _fm_composer_muse_prompt_row "$plain" || return "$unproven"
+  body=$(_fm_composer_muse_body "$cap" "$FM_COMPOSER_MUSE_PROMPT_ROW") || return "$unproven"
   if [ -z "$body" ] || _fm_composer_muse_suggestion_matches "$body"; then
+    [ "$retry" = 0 ] || return 3
     return 1
   fi
   if [ "${3:-}" = doorbell ]; then
-    fm_composer_is_doorbell_copies "$body" "$text" || return 2
+    fm_composer_is_doorbell_copies "$body" "$text" || return "$unproven"
   else
-    [ "$body" = "$text" ] || return 2
+    _fm_composer_muse_match_rows "$body" "$text" || return 2
   fi
+  [ "$unproven" = 2 ] || return 1
   fm_backend_herdr_composer_clear "$target" "$text" 1 || return 2
 }
 
@@ -3789,7 +3795,7 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
     muse=1
     admission_rc=0
     fm_backend_herdr_muse_admission_recover "$target" "$text" "$ownership" || admission_rc=$?
-    if [ "$admission_rc" -eq 2 ]; then
+    if [ "$admission_rc" -gt 1 ]; then
       printf 'send-failed'
       return 0
     fi
@@ -3835,7 +3841,7 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
       enter_sent=1
     elif [ "$enter_sent" -eq 0 ]; then
       i=$((i + 1))
-      if [ "$i" -ge "$retries" ]; then
+      if [ "$i" -ge "$retries" ] || { [ "$muse" = 1 ] && [ "$ownership" = doorbell ]; }; then
         printf 'send-failed'
         return 0
       fi
@@ -3857,11 +3863,12 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
     fi
     if [ "$muse" = 1 ]; then
       admission_rc=0
-      fm_backend_herdr_muse_admission_recover "$target" "$text" "$ownership" || admission_rc=$?
-      if [ "$admission_rc" -ne 1 ]; then
-        printf 'send-failed'
-        return 0
-      fi
+      fm_backend_herdr_muse_admission_recover "$target" "$text" "$ownership" "$verdict" || admission_rc=$?
+      case "$admission_rc" in
+        1) ;;
+        3) printf 'unknown'; return 0 ;;
+        *) printf 'send-failed'; return 0 ;;
+      esac
     fi
     if [ "$baseline" != idle ] && [ "$verdict" = pending ] && [ "$raw_status" != working ] \
         && [ "$footer_baseline" = idle ] \
