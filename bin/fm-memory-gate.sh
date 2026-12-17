@@ -17,7 +17,8 @@
 # Reads, all read-only:
 #   macOS  free percentage from `memory_pressure -Q` ("System-wide memory free
 #          percentage: N%"), swap from `sysctl -n vm.swapusage` (used = <n>M|G)
-#   Linux  MemAvailable over MemTotal and SwapTotal - SwapFree from /proc/meminfo
+#   Linux  MemAvailable over MemTotal and SwapTotal - SwapFree from /proc/meminfo;
+#          malformed counts or units and part-greater-than-total pairs are unknown
 #
 # Output: one line on stdout,
 #   memory-gate: verdict=<admit|defer> mem_free_pct=<N|unknown> swap_used_mb=<N|unknown> min_free_pct=<N> max_swap_mb=<N>

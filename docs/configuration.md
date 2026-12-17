@@ -17,7 +17,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Unattended stall recovery for firstmates and second mates | [Assistant watchdog](#assistant-watchdog-configwatchdog) |
 | Moving a worker or the captain off a provider that refused it | [Provider failover](#provider-failover-configfailover-order) |
 | Built-in stall check of workers and the captain | [Stall watch](#stall-watch-configstall-watch) |
-| Host memory alarms | [Host memory guard](#host-memory-guard-configmemory-guard) |
+| Host memory and swap alarms | [Host memory guard](#host-memory-guard-configmemory-guard) |
 | One periodic report of disk, load, processes, working copies, and stale claims | [Host audit](#host-audit-confighost-audit) |
 | Restarting relays that go stale after a network daemon restart | [Relay guard](#relay-guard-configrelay-guard) |
 | Host identity, credential, and reachability probes for an outside watchdog | [Host-health probe](#host-health-probe) |

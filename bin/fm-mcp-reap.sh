@@ -17,8 +17,9 @@
 #   - it belongs to this user;
 #   - its executable name (ucomm on macOS, comm elsewhere) is node, uv, or
 #     uvx;
-#   - a positional argument names MCP: a bare mcp subcommand, or a program
-#     basename beginning mcp- or mcp_ or ending -mcp, matched without case;
+#   - its entry point, after runtime options and known launcher words, names
+#     MCP: a bare mcp subcommand, or a program basename beginning mcp- or
+#     mcp_ or ending -mcp, matched without case;
 #   - it has run for at least 10 minutes, so a server in the middle of a
 #     normal hand-off is never judged.
 # Each such server gets TERM; any that is still
@@ -34,9 +35,10 @@
 # survived, 1 when the process table could not be read, 2 on a usage error.
 #
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_MCP_REAP_PS names a file
-# that replaces the `ps -axo pid=,ppid=,uid=,etime=,ucomm=,args=` table (one
-# process per line), FM_MCP_REAP_INIT_PID replaces pid 1 as the orphan
-# parent, and FM_MCP_REAP_MIN_AGE replaces the 600-second age floor.
+# that replaces the `ps -ww -axo pid=,ppid=,uid=,etime=,ucomm=,args=` table
+# (one process per line), FM_MCP_REAP_PS_LIVE replaces the later single-pid
+# snapshots, FM_MCP_REAP_INIT_PID replaces pid 1 as the orphan parent, and
+# FM_MCP_REAP_MIN_AGE replaces the 600-second age floor.
 set -u
 export LC_ALL=C
 
