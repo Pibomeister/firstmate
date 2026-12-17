@@ -49,7 +49,7 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ] || { echo "usage: fm-mcp-reap.sh [--dry-run]" >&2; exit 2; }
 
-init_pid=1 min_age=600 ps_file= live_ps_file=
+init_pid=1 min_age=600 ps_file='' live_ps_file=''
 if [ "${FM_TEST_SEAM:-}" = 1 ]; then
   init_pid=${FM_MCP_REAP_INIT_PID:-1}
   min_age=${FM_MCP_REAP_MIN_AGE:-600}
@@ -143,7 +143,9 @@ while read -r pid age args; do
   fi
   same_target "$pid" || continue
   started=$(start_of "$pid")
-  [ -n "$started" ] && same_target "$pid" || continue
+  if [ -z "$started" ] || ! same_target "$pid"; then
+    continue
+  fi
   kill -TERM "$pid" 2>/dev/null || true
   sleep 5
   left=0
