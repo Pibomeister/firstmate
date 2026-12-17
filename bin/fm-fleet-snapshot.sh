@@ -1143,21 +1143,29 @@ snapshot_reuse_lookup() {  # <key> <id> <current-file>
   fi
 }
 
+# A live read replaces the task's entry. One that cannot be kept removes it, so
+# no later pass serves an older observation this read contradicts.
 snapshot_reuse_store() {  # <key> <id> <epoch> <iso> <current-file> <endpoint-exists> <agent-alive>
+  snapshot_reuse_write "$@" || rm -f -- "$SNAPSHOT_REUSE_DIR/$2.obs"
+}
+
+snapshot_reuse_write() {  # <key> <id> <epoch> <iso> <current-file> <endpoint-exists> <agent-alive>
   local tmp
+  [ -n "$3" ] || return 1
   case "$(< "$5")" in
-    '{"state":"unknown",'*) return 0 ;;
+    '{"state":"unknown",'*) return 1 ;;
     '{"state":'*'}') ;;
-    *) return 0 ;;
+    *) return 1 ;;
   esac
-  (umask 077; mkdir -p -- "$SNAPSHOT_REUSE_DIR") 2>/dev/null || return 0
-  [ -d "$SNAPSHOT_REUSE_DIR" ] && [ ! -L "$SNAPSHOT_REUSE_DIR" ] || return 0
-  tmp=$(umask 077; mktemp "$SNAPSHOT_REUSE_DIR/.obs.XXXXXX" 2>/dev/null) || return 0
-  if { printf 'fm-fleet-observation.v1\t%s\t%s\t%s\n%s\t%s\n' "$3" "$4" "$1" "$6" "$7"; cat -- "$5"; } > "$tmp" 2>/dev/null; then
-    mv -f -- "$tmp" "$SNAPSHOT_REUSE_DIR/$2.obs" 2>/dev/null || rm -f -- "$tmp"
-  else
-    rm -f -- "$tmp"
+  (umask 077; mkdir -p -- "$SNAPSHOT_REUSE_DIR") 2>/dev/null || return 1
+  [ -d "$SNAPSHOT_REUSE_DIR" ] && [ ! -L "$SNAPSHOT_REUSE_DIR" ] || return 1
+  tmp=$(umask 077; mktemp "$SNAPSHOT_REUSE_DIR/.obs.XXXXXX" 2>/dev/null) || return 1
+  if { printf 'fm-fleet-observation.v1\t%s\t%s\t%s\n%s\t%s\n' "$3" "$4" "$1" "$6" "$7"; cat -- "$5"; } > "$tmp" 2>/dev/null \
+    && mv -f -- "$tmp" "$SNAPSHOT_REUSE_DIR/$2.obs" 2>/dev/null; then
+    return 0
   fi
+  rm -f -- "$tmp"
+  return 1
 }
 
 # Refresh every entry this pass served stale, for the next pass, in one detached
@@ -1197,9 +1205,9 @@ snapshot_reuse_revalidate() {
 }
 
 # The detached worker body, always run as a background job: forced live reads in
-# its private directory, through the same window as a pass. Every entry is
-# stamped with the worker's start, so an observation never looks newer than the
-# batched reads it used.
+# its private directory, through the same window as a pass. Every entry keeps the
+# stamp of the pass that started the worker, so an observation never looks newer
+# than the batched reads it used.
 snapshot_reuse_refresh() {  # <private-dir> <id>...
   local id
   SNAPSHOT_TASK_DIR=$1
@@ -1211,7 +1219,6 @@ snapshot_reuse_refresh() {  # <private-dir> <id>...
   SNAPSHOT_TMUX_TAIL40_DIR=${SNAPSHOT_TMUX_TAIL40_DIR:+$SNAPSHOT_TASK_DIR/batched}
   SNAPSHOT_TMUX_PANES_FILE=${SNAPSHOT_TMUX_PANES_FILE:+$SNAPSHOT_TASK_DIR/tmux-panes.list}
   SNAPSHOT_GIT_PRELOAD_FILE=${SNAPSHOT_GIT_PRELOAD_FILE:+$SNAPSHOT_TASK_DIR/git-heads.tsv}
-  read -r SNAPSHOT_REUSE_CLOCK SNAPSHOT_NOW < <(date -u '+%s %Y-%m-%dT%H:%M:%SZ')
   snapshot_window_reset
   for id in "$@"; do
     snapshot_window_reap "$SNAPSHOT_READ_CONCURRENCY"
@@ -1327,8 +1334,8 @@ EOF_PROBE
     agent_alive=unknown
   fi
   printf 'endpoint_exists=%s\nagent_alive=%s\n' "$endpoint_exists" "$agent_alive" > "$endpoint_file" || current_rc=1
-  if [ "$reuse_verdict" = miss ] && [ -n "$observe_epoch" ] && [ "$current_rc" -eq 0 ] \
-    && snapshot_task_generation_is_current "$meta" "$id"; then
+  if [ "$reuse_verdict" = miss ] && [ -n "$reuse_key" ]; then
+    [ "$current_rc" -eq 0 ] && snapshot_task_generation_is_current "$meta" "$id" || observe_epoch=
     snapshot_reuse_store "$reuse_key" "$id" "$observe_epoch" "$observe_iso" "$current_file" "$endpoint_exists" "$agent_alive"
   fi
   return "$current_rc"
