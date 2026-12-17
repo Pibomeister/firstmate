@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fm-memory-guard.sh - host memory and swap self-monitoring that names, but
+# fm-memory-guard.sh - host memory, swap, and compressor monitoring that names, but
 # never stops, a runaway scratch process.
 #
 # Usage:
@@ -24,7 +24,7 @@
 #          basename. macOS ucomm names the real executable, not argv[0].
 # A swap read that fails is swap_used_mb=unknown. A process read that fails
 # leaves the top fields as `-` and makes the pass exit 1 unless it alarms;
-# when both fail the status is unreadable.
+# when swap and process reads both fail without an alarm the status is unreadable.
 #
 # Files, under FM_HOME (FM_STATE_OVERRIDE and FM_CONFIG_OVERRIDE replace
 # state/ and config/):
@@ -58,7 +58,7 @@
 # Status: ok (nothing over a limit), watch (a process over proc_rss_mb, not yet
 # sustained), alarm (swap at or over swap_warn_mb, compressor occupancy at or
 # over compressor_warn_pct, or a sustained process), or
-# unreadable (both reads failed).
+# unreadable (swap and process reads both failed without an alarm).
 # Action: none, or a comma list of would-stop:<pid> (a sustained process that
 # is disposable scratch) and spared:<pid> (one that is not).
 #

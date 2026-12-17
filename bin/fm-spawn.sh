@@ -334,8 +334,8 @@
 #   exactly as queued as it was, unless this fresh spawn carries an explicit
 #   priority; an unreadable declaration refuses with exit 1.
 #   Lane capacity admission runs bin/fm-capacity.sh's --spawn-gate verdict at
-#   the lane-capacity gate below, with the same exit-75 deferral, except an
-#   explicit priority, which is admitted past that deferral too.
+#   the lane-capacity gate below. An explicit priority bypasses a lane-cap or
+#   load exit-75 deferral, but not a `deferred: memory-start:` hold.
 #   The verdict still runs for prioritized spawns; any status other than 0 or
 #   75 refuses with exit 1, including unreadable lane or load-relief limits.
 #   A batch reports such a pair as `batch: DEFERRED` and exits 75 when nothing

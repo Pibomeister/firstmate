@@ -58,7 +58,7 @@ Other dialogs are read from the visible screen only where the backend gives a vi
 A viewport that cannot be read is unknown: no dialog key and no quota pick, and it does not pre-empt a restart, low-context, or timer-loop check.
 Other backends, including Orca without a recorded Droid frame, fall back to the last 60 captured rows.
 
-Once per pass, not once per home, the watchdog also samples host memory and swap through [`bin/fm-memory-guard.sh`](../bin/fm-memory-guard.sh), with no daemon of its own.
+Once per pass, not once per home, the watchdog also samples host memory through [`bin/fm-memory-guard.sh`](../bin/fm-memory-guard.sh), with no daemon of its own.
 That script's header owns the readers, the `config/memory-guard` keys, the sample log, the alarm lines, and the reap-scratch classification rules.
 An alarm in force is an open gap on every pass, and a new alarm line is an open gap on the pass that prints it.
 A sample that fails or times out after 30 seconds is a gap and never stops the pass.
@@ -556,7 +556,7 @@ An absent file means dry-run on the owner home alone.
 | `quota-guard-window-secs` | none | Horizon a supervisor pool must last; empty uses `quota-guard-window-until` |
 | `quota-guard-window-until` | `08:00` | Local time the night window ends when `quota-guard-window-secs` is empty |
 | `quota-guard-timeout-secs` | `300` | Bound on one quota guard call |
-| `memory-guard` | `on` | `off` stops the host memory and swap sample on each pass |
+| `memory-guard` | `on` | `off` stops the host memory sample on each pass |
 | `health-verdict` | `off` | `on` runs `bin/fm-health-verdict.sh --write` for each watched home on every `once` pass and, when `mode` is `act`, reports a verdict transition to `bin/fm-escalate.sh` without `--wake` through the owner home's alert config. Dry-run writes the file and records that a page was held every pass while an exception state persists; it does not send a page |
 | `issue-repo` | none | `owner/repo` for self-heal issues; empty reports a gap instead |
 | `interval-secs` | `120` | Seconds between passes in `run` |
