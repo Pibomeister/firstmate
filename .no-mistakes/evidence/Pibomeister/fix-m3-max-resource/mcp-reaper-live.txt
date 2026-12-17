@@ -1,0 +1,7 @@
+server_pid=57348 agent_pid=57351 parent_pid=57237
+57348 57237   501 00:02 node             /opt/homebrew/bin/node --enable-source-maps ./.nm-reaper-live.AAQXkD/mcp-server.js
+57351 57237   501 00:02 node             /opt/homebrew/bin/node ./.nm-reaper-live.AAQXkD/agent.js --mcp-config ./.nm-reaper-live.AAQXkD/mcp/config.json
+reaped pid=57348 age=3 /opt/homebrew/bin/node --enable-source-maps ./.nm-reaper-live.AAQXkD/mcp-server.js
+mcp-reap: found=1 reaped=1 survived=0
+server_alive=no
+agent_alive=yes

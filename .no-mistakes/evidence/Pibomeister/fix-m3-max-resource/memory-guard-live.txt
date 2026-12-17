@@ -1,0 +1,3 @@
+{"status":"ok","swap_used_mb":0,"swap_warn_mb":16384,"proc_rss_mb":8192,"proc_sustained_secs":900,"mode":"observe","top":{"pid":1209,"rss_mb":1134,"comm":"OrbStack Helper "},"action":"none","alarms":[]}
+exit=0
+sample_state: 1797533322	0	1209	1134	OrbStack Helper 	ok	none

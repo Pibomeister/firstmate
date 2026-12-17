@@ -1,0 +1,8 @@
+memory-gate: verdict=admit mem_free_pct=52 swap_used_mb=0 min_free_pct=25 max_swap_mb=4096
+default_exit=0
+memory-gate: verdict=defer mem_free_pct=52 swap_used_mb=0 min_free_pct=100 max_swap_mb=4096
+deferred: memory: free memory 52% is under 100%
+free_limit_exit=75
+memory-gate: verdict=defer mem_free_pct=52 swap_used_mb=0 min_free_pct=25 max_swap_mb=0
+deferred: memory: swap used 0 MB is at or over 0 MB
+swap_limit_exit=75

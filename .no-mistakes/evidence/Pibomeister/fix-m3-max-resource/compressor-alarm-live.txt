@@ -1,0 +1,5 @@
+segments_total=232916
+segments_limit=920913
+{"status":"alarm","swap_used_mb":0,"swap_warn_mb":16384,"proc_rss_mb":8192,"proc_sustained_secs":900,"mode":"observe","top":{"pid":1209,"rss_mb":1582,"comm":"OrbStack Helper "},"action":"none","alarms":["the memory compressor holds 25% of its segment limit, at or over 1%; the largest process is pid 1209 (OrbStack Helper ) at 1582 MB. A compressor alarm alone stops nothing."]}
+exit=3
+persisted_alarm: compressor	1797533336

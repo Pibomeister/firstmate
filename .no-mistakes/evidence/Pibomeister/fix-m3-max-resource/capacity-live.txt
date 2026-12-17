@@ -1,0 +1,3 @@
+no_memory_optin_exit=0
+deferred: memory-start: lane capacity of this home (./.nm-capacity-live.F9GvPc/config/lane-capacity) does not admit another lane: memory: free memory 49% is under 100%
+memory_optin_exit=75
