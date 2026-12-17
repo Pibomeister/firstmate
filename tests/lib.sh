@@ -55,8 +55,8 @@ export FM_TEST_SEAM=1
 
 # Keep suites off the host-wide cache (bin/fm-nm-run-lib.sh), so a run never
 # shares or overwrites a real fleet's host copy. A case that covers sharing
-# points FM_HOST_CACHE_DIR at its own directory.
-export FM_HOST_CACHE_DIR=off
+# unsets FM_HOST_CACHE and points XDG_STATE_HOME at its own directory.
+export FM_HOST_CACHE=off
 
 # A real watcher publishes the heartbeat ledger detached on each poll, and that
 # run reads the same fake endpoints the watcher suites count. Keep those counts

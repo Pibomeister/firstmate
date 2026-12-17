@@ -224,7 +224,8 @@ SH
 # The heartbeat ledger (--json) and the home-summary refresh
 # (--secondmate-home-summary) both follow every status signal; the second mode
 # must reuse the first mode's task observations rather than probe again, and an
-# observation that hit its bound is never kept for reuse.
+# observation that hit its bound, an unknown state, or an endpoint probe that hit
+# its bound is never kept for reuse.
 test_snapshot_modes_reuse_task_observations() {
   local fixture_home="$TMP_ROOT/mode-reuse" mirror="$TMP_ROOT/mode-reuse-code"
   make_flight_home "$fixture_home"
@@ -234,24 +235,39 @@ test_snapshot_modes_reuse_task_observations() {
 #!/usr/bin/env bash
 printf '%s\n' "$1" >> "$FM_HOME/entries"
 [ "$1" != slow ] || sleep 5
+if [ "$1" = unread ]; then
+  printf 'state: unknown · source: run-step · run inventory unavailable\n'
+  exit 0
+fi
 printf 'state: paused · source: status-log · fixture pause\n'
 SH
   chmod +x "$mirror/bin/fm-crew-state.sh"
-  for id in alpha beta slow; do
+  mkdir -p "$fixture_home/fakebin"
+  # The pane list and every endpoint probe outlast their bound.
+  printf '#!/usr/bin/env bash\nsleep 5\nexit 1\n' > "$fixture_home/fakebin/tmux"
+  chmod +x "$fixture_home/fakebin/tmux"
+  for id in alpha beta slow unread probe; do
     printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/$id.meta"
     printf 'paused: fixture pause\n' > "$fixture_home/state/$id.status"
   done
-  FM_HOME="$fixture_home" FM_SNAPSHOT_CREW_STATE_TIMEOUT=1 "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/fleet.json" \
-    || fail "fleet-mode snapshot failed"
+  printf 'kind=scout\nproject=fixture\nbackend=tmux\nwindow=fm:fm-probe\n' > "$fixture_home/state/probe.meta"
+  PATH="$fixture_home/fakebin:$PATH" FM_HOME="$fixture_home" FM_SNAPSHOT_CREW_STATE_TIMEOUT=1 FM_SNAPSHOT_ENDPOINT_TIMEOUT=1 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/fleet.json" || fail "fleet-mode snapshot failed"
   jq -e '(.tasks[] | select(.id == "slow") | .current_state.state) == "unknown"' "$fixture_home/fleet.json" >/dev/null \
     || fail "the bounded read did not report unknown"
+  jq -e '(.tasks[] | select(.id == "probe") | .endpoint.exists) == null' "$fixture_home/fleet.json" >/dev/null \
+    || fail "the bounded endpoint probe did not report unknown"
   : > "$fixture_home/entries"
-  FM_HOME="$fixture_home" FM_SNAPSHOT_CREW_STATE_TIMEOUT=1 "$mirror/bin/fm-fleet-snapshot.sh" --secondmate-home-summary > "$fixture_home/summary.json" \
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fixture_home/fakebin/tmux"
+  PATH="$fixture_home/fakebin:$PATH" FM_HOME="$fixture_home" FM_SNAPSHOT_CREW_STATE_TIMEOUT=1 FM_SNAPSHOT_ENDPOINT_TIMEOUT=1 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --secondmate-home-summary > "$fixture_home/summary.json" \
     || fail "summary-mode snapshot failed"
   jq -e '.schema == "fm-secondmate-home-summary.v1"' "$fixture_home/summary.json" >/dev/null || fail "summary mode returned another document"
-  [ "$(sort "$fixture_home/entries" | tr '\n' ' ')" = "slow " ] \
-    || fail "the summary pass re-observed unchanged tasks or reused a read that hit its bound: $(tr '\n' ' ' < "$fixture_home/entries")"
-  pass "a second output mode reuses the first mode's task observations, except a read that hit its bound"
+  [ "$(sort "$fixture_home/entries" | tr '\n' ' ')" = "probe slow unread " ] \
+    || fail "the summary pass re-observed unchanged tasks or reused an incomplete read: $(tr '\n' ' ' < "$fixture_home/entries")"
+  jq -e '(.endpoints[] | select(.id == "probe") | .endpoint.exists) == false' "$fixture_home/summary.json" >/dev/null \
+    || fail "an endpoint probe that hit its bound was served again instead of probed"
+  pass "a second output mode reuses the first mode's task observations, except an incomplete or unknown read"
 }
 
 # Past the fresh window and inside the hard bound, an unchanged task's
@@ -282,8 +298,8 @@ SH
   while [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" -lt 2 ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
   [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 2 ] || fail "serving a stale observation did not start exactly one refresh"
   i=0
-  while [ -e "$fixture_home/state/.fleet-observation-cache/.task.revalidate" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-  [ ! -e "$fixture_home/state/.fleet-observation-cache/.task.revalidate" ] || fail "the detached refresh left its lock behind"
+  while { [ -e "$fixture_home/state/.fleet-observation-cache/.revalidate.lock" ] || [ -L "$fixture_home/state/.fleet-observation-cache/.revalidate.lock" ]; } && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(ls -A "$fixture_home/state/.fleet-observation-cache")" = task.obs ] || fail "the detached refresh left its lock behind"
   FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=30 FM_SNAPSHOT_REUSE_MAX_SECS=60 \
     "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/after.json" || fail "post-refresh snapshot failed"
   jq -e '.tasks[0].current_state.freshness == "fresh"' "$fixture_home/after.json" >/dev/null \
@@ -304,9 +320,10 @@ SH
   pass "a stale observation is served once while one refresh replaces it, never past the hard bound, and finished tasks leave no cache files"
 }
 
-# Local reads fan out to the host's CPU count (capped at 16, never below 2),
-# and host load average never narrows them; an explicit
-# FM_SNAPSHOT_LOCAL_READ_CONCURRENCY still wins.
+# Local reads fan out to the host's CPU count (never below 2, and past the old
+# fixed 16), and host load average never narrows them; an explicit
+# FM_SNAPSHOT_LOCAL_READ_CONCURRENCY still wins. The detached refresh of stale
+# observations keeps the same limit, however many tasks go stale together.
 test_snapshot_read_fanout_follows_host_load() {
   local fixture_home="$TMP_ROOT/fanout" mirror="$TMP_ROOT/fanout-code" id peak
   make_flight_home "$fixture_home"
@@ -317,7 +334,14 @@ test_snapshot_read_fanout_follows_host_load() {
 mkdir -p "$FM_HOME/running"
 : > "$FM_HOME/running/$1"
 ls "$FM_HOME/running" | wc -l | tr -d ' ' >> "$FM_HOME/widths"
-sleep 0.6
+if [ -n "${FM_TEST_BARRIER:-}" ]; then
+  i=0
+  while [ "$(ls "$FM_HOME/running" | wc -l)" -lt "$FM_TEST_BARRIER" ] && [ "$i" -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+  ls "$FM_HOME/running" | wc -l | tr -d ' ' >> "$FM_HOME/widths"
+else
+  sleep 0.6
+fi
+printf '%s\n' "$1" >> "$FM_HOME/entries"
 rm -f "$FM_HOME/running/$1"
 printf 'state: paused · source: status-log · fixture pause\n'
 SH
@@ -342,7 +366,35 @@ SH
   [ "$peak" = 2 ] || fail "a 1-CPU host read $peak tasks at once, not the floor of 2"
   peak=$(fanout_peak "$fixture_home/busy" 4 1)
   [ "$peak" = 1 ] || fail "an explicit FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=1 read $peak tasks at once"
-  pass "snapshot read fan-out follows the host's CPU count, never its load, with an explicit override"
+  for id in t9 t10 t11 t12 t13 t14 t15 t16 t17 t18 t19 t20; do
+    printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/$id.meta"
+  done
+  # Every task waits until 20 run at once; a cap of 16 would leave them at 16.
+  peak=$(FM_TEST_BARRIER=20 FM_SNAPSHOT_CREW_STATE_TIMEOUT=60 fanout_peak "$fixture_home/calm" 20)
+  [ "$peak" = 20 ] || fail "a 20-CPU host read $peak tasks at once, not 20"
+
+  # All 20 observations go stale together; serving them starts one refresh,
+  # which still reads no more than 2 at a time, and a pass during that refresh
+  # starts no second one.
+  : > "$fixture_home/entries"
+  env FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=600 FM_LOAD_CPUS=4 \
+    FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=2 "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "first reuse snapshot failed"
+  sleep 2
+  rm -f "$fixture_home/widths"
+  : > "$fixture_home/entries"
+  for pass_n in 1 2; do
+    env FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=600 FM_LOAD_CPUS=4 \
+      FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=2 "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/stale-$pass_n.json" \
+      || fail "stale-serving snapshot $pass_n failed"
+  done
+  i=0
+  while [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" -lt 20 ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+  sleep 1
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 20 ] \
+    || fail "the stale observations were read $(wc -l < "$fixture_home/entries" | tr -d ' ') times, not once each by one refresh"
+  peak=$(sort -n "$fixture_home/widths" | tail -1)
+  [ "$peak" -le 2 ] || fail "refreshing 20 stale observations read $peak tasks at once past the limit of 2"
+  pass "snapshot read fan-out follows the host's CPU count, never its load, with an explicit override that also bounds the stale refresh"
 }
 
 test_snapshot_modes_and_failures_remain_independent() {

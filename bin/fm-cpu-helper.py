@@ -1650,11 +1650,15 @@ def cmd_heartbeat_batch(args: list) -> int:
             "backend": t.get("backend") or u_obj("no backend recorded"),
             "target": ep.get("target") if ep.get("target") else u_obj("no endpoint recorded"),
             "exists": ep_exists if isinstance(ep_exists, bool) else u_obj("endpoint not read"),
+            "observed_at": ep.get("observed_at"),
+            "freshness": ep.get("freshness"),
         }, separators=(",", ":"))
         stage_json = json.dumps({
             "state": cs.get("state") or "unknown",
             "source": cs.get("source") or "unknown",
             "detail": cs.get("detail") if cs.get("detail") is not None else None,
+            "observed_at": cs.get("observed_at"),
+            "freshness": cs.get("freshness"),
         }, separators=(",", ":"))
         pr = t.get("pr") or {}
         if pr.get("head"):
@@ -1881,6 +1885,8 @@ def cmd_heartbeat_publish(args: list) -> int:
                         "state": cs.get("state") or "unknown",
                         "source": cs.get("source") or "unknown",
                         "detail": cs.get("detail") if cs.get("detail") is not None else None,
+                        "observed_at": cs.get("observed_at"),
+                        "freshness": cs.get("freshness"),
                     },
                     "last_commit": u,
                     "last_push": u,

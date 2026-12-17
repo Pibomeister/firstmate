@@ -1159,12 +1159,10 @@ RUN_DEAD_DAEMON=""
 COARSE_STATUS=""
 SELECTED_RUN_ID=""
 NM_SNAPSHOT_ACTIVE=0
-NM_SNAPSHOT_FILE=$(fm_nm_status_snapshot_path "$STATE" "$WT")
-[ "${FM_CREW_STATE_NO_SNAPSHOT:-}" != 1 ] || NM_SNAPSHOT_FILE=
 # Scouts and secondmates never drive a no-mistakes validation of their own
 # worktree, so skip the lookup for them and read state from pane/log directly.
 if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/null 2>&1; then
-  if fm_nm_snapshot_load_worktree "$WT" "$CREW_BRANCH" "$NM_TIMEOUT" "$FM_CREW_STATE_RUNS_LIMIT" "$NM_SNAPSHOT_FILE" \
+  if fm_nm_snapshot_load_worktree "$WT" "$CREW_BRANCH" "$NM_TIMEOUT" "$FM_CREW_STATE_RUNS_LIMIT" "$STATE" \
     && { [ -z "$NM_SNAPSHOT_SELECTED_ID" ] || ! fm_nm_run_is_active "$NM_SNAPSHOT_STATUS_OUT" \
       || fm_nm_head_matches_worktree "$WT" "$(strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")"; }; then
     NM_SNAPSHOT_ACTIVE=1

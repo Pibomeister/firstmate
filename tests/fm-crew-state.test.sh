@@ -7259,7 +7259,7 @@ with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$NM_HOME/stat
 # database gets its own partition, and an unusable host directory falls back to
 # the per-home copy.
 test_status_snapshot_shared_across_homes_on_one_host() {
-  local d=$TMP_ROOT/snap-host head_a head_b out_1 out_2 cap_1 cap_2 out_3 shared other
+  local d=$TMP_ROOT/snap-host head_a head_b out_1 out_2 cap_1 cap_2 out_3 shared other holder start elapsed out_held
   reset_fakes
   mkdir -p "$d/home-1/state" "$d/home-2/state"
   make_repo_on_branch "$d/wt" fm/ship-a
@@ -7282,12 +7282,13 @@ exit 99
 EOF
   chmod +x "$d/fakebin/no-mistakes"
   export FM_NM_CLI_LOG="$d/nm-cli.log"
-  FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=120 FM_HOST_CACHE_DIR="$d/host-cache"
-  export FM_NM_SNAPSHOT_TTL FM_CREW_STATE_NM_TIMEOUT FM_HOST_CACHE_DIR
+  FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=120 XDG_STATE_HOME="$d/xdg"
+  export FM_NM_SNAPSHOT_TTL FM_CREW_STATE_NM_TIMEOUT XDG_STATE_HOME
+  unset FM_HOST_CACHE
   local repo_cap='import json,sys; print(json.load(open(sys.argv[1]))["repo_snapshots"][sys.argv[2]]["captured_at"])'
 
   out_1=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
-  shared=$(ls "$d/host-cache"/nm-status-snapshot.*.json 2>/dev/null)
+  shared=$(ls "$d/xdg/firstmate/host-cache"/nm-status-snapshot.*.json 2>/dev/null)
   [ "$(printf '%s\n' "$shared" | grep -c .)" = 1 ] || fail "the status snapshot was not written to one host-wide partition: $shared"
   [ ! -e "$d/home-1/state/.nm-status-snapshot.json" ] || fail "a home kept its own status snapshot beside the host-wide one"
   cap_1=$(python3 -c "$repo_cap" "$shared" repo-1)
@@ -7303,7 +7304,7 @@ EOF
   mkdir -p "$d/nm-home-2"
   cp "$NM_HOME/state.sqlite" "$d/nm-home-2/state.sqlite"
   NM_HOME="$d/nm-home-2" PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-2/state" "$CREW_STATE" snap-sweep >/dev/null
-  other=$(ls "$d/host-cache"/nm-status-snapshot.*.json | grep -vxF "$shared")
+  other=$(find "$d/xdg/firstmate/host-cache" -name 'nm-status-snapshot.*.json' ! -path "$shared")
   [ "$(printf '%s\n' "$other" | grep -c .)" = 1 ] || fail "another daemon's database did not get its own host-wide partition"
   [ "$(python3 -c "$repo_cap" "$shared" repo-1)" = "$cap_1" ] || fail "another daemon's read overwrote the first daemon's partition"
 
@@ -7322,14 +7323,59 @@ EOF
   batch_preload "$d/home-4" "$d/batch-two" "$d/nm-home-2/state.sqlite"
   [ -f "$d/home-4/state/.nm-status-snapshot.json" ] || fail "a batched read of two databases did not use the per-home snapshot"
 
-  printf 'not a directory\n' > "$d/host-file"
-  FM_HOST_CACHE_DIR="$d/host-file"
+  # Another home's slow capture holds the shared lock. A read whose repository
+  # is cached and fresh is served without the lock, and a read that needs a new
+  # capture reads the database directly, leaving the shared copy untouched,
+  # instead of waiting on the holder until its own time limit.
+  perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; sleep 90' \
+    "$shared.lock" </dev/null >/dev/null 2>&1 &
+  holder=$!
+  sleep 1
+  start=$(date +%s)
+  out_held=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
+  assert_contains "$out_held" 'state: parked' "a fresh shared capture was not served while another home held the lock"
+  sleep 2
+  out_held=$(PATH="$d/fakebin:$PATH" FM_NM_SNAPSHOT_TTL=1 FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
+  elapsed=$(( $(date +%s) - start ))
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  [ "$elapsed" -lt 30 ] || fail "a read waited ${elapsed}s on another home's hold of the shared snapshot lock"
+  assert_contains "$out_held" 'state: parked' "a read under another home's lock did not read the database directly"
+  [ ! -e "$d/nm-cli.log" ] || fail "a read under another home's lock fell back to the no-mistakes CLI"
+  [ "$(python3 -c "$repo_cap" "$shared" repo-1)" = "$cap_1" ] || fail "a read without the lock rewrote the shared snapshot"
+
+  printf 'not a directory\n' > "$d/xdg-file"
+  XDG_STATE_HOME="$d/xdg-file"
   out_3=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
   [ -f "$d/home-1/state/.nm-status-snapshot.json" ] || fail "an unusable host cache did not fall back to the per-home snapshot"
   assert_contains "$out_3" 'state: parked' "the per-home fallback still reads the run"
-  unset FM_NM_SNAPSHOT_TTL FM_CREW_STATE_NM_TIMEOUT FM_NM_CLI_LOG
-  FM_HOST_CACHE_DIR=off
-  pass "one host-wide status snapshot serves every home, with a per-home fallback"
+  unset FM_NM_SNAPSHOT_TTL FM_CREW_STATE_NM_TIMEOUT FM_NM_CLI_LOG XDG_STATE_HOME
+  export FM_HOST_CACHE=off
+  pass "one host-wide status snapshot serves every home without waiting on another home's capture, with a per-home fallback"
+}
+
+# A scout's read has no no-mistakes run to look up, so it never asks the home's
+# no-mistakes home resolver for a state database.
+test_scout_read_never_runs_the_nm_home_resolver() {
+  local d=$TMP_ROOT/scout-resolver
+  reset_fakes
+  unset NM_HOME
+  mkdir -p "$d/home/state" "$d/home/config"
+  make_repo_on_branch "$d/wt" fm/scout-a
+  make_fakebin "$d" >/dev/null
+  cat > "$d/resolver" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "${0%/*}/resolver.log"
+EOF
+  chmod +x "$d/resolver"
+  printf '%s\n' "$d/resolver" > "$d/home/config/nm-home-resolver"
+  fm_write_meta "$d/home/state/scout-r.meta" "window=fm:fm-scout-r" "worktree=$d/wt" "kind=scout" "branch=fm/scout-a"
+  printf 'working [at=1700000000]: reading\n' > "$d/home/state/scout-r.status"
+  PATH="$d/fakebin:$PATH" FM_HOME="$d/home" FM_STATE_OVERRIDE="$d/home/state" "$CREW_STATE" scout-r >/dev/null
+  [ ! -e "$d/resolver.log" ] || fail "a scout read ran the no-mistakes home resolver: $(cat "$d/resolver.log")"
+  NM_HOME="$TMP_ROOT/no-mistakes-unused"
+  export NM_HOME
+  pass "a scout read never runs the no-mistakes home resolver"
 }
 
 test_status_snapshot_preserves_parked_question_and_wait() {
@@ -7637,7 +7683,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute("UPDATE step_results SET status = 'running', findings_json = '', last_activity_at = ?, last_activity = 'agent working' "
                "WHERE run_id = '01M7SNAPSHOTA0000000000001' AND step_name = 'review'", (int(time.time()) - 240,))
 PY
-  snap_status() {  # <snapshot_file>
+  snap_status() {  # <state_dir>
     (
       NM_HOME=$nm_home FM_NM_SNAPSHOT_TTL=0
       # shellcheck source=/dev/null
@@ -7647,14 +7693,14 @@ PY
     )
   }
   local out
-  out=$(snap_status "$d/snap1.json") || fail "snapshot read failed with default quiet warning"
+  out=$(snap_status "$d/snap1") || fail "snapshot read failed with default quiet warning"
   assert_contains "$out" '"agent working"' "step silent 4m is not quiet under the 10m default"
   case "$out" in *'quiet: agent working'*) fail "snapshot marked a 4m-silent step quiet under the 10m default" ;; esac
   printf '# comment\nstep_quiet_warning: "3m"\n' > "$nm_home/config.yaml"
-  out=$(snap_status "$d/snap2.json") || fail "snapshot read failed with 3m quiet warning"
+  out=$(snap_status "$d/snap2") || fail "snapshot read failed with 3m quiet warning"
   assert_contains "$out" '"quiet: agent working"' "step silent 4m is quiet under a configured 3m warning"
   printf 'step_quiet_warning: "soon"\n' > "$nm_home/config.yaml"
-  if snap_status "$d/snap3.json" >/dev/null; then
+  if snap_status "$d/snap3" >/dev/null; then
     fail "unparseable step_quiet_warning did not fall back to the CLI"
   fi
   pass "snapshot quiet marking follows no-mistakes' step_quiet_warning"
@@ -8119,7 +8165,7 @@ EOF
     . "$1/bin/fm-nm-run-lib.sh"
     fm_nm_snapshot_load_worktree "$2" fm/ship-a 10 50 "$3" || exit 1
     printf "%s\n" "$NM_SNAPSHOT_SELECTED_ID"
-  ' _ "$ROOT" "$linked_wt/nested/sub" "$d/state/.nm-status-snapshot.json") \
+  ' _ "$ROOT" "$linked_wt/nested/sub" "$d/state") \
     || fail "snapshot loader failed from nested subdirectory of linked worktree"
   assert_equals "01M7SNAPSHOTA0000000000001" "$out" "nested subdirectory resolves linked worktree repo"
 
@@ -8381,6 +8427,7 @@ test_legacy_conflicting_run_records_report_unknown
 test_status_snapshot_readonly_and_shared_across_sweep
 test_fleet_snapshot_reuse_follows_the_run
 test_status_snapshot_shared_across_homes_on_one_host
+test_scout_read_never_runs_the_nm_home_resolver
 test_status_snapshot_preserves_parked_question_and_wait
 test_status_snapshot_schema_version_guard_falls_back_to_daemon
 test_status_snapshot_read_failure_falls_back_to_daemon
