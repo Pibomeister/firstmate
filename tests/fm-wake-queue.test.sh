@@ -2934,6 +2934,107 @@ test_subshell_lock_ownership_without_bashpid() {
   pass "without BASHPID a subshell cannot release or reclaim its parent lock and owns its own hold"
 }
 
+# Five 0.2s naps must take about a second of wall clock on both wait paths: a
+# nap that returns early spins its caller, and one that never returns wedges it.
+test_nap_waits_its_whole_interval() {
+  local dir mode force want pid rc elapsed
+  dir=$(make_case nap-interval)
+  for mode in native forced-sleep; do
+    force=
+    [ "$mode" = native ] || force=1
+    want='sleep'
+    if [ "$mode" = native ] && path_bash_naps_builtin; then
+      want='builtin'
+    fi
+    FM_STATE_OVERRIDE="$dir/state" FM_TEST_SEAM=1 FM_TEST_NAP_SLEEP="$force" FM_TEST_NAP_LOG="$dir/naps.$mode" \
+      bash -c '
+        . "$1"
+        now_ms() { perl -MTime::HiRes=time -e "printf qq(%d\n), time * 1000"; }
+        start=$(now_ms)
+        for _ in 1 2 3 4 5; do fm_nap 0.2 || exit 9; done
+        printf "%s\n" "$(( $(now_ms) - start ))" > "$2"
+      ' _ "$ROOT/bin/fm-wake-lib.sh" "$dir/elapsed.$mode" &
+    pid=$!
+    rc=0
+    wait_for_exit "$pid" 150 || rc=$?
+    [ "$rc" -eq 0 ] || fail "nap ($mode): five 0.2s naps did not all return 0 (rc=$rc)"
+    elapsed=$(cat "$dir/elapsed.$mode")
+    [ "$elapsed" -ge 900 ] || fail "nap ($mode): five 0.2s naps took only ${elapsed}ms"
+    [ "$elapsed" -lt 8000 ] || fail "nap ($mode): five 0.2s naps took ${elapsed}ms"
+    [ "$(cut -d' ' -f2,3 "$dir/naps.$mode" | sort | uniq -c | tr -s ' ')" = " 5 0.2 $want" ] \
+      || fail "nap ($mode): expected five '0.2 $want' naps, got: $(cat "$dir/naps.$mode")"
+  done
+  pass "a nap waits its whole interval and returns, on the builtin path and on child sleep"
+}
+
+# A trapped TERM must end a builtin nap at once, not after its interval.
+test_trapped_term_ends_a_builtin_nap_promptly() {
+  local dir pid rc i
+  if ! path_bash_naps_builtin; then
+    pass "a trapped TERM ends a builtin nap promptly (this bash naps with child sleeps)"
+    return 0
+  fi
+  dir=$(make_case nap-term)
+  FM_STATE_OVERRIDE="$dir/state" FM_TEST_SEAM=1 FM_TEST_NAP_SLEEP='' FM_TEST_NAP_LOG="$dir/naps" \
+    bash -c '. "$1"; trap "exit 7" TERM; fm_nap 60; exit 8' _ "$ROOT/bin/fm-wake-lib.sh" &
+  pid=$!
+  i=0
+  while [ ! -s "$dir/naps" ] && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$(cut -d' ' -f2,3 "$dir/naps")" = '60 builtin' ] || fail "nap TERM: the shell never entered its builtin nap"
+  sleep 0.3
+  kill -TERM "$pid"
+  rc=0
+  wait_for_exit "$pid" 100 || rc=$?
+  expect_code 7 "$rc" "a TERM trap that exits must end a 60s nap at once"
+  pass "a trapped TERM ends a builtin nap promptly"
+}
+
+# Cleanup that a TERM starts inside a nap, and that outlasts the nap's interval,
+# must run to its end with the exit status the signal chose, whether it runs in
+# the signal trap or in the EXIT trap, with the script's own word splitting and
+# stderr.
+test_trap_work_outlives_the_nap_it_interrupted() {
+  local dir kind pid rc i
+  dir=$(make_case nap-trap-work)
+  for kind in signal exit; do
+    FM_STATE_OVERRIDE="$dir/state" FM_TEST_SEAM=1 FM_TEST_NAP_SLEEP='' FM_TEST_NAP_LOG="$dir/naps.$kind" \
+      bash -c '
+        . "$1"
+        work() {
+          local n last=
+          fm_nap_end
+          for n in 1 2 3 4 5 6; do last=$(sleep 0.1; echo "$n"); done
+          set -- "$2" $(echo a b c)
+          echo "finished $last, split $(( $# - 1 ))" > "$1"
+          echo "trap stderr" >&2
+        }
+        out=$2
+        case "$3" in
+          signal) trap "work x \"\$out\"; exit 7" TERM ;;
+          exit) trap "work x \"\$out\"" EXIT; trap "exit 7" TERM ;;
+        esac
+        while :; do fm_nap 0.2; done
+      ' _ "$ROOT/bin/fm-wake-lib.sh" "$dir/work.$kind" "$kind" 2> "$dir/err.$kind" &
+    pid=$!
+    i=0
+    while [ ! -s "$dir/naps.$kind" ] && [ "$i" -lt 100 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    kill -TERM "$pid"
+    rc=0
+    wait_for_exit "$pid" 100 || rc=$?
+    expect_code 7 "$rc" "trap work after a nap ($kind) must keep the trap's exit status"
+    [ "$(cat "$dir/work.$kind" 2>/dev/null)" = 'finished 6, split 3' ] \
+      || fail "trap work after a nap ($kind) did not finish as written: $(cat "$dir/work.$kind" 2>/dev/null)"
+    [ "$(cat "$dir/err.$kind")" = 'trap stderr' ] || fail "trap work after a nap ($kind) lost its stderr: $(cat "$dir/err.$kind")"
+  done
+  pass "trap work that outlasts the nap it interrupted runs to its end"
+}
+
 # A bounded waiter acquires in a helper process, but the caller must own the
 # lock once contention clears so it can safely hold and release the critical
 # section itself.
@@ -3851,6 +3952,9 @@ test_branch_grant_requires_lock_acquisition
 test_self_held_lock_reclaims_instead_of_deadlocking
 test_lock_wait_returns_when_its_directory_is_removed
 test_subshell_lock_ownership_without_bashpid
+test_nap_waits_its_whole_interval
+test_trapped_term_ends_a_builtin_nap_promptly
+test_trap_work_outlives_the_nap_it_interrupted
 test_bounded_lock_handoff_after_contention
 test_live_presentation_holder_is_deadlined_without_weakening_ack
 test_malformed_presentation_lock_reports_acquire_failure

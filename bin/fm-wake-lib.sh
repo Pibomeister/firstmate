@@ -100,8 +100,11 @@ fm_pid_alive() {
 # any shell where the FIFO cannot be opened; a descriptor that ever answers
 # before its timeout is closed and that shell runs sleep from then on.
 # A trapped signal runs its trap at once during a builtin nap, where a
-# foreground sleep would delay it to the end of the interval; a trap that does
-# not exit lets the nap finish its interval, which still returns 0.
+# foreground sleep would delay it to the end of the interval. The interrupted
+# read's timer stays armed inside that trap, and its expiry crashes bash or
+# abandons the trap at the trap's next command substitution, so a trap that
+# exits calls fm_nap_end before any other work. A trap that returns must only
+# set variables, and never nap: the nap then finishes its interval and returns 0.
 # fm_nap_builtin: 0 iff fm_nap waits without starting a process in this shell.
 # Test seams, honoured only with FM_TEST_SEAM=1:
 #   FM_TEST_NAP_LOG=<file> appends "<pid> <seconds> <builtin|sleep>" per nap.
@@ -127,6 +130,14 @@ fm_nap_builtin() {
   [ "$FM_NAP_FD" != none ]
 }
 
+# fm_nap_end: disarm the timer of the nap an exiting trap interrupted; a nested
+# timed read replaces it. Harmless when no nap is under way.
+fm_nap_end() {
+  local __fm_nap_line
+  case "$FM_NAP_FD" in '' | none) return 0 ;; esac
+  read -r -t 0.001 -u "$FM_NAP_FD" __fm_nap_line || return 0
+}
+
 fm_nap() {  # <seconds>
   local __fm_nap_line __fm_nap_rc=0 __fm_nap_mode=sleep
   ! fm_nap_builtin || __fm_nap_mode=builtin
@@ -136,7 +147,8 @@ fm_nap() {  # <seconds>
   # `read -t 0` only polls, so a zero nap never reaches the descriptor.
   case "$1" in 0 | 0.0 | 0.00) return 0 ;; esac
   if [ "$__fm_nap_mode" = builtin ]; then
-    IFS= read -r -t "$1" -u "$FM_NAP_FD" __fm_nap_line 2>/dev/null || __fm_nap_rc=$?
+    # A trap runs inside this read, so an IFS or stderr set on it would reach it.
+    read -r -t "$1" -u "$FM_NAP_FD" __fm_nap_line || __fm_nap_rc=$?
     # Above 128 is the timeout (or a trapped signal): the nap is over.
     [ "$__fm_nap_rc" -le 128 ] || return 0
     # Data, end of file, or a refused timeout: stop trusting the descriptor.

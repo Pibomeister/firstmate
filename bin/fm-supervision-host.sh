@@ -336,17 +336,19 @@ record_process() {  # <role> <pid>
 
 # Re-record a process under its current identity. Safe only for this host's
 # own unreaped child, whose pid cannot be recycled: its first identity may have
-# been read between its fork and its exec.
+# been read between its fork and its exec. Returns 0 only when the record holds
+# the current identity.
 refresh_process() {  # <pid>
   local pid=$1 identity tmp
-  [ -n "$pid" ] && [ -f "$HOST_RECORD" ] || return 0
+  [ -n "$pid" ] && [ -f "$HOST_RECORD" ] || return 1
   identity=$(identity_of "$pid")
-  [ -n "$identity" ] || return 0
-  awk -F '\t' -v pid="$pid" -v id="$identity" '$2 == pid && $3 != id { found = 1 } END { exit !found }' "$HOST_RECORD" 2>/dev/null || return 0
-  tmp=$(mktemp "$HOST_RECORD.tmp.XXXXXX" 2>/dev/null) || return 0
-  awk -F '\t' -v OFS='\t' -v pid="$pid" -v id="$identity" '$2 == pid { $3 = id } { print }' "$HOST_RECORD" > "$tmp" 2>/dev/null \
-    && mv -f "$tmp" "$HOST_RECORD" 2>/dev/null
+  [ -n "$identity" ] || return 1
+  awk -F '\t' -v pid="$pid" -v id="$identity" '$2 == pid { if ($3 == id) same = 1; else stale = 1 } END { exit !(same && !stale) }' "$HOST_RECORD" 2>/dev/null && return 0
+  tmp=$(mktemp "$HOST_RECORD.tmp.XXXXXX" 2>/dev/null) || return 1
+  awk -F '\t' -v OFS='\t' -v pid="$pid" -v id="$identity" '$2 == pid { $3 = id; found = 1 } { print } END { exit !found }' "$HOST_RECORD" > "$tmp" 2>/dev/null \
+    && mv -f "$tmp" "$HOST_RECORD" 2>/dev/null && return 0
   rm -f "$tmp" 2>/dev/null || true
+  return 1
 }
 
 forget_process() {  # <pid>
@@ -483,6 +485,7 @@ stop_engine_turn() {
 cleanup() {
   local rc=$? f
   trap - EXIT HUP TERM INT
+  fm_nap_end
   # A signal can land inside the handled-turn settle, which holds the queue and
   # marker locks; the grant release below needs the queue lock, so drop any of
   # them this process still owns first (fm_lock_release ignores foreign owners).
@@ -755,12 +758,13 @@ await_close() {
   local i rc=0 settled
   while fm_pid_alive "$ARM_PID"; do
     # The arm's identity changes only at its exec, which precedes any output,
-    # so one refresh after output appears is its final identity.
+    # so one successful refresh after output appears is its final identity.
     if [ "$ARM_IDENTITY_SETTLED" != "$ARM_PID" ]; then
       settled=0
       [ ! -s "$ARM_OUT" ] || settled=1
-      refresh_process "$ARM_PID"
-      [ "$settled" -eq 0 ] || ARM_IDENTITY_SETTLED=$ARM_PID
+      if refresh_process "$ARM_PID" && [ "$settled" -eq 1 ]; then
+        ARM_IDENTITY_SETTLED=$ARM_PID
+      fi
     fi
     # Backstop for an arm that is alive but did not replace its stalled
     # watcher: retire it (an arm that still runs its signal path stops the

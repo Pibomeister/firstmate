@@ -16,12 +16,6 @@ set -u
 # shellcheck source=tests/supervision-host-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/supervision-host-helpers.sh"
 
-# Whether the PATH bash, which runs the host, naps without a child process.
-host_bash_naps_builtin() {
-  # shellcheck disable=SC2016 # expanded by the probed bash
-  bash -c '[ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }'
-}
-
 # Whether <log> holds at least <count> naps by <pid>.
 host_naps_at_least() {  # <log> <pid> <count>
   [ "$(awk -v p="$2" '$1 == p' "$1" 2>/dev/null | wc -l)" -ge "$3" ]
@@ -50,7 +44,7 @@ SH
     want_mode='sleep'
     if [ "$mode" = forced-sleep ]; then
       force=1
-    elif host_bash_naps_builtin; then
+    elif path_bash_naps_builtin; then
       want_mode='builtin'
     fi
     FM_TEST_NAP_LOG="$home/naps" FM_TEST_NAP_SLEEP="$force" start_host "$home"
@@ -72,6 +66,63 @@ SH
     stop_home_processes "$home"
   done
   pass "host: parked child-exit sampling waits half a second, without child sleeps where the shell allows it"
+}
+
+# Print the arm's recorded identity, and the one it answers to now.
+recorded_arm_identity() {  # <home>
+  awk -F '\t' '$1 == "arm" { print $3; exit }' "$1/state/.supervision-host"
+}
+live_arm_identity() {  # <home>
+  FM_HOME="$1" bash -c '. "$1"; fm_pid_identity_line "$2"' _ "$ROOT/bin/fm-wake-lib.sh" \
+    "$(awk -F '\t' '$1 == "arm" { print $2; exit }' "$1/state/.supervision-host")"
+}
+arm_identity_current() {  # <home>
+  local live
+  live=$(live_arm_identity "$1")
+  [ -n "$live" ] && [ "$(recorded_arm_identity "$1")" = "$live" ]
+}
+
+# The host first records its arm between fork and exec, so the record can hold
+# the host's own command line. A re-record that fails after the arm has written
+# output must be retried: a successor host stops an orphaned arm only under its
+# recorded identity.
+test_failed_arm_identity_refresh_is_retried() {
+  local home real_mktemp real_bash
+  home=$(make_home identity-retry attended)
+  real_mktemp=$(command -v mktemp)
+  real_bash=$(command -v bash)
+  # Hold the arm short of its final exec, so its first record is always stale.
+  cat > "$home/fakebin/bash" <<SH
+#!$real_bash
+case "\${1:-}" in */fm-watch-arm.sh) sleep 1 ;; esac
+exec -a bash "$real_bash" "\$@"
+SH
+  chmod +x "$home/fakebin/bash"
+  cat > "$home/fakebin/mktemp" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *.supervision-host.tmp.*)
+    if [ -e "$home/fail-refresh" ]; then
+      printf 'refused\n' >> "$home/refused"
+      exit 1
+    fi
+    ;;
+esac
+exec "$real_mktemp" "\$@"
+SH
+  chmod +x "$home/fakebin/mktemp"
+  : > "$home/fail-refresh"
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "identity retry: no watcher started"
+  wait_until 100 grep -q '^watcher: started pid=' "$home/host.out" || fail "identity retry: the arm wrote no output"
+  sleep 3
+  [ -s "$home/refused" ] || fail "fixture: no refresh of the arm's identity was refused"
+  ! arm_identity_current "$home" || fail "fixture: the arm's identity was recorded despite the refused refreshes"
+  rm -f "$home/fail-refresh"
+  wait_until 100 arm_identity_current "$home" \
+    || fail "identity retry: the arm stayed recorded as '$(recorded_arm_identity "$home")' but is '$(live_arm_identity "$home")'"
+  stop_home_processes "$home"
+  pass "host: a failed refresh of the arm's recorded identity is retried until it is recorded"
 }
 
 test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main() {
@@ -702,6 +753,7 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
 
 fm_test_run \
   test_park_exit_probe_waits_half_seconds_without_child_sleeps \
+  test_failed_arm_identity_refresh_is_retried \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
   test_engine_in_another_time_zone_handles_its_granted_rows \
