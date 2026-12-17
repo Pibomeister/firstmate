@@ -609,8 +609,8 @@ EOF
 done < "$WORK/sustained"
 [ -n "$actions" ] || actions=none
 
-if [ "$swap_ok" = 0 ] && [ "$procs_ok" = 0 ]; then status=unreadable
-elif [ -s "$WORK/alarm-keys" ]; then status=alarm
+if [ -s "$WORK/alarm-keys" ]; then status=alarm
+elif [ "$swap_ok" = 0 ] && [ "$procs_ok" = 0 ]; then status=unreadable
 elif [ "$watched" = 1 ]; then status=watch
 else status=ok
 fi

@@ -298,6 +298,19 @@ test_compressor_threshold_and_config() {
   COMP_USED=899
   guard "$NOW0"
   assert_contains "$(summary)" "status=ok" "compressor_warn_pct raises the limit"
+  new_home
+  COMP_USED=700
+  SWAP_MODE=fail PS_MODE=fail guard "$NOW0"
+  assert_equals 3 "$RC" "a readable compressor alarm survives failed swap and process reads"
+  assert_contains "$(summary)" "status=alarm swap_used_mb=unknown top_pid=- " "the text summary reports the compressor alarm"
+  assert_contains "$OUT" "MEMORY_GUARD_ALARM: the memory compressor holds 70%" "the text alarm reaches the watchdog"
+  assert_contains "$(cat "$H/state/memory-guard.tsv")" $'unknown\t-\t-\t-\talarm\tnone' "the sample records the alarm"
+  new_home
+  COMP_USED=700
+  SWAP_MODE=fail PS_MODE=fail guard "$NOW0" --json
+  assert_equals 3 "$RC" "the JSON alarm survives failed swap and process reads"
+  assert_contains "$OUT" '"status":"alarm"' "the JSON status reports the alarm"
+  assert_contains "$OUT" '"alarms":["the memory compressor holds 70%' "the JSON alarm remains visible"
   pass "the compressor limit is inclusive, macOS only, and configurable"
 }
 
