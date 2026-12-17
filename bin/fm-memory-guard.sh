@@ -13,7 +13,10 @@
 # own mode is act. There is no daemon of its own.
 #
 # Sampling is read-only:
-#   macOS  swap from `sysctl -n vm.swapusage` (the used = <n>M|G field)
+#   macOS  swap from `sysctl -n vm.swapusage` (the used = <n>M|G field), and
+#          compressor occupancy as `sysctl -n vm.compressor.segment.total`
+#          over `vm.compressor.segment.limit`, in percent: the figure a
+#          watchdog panic reports as "N% of segments limit"
 #   Linux  swap from /proc/meminfo (SwapTotal - SwapFree, in kB)
 #   both   processes from `ps -axo pid=,uid=,ppid=,pgid=,rss=,etime=,args=`
 #          and `ps -axo pid=,ucomm=` (Linux uses -eo and comm). The name is
@@ -36,6 +39,8 @@
 #
 # Keys and defaults:
 #   swap_warn_mb=16384         swap used at or over this is an alarm
+#   compressor_warn_pct=70     macOS compressor occupancy at or over this is
+#                              an alarm; elsewhere it is not read
 #   proc_rss_mb=8192           a process at or over this RSS is watched
 #   proc_sustained_secs=900    a watched process this long is an alarm
 #   alarm_repeat_secs=3600     an alarm still in force is printed again after this
@@ -51,7 +56,8 @@
 # so samples must come at least every 600 s for any process to be sustained.
 #
 # Status: ok (nothing over a limit), watch (a process over proc_rss_mb, not yet
-# sustained), alarm (swap at or over swap_warn_mb or a sustained process), or
+# sustained), alarm (swap at or over swap_warn_mb, compressor occupancy at or
+# over compressor_warn_pct, or a sustained process), or
 # unreadable (both reads failed).
 # Action: none, or a comma list of would-stop:<pid> (a sustained process that
 # is disposable scratch) and spared:<pid> (one that is not).
@@ -101,7 +107,7 @@
 #   - a script run straight through its shebang on Linux names itself, not
 #     its interpreter, and a framework Python on macOS is named Python, so
 #     neither is ever scratch; these rules spare too much, never too little;
-# A swap alarm alone classifies nothing.
+# A swap or compressor alarm alone classifies nothing.
 #
 # Stdout without --json: one summary line, then one line per alarm printed
 # this pass:
@@ -188,6 +194,7 @@ conf_int() {  # <key> <default>
 }
 
 swap_warn_mb=$(conf_int swap_warn_mb 16384)
+compressor_warn_pct=$(conf_int compressor_warn_pct 70)
 proc_rss_mb=$(conf_int proc_rss_mb 8192)
 proc_sustained_secs=$(conf_int proc_sustained_secs 900)
 alarm_repeat_secs=$(conf_int alarm_repeat_secs 3600)
@@ -227,6 +234,17 @@ read_swap_mb() {
       ;;
     *) return 1 ;;
   esac
+}
+
+# Compressor segments in use as a whole percentage of the segment limit.
+read_compressor_pct() {
+  local used limit
+  [ "$os" = Darwin ] || return 1
+  used=$(sysctl -n vm.compressor.segment.total 2>/dev/null) || return 1
+  limit=$(sysctl -n vm.compressor.segment.limit 2>/dev/null) || return 1
+  case "$used$limit" in '' | *[!0-9]*) return 1 ;; esac
+  [ "$limit" -gt 0 ] || return 1
+  printf '%d\n' $((used * 100 / limit))
 }
 
 ps_select() { case "$os" in Darwin) printf '%s\n' -axo ;; *) printf '%s\n' -eo ;; esac; }
@@ -501,6 +519,7 @@ trap 'rm -rf "$WORK"' EXIT
 swap_ok=1
 swap_mb=$(read_swap_mb) || swap_ok=0
 [ "$swap_ok" = 1 ] && [ -n "$swap_mb" ] || { swap_ok=0; swap_mb=unknown; }
+compressor_pct=$(read_compressor_pct) || compressor_pct=
 procs_ok=1
 state_ok=1
 read_procs "$WORK/names" > "$WORK/procs" || procs_ok=0
@@ -536,6 +555,9 @@ watched=0
 swap_alarm=0
 [ "$swap_ok" = 1 ] && [ "$swap_mb" -ge "$swap_warn_mb" ] && swap_alarm=1
 
+compressor_alarm=0
+[ -n "$compressor_pct" ] && [ "$compressor_pct" -ge "$compressor_warn_pct" ] && compressor_alarm=1
+
 # Classify each sustained process as would-stop scratch or spared, only in
 # reap-scratch mode; observe does no classification work.
 actions=''
@@ -559,6 +581,12 @@ if [ "$swap_alarm" = 1 ]; then
   line="swap used ${swap_mb} MB is at or over ${swap_warn_mb} MB"
   [ "$top_pid" = - ] || line="$line; the largest process is pid $top_pid ($top_comm) at $top_rss MB"
   add_alarm swap "$line. A swap alarm alone stops nothing."
+fi
+
+if [ "$compressor_alarm" = 1 ]; then
+  line="the memory compressor holds ${compressor_pct}% of its segment limit, at or over ${compressor_warn_pct}%"
+  [ "$top_pid" = - ] || line="$line; the largest process is pid $top_pid ($top_comm) at $top_rss MB"
+  add_alarm compressor "$line. A compressor alarm alone stops nothing."
 fi
 
 while IFS=$'\t' read -r pid rss held comm; do

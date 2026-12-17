@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# fm-mcp-reap.sh - stop node and uv MCP servers whose parent session is gone.
+#
+# Usage:
+#   fm-mcp-reap.sh [--dry-run]
+#   fm-mcp-reap.sh --help
+#
+# An agent session starts its stdio MCP servers (gitnexus, the
+# oh-my-claudecode bridge, mcp-proxy-for-aws, and the like) as its own
+# children. When the session exits without stopping them, they are
+# reparented to init (pid 1) and run, idle, until the next reboot. Such a
+# server has nothing left to serve: its only client was the parent that
+# exited.
+#
+# A process is an orphaned MCP server only when every condition holds:
+#   - its parent pid is 1;
+#   - it belongs to this user;
+#   - its executable name (ucomm on macOS, comm elsewhere) is node, uv, or
+#     uvx;
+#   - a word of its arguments, split at spaces and slashes, names MCP: mcp
+#     alone, or mcp joined to a word by - or _ (gitnexus mcp,
+#     bridge/mcp-server.cjs, mcp-proxy-for-aws), matched without case;
+#   - it has run for at least 10 minutes, so a server in the middle of a
+#     normal hand-off is never judged.
+# Each such server, and every descendant of it, gets TERM; any that is still
+# the same process (same pid and start time) 5 seconds later gets KILL.
+# Nothing else is ever signalled: not a server whose parent is alive, not an
+# agent CLI, and not a daemon with no MCP argument.
+# --dry-run lists the same verdicts and signals nothing.
+#
+# Output: one line per orphaned server,
+#   <reaped|would-reap|survived> pid=<n> age=<secs> <command, truncated to 160>
+# then `mcp-reap: found=<n> reaped=<n> survived=<n>`.
+# Exit status: 0 when no orphaned server remains (or --dry-run), 3 when one
+# survived, 1 when the process table could not be read, 2 on a usage error.
+#
+# Test seams, honoured only with FM_TEST_SEAM=1: FM_MCP_REAP_PS names a file
+# that replaces the `ps -axo pid=,ppid=,uid=,etime=,ucomm=,args=` table (one
+# process per line), FM_MCP_REAP_INIT_PID replaces pid 1 as the orphan
+# parent, and FM_MCP_REAP_MIN_AGE replaces the 600-second age floor.
+set -u
+export LC_ALL=C
+
+dry=0
+case "${1:-}" in
+  '') ;;
+  --dry-run) dry=1 ;;
+  -h | --help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+  *) echo "usage: fm-mcp-reap.sh [--dry-run]" >&2; exit 2 ;;
+esac
+[ "$#" -le 1 ] || { echo "usage: fm-mcp-reap.sh [--dry-run]" >&2; exit 2; }
+
+init_pid=1 min_age=600 ps_file=
+if [ "${FM_TEST_SEAM:-}" = 1 ]; then
+  init_pid=${FM_MCP_REAP_INIT_PID:-1}
+  min_age=${FM_MCP_REAP_MIN_AGE:-600}
+  ps_file=${FM_MCP_REAP_PS:-}
+fi
+comm=comm
+[ "$(uname -s)" = Darwin ] && comm=ucomm
+me=$(id -u)
+
+table() {
+  if [ -n "$ps_file" ]; then cat "$ps_file"; else ps -axo "pid=,ppid=,uid=,etime=,$comm=,args="; fi
+}
+
+# start_of <pid>: the process start time, empty when it is gone.
+start_of() { ps -o lstart= -p "$1" 2>/dev/null; }
+
+procs=$(table) || { echo "mcp-reap: cannot read the process table" >&2; exit 1; }
+[ -n "$procs" ] || { echo "mcp-reap: the process table is empty" >&2; exit 1; }
+
+# Prints "pid age args" for each orphaned MCP server.
+orphans=$(printf '%s\n' "$procs" | awk -v init="$init_pid" -v me="$me" -v min="$min_age" '
+  function secs(t,   d, a, n) {
+    d = 0
+    if (t ~ /-/) { d = t; sub(/-.*/, "", d); sub(/^[0-9]+-/, "", t) }
+    n = split(t, a, ":")
+    return d * 86400 + (n == 3 ? a[1] * 3600 + a[2] * 60 + a[3] : n == 2 ? a[1] * 60 + a[2] : a[1])
+  }
+  $2 == init && $3 == me && ($5 == "node" || $5 == "uv" || $5 == "uvx") {
+    args = $0
+    sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]*/, "", args)
+    hit = 0
+    n = split(tolower(args), w, /[ \/]/)
+    for (i = 1; i <= n; i++) if (w[i] == "mcp" || w[i] ~ /^mcp[-_]/ || w[i] ~ /[-_]mcp([-_.]|$)/) hit = 1
+    if (!hit) next
+    age = secs($4)
+    if (age >= min + 0) printf "%s %s %s\n", $1, age, args
+  }')
+
+# descendants <pid>: the pid and every descendant, from the table read above.
+descendants() {
+  printf '%s\n' "$procs" | awk -v root="$1" '
+    { parent[$1] = $2 }
+    END {
+      keep[root] = 1; changed = 1
+      while (changed) { changed = 0; for (p in parent) if (!(p in keep) && (parent[p] in keep)) { keep[p] = 1; changed = 1 } }
+      for (p in keep) print p
+    }'
+}
+
+found=0 reaped=0 survived=0
+while read -r pid age args; do
+  [ -n "$pid" ] || continue
+  found=$((found + 1))
+  short=$(printf '%.160s' "$args")
+  if [ "$dry" = 1 ]; then
+    echo "would-reap pid=$pid age=$age $short"
+    continue
+  fi
+  tree=$(descendants "$pid")
+  starts=
+  for p in $tree; do starts="$starts$p	$(start_of "$p")
+"; done
+  for p in $tree; do kill -TERM "$p" 2>/dev/null || true; done
+  sleep 5
+  left=0
+  for p in $tree; do
+    was=$(printf '%s' "$starts" | awk -F'\t' -v p="$p" '$1 == p { print $2; exit }')
+    [ -n "$was" ] && [ "$(start_of "$p")" = "$was" ] || continue
+    kill -KILL "$p" 2>/dev/null || true
+    sleep 0.2
+    [ "$(start_of "$p")" = "$was" ] && left=1
+  done
+  if [ "$left" = 0 ]; then
+    reaped=$((reaped + 1)); echo "reaped pid=$pid age=$age $short"
+  else
+    survived=$((survived + 1)); echo "survived pid=$pid age=$age $short"
+  fi
+done < <(printf '%s\n' "$orphans")
+
+echo "mcp-reap: found=$found reaped=$reaped survived=$survived"
+[ "$survived" -eq 0 ] || exit 3
+exit 0
