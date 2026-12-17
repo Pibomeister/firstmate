@@ -123,7 +123,7 @@ fm_test_refresh_boundary() {
   case "$0" in
     */fm-watch.sh)
       case "$FM_TEST_SUMMARY_MODE" in
-        loaded-*)
+        loaded-*|busy-inherit)
           export FM_WATCH_NOW
           read -r FM_WATCH_NOW < "$FM_HOME/clock"
           trap 'read -r FM_WATCH_NOW < "$FM_HOME/clock"' DEBUG
@@ -160,15 +160,16 @@ SH
   [ "$mode" != busy ] || { interval=999; jitter=0; wanted=4; : > "$home/busy"; }
   [ "$mode" != busy-paced ] || { interval=8; jitter=0; wanted=4; : > "$home/busy"; }
   if [ "$mode" = busy-inherit ]; then
-    # A previous watcher generation just recorded its sixth consecutive busy
-    # exit: the next retry is owed only after 16 seconds (one poll doubled four
-    # times, under the 60-second interval).
     interval=60 jitter=0 wanted=1
     : > "$home/busy"
-    printf '6 %s\n' "$(date +%s)" > "$home/state/.home-summary-busy"
   fi
   epoch=$(date +%s)
   set_summary_clock "$home" "$epoch"
+  # A previous watcher generation recorded its sixth consecutive busy exit at
+  # the controlled clock's epoch: the next retry is owed only after 16 seconds
+  # (one poll doubled four times, under the 60-second interval). The clock
+  # stays frozen until the test moves it, so slow polls cannot end the hold.
+  [ "$mode" != busy-inherit ] || printf '6 %s\n' "$epoch" > "$home/state/.home-summary-busy"
   printf '10 0.00 0.00\n' > "$home/load"
   case "$mode" in
     loaded-*)
@@ -273,6 +274,12 @@ SH
       [ "$busy_launches" -eq 0 ] \
         || fail "a watcher that inherited a busy streak launched at once: $busy_launches launches in 6 polls"
       rm -f "$home/busy"
+      set_summary_clock "$home" "$((epoch + 15))"
+      wait_summary_cycles "$home" "$WATCH_PID" 2 \
+        || fail "the inheriting busy watcher stopped completing polls before its owed retry"
+      assert_equals 0 "$(wc -l < "$runs" | tr -d ' ')" \
+        "the inherited busy hold ended before its 16-second retry"
+      set_summary_clock "$home" "$((epoch + 16))"
       i=0
       while [ ! -e "$home/state/home-summary.json" ] && [ "$i" -lt 400 ]; do
         kill -0 "$WATCH_PID" 2>/dev/null || break
