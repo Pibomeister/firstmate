@@ -89,7 +89,13 @@
 #                     Local reads preserve the exact worktree pathname.
 #                     A NUL in the pathname leaves the task unread.
 #     id
-#     terminal          {backend, target, exists} from snapshot endpoint
+#     terminal          {backend, target, exists, observed_at, freshness} from
+#                       snapshot endpoint. The snapshot may reuse a recent
+#                       observation, so observed_at is when exists was read, which
+#                       can precede generated, and freshness is "fresh" or "stale"
+#                       (the "Per-task observation reuse" comment in
+#                       bin/fm-fleet-snapshot.sh owns both); null when the
+#                       snapshot names neither
 #                       (a remote task's worktree path names its own host, so it
 #                       is never read here: session has no transcript, and
 #                       last_commit, last_push and no_mistakes_run are unknown)
@@ -104,7 +110,8 @@
 #     last_turn         as primary
 #     composer_state    as primary; read only for a live local endpoint
 #     context_left      as primary
-#     stage             {state, source, detail} from snapshot current_state
+#     stage             {state, source, detail, observed_at, freshness} from snapshot
+#                       current_state, the last two as in terminal
 #     last_commit       {sha, branch}; branch is unknown when the worktree left
 #                       the recorded branch or its branch is unread
 #     last_push         {sha, ref}: the local no-mistakes tracking ref, else origin;
@@ -849,12 +856,11 @@ _hb_head_matches_known_sha() {  # <known-full-sha> <run-head>
 heartbeat_no_mistakes_json_into() {  # <out-var> <id> <worktree> <branch> <reason the worktree branch disqualifies the read, or empty> [<run id crew-state selected>] [<batch-key>] [<known-head-sha>]
   local __hnm_out=$1 __hnm_id=$2 __hnm_wt=$3 __hnm_branch=$4 __hnm_bp=$5 __hnm_srun=${6:-} __hnm_bkey=${7:-} __hnm_ksha=${8:-}
   local __hnm_t_out="" __hnm_rid="" __hnm_rc=0 __hnm_step="" __hnm_active=false __hnm_daemon=""
-  local __hnm_sfile="" __hnm_sloaded=0 __hnm_schoice="" __hnm_bok=0 __hnm_shead="" __hnm_rhead=""
+  local __hnm_sloaded=0 __hnm_schoice="" __hnm_bok=0 __hnm_shead="" __hnm_rhead=""
   local __hnm_rj="" __hnm_sj=null
   if [ -n "$__hnm_branch" ] && [ -z "$__hnm_bp" ] && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ]; then
-    __hnm_sfile=$(fm_nm_status_snapshot_path "$STATE" "$(fm_nm_state_db "$__hnm_wt")")
     if FM_NM_PRELOADED_DIR="${HEARTBEAT_NM_BATCH_DIR:-}" FM_NM_PRELOADED_KEY="$__hnm_bkey" \
-      fm_nm_snapshot_load_worktree "$__hnm_wt" "$__hnm_branch" "$FM_HEARTBEAT_NM_TIMEOUT" 0 "$__hnm_sfile" </dev/null; then
+      fm_nm_snapshot_load_worktree "$__hnm_wt" "$__hnm_branch" "$FM_HEARTBEAT_NM_TIMEOUT" 0 "$STATE" </dev/null; then
       __hnm_bok=1
     fi
     if [ "$__hnm_bok" -eq 1 ]; then
@@ -1324,9 +1330,12 @@ heartbeat_collect_tasks() {
         ({
           backend:(.backend // u("no backend recorded")),
           target:(.endpoint.target // u("no endpoint recorded")),
-          exists:(if (.endpoint.exists | type) == "boolean" then .endpoint.exists else u("endpoint not read") end)
+          exists:(if (.endpoint.exists | type) == "boolean" then .endpoint.exists else u("endpoint not read") end),
+          observed_at:(.endpoint.observed_at // null),
+          freshness:(.endpoint.freshness // null)
         } | tojson),
-        ({state:(.current_state.state // "unknown"),source:(.current_state.source // "unknown"),detail:(.current_state.detail // null)} | tojson),
+        ({state:(.current_state.state // "unknown"),source:(.current_state.source // "unknown"),detail:(.current_state.detail // null),
+          observed_at:(.current_state.observed_at // null),freshness:(.current_state.freshness // null)} | tojson),
         ((.pr.head // (if .pr.url then u("PR head not recorded") else null end)) | tojson),
         ((.hints.open_decisions // u("open decisions not read")) | tojson)
       ] | map(tostring)
@@ -1548,7 +1557,8 @@ heartbeat_publish() {
       | ($snapshot[0].tasks // [])
       | map(select(.id as $id | $seen | index($id) | not)
         | {id:.id,terminal:u,session:u,last_turn:u,composer_state:"unknown",context_left:u,
-           stage:{state:(.current_state.state // "unknown"),source:(.current_state.source // "unknown"),detail:(.current_state.detail // null)},
+           stage:{state:(.current_state.state // "unknown"),source:(.current_state.source // "unknown"),detail:(.current_state.detail // null),
+                  observed_at:(.current_state.observed_at // null),freshness:(.current_state.freshness // null)},
            last_commit:u,last_push:u,pr_head:u,no_mistakes_run:u,last_output_time:u,
            open_asks:{decisions:u,inbox_unhandled:u}})
       | ($rows + .) | sort_by(.id)
