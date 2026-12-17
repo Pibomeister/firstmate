@@ -294,7 +294,14 @@ SH
     "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/expired.json" || fail "expired snapshot failed"
   jq -e '.tasks[0].current_state.freshness == "fresh"' "$fixture_home/expired.json" >/dev/null \
     || fail "an observation past the hard bound was served instead of observed again"
-  pass "a stale observation is served once while one refresh replaces it, and never past the hard bound"
+  : > "$fixture_home/state/.fleet-observation-cache/.obs.killed"
+  touch -t 202001010000 "$fixture_home/state/.fleet-observation-cache/.obs.killed"
+  printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/next.meta"
+  rm "$fixture_home/state/task.meta" "$fixture_home/state/task.status"
+  FM_HOME="$fixture_home" "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "snapshot after a finished task failed"
+  [ "$(ls -A "$fixture_home/state/.fleet-observation-cache")" = next.obs ] \
+    || fail "the observation cache kept files of a finished task or a killed writer"
+  pass "a stale observation is served once while one refresh replaces it, never past the hard bound, and finished tasks leave no cache files"
 }
 
 # Local reads fan out to the host's CPU count (capped at 16, never below 2),

@@ -7266,6 +7266,21 @@ EOF
   [ "$(printf '%s\n' "$other" | grep -c .)" = 1 ] || fail "another daemon's database did not get its own host-wide partition"
   [ "$(python3 -c "$repo_cap" "$shared" repo-1)" = "$cap_1" ] || fail "another daemon's read overwrote the first daemon's partition"
 
+  # A batched pass over one database uses the same partition, and a batch over
+  # two databases, which no single partition covers, uses the per-home copy.
+  batch_preload() {  # <home> <out-dir> <second line's database>
+    printf 'a\t%s\tfm/ship-a\t%s\t50\nb\t%s\tfm/ship-b\t%s\t50\n' \
+      "$d/wt" "$NM_HOME/state.sqlite" "$d/wt" "$3" \
+      | bash -c '. "$1/bin/fm-nm-run-lib.sh"; fm_nm_snapshot_preload_batch 60 "$2" "$3"' _ "$ROOT" "$1/state" "$2"
+    [ -f "$2/a.ok" ] && [ -f "$2/b.ok" ] || fail "the batched status read did not complete"
+  }
+  mkdir -p "$d/home-3/state" "$d/home-4/state"
+  batch_preload "$d/home-3" "$d/batch-one" "$NM_HOME/state.sqlite"
+  [ ! -e "$d/home-3/state/.nm-status-snapshot.json" ] || fail "a batched read of one database kept a per-home snapshot"
+  [ "$(python3 -c "$repo_cap" "$shared" repo-1)" = "$cap_1" ] || fail "a batched read recaptured the host-wide status snapshot"
+  batch_preload "$d/home-4" "$d/batch-two" "$d/nm-home-2/state.sqlite"
+  [ -f "$d/home-4/state/.nm-status-snapshot.json" ] || fail "a batched read of two databases did not use the per-home snapshot"
+
   printf 'not a directory\n' > "$d/host-file"
   FM_HOST_CACHE_DIR="$d/host-file"
   out_3=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
