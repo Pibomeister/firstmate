@@ -132,10 +132,17 @@ fm_nap_builtin() {
 
 # fm_nap_end: disarm the timer of the nap an exiting trap interrupted; a nested
 # timed read replaces it. Harmless when no nap is under way.
+# The interrupted read also leaves SIGCHLD blocked for the rest of the trap, so
+# builtin naps there would never let bash reap a child that has exited, and
+# fm_pid_alive would keep seeing it. Later naps in this shell therefore run
+# sleep, whose own wait reaps every exited child.
 fm_nap_end() {
   local __fm_nap_line
-  case "$FM_NAP_FD" in '' | none) return 0 ;; esac
-  read -r -t 0.001 -u "$FM_NAP_FD" __fm_nap_line || return 0
+  case "$FM_NAP_FD" in
+    '' | none) ;;
+    *) read -r -t 0.001 -u "$FM_NAP_FD" __fm_nap_line || true ;;
+  esac
+  FM_NAP_FD=none
 }
 
 fm_nap() {  # <seconds>

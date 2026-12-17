@@ -68,6 +68,29 @@ SH
   pass "host: parked child-exit sampling waits half a second, without child sleeps where the shell allows it"
 }
 
+# A TERM that lands in the parked host's wait must still let its cleanup see the
+# arm it stops go away: an arm it never reaps looks alive, so the host would
+# spend its whole ten-second retirement limit and report a failed stop.
+test_term_while_parked_retires_the_arm_and_exits_promptly() {
+  local home host_pid started elapsed
+  home=$(make_home term-parked attended)
+  FM_TEST_NAP_LOG="$home/naps" start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "parked TERM: no watcher started"
+  host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
+  [ -n "$host_pid" ] || fail "parked TERM: no recorded host"
+  : > "$home/naps"
+  wait_until 100 host_naps_at_least "$home/naps" "$host_pid" 2 || fail "parked TERM: the host is not waiting"
+  started=$SECONDS
+  kill -TERM "$host_pid"
+  wait_until_deadline 60 host_exited "$home" || fail "parked TERM: the host did not exit"
+  elapsed=$((SECONDS - started))
+  expect_code 143 "$(cat "$home/host.rc")" "parked TERM: a stopped host must exit 143: $(cat "$home/host.out")"
+  [ "$elapsed" -lt 10 ] || fail "parked TERM: the host took ${elapsed}s to stop"
+  assert_absent "$home/state/.supervision-host" "parked TERM: the stopped host left its record"
+  stop_home_processes "$home"
+  pass "host: a TERM while parked retires the arm and exits 143 promptly"
+}
+
 # Print the arm's recorded identity, and the one it answers to now.
 recorded_arm_identity() {  # <home>
   awk -F '\t' '$1 == "arm" { print $3; exit }' "$1/state/.supervision-host"
@@ -753,6 +776,7 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
 
 fm_test_run \
   test_park_exit_probe_waits_half_seconds_without_child_sleeps \
+  test_term_while_parked_retires_the_arm_and_exits_promptly \
   test_failed_arm_identity_refresh_is_retried \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
