@@ -116,7 +116,7 @@ case "${1:-}" in
     ;;
   --_log-failure) HOME_SUMMARY_MODE=log-failure ;;
   --_stage-note) HOME_SUMMARY_MODE=stage-note ;;
-  --_record-deadline) HOME_SUMMARY_MODE=record-deadline ;;
+  --_record-deadline) HOME_SUMMARY_MODE='record-deadline' ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
