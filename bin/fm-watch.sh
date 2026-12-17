@@ -5981,20 +5981,48 @@ fi
 # follow-up that starts once the running one exits (still subject to the load
 # pacing above), so signals coalesce rather than stacking.
 # A launch that exits 75 (another fleet snapshot was running) published
-# nothing, so the next poll launches again regardless of gap or load pacing.
+# nothing, so it launches again regardless of gap or load pacing: at the poll
+# that sees the first such exit, then, after each further consecutive one,
+# once a wait counted from that exit has passed - one poll, doubling each
+# time up to the summary interval. Any other exit ends the streak. Until the
+# retry is due, a status signal adds nothing to it: the retry already owes a
+# fresh pass. A collection that holds the home for minutes therefore costs a
+# few retries rather than one per poll, and a retry never waits longer than
+# the idle interval would have.
 # fm-home-summary-refresh.sh's header owns whether an attempt is skipped.
 HOME_SUMMARY_PID=
 HOME_SUMMARY_PENDING=0
 HOME_SUMMARY_LAST=0
 HOME_SUMMARY_GAP=$HOME_SUMMARY_INTERVAL
 HOME_SUMMARY_RETRY=0
+HOME_SUMMARY_BUSY=0
+HOME_SUMMARY_BUSY_AT=0
 home_summary_reap() {
   local rc=0
   [ -n "$HOME_SUMMARY_PID" ] || return 0
   ! kill -0 "$HOME_SUMMARY_PID" 2>/dev/null || return 0
   wait "$HOME_SUMMARY_PID" || rc=$?
   HOME_SUMMARY_PID=
-  [ "$rc" -ne 75 ] || HOME_SUMMARY_RETRY=1
+  if [ "$rc" -eq 75 ]; then
+    HOME_SUMMARY_RETRY=1
+    HOME_SUMMARY_BUSY=$((HOME_SUMMARY_BUSY + 1))
+    fm_watch_now HOME_SUMMARY_BUSY_AT
+  else
+    HOME_SUMMARY_BUSY=0
+  fi
+}
+# home_summary_busy_held <now>: true while a retry after consecutive exit-75
+# launches must still wait (see the pacing note above).
+home_summary_busy_held() {
+  local wait=0 n=1
+  [ "$HOME_SUMMARY_BUSY" -gt 1 ] || return 1
+  wait=$POLL_CEILING
+  while [ "$n" -lt $((HOME_SUMMARY_BUSY - 1)) ] && [ "$wait" -lt "$HOME_SUMMARY_INTERVAL" ]; do
+    wait=$((wait * 2))
+    n=$((n + 1))
+  done
+  [ "$wait" -le "$HOME_SUMMARY_INTERVAL" ] || wait=$HOME_SUMMARY_INTERVAL
+  [ $(($1 - HOME_SUMMARY_BUSY_AT)) -lt "$wait" ]
 }
 home_summary_refresh_detached() {
   local now factor
@@ -6004,6 +6032,7 @@ home_summary_refresh_detached() {
     return 0
   fi
   fm_watch_now now
+  ! home_summary_busy_held "$now" || return 0
   factor=$(fm_load_factor)
   if [ "$HOME_SUMMARY_RETRY" -eq 0 ] && [ "$factor" -gt 1 ] && [ "$HOME_SUMMARY_LAST" -gt 0 ] \
     && [ $((now - HOME_SUMMARY_LAST)) -lt $(((HOME_SUMMARY_INTERVAL - HOME_SUMMARY_JITTER) * factor)) ]; then
@@ -6024,7 +6053,9 @@ home_summary_idle_due() {
   local now gap
   home_summary_reap
   if [ "$HOME_SUMMARY_PENDING" -eq 1 ] || [ "$HOME_SUMMARY_RETRY" -eq 1 ]; then
-    [ -z "$HOME_SUMMARY_PID" ]
+    [ -z "$HOME_SUMMARY_PID" ] || return 1
+    fm_watch_now now
+    ! home_summary_busy_held "$now"
     return
   fi
   fm_watch_now now
