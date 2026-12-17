@@ -752,12 +752,15 @@ cleanup() {
       fi
       if ! workload_alive "$$"; then
         (
+          locked_here=0
           if [ "$HAVE_LOCK" != 1 ] && [ "$(cat "$LOCK/owner" 2>/dev/null)" != "$LOCK_TOKEN" ]; then
-            trap lock_cleanup EXIT
             lock_acquire
+            locked_here=1
           fi
           rm -f "$MY_TICKET"
           [ ! -s "$SPOOL/alarms" ] || alarm_sync_locked prune
+          # A subshell EXIT trap does not run from this EXIT trap.
+          [ "$locked_here" = 0 ] || lock_cleanup
         )
       fi
     fi
