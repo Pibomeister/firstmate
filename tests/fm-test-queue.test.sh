@@ -1684,18 +1684,21 @@ test_max_wait_is_rechecked_when_admitted() {
   echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
   real_date=$(command -v date)
   mkdir -p "$CASE/fakebin"
-  # The waiter's second clock read, the one inside its admission, takes 3s.
   cat > "$CASE/fakebin/date" <<'SH'
 #!/bin/sh
 n=$(( $(cat "$DATE_CASE/date-calls" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$DATE_CASE/date-calls"
-[ "$n" -ne 2 ] || sleep 3
+if [ "$n" -eq 4 ]; then
+  : > "$DATE_CASE/delayed"
+  sleep 3
+fi
 exec "$REAL_DATE" "$@"
 SH
   chmod +x "$CASE/fakebin/date"
   DATE_CASE=$CASE REAL_DATE=$real_date PATH="$CASE/fakebin:$PATH" \
     q run --label slow-admit --max-wait-secs 1 -- touch "$CASE/slow-admit-ran" 2>"$CASE/slow-admit.err"; rc=$?
   expect_code 125 "$rc" "a ticket whose wait limit passed during its admission ($(cat "$CASE/slow-admit.err"))"
+  [ -f "$CASE/delayed" ] || fail "the served-time delay was never reached"
   assert_absent "$CASE/slow-admit-ran" "a ticket whose wait limit passed during its admission still ran its command"
   grep -Fq "waited 1s (--max-wait-secs) without being served" "$CASE/slow-admit.err" \
     || fail "a ticket that left during its admission did not say so: $(cat "$CASE/slow-admit.err")"
@@ -1808,6 +1811,37 @@ test_lost_counter_leaves_a_visible_gap() {
   assert_equals "1 4" "$(record_tickets admit)" "a lost counter reissued a dead ticket's number or left no gap"
   assert_equals 5 "$(cat "$FM_TEST_QUEUE_DIR/next")" "the counter does not bound the issued tickets"
   pass "fm-test-queue.sh: a lost counter skips one number above the highest ticket still in the spool"
+}
+
+test_status_and_cleanup_with_busy_lock() {
+  local holder out spool
+  new_case busy-alarm
+  spool=$FM_TEST_QUEUE_DIR
+  start_held sleeper; holder=$HELD_PID
+  wait_until "sleeper started" file_exists "$CASE/started-sleeper"
+  backdate_served 1 2701
+  mkdir "$CASE/fakebin"
+  printf '#!/bin/sh\nexit 1\n' > "$CASE/fakebin/mktemp"
+  chmod +x "$CASE/fakebin/mktemp"
+  out=$(PATH="$CASE/fakebin:$PATH" q status) || fail "lock creation failure prevented status"
+  assert_contains "$out" "serving ticket=1 " "status omitted the holder when lock creation failed"
+  assert_absent "$spool/alarms" "status wrote an alarm after lock creation failed"
+  mkdir "$spool/lock" || fail "could not hold the queue lock"
+  printf '%s %s\n' "$$" "$(case_pid_start "$$")" > "$spool/lock/owner"
+  out=$(q status) || fail "a busy lock prevented status"
+  assert_contains "$out" "serving ticket=1 " "status omitted a live holder under contention"
+  assert_absent "$spool/alarms" "status wrote an alarm without the lock"
+  release sleeper
+  wait_until "sleeper finished" file_exists "$CASE/order"
+  sleep 0.5
+  [ -f "$spool/tickets/0000000001" ] || fail "cleanup removed the ticket during the first alarm write"
+  (umask 077; echo 'fm-test-queue: alarm long-holder ticket=1 age=2701' > "$spool/alarms")
+  rm -f "$spool/lock/owner"
+  rmdir "$spool/lock"
+  wait "$holder" || fail "the lock changed the holder's exit status"
+  assert_absent "$spool/tickets/0000000001" "cleanup left the finished ticket"
+  assert_equals 0 "$(alarm_count 'long-holder')" "cleanup missed the first alarm"
+  pass "fm-test-queue.sh: busy status stays readable and cleanup waits for the first alarm"
 }
 
 test_long_holder_alarm_is_once_and_does_not_signal() {
@@ -1951,6 +1985,7 @@ test_saturation_alarm_needs_every_slot_and_a_waiter() {
 }
 
 test_help_and_usage
+test_status_and_cleanup_with_busy_lock
 test_long_holder_alarm_is_once_and_does_not_signal
 test_admission_records_long_holder_without_status
 test_saturation_alarm_needs_every_slot_and_a_waiter

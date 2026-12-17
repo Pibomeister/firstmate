@@ -382,6 +382,7 @@ path_identity() {
 
 lock_acquire() {
   local tries=0 pid start age m generation owner lock_pid=${1:-$$}
+  [ "${2:-}" != nowait ] || [ ! -d "$LOCK" ] || return 1
   LOCK_TOKEN="$lock_pid $(pid_start "$lock_pid")"
   LOCK_CANDIDATE=$(mktemp -d "$SPOOL/.lock.XXXXXXXX") || die "cannot prepare $LOCK"
   mkdir "$LOCK_CANDIDATE/lock" || die "cannot prepare $LOCK"
@@ -394,6 +395,7 @@ lock_acquire() {
       LOCK_CANDIDATE=""
       return 0
     fi
+    [ "${2:-}" != nowait ] || return 1
     generation=$(path_identity "$LOCK") || generation=""
     owner=$(cat "$LOCK/owner" 2>/dev/null) || owner=""
     pid="" start=""
@@ -432,6 +434,11 @@ lock_release() {
   [ "$HAVE_LOCK" = 1 ] || return 0
   HAVE_LOCK=0
   lock_break "$LOCK_GENERATION" "$LOCK_TOKEN"
+}
+
+lock_cleanup() {
+  lock_release
+  [ -z "$LOCK_CANDIDATE" ] || rm -rf "$LOCK_CANDIDATE"
 }
 
 # --- tickets ----------------------------------------------------------------
@@ -744,25 +751,19 @@ cleanup() {
         fi
       fi
       if ! workload_alive "$$"; then
-        if [ ! -s "$SPOOL/alarms" ]; then
-          rm -f "$MY_TICKET"
-        elif [ "$HAVE_LOCK" = 1 ] || [ "$(cat "$LOCK/owner" 2>/dev/null)" = "$LOCK_TOKEN" ]; then
-          rm -f "$MY_TICKET"
-          alarm_sync_locked prune
-        else
-          (
+        (
+          if [ "$HAVE_LOCK" != 1 ] && [ "$(cat "$LOCK/owner" 2>/dev/null)" != "$LOCK_TOKEN" ]; then
+            trap lock_cleanup EXIT
             lock_acquire
-            rm -f "$MY_TICKET"
-            alarm_sync_locked prune
-            lock_release
-          ) || rm -f "$MY_TICKET"
-        fi
+          fi
+          rm -f "$MY_TICKET"
+          [ ! -s "$SPOOL/alarms" ] || alarm_sync_locked prune
+        )
       fi
     fi
     MY_TICKET=""
   fi
-  lock_release
-  [ -z "$LOCK_CANDIDATE" ] || rm -rf "$LOCK_CANDIDATE"
+  lock_cleanup
   # The row is the last act, and only for a status this wrapper chose. A signal
   # before this point ends the wrapper with 128+N and no row; from here the
   # signals are ignored, so the status cannot change after the row is written.
@@ -1093,7 +1094,6 @@ cmd_status() {
   now=$(date +%s)
   load=$(load1) || load=unknown
   if [ -d "$SPOOL" ]; then
-    lock_acquire
     if [ -d "$TICKETS" ]; then
       while IFS= read -r f; do
         ticket_read "$f" || continue
@@ -1113,11 +1113,12 @@ cmd_status() {
         fi
       done < <(ticket_files)
     fi
-    alarm_sync_locked status
-    if [ -s "$SPOOL/alarms" ]; then
-      alarm_text=$(cat "$SPOOL/alarms")
-    fi
-    lock_release
+    alarm_text=$(
+      trap lock_cleanup EXIT
+      lock_acquire "$$" nowait 2>/dev/null || exit 0
+      alarm_sync_locked status
+      [ ! -s "$SPOOL/alarms" ] || cat "$SPOOL/alarms"
+    )
   fi
   echo "test-queue: slots=$SLOTS load_ceiling=$LOAD_CEILING load1=$load serving=$serving waiting=$waiting stale=$stale spool=$SPOOL"
   printf '%s%s' "$lines_s" "$lines_w"
