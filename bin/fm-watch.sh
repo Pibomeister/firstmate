@@ -5988,7 +5988,10 @@ fi
 # retry is due, a status signal adds nothing to it: the retry already owes a
 # fresh pass. A collection that holds the home for minutes therefore costs a
 # few retries rather than one per poll, and a retry never waits longer than
-# the idle interval would have.
+# the idle interval would have. The streak lives in state/.home-summary-busy
+# (count and last busy epoch), written on each exit 75 and removed when the
+# streak ends, so a watcher generation started after a wake carries on its
+# predecessor's pacing, owing it the retry, instead of launching at once.
 # fm-home-summary-refresh.sh's header owns whether an attempt is skipped.
 HOME_SUMMARY_PID=
 HOME_SUMMARY_PENDING=0
@@ -5997,6 +6000,17 @@ HOME_SUMMARY_GAP=$HOME_SUMMARY_INTERVAL
 HOME_SUMMARY_RETRY=0
 HOME_SUMMARY_BUSY=0
 HOME_SUMMARY_BUSY_AT=0
+HOME_SUMMARY_BUSY_FILE=$STATE/.home-summary-busy
+if read -r HOME_SUMMARY_BUSY HOME_SUMMARY_BUSY_AT _ 2>/dev/null < "$HOME_SUMMARY_BUSY_FILE"; then
+  case "$HOME_SUMMARY_BUSY:$HOME_SUMMARY_BUSY_AT" in
+    [1-9]*:[1-9]*) case "$HOME_SUMMARY_BUSY$HOME_SUMMARY_BUSY_AT" in *[!0-9]*) HOME_SUMMARY_BUSY=0 ;; esac ;;
+    *) HOME_SUMMARY_BUSY=0 ;;
+  esac
+  if [ "$HOME_SUMMARY_BUSY" -gt 0 ]; then HOME_SUMMARY_RETRY=1; else HOME_SUMMARY_BUSY_AT=0; fi
+else
+  HOME_SUMMARY_BUSY=0
+  HOME_SUMMARY_BUSY_AT=0
+fi
 home_summary_reap() {
   local rc=0
   [ -n "$HOME_SUMMARY_PID" ] || return 0
@@ -6007,15 +6021,17 @@ home_summary_reap() {
     HOME_SUMMARY_RETRY=1
     HOME_SUMMARY_BUSY=$((HOME_SUMMARY_BUSY + 1))
     fm_watch_now HOME_SUMMARY_BUSY_AT
-  else
+    printf '%s %s\n' "$HOME_SUMMARY_BUSY" "$HOME_SUMMARY_BUSY_AT" > "$HOME_SUMMARY_BUSY_FILE" 2>/dev/null || true
+  elif [ "$HOME_SUMMARY_BUSY" -gt 0 ]; then
     HOME_SUMMARY_BUSY=0
+    rm -f -- "$HOME_SUMMARY_BUSY_FILE" 2>/dev/null || true
   fi
 }
 # home_summary_busy_held <now>: true while a retry after consecutive exit-75
 # launches must still wait (see the pacing note above).
 home_summary_busy_held() {
   local wait=0 n=1
-  [ "$HOME_SUMMARY_BUSY" -gt 1 ] || return 1
+  [ "$HOME_SUMMARY_BUSY" -gt 1 ] && [ "$HOME_SUMMARY_BUSY_AT" -le "$1" ] || return 1
   wait=$POLL_CEILING
   while [ "$n" -lt $((HOME_SUMMARY_BUSY - 1)) ] && [ "$wait" -lt "$HOME_SUMMARY_INTERVAL" ]; do
     wait=$((wait * 2))
