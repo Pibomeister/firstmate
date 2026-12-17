@@ -56,12 +56,12 @@ if [ "${FM_TEST_SEAM:-}" = 1 ]; then
   min_age=${FM_MCP_REAP_MIN_AGE:-600}
   ps_file=${FM_MCP_REAP_PS:-}
 fi
-comm=comm
-[ "$(uname -s)" = Darwin ] && comm=ucomm
+comm_field="comm"
+[ "$(uname -s)" = Darwin ] && comm_field="ucomm"
 me=$(id -u)
 
 table() {
-  if [ -n "$ps_file" ]; then cat "$ps_file"; else ps -axo "pid=,ppid=,uid=,etime=,$comm=,args="; fi
+  if [ -n "$ps_file" ]; then cat "$ps_file"; else ps -axo "pid=,ppid=,uid=,etime=,$comm_field=,args="; fi
 }
 
 # start_of <pid>: the process start time, empty when it is gone.

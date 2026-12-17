@@ -43,8 +43,8 @@ is_uint() { case "$1" in '' | *[!0-9]*) return 1 ;; esac; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h | --help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
-    --min-free-pct) [ "$#" -ge 2 ] && is_uint "$2" || usage; min_free_pct=$((10#$2)); shift 2 ;;
-    --max-swap-mb) [ "$#" -ge 2 ] && is_uint "$2" || usage; max_swap_mb=$((10#$2)); shift 2 ;;
+    --min-free-pct) { [ "$#" -ge 2 ] && is_uint "$2"; } || usage; min_free_pct=$((10#$2)); shift 2 ;;
+    --max-swap-mb) { [ "$#" -ge 2 ] && is_uint "$2"; } || usage; max_swap_mb=$((10#$2)); shift 2 ;;
     *) usage ;;
   esac
 done

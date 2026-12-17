@@ -38,7 +38,10 @@ case "$1" in
     ;;
 esac
 SH
-printf '#!/usr/bin/env bash\nprintf "System-wide memory free percentage: %%s%%%%\\n" "$FM_FAKE_FREE"\n' > "$FAKE/memory_pressure"
+cat > "$FAKE/memory_pressure" <<'SH'
+#!/usr/bin/env bash
+printf 'System-wide memory free percentage: %s%%\n' "$FM_FAKE_FREE"
+SH
 printf '#!/usr/bin/env bash\necho "total = 1.00M  used = 0.00M  free = 1.00M  (encrypted)"\n' > "$FAKE/sysctl"
 chmod +x "$FAKE/docker" "$FAKE/memory_pressure" "$FAKE/sysctl"
 
