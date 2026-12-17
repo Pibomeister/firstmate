@@ -146,12 +146,11 @@ alarm_has() {
 # status output has its summary, then ticket lines, then any alarm lines.
 status_alarm_follows_tickets() {
   printf '%s\n' "$1" | awk '
-    BEGIN { phase = 0 }
-    NR == 1 { if ($1 != "test-queue:") exit 1; next }
-    /^serving / || /^waiting / { if (phase > 1) exit 1; phase = 1; next }
-    /^fm-test-queue: alarm / { if (phase < 1) exit 1; phase = 2; next }
-    { exit 1 }
-    END { exit phase != 2 }
+    NR == 1 && $1 == "test-queue:" { phase = 1; next }
+    phase == 1 && /^(serving|waiting) / { tickets++; next }
+    tickets && /^fm-test-queue: alarm / { phase = 2; next }
+    { failed = 1; exit }
+    END { exit (failed || phase != 2) }
   '
 }
 
@@ -176,9 +175,8 @@ test_help_and_usage() {
   out=$(q --help); rc=$?
   expect_code 0 "$rc" "--help"
   assert_contains "$out" "fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command>" "help omitted the run usage"
-  assert_contains "$out" "fm-test-queue.sh alarms" "help omitted alarms"
   assert_contains "$out" "Exit status:" "help omitted the exit-status contract"
-  for args in "" "bogus" "run" "run --" "run sleep 1" "status extra" "alarms extra"; do
+  for args in "" "bogus" "run" "run --" "run sleep 1" "status extra" "alarms"; do
     # shellcheck disable=SC2086 # Word splitting builds the argument vector.
     q $args >/dev/null 2>&1; rc=$?
     expect_code 2 "$rc" "usage error for '$args'"
@@ -1812,22 +1810,6 @@ test_lost_counter_leaves_a_visible_gap() {
   pass "fm-test-queue.sh: a lost counter skips one number above the highest ticket still in the spool"
 }
 
-test_alarms_command_reads_the_file_only() {
-  local rc
-  new_case alarms-cmd
-  FM_TEST_QUEUE_DIR="$CASE/absent" q alarms >/dev/null; rc=$?
-  expect_code 0 "$rc" "alarms with no spool"
-  [ ! -e "$CASE/absent" ] || fail "alarms created a spool"
-  mkdir -p "$CASE/badcfg"
-  printf 'colour=blue\n' > "$CASE/badcfg/config"
-  FM_TEST_QUEUE_DIR="$CASE/badcfg" q alarms >/dev/null; rc=$?
-  expect_code 0 "$rc" "alarms read invalid config"
-  [ ! -d "$CASE/badcfg/tickets" ] || fail "alarms created tickets under invalid config"
-  q alarms extra >/dev/null 2>&1; rc=$?
-  expect_code 2 "$rc" "alarms rejects extra arguments"
-  pass "fm-test-queue.sh: alarms prints the file without config or creating a spool"
-}
-
 test_long_holder_alarm_is_once_and_does_not_signal() {
   local holder out count mode
   new_case long-holder
@@ -1842,26 +1824,25 @@ test_long_holder_alarm_is_once_and_does_not_signal() {
     *'fm-test-queue: alarm '*) fail "a holder under 45 minutes alarmed" ;;
   esac
   backdate_served 1 2701
-  out=$(q status 2>/dev/null)
+  out=$(q status 2>"$CASE/status-err")
   status_alarm_follows_tickets "$out" || fail "status did not print the long-holder alarm after the ticket lines"$'\n'"$out"
   assert_contains "$out" "fm-test-queue: alarm long-holder ticket=1 " "status omitted the long-holder alarm"
   count=$(alarm_count 'fm-test-queue: alarm long-holder ')
   assert_equals 1 "$count" "the first status wrote more than one long-holder line"
-  q status >/dev/null
+  ln "$FM_TEST_QUEUE_DIR/alarms" "$CASE/original" || fail "cannot track the alarm file"
+  q status >/dev/null 2>>"$CASE/status-err"
+  [ "$CASE/original" -ef "$FM_TEST_QUEUE_DIR/alarms" ] || fail "status replaced an unchanged alarm file"
+  assert_equals "$(cat "$FM_TEST_QUEUE_DIR/alarms")" "$(cat "$CASE/status-err")" "status must announce the new alarm exactly once"
   count=$(alarm_count 'fm-test-queue: alarm long-holder ')
   assert_equals 1 "$count" "a second status wrote another long-holder line"
   kill -0 "$holder" 2>/dev/null || fail "the long-holder alarm signalled the sleeper"
   status_has '^serving .*label=sleeper$' || fail "the sleeper did not stay served"
-  out=$(q alarms); 
-  assert_contains "$out" "fm-test-queue: alarm long-holder ticket=1 " "alarms omitted the open long-holder line"
   mode=$(stat -c %a "$FM_TEST_QUEUE_DIR/alarms" 2>/dev/null || stat -f %Lp "$FM_TEST_QUEUE_DIR/alarms")
   assert_equals 600 "$mode" "the alarm file is not private"
   release sleeper
   wait "$holder"
-  q status >/dev/null
   count=$(alarm_count 'fm-test-queue: alarm long-holder ')
   assert_equals 0 "$count" "a finished holder kept its long-holder alarm"
-  assert_equals "" "$(q alarms)" "alarms still prints a finished holder"
   pass "fm-test-queue.sh: one long-holder alarm is recorded once and the sleeper stays alive"
 }
 
@@ -1914,15 +1895,24 @@ test_saturation_alarm_needs_every_slot_and_a_waiter() {
   if ! kill -0 "$a" 2>/dev/null || ! kill -0 "$b" 2>/dev/null; then
     fail "the saturation alarm signalled a bystander"
   fi
+  kill -TERM "$w"
+  wait "$w"
+  expect_code 143 "$?" "signalled last waiter"
+  assert_equals 0 "$(alarm_count 'fm-test-queue: alarm saturated ')" "the last waiter left saturation open"
+  q run --max-wait-secs 1 -- true 2>"$CASE/timeout"
+  expect_code 125 "$?" "replacement waiter timeout"
+  assert_equals 1 "$(grep -c '^fm-test-queue: alarm saturated slots=2 waiting=1$' "$CASE/timeout")" "the next incident must warn once"
+  assert_equals 0 "$(alarm_count 'fm-test-queue: alarm saturated ')" "the timed-out waiter left saturation open"
+  start_held replacement; w=$HELD_PID
+  wait_until "new saturation after timeout" alarm_has 'fm-test-queue: alarm saturated slots=2 '
   release A
   wait "$a"
   wait_until "saturation cleared" sh -c '! grep -q "fm-test-queue: alarm saturated " "$1/alarms" 2>/dev/null || test ! -s "$1/alarms"' _ "$FM_TEST_QUEUE_DIR"
-  q status >/dev/null
   count=$(alarm_count 'fm-test-queue: alarm saturated ')
   assert_equals 0 "$count" "saturation stayed after a slot freed"
   kill -0 "$b" 2>/dev/null || fail "the bystander did not stay alive"
   release B
-  release W
+  release replacement
   wait "$b" "$w"
 
   new_case saturated-partial
@@ -1961,7 +1951,6 @@ test_saturation_alarm_needs_every_slot_and_a_waiter() {
 }
 
 test_help_and_usage
-test_alarms_command_reads_the_file_only
 test_long_holder_alarm_is_once_and_does_not_signal
 test_admission_records_long_holder_without_status
 test_saturation_alarm_needs_every_slot_and_a_waiter

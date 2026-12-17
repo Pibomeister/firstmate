@@ -9,7 +9,6 @@
 # Usage:
 #   fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command> [args...]
 #   fm-test-queue.sh status
-#   fm-test-queue.sh alarms
 #   fm-test-queue.sh --help
 #
 # run takes the next ticket and waits until all three hold at once:
@@ -57,8 +56,6 @@
 # recorded wrapper, child, or leader group; the next run reclaims them.
 # Open alarm lines follow those per-ticket lines.
 #
-# alarms prints the open alarm lines. It does not read configuration and it
-# does not create the spool. A missing alarm file prints nothing and exits 0.
 # A live served ticket older than 2700 seconds (45 minutes) is a long holder.
 # status and every admission check record one line for that ticket:
 #   fm-test-queue: alarm long-holder ticket=<N> age=<seconds>
@@ -66,8 +63,9 @@
 # saturation line when every configured slot is a live served ticket older
 # than 1800 seconds (30 minutes) and at least one ticket is waiting:
 #   fm-test-queue: alarm saturated slots=<N> waiting=<N>
-# Both lines go to $SPOOL/alarms, mode 600. The same open incident is not
-# recorded again. A long-holder line is removed once that ticket is no longer
+# Both lines go to $SPOOL/alarms, mode 600, and to stderr once.
+# The same open incident is not recorded again.
+# A long-holder line is removed once that ticket is no longer
 # a live served ticket older than 2700 seconds. A saturated line is removed
 # once its condition is no longer true. These ages are fixed and are not
 # configuration keys. An alarm does not stop, signal, or time-limit a process,
@@ -235,8 +233,7 @@
 # the wait or the run, 2 on a usage error, and 125 when the queue itself cannot
 # run the command (invalid configuration, unwritable spool, a lock that cannot
 # be taken, or a wait that reached --max-wait-secs). status exits 0, 2 on a
-# usage error, or 125 on invalid configuration. alarms exits 0, or 2 on a
-# usage error.
+# usage error, or 125 on invalid configuration.
 set -u
 set +m
 CALLER_LC_ALL_SET=${LC_ALL+x}
@@ -244,7 +241,7 @@ CALLER_LC_ALL=${LC_ALL-}
 export LC_ALL=C
 
 usage() {
-  echo "usage: fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command> [args...] | status | alarms | --help" >&2
+  echo "usage: fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command> [args...] | status | --help" >&2
   exit 2
 }
 
@@ -279,8 +276,6 @@ LOCK="$SPOOL/lock"
 # Fixed alarm ages, in seconds. Not configuration keys.
 LONG_HOLDER_SECS=2700
 SATURATED_SECS=1800
-ALARM_LINE=""
-ALARM_ECHO=0
 SCRIPT_DIR=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=bin/fm-test-queue-remote.sh
 . "$SCRIPT_DIR/fm-test-queue-remote.sh"
@@ -748,7 +743,21 @@ cleanup() {
           stop_holder
         fi
       fi
-      workload_alive "$$" || rm -f "$MY_TICKET"
+      if ! workload_alive "$$"; then
+        if [ ! -s "$SPOOL/alarms" ]; then
+          rm -f "$MY_TICKET"
+        elif [ "$HAVE_LOCK" = 1 ] || [ "$(cat "$LOCK/owner" 2>/dev/null)" = "$LOCK_TOKEN" ]; then
+          rm -f "$MY_TICKET"
+          alarm_sync_locked prune
+        else
+          (
+            lock_acquire
+            rm -f "$MY_TICKET"
+            alarm_sync_locked prune
+            lock_release
+          ) || rm -f "$MY_TICKET"
+        fi
+      fi
     fi
     MY_TICKET=""
   fi
@@ -783,6 +792,7 @@ take_ticket() {  # <label>
   lock_acquire
   while IFS= read -r f; do last=$f; done < <(ticket_files)
   reclaim_dead
+  [ ! -s "$SPOOL/alarms" ] || alarm_sync_locked prune
   n=""
   [ -f "$SPOOL/next" ] && read -r n < "$SPOOL/next"
   if is_uint "$n"; then
@@ -826,10 +836,8 @@ take_ticket() {  # <label>
 
 # Caller holds the lock. Appends one alarm line when its key is not already
 # recorded. A path that exists and is not a regular file is left untouched.
-# ALARM_LINE is the new line, or empty when nothing was appended.
 alarm_emit_locked() {
   local key=$1 line=$2
-  ALARM_LINE=""
   if [ -e "$SPOOL/alarms" ] && [ ! -f "$SPOOL/alarms" ]; then
     return 1
   fi
@@ -837,25 +845,12 @@ alarm_emit_locked() {
     return 0
   fi
   (umask 077; printf '%s\n' "$line" >> "$SPOOL/alarms") 2>/dev/null || return 1
-  ALARM_LINE=$line
+  printf '%s\n' "$line" >&2
 }
 
-# Prints a newly recorded line to stderr when ALARM_ECHO is 1.
-alarm_announce_locked() {
-  alarm_emit_locked "$1" "$2" || return 1
-  if [ "$ALARM_ECHO" = 1 ] && [ -n "$ALARM_LINE" ]; then
-    printf '%s\n' "$ALARM_LINE" >&2
-  fi
-  ALARM_LINE=""
-}
-
-# Drops alarm lines whose condition is no longer true. A long-holder line
-# stays while that ticket is still a live served ticket older than 2700
-# seconds. A saturated line stays while every configured slot is a live
-# served ticket older than 1800 seconds and at least one ticket is waiting.
-prune_alarms_locked() (
-  [ -f "$SPOOL/alarms" ] && [ -s "$SPOOL/alarms" ] || return 0
-  local f now age num serving=0 old=0 waiting=0 long_active="" tmp
+alarm_sync_locked() {
+  local mode=$1 f now age num serving=0 old=0 waiting=0
+  local active=" " saturated=0 line kept="" changed=0 tmp
   now=$(date +%s) || return 1
   while IFS= read -r f; do
     ticket_read "$f" || continue
@@ -869,53 +864,35 @@ prune_alarms_locked() (
     age=$((now - T_SERVED))
     num=$((10#${f##*/}))
     if [ "$age" -gt "$LONG_HOLDER_SECS" ]; then
-      long_active="$long_active ticket=$num "
+      active="$active$num "
+      [ "$mode" = prune ] || alarm_emit_locked "long-holder ticket=$num" "fm-test-queue: alarm long-holder ticket=$num age=$age"
     fi
     if [ "$age" -gt "$SATURATED_SECS" ]; then
       old=$((old + 1))
     fi
   done < <(ticket_files)
+  if [ "$serving" -eq "$SLOTS" ] && [ "$old" -eq "$serving" ] && [ "$waiting" -ge 1 ]; then
+    saturated=1
+    [ "$mode" != slots ] || alarm_emit_locked "saturated" "fm-test-queue: alarm saturated slots=$SLOTS waiting=$waiting"
+  fi
+  [ -f "$SPOOL/alarms" ] && [ -s "$SPOOL/alarms" ] || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      "fm-test-queue: alarm long-holder ticket="*)
+        num=${line#*ticket=}
+        [[ "$active" == *" ${num%% *} "* ]] || { changed=1; continue; } ;;
+      "fm-test-queue: alarm saturated "*)
+        [ "$saturated" = 1 ] || { changed=1; continue; } ;;
+      *) changed=1; continue ;;
+    esac
+    kept="$kept$line"$'\n'
+  done < "$SPOOL/alarms"
+  [ "$changed" = 1 ] || return 0
   tmp=$(mktemp "$SPOOL/.alarms.XXXXXXXX") || return 1
-  if awk -v active=" $long_active" -v waiting="$waiting" -v count="$serving" -v old="$old" -v slots="$SLOTS" '
-    $3 == "long-holder" && index(active, " " $4 " ") { print; next }
-    $3 == "saturated" && waiting + 0 > 0 && count + 0 == slots + 0 && old + 0 == count + 0 { print }
-  ' "$SPOOL/alarms" > "$tmp" && mv -f "$tmp" "$SPOOL/alarms"; then
-    chmod 600 "$SPOOL/alarms" || return 1
-  else
+  if ! printf '%s' "$kept" > "$tmp" || ! mv -f "$tmp" "$SPOOL/alarms"; then
     rm -f "$tmp"
     return 1
   fi
-)
-
-# Caller holds the lock. Records one long-holder line for each live served
-# ticket older than 2700 seconds. When allow is 1, and every configured slot
-# is a live served ticket older than 1800 seconds with at least one waiter,
-# records one saturation line. Then drops lines whose condition has ended.
-alarm_sync_locked() {
-  local allow=$1 f now age num serving=0 old=0 waiting=0
-  now=$(date +%s) || return 1
-  while IFS= read -r f; do
-    ticket_read "$f" || continue
-    ticket_alive || continue
-    if [ -z "$T_SERVED" ]; then
-      waiting=$((waiting + 1))
-      continue
-    fi
-    serving=$((serving + 1))
-    is_uint "$T_SERVED" || continue
-    age=$((now - T_SERVED))
-    num=$((10#${f##*/}))
-    if [ "$age" -gt "$LONG_HOLDER_SECS" ]; then
-      alarm_announce_locked "long-holder ticket=$num" "fm-test-queue: alarm long-holder ticket=$num age=$age"
-    fi
-    if [ "$age" -gt "$SATURATED_SECS" ]; then
-      old=$((old + 1))
-    fi
-  done < <(ticket_files)
-  if [ "$allow" = 1 ] && [ "$serving" -eq "$SLOTS" ] && [ "$old" -eq "$serving" ] && [ "$waiting" -ge 1 ]; then
-    alarm_announce_locked "saturated" "fm-test-queue: alarm saturated slots=$SLOTS waiting=$waiting"
-  fi
-  prune_alarms_locked
 }
 
 # Under the lock: decide whether this ticket may be served now. Sets the
@@ -923,7 +900,7 @@ alarm_sync_locked() {
 # record the class of that reason and the load reading, when one was taken.
 WAIT_REASON="" POSITION=0 WANT_REMOTE=0 OFFLOAD_LISTED=0 CHECK_REASON=none CHECK_LOAD=""
 admission_check() {
-  local f serving=0 head="" pos=0 load="" saturate=0
+  local f serving=0 head="" pos=0 load=""
   POSITION=0
   WANT_REMOTE=0
   CHECK_LOAD=""
@@ -945,7 +922,6 @@ admission_check() {
   elif [ "$serving" -ge "$SLOTS" ]; then
     WAIT_REASON="all $SLOTS slot(s) busy"
     CHECK_REASON=slots
-    saturate=1
   else
     load=$(load1) || load=""
     CHECK_LOAD=$load
@@ -958,8 +934,7 @@ admission_check() {
     if [ "$serving" -ge 1 ] && [ -z "$REMOTE_HOST" ] && [ -n "$load" ] && ! awk -v l="$load" -v c="$LOAD_CEILING" 'BEGIN { exit !(l + 0 < c + 0) }'; then
       WAIT_REASON="load $load is not below $LOAD_CEILING"
       CHECK_REASON=load
-      ALARM_ECHO=1
-      alarm_sync_locked 0
+      alarm_sync_locked "$CHECK_REASON"
       return
     fi
     if [ -z "$load" ]; then
@@ -968,8 +943,7 @@ admission_check() {
     WAIT_REASON=""
     CHECK_REASON=none
   fi
-  ALARM_ECHO=1
-  alarm_sync_locked "$saturate"
+  alarm_sync_locked "$CHECK_REASON"
 }
 
 command_exec() {
@@ -1139,8 +1113,7 @@ cmd_status() {
         fi
       done < <(ticket_files)
     fi
-    ALARM_ECHO=0
-    alarm_sync_locked 0
+    alarm_sync_locked status
     if [ -s "$SPOOL/alarms" ]; then
       alarm_text=$(cat "$SPOOL/alarms")
     fi
@@ -1153,18 +1126,9 @@ cmd_status() {
   fi
 }
 
-# alarms: the private alarm file, or nothing. No config read, no spool create.
-cmd_alarms() {
-  [ $# -eq 0 ] || usage
-  if [ -f "$SPOOL/alarms" ]; then
-    cat "$SPOOL/alarms"
-  fi
-}
-
 case "${1:-}" in
   -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
   run) shift; cmd_run "$@" ;;
   status) shift; cmd_status "$@" ;;
-  alarms) shift; cmd_alarms "$@" ;;
   *) usage ;;
 esac
