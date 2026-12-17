@@ -7212,6 +7212,70 @@ EOF
   pass "read-only SQLite status snapshot serves a multi-crew sweep with zero CLI calls and zero DB writes"
 }
 
+# Every home of one account reading one no-mistakes daemon shares its status
+# snapshot (bin/fm-host-cache-lib.sh): a crew read in a second home reuses the
+# first home's capture instead of reading the database again, another daemon's
+# database gets its own partition, and an unusable host directory falls back to
+# the per-home copy.
+test_status_snapshot_shared_across_homes_on_one_host() {
+  local d=$TMP_ROOT/snap-host head_a head_b out_1 out_2 cap_1 cap_2 out_3 shared other
+  reset_fakes
+  mkdir -p "$d/home-1/state" "$d/home-2/state"
+  make_repo_on_branch "$d/wt" fm/ship-a
+  make_repo_on_branch "$d/wt-b" fm/ship-b
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/home-1/state/snap-sweep.meta" "window=fm:fm-snap-sweep" "worktree=$d/wt" "kind=ship"
+  fm_write_meta "$d/home-2/state/snap-sweep.meta" "window=fm:fm-snap-sweep" "worktree=$d/wt" "kind=ship"
+  printf 'working [at=1700000000]: validating\n' > "$d/home-1/state/snap-sweep.status"
+  printf 'working [at=1700000000]: validating\n' > "$d/home-2/state/snap-sweep.status"
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  head_a=$(git -C "$d/wt" rev-parse HEAD)
+  head_b=$(git -C "$d/wt-b" rev-parse HEAD)
+  init_full_nm_sqlite "$NM_HOME/state.sqlite" "$d/wt" "$head_a" "$head_b"
+  cat > "$d/fakebin/no-mistakes" <<'EOF'
+#!/usr/bin/env bash
+echo "unexpected-cli-call: $*" >> "${FM_NM_CLI_LOG}"
+exit 99
+EOF
+  chmod +x "$d/fakebin/no-mistakes"
+  export FM_NM_CLI_LOG="$d/nm-cli.log"
+  FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=120 FM_HOST_CACHE_DIR="$d/host-cache"
+  export FM_NM_SNAPSHOT_TTL FM_CREW_STATE_NM_TIMEOUT FM_HOST_CACHE_DIR
+  local repo_cap='import json,sys; print(json.load(open(sys.argv[1]))["repo_snapshots"][sys.argv[2]]["captured_at"])'
+
+  out_1=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
+  shared=$(ls "$d/host-cache"/nm-status-snapshot.*.json 2>/dev/null)
+  [ "$(printf '%s\n' "$shared" | grep -c .)" = 1 ] || fail "the status snapshot was not written to one host-wide partition: $shared"
+  [ ! -e "$d/home-1/state/.nm-status-snapshot.json" ] || fail "a home kept its own status snapshot beside the host-wide one"
+  cap_1=$(python3 -c "$repo_cap" "$shared" repo-1)
+  out_2=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-2/state" "$CREW_STATE" snap-sweep)
+  cap_2=$(python3 -c "$repo_cap" "$shared" repo-1)
+  [ "$cap_1" = "$cap_2" ] || fail "a second home recaptured the host-wide status snapshot instead of reusing it"
+  [ ! -e "$d/home-2/state/.nm-status-snapshot.json" ] || fail "the second home wrote its own status snapshot"
+  [ ! -e "$d/nm-cli.log" ] || fail "a home fell back to the no-mistakes CLI while the host-wide snapshot was usable"
+  assert_contains "$out_2" 'state: parked' "the second home reads the shared capture's parked run"
+  assert_contains "$out_1" 'run: 01M7SNAPSHOTA0000000000001' "the first home attributes the run"
+  assert_contains "$out_2" 'run: 01M7SNAPSHOTA0000000000001' "the second home attributes the same run from the shared capture"
+
+  mkdir -p "$d/nm-home-2"
+  cp "$NM_HOME/state.sqlite" "$d/nm-home-2/state.sqlite"
+  NM_HOME="$d/nm-home-2" PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-2/state" "$CREW_STATE" snap-sweep >/dev/null
+  other=$(find "$d/host-cache" -name 'nm-status-snapshot.*.json' ! -path "$shared")
+  [ "$(printf '%s\n' "$other" | grep -c .)" = 1 ] || fail "another daemon's database did not get its own host-wide partition"
+  [ "$(python3 -c "$repo_cap" "$shared" repo-1)" = "$cap_1" ] || fail "another daemon's read overwrote the first daemon's partition"
+
+  printf 'not a directory\n' > "$d/host-file"
+  FM_HOST_CACHE_DIR="$d/host-file"
+  out_3=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
+  [ -f "$d/home-1/state/.nm-status-snapshot.json" ] || fail "an unusable host cache did not fall back to the per-home snapshot"
+  assert_contains "$out_3" 'state: parked' "the per-home fallback still reads the run"
+  unset FM_NM_SNAPSHOT_TTL FM_CREW_STATE_NM_TIMEOUT FM_NM_CLI_LOG
+  FM_HOST_CACHE_DIR=off
+  pass "one host-wide status snapshot serves every home, with a per-home fallback"
+}
+
 test_status_snapshot_preserves_parked_question_and_wait() {
   local d=$TMP_ROOT/snap-question head out before after since layout read_kind min_wait max_wait elapsed
   reset_fakes
@@ -8259,6 +8323,7 @@ test_live_ledger_row_after_selection_reports_unknown
 test_unverifiable_run_selection_reports_unknown
 test_legacy_conflicting_run_records_report_unknown
 test_status_snapshot_readonly_and_shared_across_sweep
+test_status_snapshot_shared_across_homes_on_one_host
 test_status_snapshot_preserves_parked_question_and_wait
 test_status_snapshot_schema_version_guard_falls_back_to_daemon
 test_status_snapshot_read_failure_falls_back_to_daemon

@@ -852,7 +852,7 @@ heartbeat_no_mistakes_json_into() {  # <out-var> <id> <worktree> <branch> <reaso
   local __hnm_sfile="" __hnm_sloaded=0 __hnm_schoice="" __hnm_bok=0 __hnm_shead="" __hnm_rhead=""
   local __hnm_rj="" __hnm_sj=null
   if [ -n "$__hnm_branch" ] && [ -z "$__hnm_bp" ] && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ]; then
-    __hnm_sfile=$(fm_nm_status_snapshot_path "$STATE")
+    __hnm_sfile=$(fm_nm_status_snapshot_path "$STATE" "$(fm_nm_state_db "$__hnm_wt")")
     if FM_NM_PRELOADED_DIR="${HEARTBEAT_NM_BATCH_DIR:-}" FM_NM_PRELOADED_KEY="$__hnm_bkey" \
       fm_nm_snapshot_load_worktree "$__hnm_wt" "$__hnm_branch" "$FM_HEARTBEAT_NM_TIMEOUT" 0 "$__hnm_sfile" </dev/null; then
       __hnm_bok=1
@@ -1453,7 +1453,7 @@ heartbeat_ready_pr_discovery() {
     env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     FM_PROJECTS_OVERRIDE="$PROJECTS" FM_READY_PR_NOW="$HEARTBEAT_EPOCH" \
     FM_READY_PR_TIMEOUT=$((bound - 5)) \
-    FM_NM_PASS_SNAPSHOT_FILE="$(fm_nm_status_snapshot_path "$STATE")" \
+    FM_NM_PASS_SNAPSHOT_FILE="$(fm_nm_status_snapshot_path "$STATE" "$(fm_nm_home_state_db)")" \
     "$SCRIPT_DIR/fm-ready-pr-discovery.sh" --json </dev/null 2>/dev/null) || rc=$?
   local compact
   if [ "$rc" -ne 0 ] || [ -z "$out" ] \
