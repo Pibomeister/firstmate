@@ -332,8 +332,8 @@ Each local per-task current-state read is bounded by FM_SNAPSHOT_CREW_STATE_TIME
 (default 10 seconds); a read that hits the bound reports state unknown. Local task
 observations and task rows run concurrently, up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY
 (default: the online CPU count capped at 16, and at least 2), and a finished task frees
-its slot at once. A task whose metadata, status log, and turn-ended marker are
-unchanged reuses its last completed observation for FM_SNAPSHOT_REUSE_SECS
+its slot at once. A task whose metadata, status log, turn-ended marker, and
+no-mistakes run are unchanged reuses its last completed observation for FM_SNAPSHOT_REUSE_SECS
 (default 30; 0 turns reuse off) and serves it while a detached refresh runs up
 to FM_SNAPSHOT_REUSE_MAX_SECS (default 120); such rows keep the observed_at of
 the pass that read them, and a row served past the fresh window is "stale". FM_SNAPSHOT_STAGE_FD, when set,
@@ -1051,13 +1051,15 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 # used to repeat them for every task on every call. A completed local
 # observation is kept in the home-private state/.fleet-observation-cache/<id>.obs,
 # keyed by the code root, the captured metadata, the captured status log, the
-# task's turn-ended marker, and the crew-state settings (apart from a lent
-# no-mistakes daemon answer). A later pass whose key
+# task's turn-ended marker, the no-mistakes run reading this pass batched for the
+# task, and the crew-state settings (apart from a lent no-mistakes daemon
+# answer). Elapsed times and free-form activity text stay out of the run part; a
+# run no batch covers is bounded by the windows alone. A later pass whose key
 # matches reuses it while it is at most FM_SNAPSHOT_REUSE_SECS old (default 30),
 # and up to FM_SNAPSHOT_REUSE_MAX_SECS (default 120) serves it while one detached,
 # per-task single-flight revalidation refreshes the entry. A new status line,
-# a metadata change, or a relaunch changes the key, so that task is observed
-# again at once. FM_SNAPSHOT_REUSE_SECS=0 turns reuse off. A read that hit its
+# a metadata change, a relaunch, or a run that starts, changes step, parks, or
+# ends changes the key, so that task is observed again at once. FM_SNAPSHOT_REUSE_SECS=0 turns reuse off. A read that hit its
 # bound is never stored, a write is a same-directory temporary file renamed into place,
 # and any unreadable, mismatched, or future-dated entry is a miss that falls
 # back to the live read. Reused rows carry the observed_at of the pass that read
@@ -1074,7 +1076,7 @@ fi
 
 snapshot_observation_key() {  # <captured-meta> <id> <captured-status>
   perl -MDigest::MD5 -e '
-    my ($root, $id, $meta, $status, $turn) = @ARGV;
+    my ($root, $id, $meta, $status, $turn, $runs) = @ARGV;
     my $d = Digest::MD5->new;
     $d->add("v1\0$root\0$id\0");
     for my $f ($meta, $status) {
@@ -1083,12 +1085,26 @@ snapshot_observation_key() {  # <captured-meta> <id> <captured-status>
     }
     my @s = lstat($turn);
     $d->add(@s ? join(":", @s[0, 1, 7, 9]) : "no-turn-marker");
+    for my $part ($runs eq "" ? () : qw(status selected select ci_log)) {
+      open(my $h, "<", "$runs.$part") or next;
+      binmode $h;
+      $d->add("\0run-$part\0");
+      my $active = 0;
+      while (my $line = <$h>) {
+        $active = 0 if $line !~ /^ /;
+        $line =~ s/parked \d+s/parked/ if $line =~ /^awaiting_agent:/;
+        $line = "$1 " . ($2 =~ /quiet/ ? "quiet" : "active") . "\n" if $active && $line =~ /^(  [^,]*,[^,]*),(.*)/;
+        $active = 1 if $line =~ /^active_steps\[/;
+        $d->add($line);
+      }
+    }
     # The daemon answer a heartbeat pass probed once and lends its reads is a
     # shared probe result, not a different reading, so it stays out of the key.
     $d->add(join("\0", map { "$_=$ENV{$_}" } sort
       grep { /^FM_CREW_STATE_/ && $_ ne "FM_CREW_STATE_NM_DAEMON_OVERRIDE" } keys %ENV));
     print $d->hexdigest;
-  ' "$SCRIPT_DIR" "$2" "$1" "$3" "$STATE/$2.turn-ended" 2>/dev/null
+  ' "$SCRIPT_DIR" "$2" "$1" "$3" "$STATE/$2.turn-ended" \
+    "${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_NM_BATCH_DIR/$2}" 2>/dev/null
 }
 
 # Sets reuse_verdict (fresh|stale|miss), and on a hit writes <current-file> and
