@@ -1,0 +1,3 @@
+scenario=real-catalogue-hint verdict=empty content-bytes=0 hint=Type @ to search and insert workspace file paths
+scenario=typed-over-real-hint verdict=pending content=FM_HINT_DRAFT_9527
+ok - real Muse catalogue hint reads empty and typed text stays pending

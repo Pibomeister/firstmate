@@ -1,0 +1,94 @@
+Shell-hosted Muse fm-lab-muse-51251-24471 w2:p1
+send-failed
+  Muse Code 1.5.0
+
+  ! Message not sent — turn admission intake is not durable; ack withheld
+
+
+
+── Voice input (⌥ + v to start) ─────────────────────────────────────────────────────────────
+❯
+─────────────────────────────────────────────────────────────────────────────────────────────
+  echo · /U/e/.n/w/0/0/.check/ws · Auto-review
+composer = empty
+write restored, submit retry
+empty
+
+◆ echo: test ordinary retry
+
+  session log flush degraded: 5 failed
+
+
+── Voice input (⌥ + v to start) ─────────────────────────────────────────────────────────────
+❯
+─────────────────────────────────────────────────────────────────────────────────────────────
+  echo · /U/e/.n/w/0/0/.check/ws · Auto-review
+composer = empty
+submit /exit
+send-failed
+sers/eduardopicazo/.no-mistakes/worktrees/075d7f40c28a/01MA06PTT050J2QKYW72PFVKPB/.check/home
+ XDG_CONFIG_HOME={run-worktree}
+2PFVKPB/.check/home/config XDG_DATA_HOME={worktrees}
+c28a/01MA06PTT050J2QKYW72PFVKPB/.check/home/data XDG_CACHE_HOME=~/.no-mist
+akes/worktrees/075d7f40c28a/01MA06PTT050J2QKYW72PFVKPB/.check/home/cache MUSE_EXPERIMENTAL_FO
+REIGN_PERSONAL_CONTEXT_KILL=on TERM=xterm-256color LANG=en_US.UTF-8 ~/.loc
+al/bin/muse --provider echo
+
+  Muse Code 1.5.0
+
+  ! Message not sent — turn admission intake is not durable; ack withheld
+
+❯ test ordinary retry
+
+◆ echo: test ordinary retry
+
+  session log flush degraded: 5 failed
+
+To continue this session, run muse resume 01a281da-4c07-7cd1-844b-42e28e762eb8
+eduardopicazo@Eduardos-MacBook-Pro-2 ws %
+[
+  "process_info",
+  "type"
+]
+After fix, shell-hosted Muse fm-lab-muse-51251-24471 w2:p1
+send-failed
+  Muse Code 1.5.0
+
+  ! Message not sent — turn admission intake is not durable; ack withheld
+
+
+
+── Voice input (⌥ + v to start) ─────────────────────────────────────────────────────────────
+❯
+─────────────────────────────────────────────────────────────────────────────────────────────
+  echo · /U/e/.n/w/0/0/.check/ws · Auto-review
+composer = empty
+write restored, submit retry
+empty
+
+◆ echo: test ordinary retry
+
+  session log flush degraded: 5 failed
+
+
+── Voice input (⌥ + v to start) ─────────────────────────────────────────────────────────────
+❯
+─────────────────────────────────────────────────────────────────────────────────────────────
+  echo · /U/e/.n/w/0/0/.check/ws · Auto-review
+composer = empty
+submit /exit
+unknown
+
+  Muse Code 1.5.0
+
+  ! Message not sent — turn admission intake is not durable; ack withheld
+
+❯ test ordinary retry
+
+◆ echo: test ordinary retry
+
+  session log flush degraded: 5 failed
+
+To continue this session, run muse resume 01a281dc-048d-7da0-9b9b-e28ecfeb5f8c
+eduardopicazo@Eduardos-MacBook-Pro-2 ws %
+shell

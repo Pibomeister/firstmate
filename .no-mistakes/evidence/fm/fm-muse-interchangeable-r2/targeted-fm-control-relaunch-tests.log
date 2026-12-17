@@ -1,0 +1,4 @@
+ok - fm-control relaunch: a same-harness relaunch replaces the agent in the same endpoint and worktree
+ok - fm-control relaunch: pending composer text refuses before the exit command is typed
+ok - fm-control relaunch: an unreadable pane fails closed before the exit command is typed
+ok - fm-control relaunch: an unknown composer with a working capture refuses before the exit command is typed

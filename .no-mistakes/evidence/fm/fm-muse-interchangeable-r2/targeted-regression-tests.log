@@ -1,0 +1,46 @@
+## targeted-composer-muse-tests.log
+ok - matrix: muse's ⟩ reads empty everywhere and survives losing the styled-glyph signal
+ok - matrix: muse's unstripped suggestion reads empty only inside its own container; typed text stays pending
+ok - matrix: muse placeholder wraps and ellipses read empty; the admission banner is detected and a real draft stays pending
+
+## targeted-herdr-muse-tests.log
+ok - fm_backend_herdr_send_text_submit: a muse admission banner after Enter is send-failed after one Enter and a ctrl+u clear
+ok - fm_backend_herdr_send_text_submit: a pre-existing muse admission banner is cleared before the new text is typed
+ok - fm_backend_herdr_send_text_submit: muse pending text without the admission banner still retries Enter and is not cleared
+ok - fm_backend_muse_admission_recover: clears a stuck muse draft, refuses an empty or unreadable pane, and stays off other backends
+ok - Muse preserves unrelated and unrecognized drafts under a stale warning
+ok - recorded Muse harness protects both submit paths when native identity is missing
+ok - Muse checks refusal before accepting native status or retrying an unreadable pane
+ok - fresh Muse doorbells recover wrapped copies before typing and on first refusal
+ok - a versioned Muse primary supplies identity only for its verified Herdr endpoint
+ok - held Muse doorbells stop on admission refusal after either Enter
+
+## targeted-fm-order-tests.log
+ok - (b) acked on read, then done or parked with an outcome; senders can tell them apart
+ok - (c) the doorbell never rings over a composer it cannot prove empty
+
+## targeted-fm-stall-watch-tests.log
+1..1
+ok - nudge: a commit or status line ends it; a screen change alone does not
+FM_TEST_COMPLETE
+
+## targeted-fm-watchdog-tests.log
+1..2
+ok - frozen pane: proven by records, nudged once with a record-backed doorbell, then rate-limited
+ok - unknown composer: a nudge types only on a composer proven empty
+FM_TEST_COMPLETE
+
+## targeted-fm-daemon-tests.log
+ok - inject_msg: herdr busy-guard defers before ever attempting a submit
+ok - inject_msg: herdr composer-guard defers before ever attempting a submit
+ok - inject_msg: herdr pane-gone check defers before any busy/composer/submit call
+ok - inject_msg: dispatches busy-guard/composer-guard/submit through the herdr backend and succeeds on a confirmed empty composer
+
+## targeted-fm-control-relaunch-tests.log
+ok - fm-control relaunch: a same-harness relaunch replaces the agent in the same endpoint and worktree
+ok - fm-control relaunch: pending composer text refuses before the exit command is typed
+ok - fm-control relaunch: an unreadable pane fails closed before the exit command is typed
+ok - fm-control relaunch: an unknown composer with a working capture refuses before the exit command is typed
+
+## exit statuses
+All selected test files exited 0. The separate full-file queue attempts did not execute: adapter request timed out waiting for admission; caller request was cancelled while still queued.

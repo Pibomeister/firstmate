@@ -1,0 +1,2 @@
+status --json 
+pane read w1:p1 --source visible --format ansi 

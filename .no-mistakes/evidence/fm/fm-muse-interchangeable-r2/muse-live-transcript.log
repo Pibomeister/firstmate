@@ -1,0 +1,9 @@
+scenario=idle-placeholder verdict=empty content-bytes=0
+scenario=typed-draft verdict=pending content=FM_OPERATOR_DRAFT_9527
+scenario=ordinary-submit verdict=empty persisted-token=FM_MUSE_ROUNDTRIP_9527
+scenario=real-refusal warning=ack-withheld retained-draft=pending
+scenario=owned-recovery rc=0 resulting-composer=empty
+scenario=adapter-refusal verdict=send-failed enters=1 ctrl-u=1
+scenario=foreign-draft rc=2 preserved=FM_FOREIGN_OPERATOR_DRAFT_9527
+scenario=exit-with-stale-warning verdict=unknown process=shell enters=1
+ok - live Muse placeholder, submit, refusal recovery, draft protection, and shell exit

@@ -1,0 +1,4 @@
+1..2
+ok - frozen pane: proven by records, nudged once with a record-backed doorbell, then rate-limited
+ok - unknown composer: a nudge types only on a composer proven empty
+FM_TEST_COMPLETE

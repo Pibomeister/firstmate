@@ -1,0 +1,6 @@
+status --json 
+pane read w1:p1 --source visible --format ansi 
+status --json 
+pane send-keys w1:p1 ctrl+u 
+status --json 
+pane read w1:p1 --source visible --format ansi 

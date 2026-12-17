@@ -1,0 +1,96 @@
+fm-lab-muse-51251-24471 w2:p2 fresh doorbell read-only session
+ring rc=2 reason=send failed
+schema=fm-task-inbox.v1
+at=2026-12-17T02:32:54Z
+body-terminator=1
+--
+synthetic validation steer
+
+
+
+
+
+
+── Voice input (⌥ + v to start) ────────────
+❯
+────────────────────────────────────────────
+  echo · /…/.check/ws · Auto-review
+composer = empty
+Held repeated doorbell
+  'test.inbox' steering inbox, read and
+  act on each in numeric order, then mv
+  each into its handled/.: Firstmate
+  instruction waiting: list
+  "$FM_TASK_INBOX"/*.msg in your
+  'test.inbox' steering inbox, read and
+  act on each in numeric order, then mv
+  each into its handled/.
+────────────────────────────────────────────
+  echo · /…/.check/ws · Auto-review
+ring rc=2 reason=send failed: Muse turn admission could not be confirmed
+schema=fm-task-inbox.v1
+at=2026-12-17T02:32:54Z
+body-terminator=1
+--
+synthetic validation steer
+
+
+
+
+
+
+── Voice input (⌥ + v to start) ────────────
+❯
+────────────────────────────────────────────
+  echo · /…/.check/ws · Auto-review
+composer = empty
+2026-12-17T02:33:04.548342Z INFO tbh.local.runtime L14 event="runtime.command.admission" command_kind="turn_submit" command_id=01a281d8-9520-7153-90cc-5abb3f4bdd42 outcome="failed" reason="persistence_failure" duration_ms=1
+2026-12-17T02:34:13.251066Z INFO tbh.local.runtime L14 event="runtime.command.admission" command_kind="turn_submit" command_id=01a281d9-a143-7cf3-8d3c-3519650e9e70 outcome="failed" reason="persistence_failure" duration_ms=1
+
+  Muse Code 1.5.0
+
+  ! Message not sent — turn admission intake
+  is not durable; ack withheld
+
+
+
+
+
+
+── Voice input (⌥ + v to start) ────────────
+❯
+────────────────────────────────────────────
+  echo · /…/.check/ws · Auto-review
+Restored log, re-ring
+ring rc=0 reason=
+schema=fm-task-inbox.v1
+at=2026-12-17T02:32:54Z
+body-terminator=1
+--
+synthetic validation steer
+
+  ! Message not sent — turn admission intake
+  is not durable; ack withheld
+
+❯ : Firstmate instruction waiting: list
+  "$FM_TASK_INBOX"/*.msg in your
+  'test.inbox' steering inbox, read and act
+  on each in numeric order, then mv each
+  into its handled/.
+
+◆ echo: : Firstmate instruction waiting:
+  list "$FM_TASK_INBOX"/*.msg in your
+  'test.inbox' steering inbox, read and act
+  on each in numeric order, then mv each
+  into its handled/.
+
+  session log flush degraded: 5 failed
+
+── Voice input (⌥ + v to start) ────────────
+❯
+────────────────────────────────────────────
+  echo · /…/.check/ws · Auto-review
+Submit /exit
+unknown
+{"code":"pane_not_found","message":"pane w2:p2 not found"}
+{"error":{"code":"agent_not_found","message":"agent target w2:p2 not found"},"id":"cli:agent:get"}

@@ -1,0 +1,42 @@
+env XDG_CONFIG_HOME='/var/folders/93/6w1bxqxn2yb92mt6
+rmt5zbzw0000gn/T//fm-muse-live-r2.7cTV05/config' XDG_
+DATA_HOME='/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw00
+00gn/T//fm-muse-live-r2.7cTV05/data' MUSE_EXPERIMENTA
+L_FOREIGN_PERSONAL_CONTEXT_KILL=on muse --provider ec
+ho --yolo 'Firstmate Muse live validation'
+eduardopicazo@Eduardos-MacBook-Pro-2 01MA06PTT050J2QK
+YW72PFVKPB % env XDG_CONFIG_HOME='/var/folders/93/6w1
+bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-muse-live-r2.7cTV05
+/config' XDG_DATA_HOME='/var/folders/93/6w1bxqxn2yb92
+mt6rmt5zbzw0000gn/T//fm-muse-live-r2.7cTV05/data' MUS
+E_EXPERIMENTAL_FOREIGN_PERSONAL_CONTEXT_KILL=on muse
+--provider echo --yolo 'Firstmate Muse live validatio
+n'
+
+  Muse Code 1.5.0
+
+  warning: rules file at
+  {worktrees}
+  0c28a/01MA06PTT050J2QKYW72PFVKPB/CLAUDE.md is
+  ignored this session because AGENTS.md takes
+  precedence in that directory; merge
+  still-applicable guidance into AGENTS.md or remove
+  one of the two files
+
+  Skills: 120 loaded · 1 warning (ctrl+o to expand)
+
+  Found personal rules for Claude Code and Codex —
+  import into Muse Code with /rules import.
+
+❯ Firstmate Muse live validation
+
+◆ echo: Firstmate Muse live validation
+
+❯ FM_MUSE_ROUNDTRIP_9527
+
+◆ echo: FM_MUSE_ROUNDTRIP_9527
+
+── Voice input (⌥ + v to start) ─────────────────────
+❯
+─────────────────────────────────────────────────────
+  echo · …/01MA06PTT050J2QKYW72PFVKPB · YOLO

@@ -1,0 +1,23 @@
+
+  Found personal rules for Claude Code and Codex —
+  import into Muse Code with /rules import.
+
+❯ Firstmate Muse live validation
+
+◆ echo: Firstmate Muse live validation
+
+❯ FM_MUSE_ROUNDTRIP_9527
+
+◆ echo: FM_MUSE_ROUNDTRIP_9527
+
+  ! Message not sent — turn admission intake is not
+  durable; ack withheld
+
+
+
+
+
+── Voice input (⌥ + v to start) ─────────────────────
+❯ FM_FOREIGN_OPERATOR_DRAFT_9527
+─────────────────────────────────────────────────────
+  echo · …/01MA06PTT050J2QKYW72PFVKPB · YOLO

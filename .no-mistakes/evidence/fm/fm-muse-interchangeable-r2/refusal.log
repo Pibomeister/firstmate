@@ -1,0 +1,52 @@
+Read-only session.jsonl, submitted through Firstmate
+send-failed
+◆ echo: hello local validation
+
+  ! Message not sent — turn admission intake is not durable; ack withheld
+
+
+
+── Voice input (⌥ + v to start) ─────────────────────────────────────────────────────────────
+❯
+─────────────────────────────────────────────────────────────────────────────────────────────
+  echo · /U/e/.n/w/0/0/.check/ws · Auto-review
+composer = empty
+◆ echo: hello local validation
+
+  ! Message not sent — turn admission intake is not durable; ack withheld
+
+
+
+── Voice input (⌥ + v to start) ─────────────────────────────────────────────────────────────
+❯ human text keep intact
+─────────────────────────────────────────────────────────────────────────────────────────────
+  echo · /U/e/.n/w/0/0/.check/ws · Auto-review
+composer = pending
+Send different nudge with warning visible
+send-failed
+◆ echo: hello local validation
+
+  ! Message not sent — turn admission intake is not durable; ack withheld
+
+
+
+── Voice input (⌥ + v to start) ─────────────────────────────────────────────────────────────
+❯ human text keep intact
+─────────────────────────────────────────────────────────────────────────────────────────────
+  echo · /U/e/.n/w/0/0/.check/ws · Auto-review
+composer = pending
+Restore session writes
+empty
+❯ after recovery
+
+◆ echo: after recovery
+
+  session log flush degraded: 8 failed
+
+── Voice input (⌥ + v to start) ─────────────────────────────────────────────────────────────
+❯
+─────────────────────────────────────────────────────────────────────────────────────────────
+  echo · /U/e/.n/w/0/0/.check/ws · Auto-review
+composer = empty
+2026-12-17T02:32:19.813397Z INFO tbh.local.runtime L14 event="runtime.command.admission" command_kind="turn_submit" command_id=01a281d7-e662-71a1-9f0a-0e49fb3c193b outcome="failed" reason="persistence_failure" duration_ms=0
+2026-12-17T02:33:04.548342Z INFO tbh.local.runtime L14 event="runtime.command.admission" command_kind="turn_submit" command_id=01a281d8-9520-7153-90cc-5abb3f4bdd42 outcome="failed" reason="persistence_failure" duration_ms=1

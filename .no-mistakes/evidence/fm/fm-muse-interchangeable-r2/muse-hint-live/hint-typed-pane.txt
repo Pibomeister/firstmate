@@ -1,0 +1,23 @@
+  Muse Code 1.5.0
+
+  warning: rules file at
+  {worktrees}
+  0c28a/01MA06PTT050J2QKYW72PFVKPB/CLAUDE.md is
+  ignored this session because AGENTS.md takes
+  precedence in that directory; merge
+  still-applicable guidance into AGENTS.md or remove
+  one of the two files
+
+  Skills: 120 loaded · 1 warning (ctrl+o to expand)
+
+  Found personal rules for Claude Code and Codex —
+  import into Muse Code with /rules import.
+
+❯ echo hello
+
+◆ echo: echo hello
+
+── Voice input (⌥ + v to start) ─────────────────────
+❯ FM_HINT_DRAFT_9527
+─────────────────────────────────────────────────────
+  echo · …/01MA06PTT050J2QKYW72PFVKPB · YOLO

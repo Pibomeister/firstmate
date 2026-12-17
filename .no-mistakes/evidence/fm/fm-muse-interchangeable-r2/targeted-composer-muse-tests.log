@@ -1,0 +1,3 @@
+ok - matrix: muse's ⟩ reads empty everywhere and survives losing the styled-glyph signal
+ok - matrix: muse's unstripped suggestion reads empty only inside its own container; typed text stays pending
+ok - matrix: muse placeholder wraps and ellipses read empty; the admission banner is detected and a real draft stays pending
