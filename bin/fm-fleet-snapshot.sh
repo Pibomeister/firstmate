@@ -983,14 +983,22 @@ snapshot_capture_optional() {  # <source> <destination>
 # kind mismatch, a cursor past the capture, or any read failure) re-folds the
 # capture itself. No capture means no fold file, and consumers fold as before.
 snapshot_capture_open_decisions() {  # <status-log> <status-capture> <kind> <destination>
-  local log=$1 capture=$2 kind=$3 destination=$4 size
+  local log=$1 capture=$2 kind=$3 destination=$4 size='' log_kind='' want_kind=''
   [ -f "$capture" ] || return 0
-  if [ -f "$log" ] && [ ! -L "$log" ] \
-     && [ "$(_fm_status_kind "$log")" = "$(_fm_status_kind "$log" "$kind")" ] \
-     && size=$(_fm_status_file_size "$capture") \
-     && case "$size" in ''|*[!0-9]*) false ;; 0) true ;; *) [ -z "$(tail -c 1 -- "$capture")" ] ;; esac \
-     && status_open_decisions_incremental "$log" "$size" '' strict > "$destination" 2>/dev/null; then
-    return 0
+  if [ -f "$log" ] && [ ! -L "$log" ]; then
+    _fm_status_kind_into log_kind "$log"
+    _fm_status_kind_into want_kind "$log" "$kind"
+    if [ "$log_kind" = "$want_kind" ]; then
+      if [ -n "${FM_STATUS_SIZE_READER:-}" ]; then
+        size=$(_fm_status_file_size "$capture") || size=''
+      elif _fm_status_stat_fields "$capture"; then
+        size=$_FM_STAT_SIZE
+      fi
+      if case "$size" in ''|*[!0-9]*) false ;; 0) true ;; *) [ -z "$(tail -c 1 -- "$capture")" ] ;; esac \
+         && status_open_decisions_incremental "$log" "$size" '' strict "$capture" > "$destination" 2>/dev/null; then
+        return 0
+      fi
+    fi
   fi
   status_open_decisions "$capture" "$kind" > "$destination"
 }
