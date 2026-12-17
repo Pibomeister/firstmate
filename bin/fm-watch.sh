@@ -231,13 +231,11 @@
 #   check: rejected unauthenticated PR poll retirement receipts: <paths>
 #                          invalid pending retirements were preserved without
 #                          running a check or removing poll artifacts
-#   check: ak learn <problem>
+#   check: ak learn is failing: <details>
 #                          the heartbeat read the ak learn scheduled tick's
-#                          health.json and found its failure alert raised, no
-#                          tick for FM_AK_LEARN_STALE_SECS, or no usable record
-#                          although ak learn is set up; primary home only, once
-#                          per episode (fm_health_ak_learn_episode in
-#                          bin/fm-health-lib.sh), and silent without ak learn
+#                          health.json and found its failure alert raised;
+#                          primary home only, once per failing run
+#                          (fm_health_ak_learn_episode in bin/fm-health-lib.sh)
 #   heartbeat              fleet-scan backstop found an unsurfaced captain-relevant
 #                          status, unless afk is active
 #   check: inactive-outcome bounded poll-loop reconciliation found a suspicious
@@ -542,8 +540,6 @@ HEARTBEAT=${FM_HEARTBEAT:-600}        # base seconds between heartbeat scans
 HEARTBEAT_MAX=${FM_HEARTBEAT_MAX:-7200}  # heartbeat backoff cap
 # ak learn's runtime directory, resolved as ak learn does; set but empty is off.
 AK_LEARN_DIR=${FM_AK_LEARN_DIR-${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/agent-kit/learn}
-AK_LEARN_STALE_SECS=${FM_AK_LEARN_STALE_SECS:-3600}  # its tick runs every 15 minutes
-case "$AK_LEARN_STALE_SECS" in *[!0-9]*|0*) AK_LEARN_STALE_SECS=3600 ;; esac
 CHECK_INTERVAL=${FM_CHECK_INTERVAL:-300}  # seconds between *.check.sh sweeps
 CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}     # seconds allowed per *.check.sh
 # Expensive idle collection (the home summary and the heartbeat ledger) runs on
@@ -5585,15 +5581,15 @@ heartbeat_open_work() {
   fm_health_open_work "$FM_HOME" "$(fm_watch_now)" "$STATE"
 }
 
-# heartbeat_ak_learn_check: raise one check wake per ak learn health episode.
-# state/.ak-learn-alarm holds the episode already reported and goes away when
-# the tick is healthy again, so the next problem is reported afresh.
+# heartbeat_ak_learn_check: raise one check wake per ak learn failing run.
+# state/.ak-learn-alarm holds the episode already reported and goes away only
+# when a readable record says the alert is clear.
 heartbeat_ak_learn_check() {
-  local marker="$STATE/.ak-learn-alarm" now seen='' reason
+  local marker="$STATE/.ak-learn-alarm" seen='' reason
   [ ! -e "$FM_HOME/.fm-secondmate-parent" ] || return 0
-  fm_watch_now now
-  fm_health_ak_learn_episode "$AK_LEARN_DIR" "$now" "$AK_LEARN_STALE_SECS"
-  if [ -z "$FM_AK_LEARN_EPISODE" ]; then
+  fm_health_ak_learn_episode "$AK_LEARN_DIR"
+  [ -n "$FM_AK_LEARN_EPISODE" ] || return 0
+  if [ "$FM_AK_LEARN_EPISODE" = clear ]; then
     [ ! -e "$marker" ] || rm -f "$marker"
     return 0
   fi

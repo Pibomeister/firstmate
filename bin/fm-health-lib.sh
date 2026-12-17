@@ -13,20 +13,15 @@
 #   queued. No arm applies a secondmate-home exclusion; a caller that wants
 #   one adds it.
 #
-# fm_health_ak_learn_episode <runtime-dir> <now> <stale-secs>
+# fm_health_ak_learn_episode <runtime-dir>
 #   Read the ak learn scheduled tick's health.json (agent-kit
-#   src/learn/memory/health.ts owns its schema) and set FM_AK_LEARN_EPISODE and
-#   FM_AK_LEARN_REASON, both empty when there is nothing to report:
-#     alert:<failing_since>    the tick raised its consecutive-failure alert
-#     stale:<last_tick_at>     no tick recorded for <stale-secs>
-#     missing | unreadable     no usable health.json, though ak learn is set up
-#   The episode id is stable for as long as one problem lasts, so a caller
-#   dedupes on it. ak learn counts as set up when <runtime-dir> holds its
-#   project registry (projects.json) or a health.json; anything else is silent.
-#   A missing or half-written file is reported only once the registry or that
-#   file is <stale-secs> old, so a new install or a write in progress is not an
-#   alarm. Uses builtins only, except for one mtime read when health.json is
-#   unusable; the caller has fm_path_mtime (bin/fm-wake-lib.sh) in scope.
+#   src/learn/memory/health.ts owns its schema) and set FM_AK_LEARN_EPISODE:
+#     alert:<failing_since>    the tick raised its consecutive-failure alert;
+#                              FM_AK_LEARN_REASON describes it
+#     clear                    the record says no alert is raised
+#     empty                    no readable record, which decides nothing
+#   The episode id is stable for as long as one failing run lasts, so a caller
+#   dedupes on it. Uses builtins only.
 
 fm_health_open_work() {
   local home=$1 now=${2:-} state meta task last until
@@ -55,60 +50,28 @@ fm_health_open_work() {
   return 1
 }
 
-# fm_health_iso_epoch <output-variable> <YYYY-MM-DDTHH:MM:SS...Z>: UTC epoch
-# seconds without a date(1) fork. Nonzero when the text is not that shape.
-fm_health_iso_epoch() {
-  local re='^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?Z$'
-  local y m d days
-  [[ $2 =~ $re ]] || return 1
-  y=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]}))
-  # Count years from March so the leap day falls last.
-  [ "$m" -gt 2 ] || { y=$((y - 1)); m=$((m + 12)); }
-  days=$((365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + d - 719469))
-  printf -v "$1" '%s' "$((days * 86400 + 10#${BASH_REMATCH[4]} * 3600 \
-    + 10#${BASH_REMATCH[5]} * 60 + 10#${BASH_REMATCH[6]}))"
-}
-
 fm_health_ak_learn_episode() {
-  local dir=$1 now=$2 stale=$3 file body='' ticked='' epoch failures since reason last_ok mtime state
+  local file=$1/health.json body='' failures=unknown since reason=none last_ok=never
   local iso='"([0-9TZ:.-]+)"'
-  local ticked_re="\"last_tick_at\": *$iso" since_re="\"failing_since\": *$iso" ok_re="\"last_ok_at\": *$iso"
-  local alert_re='"alert": *true' failures_re='"consecutive_failures": *([0-9]+)'
+  local since_re="\"failing_since\": *$iso" ok_re="\"last_ok_at\": *$iso"
+  local alert_re='"alert": *(true|false)' failures_re='"consecutive_failures": *([0-9]+)'
   local reason_re='"last_reason": *"([A-Za-z0-9_-]+)"'
   FM_AK_LEARN_EPISODE='' FM_AK_LEARN_REASON=''
-  [ -n "$dir" ] || return 0
-  file=$dir/health.json
-  if [ -f "$file" ]; then
-    # -d '' reads to end of file, where read returns nonzero with the text kept.
-    { IFS= read -r -d '' -n 65536 body < "$file"; } 2>/dev/null || true
-    state=unreadable
-  elif [ -f "$dir/projects.json" ]; then
-    file=$dir/projects.json
-    state=missing
-  else
+  [ -n "$1" ] && [ -f "$file" ] || return 0
+  # -d '' reads to end of file, where read returns nonzero with the text kept.
+  { IFS= read -r -d '' -n 65536 body < "$file"; } 2>/dev/null || true
+  [[ $body =~ $alert_re ]] || return 0
+  if [ "${BASH_REMATCH[1]}" = false ]; then
+    FM_AK_LEARN_EPISODE=clear
     return 0
   fi
-  [[ $body =~ $ticked_re ]] && ticked=${BASH_REMATCH[1]}
-  if ! fm_health_iso_epoch epoch "$ticked"; then
-    mtime=$(fm_path_mtime "$file") || return 0
-    [ "$((now - mtime))" -ge "$stale" ] || return 0
-    FM_AK_LEARN_EPISODE=$state
-    FM_AK_LEARN_REASON="ak learn is set up but its health record is $state ($dir/health.json)"
-    return 0
-  fi
-  last_ok=never
+  [[ $body =~ $since_re ]] || return 0
+  since=${BASH_REMATCH[1]}
+  [[ $body =~ $failures_re ]] && failures=${BASH_REMATCH[1]}
+  [[ $body =~ $reason_re ]] && reason=${BASH_REMATCH[1]}
   [[ $body =~ $ok_re ]] && last_ok=${BASH_REMATCH[1]}
-  if [[ $body =~ $alert_re ]]; then
-    failures=unknown since=unknown reason=none
-    [[ $body =~ $failures_re ]] && failures=${BASH_REMATCH[1]}
-    [[ $body =~ $since_re ]] && since=${BASH_REMATCH[1]}
-    [[ $body =~ $reason_re ]] && reason=${BASH_REMATCH[1]}
-    FM_AK_LEARN_EPISODE=alert:$since
-    FM_AK_LEARN_REASON="ak learn is failing: $failures consecutive failed ticks since $since (last reason: $reason); last ok: $last_ok"
-  elif [ "$((now - epoch))" -ge "$stale" ]; then
-    # shellcheck disable=SC2034 # Both outputs are read by the sourcing caller.
-    FM_AK_LEARN_EPISODE=stale:$ticked
-    # shellcheck disable=SC2034
-    FM_AK_LEARN_REASON="ak learn has stopped ticking: last tick $ticked; last ok: $last_ok"
-  fi
+  # shellcheck disable=SC2034 # Both outputs are read by the sourcing caller.
+  FM_AK_LEARN_EPISODE=alert:$since
+  # shellcheck disable=SC2034
+  FM_AK_LEARN_REASON="ak learn is failing: $failures consecutive failed ticks since $since (last reason: $reason); last ok: $last_ok"
 }
