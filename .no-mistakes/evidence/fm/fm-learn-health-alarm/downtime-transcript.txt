@@ -1,0 +1,3 @@
+Terminated                 sleep "$wait_seconds"
+12h-old healthy record: rc=124 (124/143 = still watching at 12s); queue: 
+copy of this host's current record: rc=124 (124/143 = still watching at 12s); queue: 

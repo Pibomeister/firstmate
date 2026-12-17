@@ -1,0 +1,74 @@
+
+=== S1 watcher running, no ak learn record
+watcher still running after 20s, stdout: ''; heartbeat age 2s
+
+=== S2 first real failed tick (below threshold)
+== 2026-12-17T16:14:08Z tick
+observer: claude-mem database not found at /tmp/ak-user.W7aCWE/.claude-mem/claude-mem.db; worker capture continues
+health.json: {"last_tick_at":"2026-12-17T16:14:08Z","last_status":"failed","last_reason":"no-source","last_projects":0,"consecutive_failures":1,"failing_since":"2026-12-17T16:14:08Z","last_ok_at":null,"alert":false}
+ALERT file: absent
+watcher still running after 10s, stdout: ''; heartbeat age 2s
+
+=== S3 second real failed tick: ak raises ALERT, RUNNING watcher must wake
+== 2026-12-17T16:14:20Z tick
+observer: claude-mem database not found at /tmp/ak-user.W7aCWE/.claude-mem/claude-mem.db; worker capture continues
+ALERT: 2 consecutive failed ticks since 2026-12-17T16:14:08Z (last reason: no-source); last ok: never
+ak learn tick: ALERT: 2 consecutive failed ticks since 2026-12-17T16:14:08Z (last reason: no-source); last ok: never
+health.json: {"last_tick_at":"2026-12-17T16:14:20Z","last_status":"failed","last_reason":"no-source","last_projects":0,"consecutive_failures":2,"failing_since":"2026-12-17T16:14:08Z","last_ok_at":null,"alert":true}
+ALERT file: ALERT: 2 consecutive failed ticks since 2026-12-17T16:14:08Z (last reason: no-source); last ok: never
+watcher EXITED rc=0 stdout: check: ak learn is failing: 2 consecutive failed ticks since 2026-12-17T16:14:08Z (last reason: no-source); last ok: never
+marker: alert:2026-12-17T16:14:08Z
+queue: 1797524060	1	check	ak-learn-health	check: ak learn is failing: 2 consecutive failed ticks since 2026-12-17T16:14:08Z (last reason: no-source); last ok: never
+-- supervisor drain
+1797524060	1	check	ak-learn-health	check: ak learn is failing: 2 consecutive failed ticks since 2026-12-17T16:14:08Z (last reason: no-source); last ok: never
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 1689872.1797524060.nLsmWN
+
+=== S4 third failed tick, same run: no repeat after watcher restart
+== 2026-12-17T16:14:24Z tick
+observer: claude-mem database not found at /tmp/ak-user.W7aCWE/.claude-mem/claude-mem.db; worker capture continues
+ALERT: 3 consecutive failed ticks since 2026-12-17T16:14:08Z (last reason: no-source); last ok: never
+ak learn tick: ALERT: 3 consecutive failed ticks since 2026-12-17T16:14:08Z (last reason: no-source); last ok: never
+health.json: {"last_tick_at":"2026-12-17T16:14:24Z","last_status":"failed","last_reason":"no-source","last_projects":0,"consecutive_failures":3,"failing_since":"2026-12-17T16:14:08Z","last_ok_at":null,"alert":true}
+ALERT file: ALERT: 3 consecutive failed ticks since 2026-12-17T16:14:08Z (last reason: no-source); last ok: never
+watcher still running after 15s, stdout: ''; heartbeat age 1s
+
+=== S5 half-written record then same alert: no repeat
+watcher still running after 10s, stdout: ''; heartbeat age 0s
+watcher still running after 10s, stdout: ''; heartbeat age 1s
+
+=== S6 recovery through a real ok tick (empty claude-mem database)
+== 2026-12-17T16:15:02Z tick
+alert cleared: tick nothing
+health.json: {"last_tick_at":"2026-12-17T16:15:02Z","last_status":"nothing","last_reason":null,"last_projects":0,"consecutive_failures":0,"failing_since":null,"last_ok_at":null,"alert":false}
+ALERT file: absent
+watcher still running after 12s, stdout: ''; heartbeat age 1s
+marker: absent
+
+=== S7 new failing run alarms again, with last ok named
+== 2026-12-17T16:15:15Z tick
+observer: claude-mem database not found at /tmp/ak-user.W7aCWE/.claude-mem/claude-mem.db; worker capture continues
+health.json: {"last_tick_at":"2026-12-17T16:15:15Z","last_status":"failed","last_reason":"no-source","last_projects":0,"consecutive_failures":1,"failing_since":"2026-12-17T16:15:15Z","last_ok_at":null,"alert":false}
+ALERT file: absent
+== 2026-12-17T16:15:18Z tick
+observer: claude-mem database not found at /tmp/ak-user.W7aCWE/.claude-mem/claude-mem.db; worker capture continues
+ALERT: 2 consecutive failed ticks since 2026-12-17T16:15:15Z (last reason: no-source); last ok: never
+ak learn tick: ALERT: 2 consecutive failed ticks since 2026-12-17T16:15:15Z (last reason: no-source); last ok: never
+health.json: {"last_tick_at":"2026-12-17T16:15:18Z","last_status":"failed","last_reason":"no-source","last_projects":0,"consecutive_failures":2,"failing_since":"2026-12-17T16:15:15Z","last_ok_at":null,"alert":true}
+ALERT file: ALERT: 2 consecutive failed ticks since 2026-12-17T16:15:15Z (last reason: no-source); last ok: never
+watcher EXITED rc=0 stdout: check: ak learn is failing: 2 consecutive failed ticks since 2026-12-17T16:15:15Z (last reason: no-source); last ok: never
+-- supervisor drain
+1797524121	2	check	ak-learn-health	check: ak learn is failing: 2 consecutive failed ticks since 2026-12-17T16:15:15Z (last reason: no-source); last ok: never
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 2 --recovery-generation 1794707.1797524121.uIdIxf
+
+=== S8 secondmate home stays silent on a fresh alert
+watcher still running after 15s, stdout: ''; heartbeat age 1s
+
+=== S9 FM_AK_LEARN_DIR set empty turns the check off
+watcher still running after 15s, stdout: ''; heartbeat age 2s
+
+=== S10 control: same state, neither exclusion, alarms
+watcher EXITED rc=0 stdout: check: ak learn is failing: 2 consecutive failed ticks since 2026-12-17T16:15:15Z (last reason: no-source); last ok: never
+1797524157	3	check	ak-learn-health	check: ak learn is failing: 2 consecutive failed ticks since 2026-12-17T16:15:15Z (last reason: no-source); last ok: never
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 3 --recovery-generation 1844322.1797524157.6vjUlJ
+
+=== watcher stderr
