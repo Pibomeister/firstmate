@@ -7212,6 +7212,47 @@ EOF
   pass "read-only SQLite status snapshot serves a multi-crew sweep with zero CLI calls and zero DB writes"
 }
 
+# A fleet snapshot reuses a task's recent observation only while its no-mistakes
+# run is unchanged: new activity text alone keeps the reuse, and a run that ends
+# without any new status line is reported by the very next pass.
+test_fleet_snapshot_reuse_follows_the_run() {
+  local d=$TMP_ROOT/snap-run-reuse head_a head_b first again ended
+  reset_fakes
+  mkdir -p "$d/home/state" "$d/home/data" "$d/home/config" "$d/home/projects"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$d/home/data/backlog.md"
+  make_repo_on_branch "$d/wt" fm/ship-a
+  make_repo_on_branch "$d/wt-b" fm/ship-b
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/home/state/run-reuse.meta" "window=fm:fm-run-reuse" "worktree=$d/wt" "kind=ship" "branch=fm/ship-a"
+  printf 'working [at=1700000000]: validating\n' > "$d/home/state/run-reuse.status"
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  head_a=$(git -C "$d/wt" rev-parse HEAD)
+  head_b=$(git -C "$d/wt-b" rev-parse HEAD)
+  init_full_nm_sqlite "$NM_HOME/state.sqlite" "$d/wt" "$head_a" "$head_b"
+  run_reuse_snapshot() {
+    PATH="$d/fakebin:$PATH" FM_HOME="$d/home" FM_NM_SNAPSHOT_TTL=1 FM_SNAPSHOT_REUSE_SECS=600 \
+      FM_SNAPSHOT_REUSE_MAX_SECS=600 "$ROOT/bin/fm-fleet-snapshot.sh" --json \
+      | jq -c '.tasks[0].current_state | [.state, .observed_at]'
+  }
+  run_reuse_sql() {
+    python3 -c 'import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$NM_HOME/state.sqlite" "$1"
+  }
+  first=$(run_reuse_snapshot)
+  assert_contains "$first" '"parked"' "the first pass did not report the parked run"
+  run_reuse_sql "UPDATE step_results SET last_activity = 'reading another file'"
+  sleep 2
+  again=$(run_reuse_snapshot)
+  [ "$again" = "$first" ] || fail "an unchanged run was observed again: $first -> $again"
+  run_reuse_sql "UPDATE runs SET status = 'failed' WHERE branch = 'fm/ship-a'"
+  sleep 2
+  ended=$(run_reuse_snapshot)
+  assert_contains "$ended" '"failed"' "a run that ended without a status line was still reported from the older observation"
+  pass "a fleet snapshot reuses an observation only while the task's no-mistakes run is unchanged"
+}
+
 # Every home of one account reading one no-mistakes daemon shares its status
 # snapshot (bin/fm-nm-run-lib.sh): a crew read in a second home reuses the
 # first home's capture instead of reading the database again, another daemon's
@@ -8338,6 +8379,7 @@ test_live_ledger_row_after_selection_reports_unknown
 test_unverifiable_run_selection_reports_unknown
 test_legacy_conflicting_run_records_report_unknown
 test_status_snapshot_readonly_and_shared_across_sweep
+test_fleet_snapshot_reuse_follows_the_run
 test_status_snapshot_shared_across_homes_on_one_host
 test_status_snapshot_preserves_parked_question_and_wait
 test_status_snapshot_schema_version_guard_falls_back_to_daemon

@@ -26,6 +26,9 @@ trap cleanup EXIT
 unset FM_HEARTBEAT_BIN TMUX TMUX_PANE HERDR_ENV HERDR_PANE_ID HERDR_SESSION REX_SESSION REX_BLOCK TERM_PROGRAM \
   FM_SUPERVISOR_TARGET FM_SUPERVISOR_BACKEND FM_BACKEND
 unset FM_HEARTBEAT_CYCLE_SECS
+# These cases change a fake worker's answers between back-to-back publishes and
+# assert the published fields, so every publish must observe its tasks again.
+export FM_SNAPSHOT_REUSE_SECS=0
 export PATH="$FAKEBIN:$PATH"
 export CLAUDE_CONFIG_DIR="$TMP_ROOT/claude"
 
