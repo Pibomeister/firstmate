@@ -35,8 +35,8 @@
 # While it waits, it prints a line to stderr whenever its position or the
 # reason it waits changes.
 # --label names the run in status output; it defaults to the command line.
-# Fair share uses the Git origin name, then the common directory or checkout
-# name when no origin is available. Outside Git the project is empty.
+# Fair share uses the origin host and repository path, or the common Git
+# directory when no origin is available. Outside Git the project is empty.
 # --max-wait-secs bounds the wait for admission (default 1200, 20 minutes; a
 # positive whole number of seconds). A ticket still unserved once that much
 # time has passed since it was taken leaves the line, within a second after
@@ -507,12 +507,30 @@ lock_cleanup() {
 T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_PROJECT="" T_LABEL=""
 
 detect_project() {
-  local url name common top
+  local url name common host path
   url=$(git config --get remote.origin.url 2>/dev/null) || url=""
   if [ -n "$url" ]; then
-    url=${url%/}
-    url=${url%.git}
-    name=${url##*[/:]}
+    url=${url%%[?#]*}
+    case "$url" in
+      *://*)
+        name=${url#*://}
+        host=${name%%/*}
+        path=${name#"$host"}
+        case "$url" in
+          https://*) host=${host%:443} ;;
+          ssh://*) host=${host%:22} ;;
+        esac
+        ;;
+      *:*)
+        host=${url%%:*}
+        path=${url#*:}
+        ;;
+      *) host=""; path=$url ;;
+    esac
+    host=$(printf '%s' "${host##*@}" | tr '[:upper:]' '[:lower:]')
+    [ -z "$host" ] || path=${path#/}
+    path=${path%/}
+    name="${host:+$host/}${path%.git}"
     name=$(printf '%s' "$name" | tr '[:space:]' '_')
     if [ -n "$name" ]; then
       printf '%s\n' "$name"
@@ -527,26 +545,7 @@ detect_project() {
     esac
     common=$(CDPATH='' cd "$common" 2>/dev/null && pwd -P) || common=""
     if [ -n "$common" ]; then
-      name=${common##*/}
-      if [ "$name" = .git ]; then
-        common=${common%/.git}
-        name=${common##*/}
-      else
-        name=${name%.git}
-      fi
-      name=$(printf '%s' "$name" | tr '[:space:]' '_')
-      if [ -n "$name" ]; then
-        printf '%s\n' "$name"
-        return 0
-      fi
-    fi
-  fi
-  top=$(git rev-parse --show-toplevel 2>/dev/null) || top=""
-  if [ -n "$top" ]; then
-    name=${top##*/}
-    name=$(printf '%s' "$name" | tr '[:space:]' '_')
-    if [ -n "$name" ]; then
-      printf '%s\n' "$name"
+      printf '%s' "$common" | tr '[:space:]' '_'
       return 0
     fi
   fi

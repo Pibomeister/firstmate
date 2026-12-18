@@ -2427,7 +2427,8 @@ changed_bound_fixture() {  # <repo> <script>...
   # unrecorded, so the log holds only the bounds the scripts received.
   cat >"$repo/bin/fm-timeout-lib.sh" <<'SH'
 fm_run_timed() {
-  printf '%s\n' "$*" >>"$BOUND_LOG"
+  local args="$*"
+  printf '%s\n' "${args//$'\n'/ }" >>"$BOUND_LOG"
   shift
   "$@"
 }
@@ -3203,7 +3204,7 @@ SH
   [ -s "$tmp/ssh-exec.log" ] || fail "broad selection above the offload threshold was not offloaded: $(cat "$tmp/offload.err")"
   exec_line=$(cat "$tmp/ssh-exec.log")
   case "$exec_line" in
-    *"FM_TEST_QUEUE_REMOTE_PROJECT='firstmate' bash "*"fm-test-queue.sh' run -- 'bash' '/tmp/fm-test-offload."*"/repo/bin/fm-test-run.sh' '--family' 'pure-contract-unit'"*) ;;
+    *"FM_TEST_QUEUE_REMOTE_PROJECT='example.invalid/owner/firstmate' bash "*"fm-test-queue.sh' run -- 'bash' '/tmp/fm-test-offload."*"/repo/bin/fm-test-run.sh' '--family' 'pure-contract-unit'"*) ;;
     *) fail "the offloaded command must name bash and the remote copy of the runner: $exec_line" ;;
   esac
   case "$exec_line" in
@@ -3235,7 +3236,7 @@ SH
 }
 
 test_queued_runs_default_to_900s_per_script_timeout_and_label_timeouts() {
-  local tmp repo probe spool qenv bound rc
+  local tmp repo probe spool qenv bound rc jobs
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-queue-timeout.XXXXXX")
   repo="$tmp/repo"
   probe="$tmp/probe"
@@ -3249,7 +3250,8 @@ test_queued_runs_default_to_900s_per_script_timeout_and_label_timeouts() {
   # Recording timeout helper: logs the bound passed to fm_run_timed.
   cat >"$repo/bin/fm-timeout-lib.sh" <<'SH'
 fm_run_timed() {
-  printf '%s\n' "$*" >>"$BOUND_LOG"
+  local args="$*"
+  printf '%s\n' "${args//$'\n'/ }" >>"$BOUND_LOG"
   shift
   "$@"
 }
@@ -3309,56 +3311,63 @@ SH
   # 5. Real timeout under the queue labels timed-out scripts as timed_out,
   #    distinct from failed, in markers, summary, family summary, and JSON.
   cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
-  cat >"$repo/tests/fm-pass.test.sh" <<'SH'
+  cat >"$repo/tests/fm-brief.test.sh" <<'SH'
 #!/usr/bin/env bash
 echo "ok - passed"
 SH
-  cat >"$repo/tests/fm-fail.test.sh" <<'SH'
+  cat >"$repo/tests/fm-kimi-harness.test.sh" <<'SH'
 #!/usr/bin/env bash
 echo "not ok - assertion failure"
 exit 1
 SH
-  cat >"$repo/tests/fm-hang.test.sh" <<'SH'
+  printf 'exit 124\n' >"$repo/tests/fm-lint.test.sh"
+  cat >"$repo/tests/fm-muse-harness.test.sh" <<'SH'
 #!/usr/bin/env bash
 echo "ok - hanging"
 sleep 600
 SH
-  chmod +x "$repo/tests/fm-pass.test.sh" "$repo/tests/fm-fail.test.sh" "$repo/tests/fm-hang.test.sh"
-  set +e
-  queue_fixture_run FM_TEST_QUEUE_DIR="$spool" FM_TEST_QUEUE_LOAD_FILE="$tmp/load" \
-    "$repo/bin/fm-test-queue.sh" run -- \
-    "$repo/bin/fm-test-run.sh" --per-script-timeout-secs 2 --jobs 1 --json "$tmp/mixed.json" \
-    tests/fm-pass.test.sh tests/fm-fail.test.sh tests/fm-hang.test.sh \
-    >"$tmp/mixed.out" 2>"$tmp/mixed.err"
-  rc=$?
-  set -e
-  [ "$rc" -ne 0 ] || fail "a run with a failure and a timeout must exit non-zero"
-  grep -Eq '^FM_TEST_END .+ tests/fm-pass\.test\.sh exit=0 duration_ms=[0-9]+ gate_skip=false timed_out=false$' "$tmp/mixed.out" \
-    || fail "passing script END line wrong: $(cat "$tmp/mixed.out")"
-  grep -Eq '^FM_TEST_END .+ tests/fm-fail\.test\.sh exit=1 duration_ms=[0-9]+ gate_skip=false timed_out=false$' "$tmp/mixed.out" \
-    || fail "failing script END line wrong: $(cat "$tmp/mixed.out")"
-  grep -Eq '^FM_TEST_END .+ tests/fm-hang\.test\.sh exit=124 duration_ms=[0-9]+ gate_skip=false timed_out=true$' "$tmp/mixed.out" \
-    || fail "timed-out script END line must say timed_out=true: $(cat "$tmp/mixed.out")"
-  grep -Fq 'FM_TEST_SUMMARY total=3 failed=1 skipped_gate=0 timed_out=1' "$tmp/mixed.out" \
-    || fail "mixed run summary did not separate timed_out from failed: $(cat "$tmp/mixed.out")"
-  grep -Fq 'FM_TEST_SUMMARY_FAMILY family=unclassified count=3 ' "$tmp/mixed.out" \
-    || fail "family summary missing: $(cat "$tmp/mixed.out")"
-  grep -Eq 'FM_TEST_SUMMARY_FAMILY family=unclassified count=3 duration_ms=[0-9]+ failed=1 timed_out=1$' "$tmp/mixed.out" \
-    || fail "family summary did not separate timed_out from failed: $(cat "$tmp/mixed.out")"
-  python3 - "$tmp/mixed.json" <<'PY' || fail "mixed run JSON timed_out accounting is wrong"
+  chmod +x "$repo/tests/fm-lint.test.sh" "$repo/tests/fm-brief.test.sh" "$repo/tests/fm-kimi-harness.test.sh" "$repo/tests/fm-muse-harness.test.sh"
+  for jobs in 1 2; do
+    set +e
+    queue_fixture_run FM_TEST_QUEUE_DIR="$spool" FM_TEST_QUEUE_LOAD_FILE="$tmp/load" \
+      "$repo/bin/fm-test-queue.sh" run -- \
+      "$repo/bin/fm-test-run.sh" --per-script-timeout-secs 2 --jobs "$jobs" --json "$tmp/mixed.json" \
+      tests/fm-brief.test.sh tests/fm-kimi-harness.test.sh tests/fm-lint.test.sh tests/fm-muse-harness.test.sh \
+      >"$tmp/mixed.out" 2>"$tmp/mixed.err"
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "a run with a failure and a timeout must exit non-zero"
+    grep -Eq '^FM_TEST_END .+ tests/fm-brief\.test\.sh exit=0 duration_ms=[0-9]+ gate_skip=false timed_out=false$' "$tmp/mixed.out" \
+      || fail "passing script END line wrong: $(cat "$tmp/mixed.out")"
+    grep -Eq '^FM_TEST_END .+ tests/fm-kimi-harness\.test\.sh exit=1 duration_ms=[0-9]+ gate_skip=false timed_out=false$' "$tmp/mixed.out" \
+      || fail "failing script END line wrong: $(cat "$tmp/mixed.out")"
+    grep -Eq '^FM_TEST_END .+ tests/fm-lint\.test\.sh exit=124 .* timed_out=false$' "$tmp/mixed.out" \
+      || fail "a script's own exit 124 must remain a failure: $(cat "$tmp/mixed.out")"
+    grep -Eq '^FM_TEST_END .+ tests/fm-muse-harness\.test\.sh exit=124 duration_ms=[0-9]+ gate_skip=false timed_out=true$' "$tmp/mixed.out" \
+      || fail "timed-out script END line must say timed_out=true: $(cat "$tmp/mixed.out")"
+    grep -Fq 'FM_TEST_SUMMARY total=4 failed=2 skipped_gate=0 timed_out=1' "$tmp/mixed.out" \
+      || fail "mixed run summary did not separate timed_out from failed: $(cat "$tmp/mixed.out")"
+    grep -Fq 'FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=4 ' "$tmp/mixed.out" \
+      || fail "family summary missing: $(cat "$tmp/mixed.out")"
+    grep -Eq 'FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=4 duration_ms=[0-9]+ failed=2 timed_out=1$' "$tmp/mixed.out" \
+      || fail "family summary did not separate timed_out from failed: $(cat "$tmp/mixed.out")"
+    python3 - "$tmp/mixed.json" <<'PY' || fail "mixed run JSON timed_out accounting is wrong"
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
-assert doc["summary"]["total"] == 3, doc["summary"]
-assert doc["summary"]["failed"] == 1, doc["summary"]
+assert doc["summary"]["total"] == 4, doc["summary"]
+assert doc["summary"]["failed"] == 2, doc["summary"]
 assert doc["summary"]["timed_out"] == 1, doc["summary"]
 by_path = {s["path"]: s for s in doc["scripts"]}
-assert by_path["tests/fm-pass.test.sh"]["timed_out"] is False
-assert by_path["tests/fm-fail.test.sh"]["timed_out"] is False
-assert by_path["tests/fm-hang.test.sh"]["timed_out"] is True
-assert by_path["tests/fm-hang.test.sh"]["exit"] == 124
-assert doc["families"][0]["failed"] == 1
+assert by_path["tests/fm-brief.test.sh"]["timed_out"] is False
+assert by_path["tests/fm-kimi-harness.test.sh"]["timed_out"] is False
+assert by_path["tests/fm-lint.test.sh"]["exit"] == 124
+assert by_path["tests/fm-lint.test.sh"]["timed_out"] is False
+assert by_path["tests/fm-muse-harness.test.sh"]["timed_out"] is True
+assert by_path["tests/fm-muse-harness.test.sh"]["exit"] == 124
+assert doc["families"][0]["failed"] == 2
 assert doc["families"][0]["timed_out"] == 1
 PY
+  done
 
   rm -rf "$tmp"
   pass "queued runs default to 900s per-script timeout, explicit overrides win, and timed-out scripts are reported distinct from failed"

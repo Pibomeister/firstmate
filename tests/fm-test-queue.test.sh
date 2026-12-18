@@ -2148,34 +2148,39 @@ test_fair_share_reserves_third_slot_when_another_project_waits() {
   new_case fair-share-refusal
   echo slots=3 > "$FM_TEST_QUEUE_DIR/config"
 
+  offload_fixture_repo "$CASE/alpha" https://example.invalid/org-a/api.git
+  offload_fixture_repo "$CASE/alpha-ssh" git@example.invalid:org-a/api
+  offload_fixture_repo "$CASE/alpha-url" ssh://git@EXAMPLE.invalid:22/org-a/api.git/
+  offload_fixture_repo "$CASE/beta" https://example.invalid/org-b/api.git
+
   # Fill all 3 slots first: 2 from alpha and 1 from gamma, so both alpha's
   # third ticket and beta's ticket are already waiting when gamma releases slot 3.
   start_held_project alpha a1; a1=$HELD_PID
-  wait_until "a1 served" status_has '^serving .*project=alpha label=a1$'
-  start_held_project alpha a2; a2=$HELD_PID
-  wait_until "a2 served" status_has '^serving .*project=alpha label=a2$'
+  wait_until "a1 served" status_has '^serving .*project=example[.]invalid/org-a/api label=a1$'
+  start_held_project alpha-ssh a2; a2=$HELD_PID
+  wait_until "a2 served" status_has '^serving .*project=example[.]invalid/org-a/api label=a2$'
   start_held_project gamma c1; c1=$HELD_PID
-  wait_until "c1 served" status_has '^serving .*project=gamma label=c1$'
+  wait_until "c1 served" status_has '^serving .*project=example[.]invalid/org/gamma label=c1$'
 
   # alpha's 3rd ticket arrives BEFORE beta's ticket.
-  start_held_project alpha a3; a3=$HELD_PID
-  wait_until "a3 waiting at position 1" status_has '^waiting position=1 .*project=alpha label=a3$'
+  start_held_project alpha-url a3; a3=$HELD_PID
+  wait_until "a3 waiting at position 1" status_has '^waiting position=1 .*project=example[.]invalid/org-a/api label=a3$'
   start_held_project beta b1; b1=$HELD_PID
-  wait_until "b1 waiting at position 2" status_has '^waiting position=2 .*project=beta label=b1$'
+  wait_until "b1 waiting at position 2" status_has '^waiting position=2 .*project=example[.]invalid/org-b/api label=b1$'
 
   # Free slot 3: alpha already holds 2 of 3 slots and beta is waiting, so
   # beta MUST get slot 3 while alpha's a3 stays waiting.
   release c1
   wait "$c1"
-  wait_until "beta admitted into third slot" status_has '^serving .*project=beta label=b1$'
+  wait_until "beta admitted into third slot" status_has '^serving .*project=example[.]invalid/org-b/api label=b1$'
   wait_until "beta workload started" file_exists "$CASE/started-b1"
   assert_absent "$CASE/started-a3" "alpha took all 3 slots while beta was waiting"
-  status_has '^waiting position=1 .*project=alpha label=a3$' || fail "a3 did not stay waiting while beta held slot 3"
+  status_has '^waiting position=1 .*project=example[.]invalid/org-a/api label=a3$' || fail "a3 did not stay waiting while beta held slot 3"
 
   # Once beta finishes and no other project waits, alpha's a3 takes slot 3.
   release b1
   wait "$b1"
-  wait_until "a3 served after beta left" status_has '^serving .*project=alpha label=a3$'
+  wait_until "a3 served after beta left" status_has '^serving .*project=example[.]invalid/org-a/api label=a3$'
   wait_until "a3 workload started" file_exists "$CASE/started-a3"
   release a1; release a2; release a3
   wait "$a1" "$a2" "$a3"
@@ -2187,20 +2192,20 @@ test_fair_share_reserves_third_slot_when_another_project_waits() {
   echo slots=3 > "$FM_TEST_QUEUE_DIR/config"
   echo 1 > "$CASE/load"
   start_held_project alpha a1; a1=$HELD_PID
-  wait_until "reason a1 served" status_has '^serving .*project=alpha label=a1$'
+  wait_until "reason a1 served" status_has '^serving .*project=example[.]invalid/org/alpha label=a1$'
   start_held_project alpha a2; a2=$HELD_PID
-  wait_until "reason a2 served" status_has '^serving .*project=alpha label=a2$'
+  wait_until "reason a2 served" status_has '^serving .*project=example[.]invalid/org/alpha label=a2$'
   echo 20 > "$CASE/load"
   start_held_project alpha a3; a3=$HELD_PID
-  wait_until "reason a3 waiting on load" status_has '^waiting position=1 .*project=alpha label=a3$'
+  wait_until "reason a3 waiting on load" status_has '^waiting position=1 .*project=example[.]invalid/org/alpha label=a3$'
   start_held_project beta b1; b1=$HELD_PID
-  wait_until "reason b1 waiting" status_has '^waiting position=2 .*project=beta label=b1$'
-  wait_until "a3 reports fair-share wait" grep -Fq "fair share: project alpha holds 2 of 3 slot(s) while another project waits" "$CASE/stderr"
+  wait_until "reason b1 waiting" status_has '^waiting position=2 .*project=example[.]invalid/org/beta label=b1$'
+  wait_until "a3 reports fair-share wait" grep -Fq "fair share: project example.invalid/org/alpha holds 2 of 3 slot(s) while another project waits" "$CASE/stderr"
   echo 1 > "$CASE/load"
-  wait_until "reason b1 admitted ahead of a3" status_has '^serving .*project=beta label=b1$'
+  wait_until "reason b1 admitted ahead of a3" status_has '^serving .*project=example[.]invalid/org/beta label=b1$'
   assert_absent "$CASE/started-a3" "alpha took the third slot when load dropped while beta waited"
   release b1; wait "$b1"
-  wait_until "reason a3 admitted once alone" status_has '^serving .*project=alpha label=a3$'
+  wait_until "reason a3 admitted once alone" status_has '^serving .*project=example[.]invalid/org/alpha label=a3$'
   release a1; release a2; release a3
   wait "$a1" "$a2" "$a3"
   line_is_empty || fail "fair-share reason case left tickets behind"
@@ -2240,15 +2245,15 @@ test_fair_share_allows_all_slots_when_no_other_project_waits_and_detects_git_wor
   git -C "$CASE/main-checkout" worktree add -q -b wt-branch "$wt2" HEAD || fail "linked checkout setup failed"
 
   FM_TEST_QUEUE_DIR=$source_spool start_held_project main-checkout ga1; a1=$HELD_PID
-  wait_until "ga1 served remotely" status_has '^serving .*project=alpha .*ga1$'
+  wait_until "ga1 served remotely" status_has '^serving .*project=example[.]invalid/org/alpha .*ga1$'
   FM_TEST_QUEUE_DIR=$source_spool start_held_project linked-checkout ga2; a2=$HELD_PID
-  wait_until "linked checkout served remotely" status_has '^serving .*project=alpha .*ga2$'
+  wait_until "linked checkout served remotely" status_has '^serving .*project=example[.]invalid/org/alpha .*ga2$'
   start_held_project gamma gc1; c1=$HELD_PID
-  wait_until "gc1 served" status_has '^serving .*project=gamma label=gc1$'
+  wait_until "gc1 served" status_has '^serving .*project=example[.]invalid/org/gamma label=gc1$'
   FM_TEST_QUEUE_DIR=$source_spool start_held_project main-checkout ga3; a3=$HELD_PID
-  wait_until "ga3 waiting remotely" status_has '^waiting position=1 .*project=alpha .*ga3$'
+  wait_until "ga3 waiting remotely" status_has '^waiting position=1 .*project=example[.]invalid/org/alpha .*ga3$'
   start_held_project beta gb1; b1=$HELD_PID
-  wait_until "gb1 waiting" status_has '^waiting position=2 .*project=beta label=gb1$'
+  wait_until "gb1 waiting" status_has '^waiting position=2 .*project=example[.]invalid/org/beta label=gb1$'
 
   release gc1; wait "$c1"
   wait_until "beta admitted on remote host" file_exists "$CASE/started-gb1"

@@ -3555,14 +3555,23 @@ run_script_bounded() {  # <script> <out> <stream> <id> <bound> <kind>
   . "$ROOT/tests/git-config-helpers.sh" || return
   local rc stream_pipe tee_pid
   set +e
-  if [ "$stream" -eq 1 ]; then
-    if [ "$bound" -gt 0 ]; then
-      # Expansion is intentionally deferred to the child bash passed to -c.
-      # shellcheck disable=SC2016
-      run_timed_script "$bound" bash -c \
-        'bash "$1" 2>&1 | tee "$2"; exit "${PIPESTATUS[0]}"' _ "$script" "$out"
-      rc=$?
-    elif [ "$SCRIPT_GROUPS" -eq 1 ]; then
+  if [ "$bound" -gt 0 ]; then
+    : >"$out"
+    # shellcheck disable=SC2016
+    run_timed_script "$bound" bash -c '
+      if [ "$3" = 1 ]; then
+        bash "$1" 2>&1 | tee "$2"
+        rc=${PIPESTATUS[0]}
+      else
+        bash "$1" >"$2" 2>&1
+        rc=$?
+      fi
+      if [ "$rc" = 124 ]; then : >"$2.exit124"; fi
+      exit "$rc"
+    ' _ "$script" "$out" "$stream"
+    rc=$?
+  elif [ "$stream" -eq 1 ]; then
+    if [ "$SCRIPT_GROUPS" -eq 1 ]; then
       # tee stays in the runner's group and reads a pipe, so a script that
       # signals its own group cannot cut its captured output short.
       stream_pipe="$RUN_TMP/stream.$id"
@@ -3582,15 +3591,6 @@ run_script_bounded() {  # <script> <out> <stream> <id> <bound> <kind>
       bash "$script" 2>&1 | tee "$out"
       rc=${PIPESTATUS[0]}
     fi
-  elif [ "$bound" -gt 0 ]; then
-    # The bounded command opens the capture itself, so a line bash prints
-    # while job control forks it reaches the runner's stderr, never the
-    # script's output, where it would hide a first-line gate skip.
-    : >"$out"
-    # Expansion is intentionally deferred to the child bash passed to -c.
-    # shellcheck disable=SC2016
-    run_timed_script "$bound" bash -c 'exec bash "$1" >"$2" 2>&1' _ "$script" "$out"
-    rc=$?
   elif [ "$SCRIPT_GROUPS" -eq 1 ]; then
     run_script_group "$id" bash "$script" >"$out" 2>&1
     rc=$?
@@ -3598,7 +3598,7 @@ run_script_bounded() {  # <script> <out> <stream> <id> <bound> <kind>
     bash "$script" >"$out" 2>&1
     rc=$?
   fi
-  if [ "$bound" -gt 0 ] && [ "$rc" -eq 124 ]; then
+  if [ "$bound" -gt 0 ] && [ "$rc" -eq 124 ] && [ ! -e "$out.exit124" ]; then
     LAST_SCRIPT_TIMED_OUT=$QUEUED_RUN
     if [ "$kind" = suite ]; then
       printf 'not ok - %s reached the suite bound of %ss and was terminated\n' \
