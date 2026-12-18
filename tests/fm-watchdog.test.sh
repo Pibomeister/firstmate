@@ -3237,8 +3237,10 @@ SH
   # A Codex owner proven by its session id stays live after its lock pid exits.
   make_home $'Captain session\n> '
   transcript 3000 "Working." "Testing." "Green."
-  # macOS hides a platform binary's environment, so the bound process is python.
-  ( env CODEX_THREAD_ID="$SID" CODEX_SESSION_ID="$SID" python3 -c 'import time; time.sleep(100000)' "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/bound" )
+  # macOS hides a platform binary's environment, and the owner scan accepts
+  # only a harness session, so the bound process is node running a codex script.
+  printf 'setInterval(() => {}, 1e9);\n' > "$H/codex.js"
+  ( env CODEX_THREAD_ID="$SID" CODEX_SESSION_ID="$SID" node "$H/codex.js" "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/bound" )
   bound=$(cat "$H/bound")
   LOCK_PIDS="$LOCK_PIDS $bound"
   for _ in $(seq 1 20); do python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$SID" && break; sleep 0.1; done
