@@ -5919,6 +5919,8 @@ test_tmux_socket_holder_under_worktree_is_spared() {
   kill -KILL "$pid" 2>/dev/null || true
   rm -rf "$tmuxtmp"
   expect_code 0 "$rc" "tmux-socket-holder-spared: teardown should still succeed"
+  assert_grep "sparing terminal server process $pid" "$case_dir/stderr" \
+    "tmux-socket-holder-spared: teardown did not report sparing the socket holder"
   pass "a process holding a socket in the tmux socket directory is spared by teardown's working-directory reap"
 }
 

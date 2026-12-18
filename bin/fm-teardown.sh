@@ -374,9 +374,10 @@
 #     roots are unique per task and never
 #     shared, so this can never reach another task's or the primary's
 #     processes. A terminal server (a tmux process, or one holding a socket in
-#     the user's tmux socket directory) is spared even when its working
-#     directory is there, because a tmux server keeps the directory of the
-#     client that first started it and hosts every lane's panes.
+#     the user's tmux socket directory), or a process that cannot be
+#     classified, is spared even when its working directory is there,
+#     because a tmux server keeps the directory of the client that first
+#     started it and hosts every lane's panes.
 #     Idempotent: nothing left to find is a silent no-op.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
@@ -2822,47 +2823,67 @@ reap_task_backend_process_group() {  # <label>
   fi
 }
 
-# task_terminal_server <pid>: true when the process is a tmux server or client,
+# task_terminal_server <pid>: 0 when the process is a tmux server or client,
 # or holds a Unix socket in this user's tmux socket directory
-# (${TMUX_TMPDIR:-/tmp}/tmux-<uid>). A tmux server keeps the working directory
-# of the client that first started it, so one started from inside a task copy
-# would otherwise be reaped with that copy, taking every lane's pane with it.
+# (${TMUX_TMPDIR:-/tmp}/tmux-<uid>); 1 when it is neither; 2 when either
+# lookup fails, which the reap treats like a terminal server and never
+# signals. lsof exits 1 with no error output for a process with no Unix
+# socket, so only error output marks its lookup as failed. A tmux server keeps
+# the working directory of the client that first started it, so one started
+# from inside a task copy would otherwise be reaped with that copy, taking
+# every lane's pane with it.
 task_terminal_server() {  # <pid>
-  local comm dir dir_p line
-  comm=$(ps -o comm= -p "$1" 2>/dev/null) || return 1
+  local comm dir dir_p line out err rc=0
+  comm=$(ps -o comm= -p "$1" 2>/dev/null) || {
+    kill -0 "$1" 2>/dev/null || return 1
+    return 2
+  }
   comm=${comm##*/}
   case "$comm" in tmux|tmux:*) return 0 ;; esac
   dir=${TMUX_TMPDIR:-/tmp}
   dir="${dir%/}/tmux-$(id -u)"
   dir_p=$(cd "$dir" 2>/dev/null && pwd -P) || dir_p=$dir
+  err=$(mktemp "${TMPDIR:-/tmp}/fm-teardown-lsof.XXXXXX") || return 2
+  out=$(LC_ALL=C lsof -w -a -p "$1" -U -Fn 2> "$err") || rc=$?
+  if [ -s "$err" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; }; then
+    rm -f "$err"
+    return 2
+  fi
+  rm -f "$err"
   while IFS= read -r line; do
     case "$line" in "n$dir"/*|"n$dir_p"/*) return 0 ;; esac
   done <<EOF
-$(lsof -w -a -p "$1" -U -Fn 2>/dev/null)
+$out
 EOF
   return 1
 }
 
 TASK_SPARED_PIDS=
 # task_reap_pids_under_roots <dir>...: task_pids_under_roots with every
-# terminal server removed from TASK_PIDS, reporting each spared pid once.
+# terminal server, and every process task_terminal_server cannot classify,
+# removed from TASK_PIDS, reporting each spared pid once.
 task_reap_pids_under_roots() {
-  local pid kept=""
+  local pid kept="" verdict
   task_pids_under_roots "$@" || return 1
   while IFS= read -r pid; do
     [ -n "$pid" ] || continue
-    if task_terminal_server "$pid"; then
-      case " $TASK_SPARED_PIDS " in
-        *" $pid "*) ;;
-        *)
-          TASK_SPARED_PIDS="$TASK_SPARED_PIDS $pid"
+    verdict=0
+    task_terminal_server "$pid" || verdict=$?
+    case "$verdict" in
+      1) kept="$kept
+$pid"; continue ;;
+    esac
+    case " $TASK_SPARED_PIDS " in
+      *" $pid "*) ;;
+      *)
+        TASK_SPARED_PIDS="$TASK_SPARED_PIDS $pid"
+        if [ "$verdict" -eq 0 ]; then
           echo "teardown: sparing terminal server process $pid whose working directory is under the task's copy for $ID" >&2
-          ;;
-      esac
-      continue
-    fi
-    kept="$kept
-$pid"
+        else
+          echo "teardown: not signalling process $pid under the task's copy for $ID: cannot confirm it is not a terminal server" >&2
+        fi
+        ;;
+    esac
   done <<EOF
 $TASK_PIDS
 EOF
@@ -2873,8 +2894,8 @@ EOF
 # - both unique per task and never shared - before either is removed. TERM
 # first, then KILL after a short grace period for anything still alive; a
 # process that exits on its own between the two passes is simply absent from
-# the recheck. A terminal server (task_terminal_server) is never signalled and
-# does not block removal. A missing lsof uses the backend process-group
+# the recheck. A terminal server (task_terminal_server), or a process it
+# cannot classify, is never signalled and does not block removal. A missing lsof uses the backend process-group
 # fallback; an lsof scan error refuses before destructive teardown.
 reap_task_worktree_processes() {  # <label> <dir>...
   local label=$1 pids pid identity current_pids i pass=1 max_passes=3
