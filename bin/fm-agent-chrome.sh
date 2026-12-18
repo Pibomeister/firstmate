@@ -171,22 +171,30 @@ check_root() {
 # The lock file is created with O_NOFOLLOW|O_EXCL, opened read-only, and never
 # written, so no symlink or hard link at its path can change another file. The
 # open descriptor must be the same single-link regular file the path names
-# without following a symlink, so a path swapped before the open is refused.
+# without following a symlink, before and after flock(2), so a path swapped
+# around the open or the lock is refused. ponytail: bash has no openat(2), so
+# a parent directory swapped for a symlink between the second parent check and
+# the open could still direct the open (never a write) elsewhere; that needs
+# a concurrent actor renaming directories under the user's Library.
 acquire_lock() {
   check_path "${LOCK%/*}"
   /bin/mkdir -p "${LOCK%/*}" || die "could not create the agent Chrome lock parent"
   /usr/bin/perl -MFcntl -e 'sysopen(my $f, $ARGV[0], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or $!{EEXIST} or exit 1' "$LOCK" ||
     die "could not create the agent Chrome lock at $LOCK"
+  # The parent is checked again now that the file exists, so a parent swapped
+  # for a symlink after the first check is refused before the lock is used.
+  check_path "${LOCK%/*}"
   # Checked before the open too, so a symlink to a FIFO cannot block it.
   [ -f "$LOCK" ] && [ ! -L "$LOCK" ] || die "refusing agent Chrome lock at $LOCK: not a regular file"
   exec 9<"$LOCK" || die "could not open the agent Chrome lock at $LOCK"
   /usr/bin/perl -MFcntl=:flock -e '
     open(my $f, "<&=", 9) or exit 2;
-    my @fd = stat($f) or exit 2;
-    my @path = lstat($ARGV[0]) or exit 2;
-    exit 2 unless -f _ && $fd[0] == $path[0] && $fd[1] == $path[1] && $fd[3] == 1;
+    sub same { my @fd = stat($f) or return 0; my @path = lstat($ARGV[0]) or return 0;
+      -f _ && $fd[0] == $path[0] && $fd[1] == $path[1] && $fd[3] == 1 }
+    same() or exit 2;
     my $wait = $ARGV[1];
     until (flock($f, LOCK_EX | LOCK_NB)) { exit 1 if $wait-- <= 0; sleep 1 }
+    same() or exit 2;
   ' "$LOCK" "$WAIT"
   case $? in
     0) ;;
