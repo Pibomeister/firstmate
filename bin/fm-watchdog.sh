@@ -1859,6 +1859,10 @@ wd_restart_run() {  # <symptom>
     # The handoff never reaches a second mate, so it cannot run pickup; its own
     # session start proves the takeover instead, and wd_reconcile_pending closes the row.
     wd_rec "$id" "$symptom" restart pending "second mate relaunch through its parent; pickup=session-start old_pid=$O_LOCK_PID handoff=$handoff"
+    if [ "$O_ALIVE" = 0 ] && ! wd_holder_still_dead "$O_HOME/state"; then
+      wd_rec "$id" "$symptom" restart failed "lock holder changed or came back before the relaunch; nothing launched"
+      return 0
+    fi
     WD_RESTARTED=1
     if ! FM_HOME=$O_PARENT fm_run_timed "$(cfgi relaunch-timeout-secs 900)" "$SCRIPT_DIR/fm-control.sh" "$O_ID" relaunch --note-file "$handoff" >/dev/null 2>&1; then
       wd_rec "$id" "$symptom" restart failed "fm-control relaunch refused or failed"

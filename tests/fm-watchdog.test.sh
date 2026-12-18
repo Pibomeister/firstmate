@@ -370,6 +370,8 @@ SH
   jq -n --arg t "$T" --arg s "$SID" --argjson e "$BASE" --argjson p "$LOCKPID" \
     '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
     > "$H/state/heartbeat.json"
+  # An unconfigured home pages the platform default; route every page to a log.
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
   printf 'mode=act\nclaude-config-dirs=%s\nkey-settle-secs=1\nmodels=\nquota-guard=off\nmemory-guard=off\nheartbeat-frozen-secs=0\n%s\n' "$H/claude" "$extra" > "$H/config/watchdog"
   # A loaded host can start the agent late; a blank pane would read as an
   # unknown composer and silently change what a pass decides.
