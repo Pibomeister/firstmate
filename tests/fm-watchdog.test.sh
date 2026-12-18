@@ -9711,7 +9711,7 @@ restart-command=$TMP_ROOT/fake-captain.sh"
 }
 
 test_dead_captain_restart_backs_off() {
-  local spec n held go
+  local spec n held go home
   # <restarts today> <seconds since the last restart: held> <...: restarts>
   for spec in "1 30 70" "2 200 320" "3 800 920"; do
     read -r n held go <<< "$spec"
@@ -9730,6 +9730,22 @@ restart-command=$TMP_ROOT/fake-captain.sh"
     assert_equals 1 "$(ledger_rows agent-gone restart pending)" "$spec: the restart runs once the backoff passed: $(ledger | cut -f5-8)"
     wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
   done
+  # A live restart whose stop failed launched nothing, so it is no restart either.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 300 "Working." "Testing." "Green."
+  home=$(cd -P "$H" && pwd -P)
+  mkdir -p "$H/state/watchdog"
+  for n in 1 2; do
+    printf '%s\tf%s\t%s\thome\tfrozen\trestart\tpending\ttoken=ab old_pid=1\n%s\tf%s\t%s\thome\tfrozen\trestart\tfailed\told session pid 1 did not stop on TERM; left running, nothing launched\n' \
+      "$((BASE - 100 * n))" "$n" "$home" "$((BASE - 100 * n + 30))" "$n" "$home" >> "$H/state/watchdog/actions.tsv"
+  done
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "failed stops do not hold the first dead-holder restart: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+
   # Dry-run passes record what they would do, and none of them is a restart.
   make_home $'Captain session\n> ' "mode=dry-run
 restart=on

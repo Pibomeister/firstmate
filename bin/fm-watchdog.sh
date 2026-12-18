@@ -1530,6 +1530,21 @@ wd_dead_backoff() {
     END { if (!c) { print 900; exit } i = n < 1 ? 1 : (n > c ? c : n); print v[i] }'
 }
 
+# wd_launched_restarts <since>: prints "<count> <last-epoch>" for this home's
+# restarts that went past the stop, counting those started since <since>. A
+# restart whose own failed row says nothing was launched is not one.
+wd_launched_restarts() {
+  [ -f "$LEDGER" ] || { printf '0 \n'; return 0; }
+  awk -F'\t' -v h="$O_HOME" -v since="$1" '
+    $3 == h && $6 == "restart" && $7 == "pending" { at[$2] = $1; next }
+    $3 == h && $6 == "restart" && $7 == "failed" && $8 ~ /(nothing|not) launched/ { delete at[$2] }
+    END {
+      n = 0; last = ""
+      for (i in at) { if (at[i] >= since) n++; if (last == "" || at[i] > last) last = at[i] }
+      print n, last
+    }' "$LEDGER"
+}
+
 # wd_dead_restart_gate: a dead lock holder is always restarted. The escalation
 # file, max-restarts, and restart-secs brake only the stopping of a live
 # session, and a dead holder never writes an escalation; its brake is the
@@ -1545,9 +1560,9 @@ wd_dead_restart_gate() {
     wd_rate_open agent-gone restart "$(cfgi restart-secs 7200)" && wd_rec "$id" agent-gone restart refused "restart is off; the lock holder is dead"
     return 1
   fi
-  # Only started restarts count: a dry-run record is not a restart.
-  count=$(fm_wd_count_since "$LEDGER" "$O_HOME" '*' restart '^pending$' "$((now - 86400))")
-  last=$(fm_wd_last_epoch "$LEDGER" "$O_HOME" '*' restart '^pending$')
+  # Only launched restarts count: a dry-run record or a stop that failed is not one.
+  read -r count last <<< "$(wd_launched_restarts "$((now - 86400))")"
+  count=${count:-0}
   wait=$(wd_dead_backoff "$count")
   if [ -n "$last" ] && [ $((now - last)) -lt "$wait" ]; then
     wd_gap "lock holder is dead; restart backs off until ${wait}s after the last restart ($((now - last))s ago)"
@@ -1899,7 +1914,7 @@ wd_restart_run() {  # <symptom>
       i=0
       while wd_pid_alive "$pid" && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
       if wd_pid_alive "$pid"; then
-        wd_rec "$id" "$symptom" restart failed "old session pid $pid did not stop on TERM; left running"
+        wd_rec "$id" "$symptom" restart failed "old session pid $pid did not stop on TERM; left running, nothing launched"
         return 0
       fi
     fi
