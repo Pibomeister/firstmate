@@ -761,15 +761,16 @@ test_inbox_events_leave_completion_visible() {
         "$ROOT/bin/fm-busy-event.sh" apply "$d" task idle --gen "$gen" --source claude-hook --event stop
         assert_contains "$(PATH="$d:$PATH" GIT_CEILING_DIRECTORIES="$d" FM_HOME="$d" FM_STATE_OVERRIDE="$d" FM_CREW_STATE_NO_FORGE=1 \
           "$ROOT/bin/fm-crew-state.sh" task)" "state: $terminal " "late acknowledgement hid $terminal from crew state"
-        (
-          export FM_HOME="$d" FM_STATE_OVERRIDE="$d" FM_CONTROL_BIN=/usr/bin/true
-          . "$ROOT/bin/fm-watch.sh"
+        FM_HOME="$d" FM_STATE_OVERRIDE="$d" FM_CONTROL_BIN=/usr/bin/true bash -u -c '
+          root=$1 d=$2
+          set --
+          . "$root/bin/fm-watch.sh"
           crew_auto_relaunch fm-task task 300 dead s1 && exit 1
           [ ! -e "$d/.crew-relaunch-task" ] || exit 1
-          printf 'working: resumed\n' >> "$d/task.status"
+          printf "working: resumed\n" >> "$d/task.status"
           crew_auto_relaunch fm-task task 300 dead s1
           [ -s "$d/.crew-relaunch-task" ]
-        ) || fail "automatic relaunch must wait for worker progress after $terminal"
+        ' _ "$ROOT" "$d" || fail "automatic relaunch must wait for worker progress after $terminal"
       else
         printf 'working: resumed\n' >> "$d/task.status"
       fi
