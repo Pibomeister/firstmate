@@ -2849,8 +2849,7 @@ reap_task_backend_process_group() {  # <label>
 # or holds a Unix socket in this user's tmux socket directory
 # (${TMUX_TMPDIR:-/tmp}/tmux-<uid>); 1 when it is neither; 2 when either
 # lookup fails, which the reap treats like a terminal server and never
-# signals. lsof exits 1 with no error output for a process with no Unix
-# socket, so only error output marks its lookup as failed. A tmux server keeps
+# signals. A tmux server keeps
 # the working directory of the client that first started it, so one started
 # from inside a task copy would otherwise be reaped with that copy, taking
 # every lane's pane with it.
@@ -2865,22 +2864,19 @@ task_terminal_server() {  # <pid>
   dir=${TMUX_TMPDIR:-/tmp}
   dir="${dir%/}/tmux-$(id -u)"
   dir_p=$(cd "$dir" 2>/dev/null && pwd -P) || dir_p=$dir
+  # One query lists every descriptor of the process. Every live process has a
+  # cwd, so only a clean exit 0 that includes the cwd record is a complete
+  # answer; anything else leaves the process unclassified.
   err=$(mktemp "${TMPDIR:-/tmp}/fm-teardown-lsof.XXXXXX") || return 2
-  out=$(LC_ALL=C lsof -w -a -p "$1" -U -Fn 2> "$err") || rc=$?
-  if [ -s "$err" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; }; then
+  out=$(LC_ALL=C lsof -w -p "$1" -Ffn 2> "$err") || rc=$?
+  if [ "$rc" -ne 0 ] || [ -s "$err" ]; then
     rm -f "$err"
     return 2
   fi
   rm -f "$err"
-  # lsof also exits 1 on some failures, so an empty socket answer counts only
-  # when lsof can read this same process's cwd.
-  if [ -z "$out" ]; then
-    case "$(LC_ALL=C lsof -w -a -p "$1" -d cwd -Fn 2>/dev/null)" in
-      *"
-n"/*) ;;
-      *) return 2 ;;
-    esac
-  fi
+  case "$out" in *"
+fcwd
+n"/*) ;; *) return 2 ;; esac
   while IFS= read -r line; do
     case "$line" in "n$dir"/*|"n$dir_p"/*) return 0 ;; esac
   done <<EOF
