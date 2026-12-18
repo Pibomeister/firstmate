@@ -7,8 +7,11 @@
 # `pkill -f 'server.js' -U 501` the `-U` and `501` become two more patterns:
 # every tmux-launched Codex carries the socket path /private/tmp/tmux-501/ in
 # its arguments and is killed by that command.
-# This guard denies a pkill or killall invocation that passes -f, or that puts
-# any option after its first pattern. It never executes, sources, evaluates, or
+# This guard denies a pkill or killall invocation that passes -f or --full, or
+# that puts any option after its first pattern. It finds the command in command
+# position - after assignments and wrappers such as sudo, env, xargs or timeout -
+# and also inside sh -c, bash -c, eval, $( ) and backticks, so a word that only
+# mentions pkill, as in echo or grep, is not an invocation. It never executes, sources, evaluates, or
 # expands the command; it only reads it.
 #
 # Usage:
@@ -52,44 +55,129 @@ REASON=$(python3 -I - "$CMD" <<'PY'
 import os
 import re
 import shlex
+import signal
 import sys
 
-cmd = sys.argv[1].replace("\n", ";")
-try:
-    lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()<>")
-    lexer.whitespace_split = True
-    tokens = list(lexer)
-except ValueError:
-    tokens = re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", cmd)
-
-# Options that consume the next word, so that word is not the pattern.
-VALUE_OPTIONS = {
-    "pkill": {"-F", "-G", "-g", "-j", "-M", "-N", "-P", "-s", "-t", "-U", "-u"},
-    "killall": {"-c", "-t", "-u"},
+SEPARATORS = set(";&|()<>")
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+# Wrappers that run the next word as the command, with their value options.
+PREFIXES = {
+    "sudo": {"-u", "-g", "-U", "-C", "-h", "-p", "-r", "-t"},
+    "doas": {"-u", "-C"},
+    "env": {"-u", "-C", "-S"},
+    "xargs": {"-I", "-n", "-P", "-L", "-s", "-E", "-d", "-a", "-J", "-R"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "nice": {"-n"},
+    "command": set(), "exec": set(), "nohup": set(), "builtin": set(), "time": set(),
 }
+# Short option letters that take a value; the rest of the word, or the next word, is that value.
+VALUE_LETTERS = {"pkill": "FGgjMNPstUu", "killall": "ctu"}
+VALUE_LONG = {"--signal", "--euid", "--uid", "--group", "--pgroup", "--parent", "--session",
+              "--terminal", "--ns", "--nslist", "--pidfile", "--runstates", "--env", "--cgroup"}
+SIGNALS = {s.name[3:] for s in signal.Signals}
+FULL = "pkill -f matches every process whose full command line contains the pattern, including other lanes and captains"
 
-for index, token in enumerate(tokens):
-    name = os.path.basename(token.lstrip("`$(\"'"))
-    if name not in VALUE_OPTIONS:
-        continue
+
+def tokenize(text):
+    text = text.replace("\n", ";").replace("`", ";")
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
+        lexer.whitespace_split = True
+        return list(lexer)
+    except ValueError:
+        return re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", text)
+
+
+def simple_commands(tokens):
+    words = []
+    for token in tokens:
+        if token and set(token) <= SEPARATORS:
+            if words:
+                yield words
+            words = []
+        else:
+            words.append(token)
+    if words:
+        yield words
+
+
+def check_kill(name, args):
     pattern_seen = False
     skip = False
-    for word in tokens[index + 1:]:
-        if word and set(word) <= set(";&|()<>"):
-            break
+    for word in args:
         if skip:
             skip = False
             continue
-        if word.startswith("-") and len(word) > 1:
-            if pattern_seen:
-                print(f"{name} has the option {word} after its pattern, and BSD {name} reads it as another pattern")
-                sys.exit(0)
-            if name == "pkill" and not word.startswith("--") and "f" in word[1:]:
-                print("pkill -f matches every process whose full command line contains the pattern, including other lanes and captains")
-                sys.exit(0)
-            skip = word in VALUE_OPTIONS[name]
+        if not (word.startswith("-") and len(word) > 1):
+            pattern_seen = True
             continue
-        pattern_seen = True
+        if pattern_seen:
+            return f"{name} has the option {word} after its pattern, and BSD {name} reads it as another pattern"
+        if word.startswith("--"):
+            if name == "pkill" and word.split("=")[0] == "--full":
+                return FULL
+            skip = word in VALUE_LONG
+            continue
+        body = word[1:]
+        if body.isdigit() or body.upper().removeprefix("SIG") in SIGNALS:
+            continue
+        for position, letter in enumerate(body):
+            if name == "pkill" and letter == "f":
+                return FULL
+            if letter in VALUE_LETTERS[name]:
+                skip = position == len(body) - 1
+                break
+    return None
+
+
+def check(text, depth=0):
+    if depth > 4:
+        return None
+    for words in simple_commands(tokenize(text)):
+        i = 0
+        while i < len(words):
+            name = os.path.basename(words[i])
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[i]):
+                i += 1
+            elif name in PREFIXES:
+                i += 1
+                while i < len(words):
+                    word = words[i]
+                    if word.startswith("-"):
+                        i += 2 if word in PREFIXES[name] else 1
+                    elif (name == "env" and "=" in word) or (name == "timeout" and word[:1].isdigit()):
+                        i += 1
+                    else:
+                        break
+            else:
+                break
+        if i >= len(words):
+            continue
+        name, args = os.path.basename(words[i]), words[i + 1:]
+        if name == "eval":
+            found = check(" ".join(args), depth + 1)
+        elif name in SHELLS:
+            found = None
+            for j, arg in enumerate(args):
+                if arg == "-c" or (arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]):
+                    if j + 1 < len(args):
+                        found = check(args[j + 1], depth + 1)
+                    break
+        elif name in VALUE_LETTERS:
+            found = check_kill(name, args)
+        else:
+            found = None
+        if found:
+            return found
+    return None
+
+
+try:
+    reason = check(sys.argv[1])
+except Exception:
+    reason = None
+if reason:
+    print(reason)
 PY
 ) || exit 0
 [ -n "$REASON" ] || exit 0
