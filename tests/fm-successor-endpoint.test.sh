@@ -207,6 +207,7 @@ test_tmux_session_records_its_server_socket() {
   start_holder "$home" tmux-comma-session TMUX="$TMP_ROOT/a,b.sock,4242,0" TMUX_PANE=%0
   wait_ready "$home/ready" tmux-comma-socket
   assert_equals "" "$(sed -n 's/^tmux_socket=//p' "$home/state/.lock-session")" "an ambiguous TMUX records no socket"
+  assert_not_contains "$(sidecar_terminal "$home")" "%0" "and its pane id is not published without its server"
   pass "a tmux session records its server socket and discovery reports it"
 }
 

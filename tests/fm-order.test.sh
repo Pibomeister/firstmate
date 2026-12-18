@@ -1303,6 +1303,11 @@ test_tmux_handle_names_its_server() {
   assert_contains "$out" "nudge=failed" "a socket that cannot be addressed is reported"
   assert_equals "" "$(cat "$rang")" "and no pane on any server is rung"
 
+  out=$(unset TMUX_PANE; TMUX="$tdir/a,b.sock,4242,0" FM_SUPERVISOR_TARGET=%0 FM_SUPERVISOR_BACKEND=tmux \
+    TMUX_TMPDIR="$tdir" run_order "$home" claim-handle)
+  assert_contains "$out" "handle: none" "a tmux pane whose server cannot be recorded is no handle"
+  [ ! -e "$home/state/captain-handle" ] || fail "no handle may remain for a pane without its server: $(cat "$home/state/captain-handle")"
+
   ) || exit 1
   pass "(t) a tmux handle records its server and the doorbell rings only there"
 }

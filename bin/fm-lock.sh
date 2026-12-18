@@ -236,14 +236,17 @@ publish_lock_endpoint() {
       case "$endpoint_target" in ''|*[!A-Za-z0-9_.:%-]*) return 1 ;; esac
       endpoint_backend=$(discover_supervisor_backend 2>/dev/null) || rc=$?
     fi
+    # A tmux pane id is an address only on its own server: inside tmux a pane
+    # whose server socket cannot be recorded is not a confident endpoint.
+    value=''
+    if [ "$rc" -eq 0 ] && [ "$endpoint_backend" = tmux ] && [ -n "${TMUX:-}" ]; then
+      value=$(discover_supervisor_tmux_socket 2>/dev/null) || rc=1
+    fi
     if [ "$rc" -eq 0 ]; then
       case "$endpoint_backend" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
       printf 'backend=%s\nterminal=%s\nworktree=%s\n' \
         "$endpoint_backend" "$endpoint_target" "${FM_HOME%/}"
-      # A tmux pane id is an address only on its own server.
-      if [ "$endpoint_backend" = tmux ] && value=$(discover_supervisor_tmux_socket 2>/dev/null); then
-        printf 'tmux_socket=%s\n' "$value"
-      fi
+      [ -z "$value" ] || printf 'tmux_socket=%s\n' "$value"
       return 0
     fi
   fi

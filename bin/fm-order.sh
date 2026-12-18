@@ -470,13 +470,17 @@ cmd_claim_handle() {
   fi
   backend=$(discover_supervisor_backend 2>/dev/null) || backend=
   [ -n "$backend" ] || { rm -f "$HANDLE_FILE"; printf 'handle: none\n'; return 0; }
+  # A tmux pane id is an address only on its own server (fm-supervisor-target-lib.sh):
+  # inside tmux, a pane whose server socket cannot be recorded is no handle.
+  if [ "$backend" = tmux ] && [ -n "${TMUX:-}" ] && ! socket=$(discover_supervisor_tmux_socket 2>/dev/null); then
+    rm -f "$HANDLE_FILE"
+    printf 'handle: none (the tmux server socket in TMUX cannot be recorded)\n'
+    return 0
+  fi
   mkdir -p "$STATE"
   tmp=$(mktemp "$STATE/.captain-handle.XXXXXX")
   printf 'backend=%s\ntarget=%s\nat=%s\n' "$backend" "$target" "$(now_epoch)" >"$tmp"
-  # A tmux pane id is an address only on its own server (fm-supervisor-target-lib.sh).
-  if [ "$backend" = tmux ] && socket=$(discover_supervisor_tmux_socket 2>/dev/null); then
-    printf 'tmux_socket=%s\n' "$socket" >>"$tmp"
-  fi
+  [ "$backend" != tmux ] || [ -z "$socket" ] || printf 'tmux_socket=%s\n' "$socket" >>"$tmp"
   mv "$tmp" "$HANDLE_FILE"
   printf 'handle: %s:%s%s\n' "$backend" "$target" "${socket:+ on $socket}"
 }
