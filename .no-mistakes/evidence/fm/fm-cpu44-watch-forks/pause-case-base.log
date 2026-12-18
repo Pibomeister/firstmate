@@ -1,0 +1,3 @@
+wait_for_exit: owned pid 197820 exceeded 100 polls; sending TERM
+ 197820  192784 S    bash /tmp/tmp.qSZYALDN7h/base/bin/fm-watch.sh
+not ok - the watcher did not exit when its durable queue could not be written

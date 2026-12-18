@@ -1,0 +1,63 @@
+1..46
+ok - absent flag emits nothing and does not fold status
+ok - oldest key surfaces once, and independent per-key backoff doubles up to its cap
+ok - keys 1 and 01 receive separate reminders and retain independent bounded backoff
+ok - tasks 1 and 01 receive separate reminders and retain independent bounded backoff
+ok - resolution stops reminders immediately and a later episode starts fresh
+ok - paused waits, verified transfers, and backlog captain holds are exempt
+ok - only explicitly keyed records with valid source timestamps are aged
+ok - quiet polls reuse the timed fold and only new status bytes are folded
+ok - incremental P0 scans alarm only due unsurfaced blockers, including keyless reopens
+ok - keyless repeats keep their original age and declaration text
+ok - P0 alarms keep captured declarations and give concurrent reopens separate deadlines
+ok - P0 alarms rebuild older persisted cursors before presenting declarations
+ok - unresolved keyed blocker age and once-only alarm survive note updates
+ok - a replacement endpoint keeps the task once-only alarm and still alarms a new opening
+ok - an unreadable status log keeps the once-only marker; an absent one clears it
+ok - a status log read failure with no trusted cursor keeps the once-only marker
+ok - invalid timestamps surface explicitly once per opening without invented ages
+watcher: invalid open-decision reminder settings
+watcher: open-decision backoff cap is below threshold
+ok - invalid settings refuse the tick without queueing reminders
+ok - task retirement removes the timed cursor and ends reminders
+ok - the actual watcher wakes and exits on an overdue key without any recorded pane
+fm-afk-contract: quiet mode became the away posture; the quiet record is archived at /tmp/fm-watch-open-decisions.AJqAU0/state/afk-contracts/1797634184-superseded-1797634185.afk-contract
+ok - only away posture routes one decision at the default age
+ok - overdue decision pages and stale generation refuses route
+ok - changed away confirmation leaves the open decision to page later
+ok - claim interrupted before its page retries after the bound
+ok - real watcher pages the captain when council entrypoint is absent
+ok - real watcher still pages the captain with an invalid authority file
+ok - pending page retries when a channel becomes available
+ok - gate council stays off without config, away posture, allowlist, age, gate key, or task findings
+quota check: the council roster names no seat; proceeding (disclosed)
+ok - one council per gate episode, ruling surfaced once as evidence, gate left unanswered
+quota check: the council roster names no seat; proceeding (disclosed)
+quota check: the council roster names no seat; proceeding (disclosed)
+quota check: the council roster names no seat; proceeding (disclosed)
+quota check: the council roster names no seat; proceeding (disclosed)
+ok - closed gates drop their ruling, read failures keep it, escalations and failed runs surface as evidence
+quota check: the council roster names no seat; proceeding (disclosed)
+ok - an unfinished council surfaces after its bound and invalid config fails the check
+quota check: the council roster names no seat; proceeding (disclosed)
+ok - findings whose real path leaves the task data folder never start a council
+quota check: the council roster names no seat; proceeding (disclosed)
+ok - a failed captain-hold lookup counts as held and skips the council
+quota check: the council roster names no seat; proceeding (disclosed)
+ok - a held task with an older gate does not block the council for another task
+quota check: the council roster names no seat; proceeding (disclosed)
+ok - an unreadable status file counts as open and keeps the ruling
+quota check: the council roster names no seat; proceeding (disclosed)
+ok - a status log read failure with no trusted cursor counts as open and keeps the ruling
+ok - real watcher logs an invalid gate council config, skips the council, and keeps running
+ok - the away gate council is refused only while a roster seat it dispatches is proven exhausted
+ok - the away decision scan refreshes the liveness beacon at completed status folds
+quota check: the council roster names no seat; proceeding (disclosed)
+ok - the away gate council scan refreshes the liveness beacon at completed status folds
+ok - both away scans refresh after the final status fold returns without a due decision
+ok - retry and council-result scans refresh between resolved records and after the final fold
+ok - retry and council-result scans do not refresh while a status fold is in flight
+ok - a real watcher records a truthful away-decision-age stage while paging the captain
+ok - a captain page in flight does not refresh the beacon, and its scan still completes
+ok - beacon and stage helpers enforce lock ownership and refuse symlinks without failing callers
+FM_TEST_COMPLETE
