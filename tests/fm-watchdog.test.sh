@@ -9643,6 +9643,157 @@ EOF
   pass "safety: daemon-codex restart fails closed when predecessor Orca endpoint does not close"
 }
 
+# prior_restart <age-secs>: one earlier restart of this home, already picked up.
+prior_restart() {
+  local home
+  home=$(cd -P "$H" && pwd -P)
+  mkdir -p "$H/state/watchdog"
+  printf '%s\tp%s\t%s\thome\tfrozen\trestart\tpending\ttoken=ab old_pid=1\n%s\tp%s\t%s\thome\tfrozen\trestart\tdone\tverified\n' \
+    "$((BASE - $1))" "$1" "$home" "$((BASE - $1 + 1))" "$1" "$home" >> "$H/state/watchdog/actions.tsv"
+}
+
+escalate_home() {
+  mkdir -p "$H/state/watchdog/escalated"
+  printf '%s\n' "$((BASE - 100))" > "$H/state/watchdog/escalated/$(home_key)"
+}
+
+test_dead_captain_restarts_while_escalated_and_pages() {
+  local escalated
+  for escalated in yes no; do
+    make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+    write_fake_captain
+    printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+    transcript 3000 "Working." "Testing." "Green."
+    # Two restarts today already reach max-restarts, which escalates a live session.
+    prior_restart 20000
+    prior_restart 10000
+    [ "$escalated" = no ] || escalate_home
+    kill_holder_with_anchor
+    run_wd 0 once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows agent-gone restart pending)" "escalated=$escalated: a dead captain restarts: $(ledger | cut -f5-8)"
+    wait_pickup || fail "escalated=$escalated: the new captain never proved pickup: $(ledger | cut -f5-8)"
+    LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+    assert_equals 1 "$(ledger_rows agent-gone page "done")" "escalated=$escalated: the restart pages the owner: $(ledger | cut -f5-8)"
+    assert_grep "had exited" "$H/paged.log" "escalated=$escalated: the page says the captain exited and was restarted"
+    if [ "$escalated" = yes ]; then
+      assert_present "$H/state/watchdog/escalated/$(home_key)" "the escalation still brakes a live session"
+    else
+      assert_absent "$H/state/watchdog/escalated/$(home_key)" "a dead-holder restart never escalates"
+    fi
+  done
+  # Negative control: an escalated live, frozen captain is never restarted.
+  make_home $'Captain session\n> ' "restart=on
+max-nudges=0
+restart-command=$TMP_ROOT/fake-captain.sh"
+  transcript 3000 "Working." "Testing." "Green."
+  owe_input 3000
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows frozen restart pending)" "an escalated live session is not restarted: $(ledger | cut -f5-8)"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "an escalated live session was stopped"
+  pass "agent gone: a dead captain restarts and pages despite escalation or max-restarts, and never escalates"
+}
+
+test_dead_captain_restart_backs_off() {
+  local spec n held go
+  # <restarts today> <seconds since the last restart: held> <...: restarts>
+  for spec in "1 30 70" "2 200 320" "3 800 920"; do
+    read -r n held go <<< "$spec"
+    make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+    write_fake_captain
+    # Two minutes of quiet prove the dead holder is not mid-takeover.
+    transcript 300 "Working." "Testing." "Green."
+    while [ "$n" -gt 1 ]; do prior_restart $((20000 + n)); n=$((n - 1)); done
+    prior_restart "$held"
+    kill_holder_with_anchor
+    run_wd 0 once >/dev/null 2>&1
+    assert_equals 0 "$(ledger_rows agent-gone restart pending)" "$spec: a restart inside the backoff is held: $(ledger | cut -f5-8)"
+    assert_grep "restart backs off" "$H/data/watchdog/status.md" "$spec: the backoff is a gap"
+    run_wd $((go - held)) once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows agent-gone restart pending)" "$spec: the restart runs once the backoff passed: $(ledger | cut -f5-8)"
+    wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  done
+  pass "agent gone: dead-holder restarts back off 1, 5, then 15 minutes after the previous restart"
+}
+
+test_spent_ladder_keeps_ringing_when_restart_does_not_run() {
+  local variant
+  for variant in escalated off; do
+    if [ "$variant" = escalated ]; then
+      make_home $'Captain session\n> ' 'max-nudges=1
+restart=on
+restart-command=/bin/false'
+      escalate_home
+    else
+      make_home $'Captain session\n> ' 'max-nudges=1
+restart=off'
+    fi
+    transcript 3000 "Working." "Testing." "Green."
+    owe_input 3000
+    run_wd 0 once >/dev/null 2>&1
+    run_wd 1000 once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows frozen nudge pending)" "$variant: the first frozen nudge: $(ledger | cut -f5-8)"
+    run_wd 2000 once >/dev/null 2>&1
+    assert_equals 2 "$(ledger_rows frozen nudge pending)" "$variant: a spent ladder whose restart cannot run still rings: $(ledger | cut -f5-8)"
+    run_wd 2100 once >/dev/null 2>&1
+    assert_equals 2 "$(ledger_rows frozen nudge pending)" "$variant: the doorbell keeps its nudge-secs rate"
+    assert_equals 0 "$(ledger_rows frozen restart pending)" "$variant: no restart ran"
+    kill -0 "$LOCKPID" 2>/dev/null || fail "$variant: the session was stopped"
+  done
+  pass "frozen ladder: an escalated or disabled restart never leaves queued wakes without a doorbell"
+}
+
+test_escalation_clears_after_a_healthy_streak() {
+  make_home $'Captain session\n> '
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 3600 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "an hour of health is not enough"
+  run_wd 7200 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "two healthy hours lift the escalation: $(cat "$H/data/watchdog/status.md")"
+  assert_equals 1 "$(ledger_rows restart-loop escalation cleared)" "the lift is recorded: $(ledger | cut -f5-8)"
+
+  # An unhealthy pass restarts the streak.
+  make_home $'Captain session\n> '
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  owe_input 2000
+  run_wd 3600 once >/dev/null 2>&1
+  rm -f "$H/state/.wake-queue"
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a pass with a symptom restarts the healthy streak: $(ledger | cut -f5-8)"
+  run_wd 10700 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "the new streak is still short"
+  run_wd 14400 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "the new streak lifts it after two hours"
+
+  # A dead owner is never healthy.
+  make_home $'Captain session\n> ' 'restart=off'
+  transcript 100 "Working."
+  escalate_home
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a dead owner never lifts the escalation"
+
+  # Nor is a running lock pid that is not the proven owner.
+  make_home $'Captain session\n> '
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  printf '%s\nanchor_pid=%s\nanchor_start=Sat Nov  1 02:00:00 2026\n' "$SID" "$LOCKPID" > "$H/state/.lock-session"
+  run_wd 3600 once >/dev/null 2>&1
+  assert_equals unconfirmed "$(captain_field alive)" "the stranger pid is unconfirmed"
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "an unproven owner never lifts the escalation"
+  pass "escalation: lifts itself after two hours of a live owner with no symptom, and only then"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -9650,6 +9801,10 @@ fi
 
 fm_test_run \
   test_dialog_detection \
+  test_dead_captain_restarts_while_escalated_and_pages \
+  test_dead_captain_restart_backs_off \
+  test_spent_ladder_keeps_ringing_when_restart_does_not_run \
+  test_escalation_clears_after_a_healthy_streak \
   test_feedback_claim_recovery_serializes_contenders \
   test_feedback_claim_recovers_legacy_owner \
   test_feedback_claim_release_preserves_another_owner \

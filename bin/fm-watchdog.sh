@@ -39,7 +39,9 @@
 #   state/watchdog/model-calls.tsv  epoch purpose model outcome in-tokens out-tokens answer cost.
 #   state/watchdog/subjects/<home-basename>-<path-cksum>   the previous observation of each subject.
 #   state/watchdog/near-loop/<home-basename>-<path-cksum>  epoch, evidence cksum, and answer of the last near-loop judgment.
-#   state/watchdog/escalated/<home-basename>-<path-cksum>  present after a restart loop; remove it to clear.
+#   state/watchdog/escalated/<home-basename>-<path-cksum>  present after a restart loop; remove it to clear,
+#                                or it clears itself after escalation-clear-secs of a live owner with no symptom.
+#   state/watchdog/escalated-healthy/<home-basename>-<path-cksum>  start epoch of that healthy streak.
 #   state/watchdog/permission/<home-basename>-<path-cksum>-<task>.open      key and prompt checksum of the
 #                                worker prompt this watchdog reported as blocked and has not yet resolved.
 #   state/watchdog/permission/<home-basename>-<path-cksum>-<task>.declined  checksums of the worker prompts it declined.
@@ -1505,9 +1507,46 @@ wd_restart_command_yolo() {
   fi
 }
 
+# wd_dead_backoff <restarts-in-24h>: seconds a dead-holder restart waits after
+# the previous restart, from dead-restart-backoff (one entry per restart, the
+# last repeating). A list with no whole number reads as 900.
+wd_dead_backoff() {
+  cfg dead-restart-backoff 60,300,900 | tr ',' '\n' | awk -v n="$1" '
+    $1 ~ /^[0-9]+$/ { v[++c] = $1 }
+    END { if (!c) { print 900; exit } i = n < 1 ? 1 : (n > c ? c : n); print v[i] }'
+}
+
+# wd_dead_restart_gate: a dead lock holder is always restarted. The escalation
+# file, max-restarts, and restart-secs brake only the stopping of a live
+# session, and a dead holder never writes an escalation; its brake is the
+# dead-restart-backoff schedule. Restart off, do-not-touch, and dry-run still hold.
+wd_dead_restart_gate() {
+  local id now count last wait
+  id=$(wd_id) now=$(wd_now)
+  if wd_do_not_touch "$O_HOME" "$O_TARGET"; then
+    wd_rate_open agent-gone restart "$(cfgi restart-secs 7200)" && wd_rec "$id" agent-gone restart refused "endpoint is on do-not-touch"
+    return 1
+  fi
+  if [ "$(cfg restart off)" != on ]; then
+    wd_rate_open agent-gone restart "$(cfgi restart-secs 7200)" && wd_rec "$id" agent-gone restart refused "restart is off; the lock holder is dead"
+    return 1
+  fi
+  count=$(fm_wd_count_since "$LEDGER" "$O_HOME" '*' restart '^(pending|dry-run)$' "$((now - 86400))")
+  last=$(fm_wd_last_epoch "$LEDGER" "$O_HOME" '*' restart '^(pending|dry-run)$')
+  wait=$(wd_dead_backoff "$count")
+  if [ -n "$last" ] && [ $((now - last)) -lt "$wait" ]; then
+    wd_gap "lock holder is dead; restart backs off until ${wait}s after the last restart ($((now - last))s ago)"
+    return 1
+  fi
+  if [ "$(wd_mode)" != act ]; then wd_rec "$id" agent-gone restart dry-run "would restart the dead lock holder"; return 1; fi
+  [ ! -f "$WD/escalated/$O_KEY" ] || wd_gap "restarts are escalated, but a dead lock holder is restarted anyway"
+  return 0
+}
+
 wd_restart_gate() {  # <symptom> <kind>...  -> 0 to proceed; records the refusal otherwise
   local symptom=$1 id now count last
   shift
+  if [ "$symptom" = agent-gone ]; then wd_dead_restart_gate; return; fi
   id=$(wd_id) now=$(wd_now)
   wd_rate_open "$symptom" restart "$(cfgi restart-secs 7200)" || return 1
   if [ -f "$WD/escalated/$O_KEY" ]; then wd_gap "RESTART LOOP escalated; clear $WD/escalated/$O_KEY after review"; return 1; fi
@@ -1645,6 +1684,9 @@ wd_restart() {  # <symptom> <kind>...
   fi
   wd_restart_run "$symptom" || rc=$?
   [ -z "$launch_lock" ] || fm_lock_release "$launch_lock"
+  if [ "$symptom" = agent-gone ] && [ "$WD_RESTARTED" = 1 ]; then
+    wd_page_owner agent-gone "the captain of $O_TAG" "Firstmate watchdog: the captain session of $O_TAG had exited (lock pid $O_LOCK_PID gone) and was restarted. Its ledger is $LEDGER."
+  fi
   return "$rc"
 }
 
@@ -2005,6 +2047,9 @@ wd_ladder_nudge_then_restart() {  # <symptom> <nudge-body> <kind>...
     wd_nudge "$symptom" "$body"
   else
     wd_restart "$symptom" "$@"
+    # A restart that did not start (escalated, held, off, dry-run, refused)
+    # leaves the session nothing else to ring it, so the doorbell keeps going.
+    [ "$WD_RESTARTED" = 1 ] || wd_nudge "$symptom" "$body"
   fi
 }
 
@@ -2561,25 +2606,31 @@ wd_permission_prompt() {
 # as the away permission page, at most once per nudge-secs, with no pane text.
 # The page and the gap name the worker reroute path for a manual successor:
 # bin/fm-quota-reroute.sh suggest names the pick.
-wd_page_captain_autowait() {
-  local id summary out rc
-  fm_wd_rate_ok "$LEDGER" "$O_HOME" usage-limit-autowait page "$(cfgi nudge-secs 900)" "$(wd_now)" "$O_TAG" || return 0
+# wd_page_owner <symptom> <what> <summary>: one page through the home's alert
+# channels, recorded as a page row of <symptom>; <what> names it in a gap.
+wd_page_owner() {
+  local symptom=$1 what=$2 summary=$3 id out rc
   id=$(wd_id)
-  if [ "$(wd_mode)" != act ]; then wd_rec "$id" usage-limit-autowait page dry-run "would page the owner; the captain session is on a usage-limit auto-wait"; return 0; fi
-  wd_rec "$id" usage-limit-autowait page pending "the captain session is on a usage-limit auto-wait; run bin/fm-quota-reroute.sh suggest for a successor pick"
-  summary="Firstmate watchdog: the captain session of $O_TAG is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually. Its captain record is $O_HOME/state/watchdog/captain and the ledger is $LEDGER."
+  if [ "$(wd_mode)" != act ]; then wd_rec "$id" "$symptom" page dry-run "would page the owner: $summary"; return 0; fi
+  wd_rec "$id" "$symptom" page pending "$summary"
   out=$(FM_HOME=$O_HOME FM_STATE_OVERRIDE=$O_HOME/state FM_CONFIG_OVERRIDE=$O_HOME/config \
     fm_run_timed 60 bash "$SCRIPT_DIR/fm-supervise-daemon.sh" page "$summary" "$LEDGER" 2>/dev/null)
   rc=$?
   case "$rc:$out" in
-    '0:page: sent') wd_rec "$id" usage-limit-autowait page "done" "owner paged" ;;
+    '0:page: sent') wd_rec "$id" "$symptom" page "done" "owner paged" ;;
     2:*)
-      wd_rec "$id" usage-limit-autowait page refused "alerts are off or no alert channel is configured"
-      wd_gap "usage-limit auto-wait on $O_TAG not paged: alerts are off or no alert channel is configured" ;;
+      wd_rec "$id" "$symptom" page refused "alerts are off or no alert channel is configured"
+      wd_gap "$what not paged: alerts are off or no alert channel is configured" ;;
     *)
-      wd_rec "$id" usage-limit-autowait page failed "no alert channel delivered the page (exit $rc)"
-      wd_gap "usage-limit auto-wait page failed on every alert channel for $O_TAG" ;;
+      wd_rec "$id" "$symptom" page failed "no alert channel delivered the page (exit $rc)"
+      wd_gap "$what page failed on every alert channel" ;;
   esac
+}
+
+wd_page_captain_autowait() {
+  fm_wd_rate_ok "$LEDGER" "$O_HOME" usage-limit-autowait page "$(cfgi nudge-secs 900)" "$(wd_now)" "$O_TAG" || return 0
+  wd_page_owner usage-limit-autowait "usage-limit auto-wait on $O_TAG" \
+    "Firstmate watchdog: the captain session of $O_TAG is on a Claude usage-limit auto-wait (Continuing automatically at reset) and takes no turns until the reset. It has not been killed or relaunched. Run bin/fm-quota-reroute.sh suggest, then launch a successor on the named pick manually. Its captain record is $O_HOME/state/watchdog/captain and the ledger is $LEDGER."
 }
 
 wd_handle_captain_autowait() {
@@ -3630,10 +3681,10 @@ wd_handle_subject() {
   [ -z "$O_HERDR_MISMATCH" ] || wd_gap "$O_HERDR_MISMATCH"
   if [ "$dead" = 1 ]; then
     symptom='agent-gone'
-    if [ "$O_ACT_AGE" != unknown ] && [ "$O_ACT_AGE" -ge "$frozen" ]; then
+    if [ "$O_ACT_AGE" != unknown ] && [ "$O_ACT_AGE" -ge "$quiet" ]; then
       O_TURN=0 O_CPU_BUSY=0 wd_restart agent-gone kernel filesystem
     else
-      wd_gap "lock holder is dead; restart needs ${frozen}s of activity quiet; nothing typed"
+      wd_gap "lock holder is dead; restart needs ${quiet}s of activity quiet; nothing typed"
     fi
   elif [ -n "$O_HUMAN_STEP" ]; then
     # A person must complete it: no key, nudge, Enter, or restart reaches this pane.
@@ -3706,6 +3757,25 @@ wd_handle_subject() {
     wd_gap "no recorded terminal endpoint; the pane cannot be read or typed into"
     WD_SYMPTOM=${symptom:-no-endpoint}
   fi
+  wd_escalation_heal
+}
+
+# wd_escalation_heal: an escalation lifts itself once its home has read ok on
+# every pass for escalation-clear-secs. An ok pass needs a live holder and an
+# endpoint, which only a proven owner publishes; a dead, unproven, or symptomatic
+# pass restarts that healthy streak, kept in state/watchdog/escalated-healthy/.
+wd_escalation_heal() {
+  local f=$WD/escalated/$O_KEY mark=$WD/escalated-healthy/$O_KEY now since
+  if [ ! -f "$f" ] || [ "$WD_SYMPTOM" != ok ]; then rm -f "$mark"; return 0; fi
+  now=$(wd_now)
+  since=$(head -n 1 "$mark" 2>/dev/null | tr -cd '0-9')
+  if [ -z "$since" ]; then
+    mkdir -p "${mark%/*}" && printf '%s\n' "$now" > "$mark"
+    return 0
+  fi
+  [ $((now - since)) -ge "$(cfgi escalation-clear-secs 7200)" ] || return 0
+  rm -f "$f" "$mark"
+  wd_rec "$(wd_id)" restart-loop escalation cleared "owner live with no symptom for $(((now - since) / 60))m"
 }
 
 # --- status file -------------------------------------------------------------------
