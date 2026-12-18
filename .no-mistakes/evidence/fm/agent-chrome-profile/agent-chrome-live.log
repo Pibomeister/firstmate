@@ -1,0 +1,25 @@
+SCENARIO dry-run: inspect selected processes and preserve both roots
+would quit pid 5000101: /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA3PBCGJPRZ1T6H6MBEPA1HS/.agent-chrome-live.7eIcJi/GoogleChrome --user-data-dir=/Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA3PBCGJPRZ1T6H6MBEPA1HS/.agent-chrome-live.7eIcJi/home/Library/Application Support/Google/Chrome-Agents --fm-agent-chrome=manual-token --remote-debugging-port=9333
+would wipe /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA3PBCGJPRZ1T6H6MBEPA1HS/.agent-chrome-live.7eIcJi/home/Library/Application Support/Google/Chrome-Agents
+SCENARIO reset: quit tokened browser and recreate only the agent root
+quit pid 5000101: /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA3PBCGJPRZ1T6H6MBEPA1HS/.agent-chrome-live.7eIcJi/GoogleChrome --user-data-dir=/Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA3PBCGJPRZ1T6H6MBEPA1HS/.agent-chrome-live.7eIcJi/home/Library/Application Support/Google/Chrome-Agents --fm-agent-chrome=manual-token --remote-debugging-port=9333
+wiped /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA3PBCGJPRZ1T6H6MBEPA1HS/.agent-chrome-live.7eIcJi/home/Library/Application Support/Google/Chrome-Agents
+signals: TERM 5000101
+agent root recreated; personal sentinel preserved; personal pid unsignalled
+SCENARIO start: launch and reuse a tokened agent profile on CDP
+http://127.0.0.1:9333
+http://127.0.0.1:9333
+one tokened launch recorded; second start reused the same listener
+SCENARIO occupied port: personal-profile listener is refused
+fm-agent-chrome: port 9333 answers but is not an agent Chrome on /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA3PBCGJPRZ1T6H6MBEPA1HS/.agent-chrome-live.7eIcJi/home/Library/Application Support/Google/Chrome-Agents; set FM_AGENT_CHROME_PORT
+personal-profile listener refused
+SCENARIO lock: live holder refuses reset without changing agent data
+fm-agent-chrome: agent Chrome lock held by pid 5000102; refusing
+reset refused with live holder
+SCENARIO plist: check launchd semantic fields
+/Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA3PBCGJPRZ1T6H6MBEPA1HS/.agent-chrome-live.7eIcJi/job.plist: OK
+hour=4
+minute=0
+production=1
+action=reset
+MANUAL_LIVE_COMPLETE
