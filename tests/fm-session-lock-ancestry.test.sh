@@ -894,6 +894,7 @@ procs = {
     "115": (b"/opt/codex/tools/helper", [b"/opt/codex/tools/helper"], env),
     "116": (b"/u/.local/share/claude/versions/2.1.220/helper", [b"helper"], env),
     "117": (b"/home/u/claude/versions/helper", [b"helper"], env),
+    "118": (b"/opt/homebrew/bin/bun", [b"bun", b"/opt/bin/codex"], env),
 }
 def scan(pids):
     reader.subprocess.check_output = lambda *a, **k: "".join(f"{p} 1 x\n" for p in pids)
@@ -902,7 +903,7 @@ def scan(pids):
     sys.argv = ["reader", "scan", "TA"]
     return reader.main()
 for case in (["101", "102", "103", "104", "105"], ["101", "106"], ["102", "107"], ["101", "108"],
-             ["109", "110", "113"], ["102", "111"], ["102", "112"], ["114", "115", "116", "117"]):
+             ["109", "110", "113"], ["102", "111"], ["102", "112"], ["114", "115", "116", "117"], ["102", "118"]):
     print(",".join(case), scan(case))
 PY
 )
@@ -914,6 +915,7 @@ PY
   assert_contains "$out" "102,111 0" "a version-named Claude executable is found by its install path: $out"
   assert_contains "$out" "102,112 0" "a launcher running codex.js is found: $out"
   assert_contains "$out" "114,115,116,117 1" "a harness name in a directory, not the program's own name or a version, proves nothing: $out"
+  assert_contains "$out" "102,118 0" "a bun launcher running codex carrying the id is found: $out"
   pass "session-lock: the thread scan accepts only a harness session process"
 }
 
