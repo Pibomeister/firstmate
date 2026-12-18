@@ -1,0 +1,3 @@
+ok - a second output mode reuses the first mode's task observations, except an incomplete or unknown read
+ok - an endpoint probe that exits cleanly with no answer is reported unknown and never reused
+ok - a stale observation is served once while one refresh replaces it, never past the hard bound, and finished tasks leave no cache files

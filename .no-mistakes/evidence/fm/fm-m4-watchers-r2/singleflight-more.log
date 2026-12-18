@@ -1,0 +1,4 @@
+ok - snapshot read fan-out follows the host's CPU count, never its load, with an explicit override that also bounds the stale refresh
+ok - output modes serialize without mixing documents, and failed observations stay failed until a fresh successful pass
+ok - snapshot overlap shares one observation, later callers observe only changed tasks, and reuse can be turned off
+ok - a shared publication that cannot be written keeps the complete observation and its exit status
