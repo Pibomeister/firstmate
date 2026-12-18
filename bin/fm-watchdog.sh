@@ -3430,7 +3430,7 @@ wd_worker_metas() {  # <home>
 # other key. mode=print reports the read and does not act. A gone endpoint is
 # not a dialog.
 wd_visit_worker_dialogs() {
-  local mode=$1 id meta backend target harness screen dialog mismatch prompt step workers f
+  local mode=$1 id meta backend target socket harness screen dialog mismatch prompt step workers f
   local saved_pane saved_dialog_pane saved_backend saved_target saved_harness saved_dialog saved_id
   local saved_composer saved_composer_text saved_composer_above saved_draft
   saved_pane=$O_PANE
@@ -3458,12 +3458,15 @@ wd_visit_worker_dialogs() {
       [ "$mode" = print ] && printf '  worker %s endpoint=none dialog=none\n' "$id"
       continue
     fi
-    # The home pane is already on the home path. Reading it again would page twice.
-    if [ -n "$saved_target" ] && [ "$backend" = "$saved_backend" ] && [ "$target" = "$saved_target" ]; then
+    socket=$(fm_meta_get "$meta" tmux_socket 2>/dev/null) || socket=
+    # The home pane is already on the home path. Reading it again would page
+    # twice. A tmux pane id names the same pane only on the same server.
+    if [ -n "$saved_target" ] && [ "$backend" = "$saved_backend" ] && [ "$target" = "$saved_target" ] \
+      && { [ "$backend" != tmux ] || [ "$socket" = "${O_TMUX_SOCKET:-}" ]; }; then
       continue
     fi
     # Each worker's pane is read on the tmux server its meta records.
-    if ! wd_address_subject "$backend" "$(fm_meta_get "$meta" tmux_socket 2>/dev/null)"; then
+    if ! wd_address_subject "$backend" "$socket"; then
       [ "$mode" = print ] && printf '  worker %s endpoint=%s:%s dialog=unknown\n' "$id" "$backend" "$target"
       continue
     fi

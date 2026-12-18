@@ -1259,20 +1259,26 @@ test_watcher_poll_sweeps_expired_acked_orders_without_spurious_work() {
 # socket it cannot address is never rung at all.
 test_tmux_handle_names_its_server() {
   command -v tmux >/dev/null 2>&1 || { pass "(t) tmux handle server (skip: tmux not installed)"; return 0; }
-  local home out id tdir sock dflt seam rang
+  local home
   home=$(make_home tmux-socket)
+  # The body runs in a subshell whose EXIT trap stops both private servers even
+  # when an assertion fails.
+  (
+  local out id tdir sock dflt seam rang
   # AF_UNIX paths cap near 104 bytes, so the sockets live under a short /tmp dir.
   tdir=$(mktemp -d /tmp/fm-ordsk.XXXXXX) || fail "mktemp for the socket dir failed"
   tdir=$(cd -P -- "$tdir" && pwd -P)
   sock="$tdir/captain.sock"
   dflt="$tdir/tmux-$(id -u)/default"
   rang="$TMP_ROOT/rang"
+  trap 'tx -S "$sock" kill-server 2>/dev/null; tx -S "$dflt" kill-server 2>/dev/null; rm -rf "$tdir"' EXIT
   tx() { env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$tdir" tmux -f /dev/null "$@"; }
   tx -S "$sock" new-session -d -s captain 'sleep 600'
   tx new-session -d -s other 'sleep 600'
   [ "$(tx -S "$sock" display-message -p -t %0 '#{socket_path}')" = "$sock" ] || fail "the captain server must hold %0"
   [ "$(tx display-message -p -t %0 '#{socket_path}')" = "$dflt" ] || fail "the default server must hold its own %0"
   seam="$TMP_ROOT/socket-seam.sh"
+  # shellcheck disable=SC2016 # $2 expands when the seam runs.
   printf '#!/usr/bin/env bash\ntmux display-message -p -t "$2" "#{socket_path}" >> %q\n' "$rang" > "$seam"
   chmod +x "$seam"
 
@@ -1297,9 +1303,7 @@ test_tmux_handle_names_its_server() {
   assert_contains "$out" "nudge=failed" "a socket that cannot be addressed is reported"
   assert_equals "" "$(cat "$rang")" "and no pane on any server is rung"
 
-  tx -S "$sock" kill-server 2>/dev/null || true
-  tx -S "$dflt" kill-server 2>/dev/null || true
-  rm -rf "$tdir"
+  ) || exit 1
   pass "(t) a tmux handle records its server and the doorbell rings only there"
 }
 

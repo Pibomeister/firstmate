@@ -227,8 +227,14 @@ context_epoch_same() {
   [ "$(cksum < "$STATE/.context-epoch" 2>/dev/null || true)" = "$EPOCH_SUM" ]
 }
 
+# The doorbell's own tmux server, restored before each handle read so a
+# socket addressed for one read never outlives a later handle that has none.
+DOORBELL_OWN_TMUX_SET=${TMUX+1}
+DOORBELL_OWN_TMUX=${TMUX-}
+
 read_handle() {
   local socket
+  if [ -n "$DOORBELL_OWN_TMUX_SET" ]; then export TMUX="$DOORBELL_OWN_TMUX"; else unset TMUX; fi
   BACKEND=$(sed -n 's/^backend=//p' "$STATE/captain-handle" 2>/dev/null | head -n 1)
   TARGET=$(sed -n 's/^target=//p' "$STATE/captain-handle" 2>/dev/null | head -n 1)
   [ -n "$BACKEND" ] && [ -n "$TARGET" ] || return 1

@@ -202,6 +202,11 @@ test_tmux_session_records_its_server_socket() {
   locate=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-captain-locate.sh") || fail "tmux pane without a socket should still be discoverable"
   assert_contains "$locate" "handle=%3" "locate names the pane"
   assert_contains "$locate" "socket=none" "and says no server was recorded"
+  # A socket path with a comma cannot be split from $TMUX unambiguously.
+  home=$(new_home tmux-comma-socket)
+  start_holder "$home" tmux-comma-session TMUX="$TMP_ROOT/a,b.sock,4242,0" TMUX_PANE=%0
+  wait_ready "$home/ready" tmux-comma-socket
+  assert_equals "" "$(sed -n 's/^tmux_socket=//p' "$home/state/.lock-session")" "an ambiguous TMUX records no socket"
   pass "a tmux session records its server socket and discovery reports it"
 }
 

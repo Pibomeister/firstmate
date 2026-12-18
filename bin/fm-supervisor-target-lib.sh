@@ -332,19 +332,24 @@ discover_supervisor_backend() {
 # tmux_socket=, and a reader outside the captain's pane addresses it through
 # fm_address_tmux_socket before any tmux call on the recorded target.
 
-# fm_tmux_socket_token_ok <path>: an absolute socket path that can be carried
-# in $TMUX and in a key=value record (no comma, tab, or line break).
+# fm_tmux_socket_token_ok <path>: an absolute socket path made only of
+# letters, digits, and _ . / -, so it is carried intact in $TMUX, in a
+# key=value record, and in space-separated discovery output.
 fm_tmux_socket_token_ok() {
   case "$1" in /?*) ;; *) return 1 ;; esac
-  case "$1" in *,* | *$'\t'* | *$'\n'* | *$'\r'*) return 1 ;; esac
+  case "$1" in *[!A-Za-z0-9_./-]*) return 1 ;; esac
   return 0
 }
 
 # discover_supervisor_tmux_socket: the socket of the tmux server this process's
-# pane belongs to, read from $TMUX. Prints nothing and returns 1 outside tmux or
-# when $TMUX does not name a usable socket path.
+# pane belongs to, read from $TMUX (<socket>,<server-pid>,<session>). Prints
+# nothing and returns 1 outside tmux or when $TMUX is not exactly that shape
+# around a usable socket path.
 discover_supervisor_tmux_socket() {
+  local rest
   [ -n "${TMUX:-}" ] || return 1
+  rest=${TMUX#*,}
+  case "$rest" in "$TMUX" | *,*,* | ,* | *, | *[!0-9,-]*) return 1 ;; *,*) ;; *) return 1 ;; esac
   fm_tmux_socket_token_ok "${TMUX%%,*}" || return 1
   printf '%s\n' "${TMUX%%,*}"
 }
