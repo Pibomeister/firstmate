@@ -270,6 +270,52 @@ SH
   pass "a second output mode reuses the first mode's task observations, except an incomplete or unknown read"
 }
 
+# An endpoint probe that ends with status 0 but prints nothing - how a probe
+# killed at its bound can come back on some hosts - is incomplete too: the
+# pass reports the endpoint as unknown and keeps no observation, so the next
+# pass probes again.
+test_snapshot_empty_endpoint_probe_is_not_reused() {
+  local fixture_home="$TMP_ROOT/empty-probe" mirror="$TMP_ROOT/empty-probe-code" entry
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh" "$mirror/bin/backends"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_HOME/entries"
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  mkdir -p "$mirror/bin/backends"
+  for entry in "$ROOT"/bin/backends/*; do ln -s "$entry" "$mirror/bin/backends/${entry##*/}"; done
+  rm "$mirror/bin/backends/tmux.sh"
+  cat > "$mirror/bin/backends/tmux.sh" <<SH
+. "$ROOT/bin/backends/tmux.sh"
+if [ -e "\$FM_HOME/empty-probe" ]; then
+  fm_backend_tmux_target_exists() { exit 0; }
+fi
+SH
+  mkdir -p "$fixture_home/fakebin"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fixture_home/fakebin/tmux"
+  chmod +x "$fixture_home/fakebin/tmux"
+  printf 'kind=scout\nproject=fixture\nbackend=tmux\nwindow=fm:fm-probe\n' > "$fixture_home/state/probe.meta"
+  printf 'paused: fixture pause\n' > "$fixture_home/state/probe.status"
+  : > "$fixture_home/empty-probe"
+  PATH="$fixture_home/fakebin:$PATH" FM_HOME="$fixture_home" \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/first.json" || fail "empty-probe snapshot failed"
+  jq -e '(.tasks[] | select(.id == "probe") | .endpoint.exists) == null' "$fixture_home/first.json" >/dev/null \
+    || fail "an endpoint probe that printed nothing did not report unknown"
+  [ ! -e "$fixture_home/state/.fleet-observation-cache/probe.obs" ] \
+    || fail "an endpoint probe that printed nothing was kept for reuse"
+  rm "$fixture_home/empty-probe"
+  : > "$fixture_home/entries"
+  PATH="$fixture_home/fakebin:$PATH" FM_HOME="$fixture_home" \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/second.json" || fail "follow-up snapshot failed"
+  [ "$(cat "$fixture_home/entries")" = probe ] || fail "the pass after an empty probe reused its observation"
+  jq -e '(.tasks[] | select(.id == "probe") | .endpoint.exists) == false' "$fixture_home/second.json" >/dev/null \
+    || fail "the pass after an empty probe did not probe the endpoint again"
+  pass "an endpoint probe that exits cleanly with no answer is reported unknown and never reused"
+}
+
 # Past the fresh window and inside the hard bound, an unchanged task's
 # observation is served at once (labelled stale) while one detached refresh
 # replaces it; past the hard bound it is observed again inline.
@@ -751,6 +797,7 @@ else
   test_summary_queued_behind_slow_heartbeat_skips_without_backoff
   test_snapshot_entrypoint_shares_only_overlapping_results
   test_snapshot_modes_reuse_task_observations
+  test_snapshot_empty_endpoint_probe_is_not_reused
   test_snapshot_stale_observation_is_served_while_revalidating
   test_snapshot_read_fanout_follows_host_load
   test_snapshot_modes_and_failures_remain_independent
