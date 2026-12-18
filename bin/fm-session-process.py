@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import struct
@@ -83,10 +84,11 @@ def executable_path(pid):
 def names_harness(path, suffixes=(b"",)):
     """True when path's own name is a harness name (with one of suffixes), or
     path is a version-named install such as ~/.local/share/claude/versions/2.1.220,
-    whose name is only a version. A harness name elsewhere in the path, as in
+    whose name is only a dotted version number. A harness name elsewhere in the path, as in
     /home/user/codex/build.js, is not a harness."""
     parts = path.split(b"/")
-    if len(parts) >= 3 and parts[-2] == b"versions" and parts[-3] in HARNESS_NAMES:
+    if (len(parts) >= 3 and parts[-2] == b"versions" and parts[-3] in HARNESS_NAMES
+            and re.fullmatch(rb"[0-9]+(\.[0-9]+)+", parts[-1])):
         return True
     name = parts[-1]
     return any(name.endswith(suffix) and name[:len(name) - len(suffix)] in HARNESS_NAMES
