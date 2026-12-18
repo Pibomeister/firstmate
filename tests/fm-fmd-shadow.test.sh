@@ -43,7 +43,8 @@ mkdir -p "\$out/frames/000000" && cp -R "\$state" "\$out/frames/000000/state"
 cp "$1.tsv" "\$out/frames/000000/fmd.tsv"
 printf '10\ta\tline\tyes\tyes\tblocked: x\n' > "\$out/events.tsv"
 printf 'summary cycles=2 wall_ms=1000 cpu_ms=5 max_cycle_cpu_us=900 frames=1 untracked=0 frames_capped=0 read_errors=0 unfrozen=0\n' > "\$out/shadow.log"
-printf '%s %s %s\n' "\$(ulimit -t)" "\$(ulimit -v)" "\$(nice)" > "\$out/limits"
+# ps reports niceness the same way on GNU and BSD; BSD nice cannot.
+printf '%s %s %s\n' "\$(ulimit -t)" "\$(ulimit -v)" "\$(ps -o nice= -p \$\$ | tr -d ' ')" > "\$out/limits"
 exit "\${FAKE_EXIT:-0}"
 FAKE
   chmod +x "$1"
@@ -140,18 +141,19 @@ test_run_refuses_unless_opted_in_and_out_is_separate() {
 }
 
 test_run_applies_the_fixed_budget_and_compare_is_clean() {
-  local out rc cpu mem nice_level
+  local out rc cpu mem nice_level parent_cpu
+  parent_cpu=$(ulimit -t)
   make_home clean shadow
   fake_fmd "$TMP/fmd-clean"
   out=$(FM_FMD_BIN="$TMP/fmd-clean" "$SHADOW" run --home "$HOME_DIR" --out "$TMP/clean/out" \
     --duration 150 --cpu-pct 2 --mem-mb 512 2>&1) || fail "run failed: $out"
   read -r cpu mem nice_level < "$TMP/clean/out/limits"
-  [ "$cpu" = 5 ] || fail "CPU cap is $cpu s, want ceil(150*2%)+2 = 5"
+  [ "$cpu" = "$parent_cpu" ] || fail "run set a CPU-time limit of $cpu s; the shadow's own check is the only CPU stop"
   if [ "$(uname -s)" = Linux ]; then
     [ "$mem" = 524288 ] || fail "memory cap is $mem KiB, want 524288"
   fi
   [ "$nice_level" = 19 ] || fail "nice is $nice_level, want 19"
-  [ "$(jq -r '[.mode, .exit, .budget.cpu_cap_s] | join(" ")' "$TMP/clean/out/run.json")" = 'shadow 0 5' ] \
+  [ "$(jq -r '[.mode, .exit, .budget.cpu_pct, .budget.mem_mb] | join(" ")' "$TMP/clean/out/run.json")" = 'shadow 0 2 512' ] \
     || fail "run.json: $(cat "$TMP/clean/out/run.json")"
   out=$(FM_FMD_BIN="$TMP/fmd-clean" "$SHADOW" run --home "$HOME_DIR" --out "$TMP/clean/out" 2>&1) \
     && fail "a second run must not reuse --out"
@@ -163,7 +165,7 @@ test_run_applies_the_fixed_budget_and_compare_is_clean() {
   "$SHADOW" compare --out "$TMP/clean/out" --peak-rss-bytes 536870913 >/dev/null 2>&1 && rc=0 || rc=$?
   [ "$rc" = 3 ] || fail "peak memory over budget: exit $rc, want 3"
   grep -q '^budget-exceeded: 0 differences' "$TMP/clean/out/report.md" || fail "memory verdict missing"
-  pass "run sets the CPU, memory, and nice limits, and a matching run compares clean"
+  pass "run sets nice and the memory limit, adds no CPU-time kill, and a matching run compares clean"
 }
 
 # edit_frame <dir> <sed program>: change fmd's answers in frame 0, then

@@ -35,7 +35,7 @@ fn usage() -> &'static str {
      \n\
      shadow only watches a home whose config/supervision says shadow, writes\n\
      only under --out, and exits 3 when it breaks its CPU budget. Start it with\n\
-     bin/fm-fmd-shadow.sh run, which adds the kernel limits.\n\
+     bin/fm-fmd-shadow.sh run, which adds nice and the memory limit.\n\
      soak works on a throwaway home it creates under --out.\n\
      \n\
      Home resolves from --home, then $FM_HOME, then the current directory.\n\

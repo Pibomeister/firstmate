@@ -15,11 +15,12 @@
 #       fmd binary exists (bin/fm-fmd-seam.sh), and refuses an --out that
 #       overlaps the home or its state, or that already holds a run.
 #       Defaults: 3600 s, every 5 s, 1 percent of one core, 64 MiB, 5000 frames.
-#       The budget is fixed: nice 19, a kernel CPU-seconds cap, and on Linux a
+#       The budget is fixed: nice 19, the shadow's own CPU check, which ends
+#       the run with exit 3 once it uses more than its share, and on Linux a
 #       kernel address-space cap. macOS has no such cap, so measure peak memory
 #       there with `/usr/bin/time -l` and pass it to compare.
-#       Exit: the shadow's own code (0 done, 3 over its CPU budget), 137 or 152
-#       when the kernel CPU cap ended it, 2 for bad usage, else 1.
+#       Exit: the shadow's own code (0 done, 3 over its CPU budget), 2 for bad
+#       usage, else 1.
 #   fm-fmd-shadow.sh compare --out <dir> [--peak-rss-bytes <n>]
 #       Answer every frame with bash, classify every difference, and write
 #       <dir>/compare.tsv and <dir>/report.md.
@@ -240,11 +241,11 @@ resolve_dir() { # <dir>
 write_run_json() { # <file> <finished_at or empty> <exit or empty>
   jq -n --arg home "$HOME_ARG" --arg state "$STATE" --arg fmd "$BIN" --arg revision "$REVISION" \
     --argjson duration "$DURATION" --argjson interval "$INTERVAL" --argjson cpu "$CPU_PCT" \
-    --argjson mem "$MEM_MB" --argjson frames "$MAX_FRAMES" --argjson cap "$CPU_CAP" \
+    --argjson mem "$MEM_MB" --argjson frames "$MAX_FRAMES" \
     --argjson started "$STARTED" --arg finished "$2" --arg exit "$3" '
     { mode: "shadow", home: $home, state: $state, fmd: $fmd, revision: $revision,
       budget: { duration_s: $duration, interval_s: $interval, cpu_pct: $cpu,
-                cpu_cap_s: $cap, mem_mb: $mem, max_frames: $frames },
+                mem_mb: $mem, max_frames: $frames },
       started_at: $started,
       finished_at: (if $finished == "" then null else ($finished | tonumber) end),
       exit: (if $exit == "" then null else ($exit | tonumber) end) }' > "$1"
@@ -285,14 +286,11 @@ cmd_run() {
     { [ ! -e "$real_out/$name" ] && [ ! -L "$real_out/$name" ]; } \
       || die "--out $real_out already holds a shadow run"
   done
-  # The kernel ends the shadow if its own budget check ever fails to.
-  CPU_CAP=$(((DURATION * CPU_PCT + 99) / 100 + 2))
   REVISION=$(git -C "$SCRIPT_DIR/.." rev-parse HEAD 2>/dev/null) || REVISION=unknown
   STARTED=$(date +%s)
   mkdir -p "$real_out" || die "cannot create $real_out"
   write_run_json "$real_out/run.json" '' '' || die 'cannot write run.json'
   (
-    ulimit -t "$CPU_CAP" || { printf 'fm-fmd-shadow: cannot set the CPU cap\n' >&2; exit 1; }
     if [ "$(uname -s)" = Linux ]; then
       ulimit -v $((MEM_MB * 1024)) || { printf 'fm-fmd-shadow: cannot set the memory cap\n' >&2; exit 1; }
     fi
@@ -329,10 +327,10 @@ write_report() { # <out> <peak-rss-bytes or empty> <unanswered frames>; prints t
   cpu_share=$(awk -v c="$cpu" -v w="$wall" 'BEGIN { if (w + 0 > 0) printf "%.3f%%", 100 * c / w; else printf "unknown" }')
 
   [ "$real_diffs" = 0 ] || verdict=differences
-  # 3 is the shadow's own stop; 137 and 152 are the kernel CPU cap (hard, soft).
+  # 3 is the shadow's own stop at its CPU budget.
   case "$rc" in
     0) ;;
-    3|137|152) verdict="$verdict${verdict:+, }budget-exceeded" ;;
+    3) verdict="$verdict${verdict:+, }budget-exceeded" ;;
     *) incomplete=1 ;;
   esac
   if [ -n "$peak" ] && [ "$peak" -gt "$mem_limit" ]; then
@@ -421,7 +419,7 @@ cmd_compare() {
   for frame in "$out"/frames/*/; do
     frame=${frame%/}
     [ -d "$frame" ] || continue
-    # A run the kernel stopped can leave its last frame without answers.
+    # A run that ended abnormally can leave its last frame without answers.
     [ -f "$frame/fmd.tsv" ] || { unanswered=$((unanswered + 1)); continue; }
     seq=${frame##*/}
     printf '%s\n' "$seq" >> "$out/.frames"
