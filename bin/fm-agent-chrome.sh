@@ -4,6 +4,7 @@
 #
 # Usage:
 #   fm-agent-chrome.sh start [--headed]
+#       (live: FM_AGENT_CHROME_PRODUCTION=1 fm-agent-chrome.sh start)
 #       Start one agent Chrome on the agent root with the DevTools protocol on
 #       127.0.0.1:<port>, or reuse the one already listening, and print its URL
 #       (http://127.0.0.1:<port>). Headless unless --headed. Attach tools to it
@@ -50,14 +51,28 @@
 # empty, or carry the `.fm-agent-chrome` marker that start and reset write.
 # A refused root exits 1 and touches nothing.
 #
+# Live and test modes: `reset` (without --dry-run) and `start` act on real
+# processes and the real agent root only when FM_AGENT_CHROME_PRODUCTION=1;
+# the launchd job sets it. Without it they run only in test mode, which needs
+# FM_AGENT_CHROME_TEST_ROOT set, the agent root inside it, and the process
+# listing and the kill step both injected (FM_AGENT_CHROME_PS and
+# FM_AGENT_CHROME_KILL), so a test can never read the live process table to
+# choose a target or signal a real process; anything else is refused. Live
+# mode ignores every injection. `reset --dry-run` and `plist` neither signal
+# nor write and run in either mode.
+#
 # Environment:
-#   FM_AGENT_CHROME_PORT  DevTools port for start (default: 9333)
-#   FM_AGENT_CHROME_BIN   Chrome executable for start
-#                         (default: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome)
-#   FM_AGENT_CHROME_WAIT  seconds reset waits after TERM before KILL (default: 10)
-#   FM_AGENT_CHROME_CURL  curl used by start to probe the port (default: /usr/bin/curl)
-#   FM_AGENT_CHROME_LSOF  lsof used by start to find the port's listener (default: /usr/sbin/lsof)
-#   FM_AGENT_CHROME_PS    ps used to read the process table (default: /bin/ps)
+#   FM_AGENT_CHROME_PRODUCTION  1 to act on real processes and the real root
+#   FM_AGENT_CHROME_PORT        DevTools port for start (default: 9333)
+#   FM_AGENT_CHROME_BIN         Chrome executable for start
+#                               (default: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome)
+#   FM_AGENT_CHROME_WAIT        seconds reset waits after TERM before KILL (default: 10)
+# Test mode only:
+#   FM_AGENT_CHROME_TEST_ROOT   directory the agent root must sit inside
+#   FM_AGENT_CHROME_PS          process listing (ps-compatible)
+#   FM_AGENT_CHROME_KILL        kill step (kill-compatible: -<SIGNAL> <pid>)
+#   FM_AGENT_CHROME_LSOF        port listener lookup (lsof-compatible)
+#   FM_AGENT_CHROME_CURL        port probe (curl-compatible)
 #
 # Exit: 0 success, 1 refused or failed, 2 usage.
 SCRIPT_DIR=$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -83,10 +98,32 @@ AGENT_ROOT="$HOME/Library/Application Support/Google/Chrome-Agents"
 PORT=${FM_AGENT_CHROME_PORT:-9333}
 CHROME_BIN=${FM_AGENT_CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}
 WAIT=${FM_AGENT_CHROME_WAIT:-10}
-CURL=${FM_AGENT_CHROME_CURL:-/usr/bin/curl}
-LSOF=${FM_AGENT_CHROME_LSOF:-/usr/sbin/lsof}
-PS=${FM_AGENT_CHROME_PS:-/bin/ps}
+PRODUCTION=${FM_AGENT_CHROME_PRODUCTION:-0}
+if [ "$PRODUCTION" = 1 ]; then
+  CURL=/usr/bin/curl LSOF=/usr/sbin/lsof PS=/bin/ps KILL=/bin/kill
+else
+  CURL=${FM_AGENT_CHROME_CURL:-/usr/bin/curl}
+  LSOF=${FM_AGENT_CHROME_LSOF:-/usr/sbin/lsof}
+  PS=${FM_AGENT_CHROME_PS:-/bin/ps}
+  KILL=${FM_AGENT_CHROME_KILL:-}
+fi
 MARKER=.fm-agent-chrome
+
+# require_mode: allow an acting command only in live mode or in a complete
+# test mode (see the header).
+require_mode() {
+  local test_root
+  [ "$PRODUCTION" = 1 ] && return 0
+  [ "$PRODUCTION" = 0 ] || die "refusing: FM_AGENT_CHROME_PRODUCTION must be 1 or unset"
+  test_root=${FM_AGENT_CHROME_TEST_ROOT:-}
+  [ -n "$test_root" ] || die "refusing: set FM_AGENT_CHROME_PRODUCTION=1 to act on the real agent Chrome"
+  case "$AGENT_ROOT/" in
+    "${test_root%/}/"*) ;;
+    *) die "refusing: test mode needs the agent root inside $test_root" ;;
+  esac
+  [ -n "${FM_AGENT_CHROME_PS:-}" ] && [ -n "${FM_AGENT_CHROME_KILL:-}" ] ||
+    die "refusing: test mode needs FM_AGENT_CHROME_PS and FM_AGENT_CHROME_KILL injected"
+}
 
 check_root() {
   local root=$AGENT_ROOT probe=$AGENT_ROOT resolved
@@ -101,7 +138,6 @@ check_root() {
     probe=${probe%/*}
     [ -n "$probe" ] || probe=/
   done
-  [ -d "$probe" ] || die "refusing root '$root': '$probe' is not a directory"
   resolved=$(CDPATH='' cd -P -- "$probe" && pwd -P) || die "refusing root '$root': cannot resolve '$probe'"
   [ "$resolved" = "$probe" ] || die "refusing root '$root': '$probe' resolves through a symlink to '$resolved'"
   if [ -e "$root" ]; then
@@ -163,7 +199,7 @@ agent_chrome_pids() {
 # still read exactly as when it was selected.
 signal_if_same() {
   [ "$("$PS" -ww -o args= -p "$2" 2>/dev/null)" = "$3" ] || return 1
-  /bin/kill -"$1" "$2" 2>/dev/null
+  "$KILL" -"$1" "$2" 2>/dev/null
 }
 
 # 0 when any process argument list names the root as a --user-data-dir.
@@ -184,6 +220,7 @@ cmd_reset() {
     --dry-run) dry=1 ;;
     *) usage >&2; exit 2 ;;
   esac
+  [ "$dry" = 1 ] || require_mode
   check_root
   targets=$(agent_chrome_pids) || exit 1
   if [ "$dry" = 1 ]; then
@@ -246,6 +283,7 @@ cmd_start() {
     --headed) headless= ;;
     *) usage >&2; exit 2 ;;
   esac
+  require_mode
   check_root
   url="http://127.0.0.1:$PORT"
   if "$CURL" -sf -m 2 "$url/json/version" >/dev/null 2>&1; then
@@ -295,6 +333,8 @@ cmd_plist() {
 	<dict>
 		<key>PATH</key>
 		<string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>FM_AGENT_CHROME_PRODUCTION</key>
+		<string>1</string>
 	</dict>
 	<key>ProgramArguments</key>
 	<array>
