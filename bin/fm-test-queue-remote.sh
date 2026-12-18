@@ -584,7 +584,13 @@ SHREMOTE
 }
 
 remote_exec() {
-  local arg command="" rc
+  local arg command="" extra="" rc
+  if [ "${PER_SCRIPT_TIMEOUT_EXPLICIT:-0}" = 1 ]; then
+    extra="$extra --per-script-timeout-secs $(remote_quote "$PER_SCRIPT_TIMEOUT_SECS")"
+  fi
+  if [ "${PROJECT_EXPLICIT:-0}" = 1 ]; then
+    extra="$extra --project $(remote_quote "$RUN_PROJECT")"
+  fi
   # Rewrite worktree paths in argv, including shell -c strings. Paths outside
   # the source tree and the caller's private environment are not transported.
   for arg in "$@"; do
@@ -594,7 +600,7 @@ remote_exec() {
   : > "$REMOTE_LOCAL/execution-uncertain"
   # exec makes the remote queue the session leader SSH created, so it owns
   # that group and ends stragglers that would hold the SSH output open.
-  remote_ssh "$REMOTE_HOST" "cd $(remote_quote "$REMOTE_CWD") && exec env FM_HOME=$(remote_quote "$REMOTE_ROOT") FM_TEST_QUEUE_REMOTE_DISABLE=1 bash $(remote_quote "$REMOTE_DIR/queue/fm-test-queue.sh") run --$command"
+  remote_ssh "$REMOTE_HOST" "cd $(remote_quote "$REMOTE_CWD") && exec env FM_HOME=$(remote_quote "$REMOTE_ROOT") FM_TEST_QUEUE_REMOTE_DISABLE=1 bash $(remote_quote "$REMOTE_DIR/queue/fm-test-queue.sh") run$extra --$command"
   rc=$?
   if [ "$rc" -lt 128 ]; then rm -f "$REMOTE_LOCAL/execution-uncertain"; fi
   return "$rc"

@@ -15,7 +15,7 @@ RUNNER="$ROOT/bin/fm-test-run.sh"
 # This file often runs inside a served machine-wide queue ticket. Fixture runs
 # model a direct run unless a case passes its own FM_TEST_QUEUE_HELD, so the
 # outer ticket must not apply the per-slot job cap to their concurrency checks.
-unset FM_TEST_QUEUE_HELD
+unset FM_TEST_QUEUE_HELD FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS
 
 assert_present "$RUNNER" "bin/fm-test-run.sh is missing"
 [ -x "$RUNNER" ] || fail "bin/fm-test-run.sh must be executable"
@@ -849,7 +849,7 @@ test_empty_selection_emits_summary() {
   grep -q 'executed no test cannot pass' "$tmp/err" \
     || fail "an empty selection must say it executed no test: $(cat "$tmp/err")"
   printf '%s\n' "$out" | grep -Eq \
-    '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=[0-9]+$' \
+    '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 timed_out=0 duration_ms=[0-9]+$' \
     || fail "empty selection summary is missing or malformed: $out"
   json="$tmp/artifacts/timing.json"
   python3 -c '
@@ -858,6 +858,7 @@ doc = json.load(open(sys.argv[1]))
 assert doc["summary"]["total"] == 0
 assert doc["summary"]["failed"] == 0
 assert doc["summary"]["skipped_gate"] == 0
+assert doc["summary"]["timed_out"] == 0
 assert doc["summary"]["duration_ms"] >= 0
 assert doc["scripts"] == []
 assert doc["families"] == []
@@ -883,7 +884,7 @@ SH
   rc=$?
   set -e
   [ "$rc" -eq 1 ] || fail "an empty run past its budget must fail normally, got $rc"
-  grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=[0-9]+$' "$tmp/slow-selection.out" \
+  grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 timed_out=0 duration_ms=[0-9]+$' "$tmp/slow-selection.out" \
     || fail "over-budget empty selection omitted its summary"
   grep -Eq '^FM_TEST_BUDGET max_wall_ms=100 duration_ms=[0-9]+$' "$tmp/slow-selection.out" \
     || fail "over-budget empty selection omitted its budget result"
@@ -926,7 +927,7 @@ test_docs_only_change_passes_with_one_line() {
     || fail "a documentation-only change must say so in one line: $(cat "$tmp/err")"
   ! grep -q 'cannot pass' "$tmp/err" \
     || fail "a documentation-only change must not report that it cannot pass: $(cat "$tmp/err")"
-  printf '%s\n' "$out" | grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=[0-9]+$' \
+  printf '%s\n' "$out" | grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 timed_out=0 duration_ms=[0-9]+$' \
     || fail "a documentation-only change omitted its summary: $out"
   # A removed source file with no test consumer also selects nothing, but it is
   # not documentation, so the same empty selection fails.
@@ -1096,7 +1097,7 @@ SH
     || fail "a selection that outran the suite bound must say so: $(cat "$tmp/err")"
   ! grep -q 'documentation-only change' "$tmp/err" \
     || fail "an unfinished selection must never pass as documentation-only: $(cat "$tmp/err")"
-  duration=$(sed -n 's/^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=\([0-9][0-9]*\)$/\1/p' "$tmp/out")
+  duration=$(sed -n 's/^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 timed_out=0 duration_ms=\([0-9][0-9]*\)$/\1/p' "$tmp/out")
   [ -n "$duration" ] || fail "a selection that outran the suite bound omitted its summary: $(cat "$tmp/out")"
   # Two stalled diff reads take 20s unbounded; the bound ends the run near 1s.
   [ "$duration" -lt 8000 ] && [ "$elapsed" -lt 9 ] \
@@ -1125,12 +1126,13 @@ SH
   [ "$end_n" -eq 1 ] || fail "expected one FM_TEST_END, got $end_n"
   grep -Eq '^FM_TEST_BEGIN .+ family=unclassified expected_gate_skip=none$' "$out" \
     || fail "BEGIN line missing family/expected_gate_skip: $(grep '^FM_TEST_BEGIN' "$out")"
-  grep -Eq '^FM_TEST_END .+ exit=0 duration_ms=[0-9]+ gate_skip=false$' "$out" \
-    || fail "END line missing exit/duration/gate_skip: $(grep '^FM_TEST_END' "$out")"
+  grep -Eq '^FM_TEST_END .+ exit=0 duration_ms=[0-9]+ gate_skip=false timed_out=false$' "$out" \
+    || fail "END line missing exit/duration/gate_skip/timed_out: $(grep '^FM_TEST_END' "$out")"
   summary=$(grep '^FM_TEST_SUMMARY ' "$out" || true)
   assert_contains "$summary" "total=1" "summary total"
   assert_contains "$summary" "failed=0" "summary failed"
   assert_contains "$summary" "skipped_gate=0" "summary skipped_gate"
+  assert_contains "$summary" "timed_out=0" "summary timed_out"
   grep -q '^FM_TEST_SLOWEST rank=1 ' "$out" \
     || fail "expected FM_TEST_SLOWEST rank=1"
   [ -f "$json" ] || fail "JSON timing artifact was not written"
@@ -1203,7 +1205,7 @@ SH
   chmod +x "$skip_f" "$ran_f"
   "$RUNNER" --json "$json" "$skip_f" "$ran_f" >"$out" 2>"$tmp/err.txt" \
     || fail "a gate skip beside an executed script must exit 0 from the runner: $(cat "$tmp/err.txt")"
-  grep -Eq "^FM_TEST_END .+ $skip_f exit=0 duration_ms=[0-9]+ gate_skip=true\$" "$out" \
+  grep -Eq "^FM_TEST_END .+ $skip_f exit=0 duration_ms=[0-9]+ gate_skip=true timed_out=false\$" "$out" \
     || fail "END must mark gate_skip=true: $(grep '^FM_TEST_END' "$out")"
   grep -q 'FM_TEST_SUMMARY total=2 failed=0 skipped_gate=1' "$out" \
     || fail "summary must count skipped_gate=1: $(grep FM_TEST_SUMMARY "$out")"
@@ -2026,11 +2028,13 @@ SH
     || fail "the per-script bound did not stop a 600s hang (took $((ended - began))s)"
   grep -Fq 'exceeded the per-script bound' "$tmp/out" \
     || fail "the terminated script was not named: $(cat "$tmp/out")"
-  grep -Eq 'FM_TEST_END .* exit=124 ' "$tmp/out" \
-    || fail "a terminated script must be recorded as exit 124: $(cat "$tmp/out")"
-  # The run still completes and accounts for the script, rather than dying.
-  grep -Fq 'FM_TEST_SUMMARY total=1 failed=1' "$tmp/out" \
-    || fail "the bounded run did not report a complete summary: $(cat "$tmp/out")"
+  grep -Fq '(timed out)' "$tmp/out" \
+    || fail "the terminated script was not labelled timed out: $(cat "$tmp/out")"
+  grep -Eq 'FM_TEST_END .* exit=124 .* timed_out=true$' "$tmp/out" \
+    || fail "a terminated script must be recorded as exit 124 and timed_out=true: $(cat "$tmp/out")"
+  # The run still completes and accounts for the script as timed_out, distinct from failed.
+  grep -Fq 'FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 timed_out=1' "$tmp/out" \
+    || fail "the bounded run did not report timed_out distinct from failed: $(cat "$tmp/out")"
   [ -s "$grandchild_pid" ] || fail "the hanging fixture did not record its grandchild"
   grandchild=$(cat "$grandchild_pid")
   waited=0
@@ -2547,12 +2551,12 @@ SH
     || fail "the interrupted script was not named: $(cat "$tmp/out")"
   grep -Fq "$second was not started: the suite bound of 5s was reached" "$tmp/out" \
     || fail "the script kept from starting was not named: $(cat "$tmp/out")"
-  grep -Eq "^FM_TEST_END .+ $first exit=124 " "$tmp/out" \
-    || fail "the interrupted script must be recorded as exit 124: $(cat "$tmp/out")"
-  grep -Eq "^FM_TEST_END .+ $second exit=124 " "$tmp/out" \
-    || fail "the script kept from starting must be recorded as exit 124: $(cat "$tmp/out")"
-  grep -Fq 'FM_TEST_SUMMARY total=2 failed=2 skipped_gate=0' "$tmp/out" \
-    || fail "the bounded run did not report a complete summary: $(cat "$tmp/out")"
+  grep -Eq "^FM_TEST_END .+ $first exit=124 .* timed_out=true\$" "$tmp/out" \
+    || fail "the interrupted script must be recorded as exit 124 and timed_out=true: $(cat "$tmp/out")"
+  grep -Eq "^FM_TEST_END .+ $second exit=124 .* timed_out=true\$" "$tmp/out" \
+    || fail "the script kept from starting must be recorded as exit 124 and timed_out=true: $(cat "$tmp/out")"
+  grep -Fq 'FM_TEST_SUMMARY total=2 failed=0 skipped_gate=0 timed_out=2' "$tmp/out" \
+    || fail "the bounded run did not report timed_out distinct from failed: $(cat "$tmp/out")"
   grep -Fq 'suite bound of 5s reached: 1 script(s) not started' "$tmp/err" \
     || fail "the runner did not report the scripts the suite bound kept from starting: $(cat "$tmp/err")"
   rm -rf "$tmp"
@@ -2590,7 +2594,7 @@ SH
   rc=$?
   set -e
   [ "$rc" -eq 1 ] || fail "an over-budget run must fail through the result path, got $rc"
-  grep -Eq '^FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=[0-9]+$' "$tmp/over" \
+  grep -Eq '^FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 timed_out=0 duration_ms=[0-9]+$' "$tmp/over" \
     || fail "an over-budget run omitted its summary: $(cat "$tmp/over")"
   grep -Eq '^FM_TEST_SUMMARY_FAMILY .+$' "$tmp/over" \
     || fail "an over-budget run omitted its family summary: $(cat "$tmp/over")"
@@ -2747,7 +2751,7 @@ SH
   printf '#!/usr/bin/env bash\necho "ok - executed beside the gate skip"\n' >"$repo/$b"
   "$runner" --jobs 2 "$d" "$b" >"$tmp/out6" 2>"$tmp/err6" \
     || { rm -rf "$tmp"; fail "ordinary parallel stderr gate skip must remain successful"; }
-  grep -Eq "^FM_TEST_END .+ $d exit=0 duration_ms=[0-9]+ gate_skip=true\$" "$tmp/out6" \
+  grep -Eq "^FM_TEST_END .+ $d exit=0 duration_ms=[0-9]+ gate_skip=true timed_out=false\$" "$tmp/out6" \
     || { rm -rf "$tmp"; fail "parallel stderr gate skip was not recorded"; }
   grep -q 'FM_TEST_SUMMARY total=2 failed=0 skipped_gate=1' "$tmp/out6" \
     || { rm -rf "$tmp"; fail "parallel stderr skip summary wrong: $(grep FM_TEST_SUMMARY "$tmp/out6")"; }
@@ -2933,6 +2937,7 @@ init_queue_admission_fixture_repo() {
   mkdir -p "$repo/bin" "$repo/tests" "$probe/active"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
   cp "$ROOT/bin/fm-test-queue.sh" "$ROOT/bin/fm-test-queue-remote.sh" "$repo/bin/"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
   chmod +x "$repo/bin/fm-test-run.sh" "$repo/bin/fm-test-queue.sh"
   for script in fm-kimi-harness.test.sh fm-muse-harness.test.sh fm-brief.test.sh \
@@ -2957,7 +2962,7 @@ SH
 # suite's own ticket, inner-runner marker, CI marker, and a queued --json run's
 # offload refusal never leak in.
 queue_fixture_run() {
-  env -u FM_TEST_QUEUE_HELD -u FM_TEST_RUN_INNER -u FM_TEST_RUN_ADMITTED -u GITHUB_ACTIONS \
+  env -u FM_TEST_QUEUE_HELD -u FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS -u FM_TEST_RUN_INNER -u FM_TEST_RUN_ADMITTED -u GITHUB_ACTIONS \
     -u FM_TEST_RUN_QUEUE -u FM_TEST_QUEUE_REMOTE_DISABLE FM_TEST_SEAM=1 FM_TEST_QUEUE_POLL=0.1 "$@"
 }
 
@@ -3169,7 +3174,7 @@ case "\$*" in
 esac
 export HOME="$tmp/remote-home"
 mkdir -p "\$HOME"
-unset FM_TEST_QUEUE_HELD
+unset FM_TEST_QUEUE_HELD FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS
 exec bash -c "\$*"
 SH
   cat >"$tmp/fakebin/rsync" <<SH
@@ -3225,8 +3230,148 @@ SH
   pass "offloaded broad selections name bash portably; runs given --json stay local"
 }
 
+test_queued_runs_default_to_900s_per_script_timeout_and_label_timeouts() {
+  local tmp repo probe spool qenv bound rc
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-queue-timeout.XXXXXX")
+  repo="$tmp/repo"
+  probe="$tmp/probe"
+  spool="$tmp/spool"
+  mkdir -p "$repo/bin" "$repo/tests" "$probe" "$spool"
+  cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-test-queue.sh" "$ROOT/bin/fm-test-queue-remote.sh" "$repo/bin/"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  chmod +x "$repo/bin/fm-test-run.sh" "$repo/bin/fm-test-queue.sh"
+
+  # Recording timeout helper: logs the bound passed to fm_run_timed.
+  cat >"$repo/bin/fm-timeout-lib.sh" <<'SH'
+fm_run_timed() {
+  printf '%s\n' "$*" >>"$BOUND_LOG"
+  shift
+  "$@"
+}
+fm_run_timed_fn() {
+  shift
+  "$@"
+}
+SH
+  cat >"$repo/tests/fm-brief.test.sh" <<'SH'
+#!/usr/bin/env bash
+echo "ok - queued timeout fixture"
+SH
+  chmod +x "$repo/tests/fm-brief.test.sh"
+  git -C "$repo" init -q
+  git -C "$repo" add .
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm baseline
+
+  printf 'slots=2\nload_ceiling=100\n' >"$spool/config"
+  echo 0.5 >"$tmp/load"
+  qenv=(FM_TEST_QUEUE_DIR="$spool" FM_TEST_QUEUE_LOAD_FILE="$tmp/load" BOUND_LOG="$tmp/bounds")
+
+  # 1. Auto-queued broad run receives the 900s default per-script timeout.
+  : >"$tmp/bounds"
+  queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-run.sh" --family pure-contract-unit \
+    >"$tmp/auto.out" 2>"$tmp/auto.err" \
+    || fail "auto-queued default timeout run failed: $(cat "$tmp/auto.err")"
+  bound=$(recorded_bound "$tmp/bounds" "tests/fm-brief.test.sh")
+  [ "$bound" = 900 ] \
+    || fail "auto-queued run must get the 900s default per-script limit, got '${bound}': $(cat "$tmp/bounds")"
+
+  # 2. Explicit --per-script-timeout-secs on fm-test-run.sh overrides 900s.
+  : >"$tmp/bounds"
+  queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-run.sh" --family pure-contract-unit \
+    --per-script-timeout-secs 45 >"$tmp/override.out" 2>"$tmp/override.err" \
+    || fail "auto-queued explicit override run failed: $(cat "$tmp/override.err")"
+  bound=$(recorded_bound "$tmp/bounds" "tests/fm-brief.test.sh")
+  [ "$bound" = 45 ] \
+    || fail "explicit --per-script-timeout-secs on runner must win, got '${bound}': $(cat "$tmp/bounds")"
+
+  # 3. Explicit --per-script-timeout-secs 0 disables the per-script timeout.
+  : >"$tmp/bounds"
+  queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-run.sh" --family pure-contract-unit \
+    --per-script-timeout-secs 0 >"$tmp/zero.out" 2>"$tmp/zero.err" \
+    || fail "auto-queued --per-script-timeout-secs 0 failed: $(cat "$tmp/zero.err")"
+  [ ! -s "$tmp/bounds" ] \
+    || fail "explicit --per-script-timeout-secs 0 must disable the per-script limit: $(cat "$tmp/bounds")"
+
+  # 4. Direct invocation through fm-test-queue.sh run -- gets 900s by default,
+  #    and fm-test-queue.sh --per-script-timeout-secs overrides it.
+  : >"$tmp/bounds"
+  queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-queue.sh" run -- \
+    "$repo/bin/fm-test-run.sh" tests/fm-brief.test.sh >"$tmp/qdef.out" 2>"$tmp/qdef.err" \
+    || fail "queue-wrapped default timeout run failed: $(cat "$tmp/qdef.err")"
+  bound=$(recorded_bound "$tmp/bounds" "tests/fm-brief.test.sh")
+  [ "$bound" = 900 ] \
+    || fail "queue-wrapped run must get the 900s default per-script limit, got '${bound}': $(cat "$tmp/bounds")"
+
+  : >"$tmp/bounds"
+  queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-queue.sh" run --per-script-timeout-secs 33 -- \
+    "$repo/bin/fm-test-run.sh" tests/fm-brief.test.sh >"$tmp/qov.out" 2>"$tmp/qov.err" \
+    || fail "queue-wrapped explicit override run failed: $(cat "$tmp/qov.err")"
+  bound=$(recorded_bound "$tmp/bounds" "tests/fm-brief.test.sh")
+  [ "$bound" = 33 ] \
+    || fail "queue --per-script-timeout-secs override must win, got '${bound}': $(cat "$tmp/bounds")"
+
+  # 5. Real timeout under the queue labels timed-out scripts as timed_out,
+  #    distinct from failed, in markers, summary, family summary, and JSON.
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
+  cat >"$repo/tests/fm-pass.test.sh" <<'SH'
+#!/usr/bin/env bash
+echo "ok - passed"
+SH
+  cat >"$repo/tests/fm-fail.test.sh" <<'SH'
+#!/usr/bin/env bash
+echo "not ok - assertion failure"
+exit 1
+SH
+  cat >"$repo/tests/fm-hang.test.sh" <<'SH'
+#!/usr/bin/env bash
+echo "ok - hanging"
+sleep 600
+SH
+  chmod +x "$repo/tests/fm-pass.test.sh" "$repo/tests/fm-fail.test.sh" "$repo/tests/fm-hang.test.sh"
+  set +e
+  queue_fixture_run FM_TEST_QUEUE_DIR="$spool" FM_TEST_QUEUE_LOAD_FILE="$tmp/load" \
+    "$repo/bin/fm-test-queue.sh" run --per-script-timeout-secs 2 -- \
+    "$repo/bin/fm-test-run.sh" --jobs 1 --json "$tmp/mixed.json" \
+    tests/fm-pass.test.sh tests/fm-fail.test.sh tests/fm-hang.test.sh \
+    >"$tmp/mixed.out" 2>"$tmp/mixed.err"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a run with a failure and a timeout must exit non-zero"
+  grep -Eq '^FM_TEST_END .+ tests/fm-pass\.test\.sh exit=0 duration_ms=[0-9]+ gate_skip=false timed_out=false$' "$tmp/mixed.out" \
+    || fail "passing script END line wrong: $(cat "$tmp/mixed.out")"
+  grep -Eq '^FM_TEST_END .+ tests/fm-fail\.test\.sh exit=1 duration_ms=[0-9]+ gate_skip=false timed_out=false$' "$tmp/mixed.out" \
+    || fail "failing script END line wrong: $(cat "$tmp/mixed.out")"
+  grep -Eq '^FM_TEST_END .+ tests/fm-hang\.test\.sh exit=124 duration_ms=[0-9]+ gate_skip=false timed_out=true$' "$tmp/mixed.out" \
+    || fail "timed-out script END line must say timed_out=true: $(cat "$tmp/mixed.out")"
+  grep -Fq 'FM_TEST_SUMMARY total=3 failed=1 skipped_gate=0 timed_out=1' "$tmp/mixed.out" \
+    || fail "mixed run summary did not separate timed_out from failed: $(cat "$tmp/mixed.out")"
+  grep -Fq 'FM_TEST_SUMMARY_FAMILY family=unclassified count=3 ' "$tmp/mixed.out" \
+    || fail "family summary missing: $(cat "$tmp/mixed.out")"
+  grep -Eq 'FM_TEST_SUMMARY_FAMILY family=unclassified count=3 duration_ms=[0-9]+ failed=1 timed_out=1$' "$tmp/mixed.out" \
+    || fail "family summary did not separate timed_out from failed: $(cat "$tmp/mixed.out")"
+  python3 - "$tmp/mixed.json" <<'PY' || fail "mixed run JSON timed_out accounting is wrong"
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["summary"]["total"] == 3, doc["summary"]
+assert doc["summary"]["failed"] == 1, doc["summary"]
+assert doc["summary"]["timed_out"] == 1, doc["summary"]
+by_path = {s["path"]: s for s in doc["scripts"]}
+assert by_path["tests/fm-pass.test.sh"]["timed_out"] is False
+assert by_path["tests/fm-fail.test.sh"]["timed_out"] is False
+assert by_path["tests/fm-hang.test.sh"]["timed_out"] is True
+assert by_path["tests/fm-hang.test.sh"]["exit"] == 124
+assert doc["families"][0]["failed"] == 1
+assert doc["families"][0]["timed_out"] == 1
+PY
+
+  rm -rf "$tmp"
+  pass "queued runs default to 900s per-script timeout, explicit overrides win, and timed-out scripts are reported distinct from failed"
+}
+
 test_list_all_exact_suite_coverage
 test_broad_selections_wait_in_the_machine_wide_queue
+test_queued_runs_default_to_900s_per_script_timeout_and_label_timeouts
 test_offloaded_broad_selection_is_portable_and_json_runs_stay_local
 test_family_selection
 test_single_script_selection

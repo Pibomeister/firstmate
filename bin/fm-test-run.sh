@@ -70,11 +70,15 @@
 #                   script paths, which use the bounded automatic scheduler.
 #   --per-script-timeout-secs N
 #                   terminate a script that runs longer than N seconds and
-#                   record it as exit 124 (0 disables, the default outside
-#                   --changed). --max-wall-ms is checked after the run and so
-#                   cannot catch a hang on its own. With a bound set, external
-#                   interruption cleanup is outside this runner's guarantee;
-#                   the configured bound remains authoritative.
+#                   record it as exit 124 and timed_out=true (0 disables, the
+#                   default outside --changed and runs started by
+#                   bin/fm-test-queue.sh). Runs started by bin/fm-test-queue.sh
+#                   default to FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS (900s)
+#                   unless an explicit --per-script-timeout-secs is passed.
+#                   --max-wall-ms is checked after the run and so cannot catch
+#                   a hang on its own. With a bound set, external interruption
+#                   cleanup is outside this runner's guarantee; the configured
+#                   bound remains authoritative.
 #   --suite-timeout-secs N
 #                   bound the whole run by wall clock: every script gets at
 #                   most the time left until N seconds after the runner
@@ -107,13 +111,16 @@
 #
 # Per-script machine-parseable markers (stdout):
 #   FM_TEST_BEGIN <iso8601> <script> family=<family> expected_gate_skip=<class>
-#   FM_TEST_END <iso8601> <script> exit=<code> duration_ms=<n> gate_skip=<true|false>
+#   FM_TEST_END <iso8601> <script> exit=<code> duration_ms=<n> gate_skip=<true|false> timed_out=<true|false>
 #
 # After all scripts (stdout):
-#   FM_TEST_SUMMARY total=<n> failed=<n> skipped_gate=<n> duration_ms=<n>
-#   FM_TEST_SUMMARY_FAMILY family=<name> count=<n> duration_ms=<n> failed=<n>
+#   FM_TEST_SUMMARY total=<n> failed=<n> skipped_gate=<n> timed_out=<n> duration_ms=<n>
+#   FM_TEST_SUMMARY_FAMILY family=<name> count=<n> duration_ms=<n> failed=<n> timed_out=<n>
 #   FM_TEST_SLOWEST rank=<k> script=<path> duration_ms=<n>
 #   FM_TEST_BUDGET max_wall_ms=<n> duration_ms=<n>   (only with --max-wall-ms)
+# A script stopped by --per-script-timeout-secs or --suite-timeout-secs is
+# reported as timed_out=true and counted under timed_out rather than failed,
+# while still giving the run a non-zero exit status.
 #
 # Placement refusal:
 #   A task worker is assigned an isolated worktree, and that placement is
@@ -138,9 +145,12 @@
 #   Inside a served ticket the run uses at most 2 concurrent inner scripts:
 #   a larger automatic or explicit --jobs is lowered to 2 after the --jobs
 #   admission checks above have passed, and the timing artifact records the
-#   lowered count. A runner started by one of this runner's own scripts
-#   (FM_TEST_RUN_INNER, exported to every script it runs) leaves admission and
-#   that cap to the outer run.
+#   lowered count. Outside --changed, a run inside a served ticket also
+#   applies FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS (default 900s) unless the
+#   caller passed an explicit --per-script-timeout-secs (including 0 to
+#   disable). A runner started by one of this runner's own scripts
+#   (FM_TEST_RUN_INNER, exported to every script it runs) leaves admission,
+#   that cap, and that default timeout to the outer run.
 #   The served command names its interpreter as plain `bash`, so a run the
 #   queue offloads to another host finds that host's own Bash; the Bash 5
 #   re-exec above then applies there. A run given --json is never offloaded:
@@ -294,6 +304,8 @@ JOBS_MAX=8
 SLOT_JOBS_MAX=2
 MAX_WALL_MS=
 PER_SCRIPT_TIMEOUT_SECS=0
+PER_SCRIPT_TIMEOUT_EXPLICIT=0
+QUEUE_DEFAULT_PER_SCRIPT_TIMEOUT_SECS=900
 SUITE_TIMEOUT_SECS=0
 # The bounds --changed applies when its caller gives none (header "--changed is
 # always bounded"). Without them a wedged selection waited on one script after
@@ -1664,6 +1676,7 @@ lanes = []
 all_scripts = []
 failed = 0
 skipped = 0
+timed_out = 0
 total = 0
 wall_ms = 0
 for path in inputs:
@@ -1681,6 +1694,7 @@ for path in inputs:
     total += int(summary.get("total") or 0)
     failed += int(summary.get("failed") or 0)
     skipped += int(summary.get("skipped_gate") or 0)
+    timed_out += int(summary.get("timed_out") or 0)
     wall_ms = max(wall_ms, int(summary.get("duration_ms") or 0))
     for s in doc.get("scripts") or []:
         row = dict(s)
@@ -1697,6 +1711,7 @@ agg = {
         "total": total,
         "failed": failed,
         "skipped_gate": skipped,
+        "timed_out": timed_out,
         "critical_path_duration_ms": wall_ms,
     },
     "scripts": all_scripts,
@@ -1704,7 +1719,7 @@ agg = {
 }
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps(agg, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-print(f"FM_TEST_AGGREGATE lanes={len(lanes)} total={total} failed={failed} skipped_gate={skipped} critical_path_duration_ms={wall_ms}")
+print(f"FM_TEST_AGGREGATE lanes={len(lanes)} total={total} failed={failed} skipped_gate={skipped} timed_out={timed_out} critical_path_duration_ms={wall_ms}")
 PY
 }
 
@@ -2623,19 +2638,20 @@ write_json_artifact() {
   local total=$5
   local failed=$6
   local skipped=$7
-  local duration=$8
-  local selection=$9
-  local records_file=${10}
-  local families_file=${11}
+  local timed_out=$8
+  local duration=$9
+  local selection=${10}
+  local records_file=${11}
+  local families_file=${12}
 
   if ! command -v python3 >/dev/null 2>&1; then
     die "--json requires python3 to emit a valid timing artifact"
   fi
 
-  python3 - "$out" "$started" "$finished" "$run_id" "$total" "$failed" "$skipped" "$duration" "$selection" "$records_file" "$families_file" <<'PY'
+  python3 - "$out" "$started" "$finished" "$run_id" "$total" "$failed" "$skipped" "$timed_out" "$duration" "$selection" "$records_file" "$families_file" <<'PY'
 import json, sys
 
-out, started, finished, run_id, total, failed, skipped, duration, selection, records_file, families_file = sys.argv[1:]
+out, started, finished, run_id, total, failed, skipped, timed_out, duration, selection, records_file, families_file = sys.argv[1:]
 
 scripts = []
 with open(records_file, encoding="utf-8") as fh:
@@ -2643,7 +2659,7 @@ with open(records_file, encoding="utf-8") as fh:
         line = line.rstrip("\n")
         if not line:
             continue
-        path, family, expected, exit_s, dur_s, gate, reason = line.split("\t")
+        path, family, expected, exit_s, dur_s, gate, reason, to_s = line.split("\t")
         scripts.append({
             "path": path,
             "family": family,
@@ -2652,6 +2668,7 @@ with open(records_file, encoding="utf-8") as fh:
             "exit": int(exit_s),
             "gate_skip": gate == "true",
             "gate_skip_reason": reason,
+            "timed_out": to_s == "true",
         })
 
 families = []
@@ -2660,12 +2677,13 @@ with open(families_file, encoding="utf-8") as fh:
         line = line.rstrip("\n")
         if not line:
             continue
-        name, count_s, dur_s, failed_s = line.split("\t")
+        name, count_s, dur_s, failed_s, to_s = line.split("\t")
         families.append({
             "name": name,
             "count": int(count_s),
             "duration_ms": int(dur_s),
             "failed": int(failed_s),
+            "timed_out": int(to_s),
         })
 
 doc = {
@@ -2677,6 +2695,7 @@ doc = {
         "total": int(total),
         "failed": int(failed),
         "skipped_gate": int(skipped),
+        "timed_out": int(timed_out),
         "duration_ms": int(duration),
     },
     "scripts": scripts,
@@ -2772,10 +2791,12 @@ while [ "$#" -gt 0 ]; do
     --per-script-timeout-secs)
       [ "$#" -gt 1 ] || die "--per-script-timeout-secs requires a whole number of seconds"
       PER_SCRIPT_TIMEOUT_SECS=$2
+      PER_SCRIPT_TIMEOUT_EXPLICIT=1
       shift 2
       ;;
     --per-script-timeout-secs=*)
       PER_SCRIPT_TIMEOUT_SECS=${1#--per-script-timeout-secs=}
+      PER_SCRIPT_TIMEOUT_EXPLICIT=1
       shift
       ;;
     --suite-timeout-secs)
@@ -3041,7 +3062,7 @@ if [ "${#SCRIPTS[@]}" -eq 0 ]; then
   empty_finished_ms=$(now_ms)
   empty_duration=$((empty_finished_ms - RUN_STARTED_MS))
   [ "$empty_duration" -ge 0 ] || empty_duration=0
-  printf 'FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=%s\n' "$empty_duration"
+  printf 'FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 timed_out=0 duration_ms=%s\n' "$empty_duration"
   # The budget covers the whole invocation, so a selection phase that outran it
   # still fails - reporting zero work is not the same as reporting no time.
   if [ -n "$MAX_WALL_MS" ]; then
@@ -3059,7 +3080,7 @@ if [ "${#SCRIPTS[@]}" -eq 0 ]; then
     empty_finished_iso=$(now_iso)
     mkdir -p "$(dirname "$JSON_PATH")"
     write_json_artifact "$JSON_PATH" "$RUN_STARTED_ISO" "$empty_finished_iso" \
-      "fm-test-run-${RUN_STARTED_MS}-$$" 0 0 0 "$empty_duration" \
+      "fm-test-run-${RUN_STARTED_MS}-$$" 0 0 0 0 "$empty_duration" \
       "$SELECTION_DESC" "$empty_rec" "$empty_fam"
     rm -f "$empty_rec" "$empty_fam"
   fi
@@ -3148,6 +3169,14 @@ if [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ -n "${FM_TEST_QUEUE_HELD:-}" ] \
   esac
   JOBS=$SLOT_JOBS_MAX
 fi
+if [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ -n "${FM_TEST_QUEUE_HELD:-}" ] \
+  && [ "$PER_SCRIPT_TIMEOUT_EXPLICIT" -eq 0 ] && [ "$MODE" != changed ]; then
+  queue_timeout=${FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS:-$QUEUE_DEFAULT_PER_SCRIPT_TIMEOUT_SECS}
+  case "$queue_timeout" in
+    ''|*[!0-9]*) die "FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS requires a whole number of seconds (0 disables), got '$queue_timeout'" ;;
+  esac
+  PER_SCRIPT_TIMEOUT_SECS=$queue_timeout
+fi
 export FM_TEST_RUN_INNER=1
 
 # Split the run into proven concurrent phases and an unproven remainder.
@@ -3227,14 +3256,16 @@ RUN_ID="fm-test-run-${RUN_STARTED_MS}-$$"
 TOTAL=0
 FAILED=0
 SKIPPED_GATE=0
+TIMED_OUT=0
 NOT_STARTED=0
 AGG_RC=0
+LAST_SCRIPT_TIMED_OUT=false
 
 # Family accumulators as TSV lines updated in-memory via temp files.
-# family -> count, duration_ms, failed
+# family -> count, duration_ms, failed, timed_out
 family_bump() {
-  local fam=$1 dur=$2 failed_delta=$3
-  local line name count duration failed_count rest
+  local fam=$1 dur=$2 failed_delta=$3 timed_out_delta=${4:-0}
+  local line name count duration failed_count timed_out_count rest
   local found=0
   local tmp="$RUN_TMP/families.new"
   : >"$tmp"
@@ -3245,25 +3276,28 @@ family_bump() {
       count=${rest%%$'\t'*}
       rest=${rest#*$'\t'}
       duration=${rest%%$'\t'*}
-      failed_count=${rest#*$'\t'}
+      rest=${rest#*$'\t'}
+      failed_count=${rest%%$'\t'*}
+      timed_out_count=${rest#*$'\t'}
       if [ "$name" = "$fam" ]; then
         count=$((count + 1))
         duration=$((duration + dur))
         failed_count=$((failed_count + failed_delta))
+        timed_out_count=$((timed_out_count + timed_out_delta))
         found=1
       fi
-      printf '%s\t%s\t%s\t%s\n' "$name" "$count" "$duration" "$failed_count" >>"$tmp"
+      printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$count" "$duration" "$failed_count" "$timed_out_count" >>"$tmp"
     done <"$FAMILIES_TSV"
   fi
   if [ "$found" -eq 0 ]; then
-    printf '%s\t%s\t%s\t%s\n' "$fam" 1 "$dur" "$failed_delta" >>"$tmp"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$fam" 1 "$dur" "$failed_delta" "$timed_out_delta" >>"$tmp"
   fi
   mv "$tmp" "$FAMILIES_TSV"
 }
 
 record_script_result() {
-  local script=$1 rc=$2 duration=$3 out=$4 end_iso=$5
-  local base family expected gate_skip gate_reason fail_delta
+  local script=$1 rc=$2 duration=$3 out=$4 end_iso=$5 timed_out=${6:-false}
+  local base family expected gate_skip gate_reason fail_delta timed_out_delta
   base=$(basename "$script")
   family=$(family_for_basename "$base")
   expected=$(expected_gate_skip_for_family "$family")
@@ -3271,6 +3305,7 @@ record_script_result() {
   if [ -n "$FAIL_ON_GATE_SKIP" ] && detect_gate_skip_token "$out" "$FAIL_ON_GATE_SKIP"; then
     log "required gate skip token seen in $script: skip: $FAIL_ON_GATE_SKIP"
     rc=1
+    timed_out=false
   fi
 
   gate_skip=false
@@ -3284,19 +3319,24 @@ record_script_result() {
     log "gate skip: $script: ${gate_reason:-<no reason given>}"
   fi
 
-  printf 'FM_TEST_END %s %s exit=%s duration_ms=%s gate_skip=%s\n' \
-    "$end_iso" "$script" "$rc" "$duration" "$gate_skip"
+  printf 'FM_TEST_END %s %s exit=%s duration_ms=%s gate_skip=%s timed_out=%s\n' \
+    "$end_iso" "$script" "$rc" "$duration" "$gate_skip" "$timed_out"
 
   fail_delta=0
-  if [ "$rc" -ne 0 ]; then
+  timed_out_delta=0
+  if [ "$timed_out" = true ]; then
+    TIMED_OUT=$((TIMED_OUT + 1))
+    timed_out_delta=1
+    AGG_RC=1
+  elif [ "$rc" -ne 0 ]; then
     FAILED=$((FAILED + 1))
     fail_delta=1
     AGG_RC=1
   fi
 
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$script" "$family" "$expected" "$rc" "$duration" "$gate_skip" "$gate_reason" >>"$RECORDS"
-  family_bump "$family" "$duration" "$fail_delta"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$script" "$family" "$expected" "$rc" "$duration" "$gate_skip" "$gate_reason" "$timed_out" >>"$RECORDS"
+  family_bump "$family" "$duration" "$fail_delta" "$timed_out_delta"
   TOTAL=$((TOTAL + 1))
 }
 
@@ -3484,7 +3524,7 @@ record_not_started() {  # <script>
     "$(now_iso)" "$script" "$family" "$expected"
   printf 'not ok - %s was not started: the suite bound of %ss was reached\n' \
     "$script" "$SUITE_TIMEOUT_SECS" | tee "$out"
-  record_script_result "$script" 124 0 "$out" "$(now_iso)"
+  record_script_result "$script" 124 0 "$out" "$(now_iso)" true
 }
 
 # fm_run_timed with job control on for the call, so a bounded script receives
@@ -3513,6 +3553,7 @@ run_timed_script() {  # <bound> <command...>
 # (run_script_group), so no script shares the runner's group in either mode.
 run_script_bounded() {  # <script> <out> <stream> <id> <bound> <kind>
   local script=$1 out=$2 stream=$3 id=$4 bound=$5 kind=$6
+  LAST_SCRIPT_TIMED_OUT=false
   # Declaring the variables local first keeps the helper's export scoped to this
   # call and its child script, so the runner's own environment is left as the
   # caller had it.
@@ -3565,11 +3606,12 @@ run_script_bounded() {  # <script> <out> <stream> <id> <bound> <kind>
     rc=$?
   fi
   if [ "$bound" -gt 0 ] && [ "$rc" -eq 124 ]; then
+    LAST_SCRIPT_TIMED_OUT=true
     if [ "$kind" = suite ]; then
-      printf 'not ok - %s reached the suite bound of %ss and was terminated\n' \
+      printf 'not ok - %s reached the suite bound of %ss and was terminated (timed out)\n' \
         "$script" "$SUITE_TIMEOUT_SECS" >>"$out"
     else
-      printf 'not ok - %s exceeded the per-script bound of %ss and was terminated\n' \
+      printf 'not ok - %s exceeded the per-script bound of %ss and was terminated (timed out)\n' \
         "$script" "$bound" >>"$out"
     fi
     [ "$stream" -eq 1 ] && tail -1 "$out"
@@ -3607,7 +3649,7 @@ run_one_serial() {
   if [ "$duration" -lt 0 ]; then
     duration=0
   fi
-  record_script_result "$script" "$rc" "$duration" "$out" "$end_iso"
+  record_script_result "$script" "$rc" "$duration" "$out" "$end_iso" "$LAST_SCRIPT_TIMED_OUT"
 }
 
 if [ "$JOBS" -eq 1 ]; then
@@ -3631,7 +3673,7 @@ else
   }
 
   wait_one_job_worker() {
-    local slot=$1 pid idx work script rc duration mode out end_iso
+    local slot=$1 pid idx work script rc duration mode out end_iso timed_out
     pid=${WORKER_PIDS[$slot]}
     idx=${WORKER_IDX[$slot]}
     script=${WORKER_SCRIPTS[$slot]}
@@ -3645,6 +3687,7 @@ else
     work="$RUN_TMP/w$idx"
     rc=$(cat "$work/exit" 2>/dev/null || echo 1)
     duration=$(cat "$work/duration_ms" 2>/dev/null || echo 0)
+    timed_out=$(cat "$work/timed_out" 2>/dev/null || echo false)
     out="$work/output"
     end_iso=$(now_iso)
     # Replay captured output after the worker finishes so markers stay ordered.
@@ -3658,10 +3701,11 @@ else
         *)
           log "isolation failure: worker root mode is $mode, expected 0700 ($work)"
           rc=1
+          timed_out=false
           ;;
       esac
     fi
-    record_script_result "$script" "$rc" "$duration" "$out" "$end_iso"
+    record_script_result "$script" "$rc" "$duration" "$out" "$end_iso" "$timed_out"
   }
 
   worker_pid_is_running() {
@@ -3732,6 +3776,7 @@ else
         duration=0
       fi
       printf '%s\n' "$duration" >"$work/duration_ms"
+      printf '%s\n' "$LAST_SCRIPT_TIMED_OUT" >"$work/timed_out"
       printf '%s\n' "$rc" >"$work/exit"
       exit 0
     ) &
@@ -3757,8 +3802,8 @@ if [ "$RUN_DURATION" -lt 0 ]; then
   RUN_DURATION=0
 fi
 
-printf 'FM_TEST_SUMMARY total=%s failed=%s skipped_gate=%s duration_ms=%s\n' \
-  "$TOTAL" "$FAILED" "$SKIPPED_GATE" "$RUN_DURATION"
+printf 'FM_TEST_SUMMARY total=%s failed=%s skipped_gate=%s timed_out=%s duration_ms=%s\n' \
+  "$TOTAL" "$FAILED" "$SKIPPED_GATE" "$TIMED_OUT" "$RUN_DURATION"
 
 if [ "$NOT_STARTED" -gt 0 ]; then
   log "suite bound of ${SUITE_TIMEOUT_SECS}s reached: $NOT_STARTED script(s) not started for $SELECTION_DESC"
@@ -3771,16 +3816,16 @@ fi
 
 if [ -s "$FAMILIES_TSV" ]; then
   # Stable family summary order by name.
-  sort -t$'\t' -k1,1 "$FAMILIES_TSV" | while IFS=$'\t' read -r name count duration failed_count; do
-    printf 'FM_TEST_SUMMARY_FAMILY family=%s count=%s duration_ms=%s failed=%s\n' \
-      "$name" "$count" "$duration" "$failed_count"
+  sort -t$'\t' -k1,1 "$FAMILIES_TSV" | while IFS=$'\t' read -r name count duration failed_count timed_out_count; do
+    printf 'FM_TEST_SUMMARY_FAMILY family=%s count=%s duration_ms=%s failed=%s timed_out=%s\n' \
+      "$name" "$count" "$duration" "$failed_count" "$timed_out_count"
   done
 fi
 
 # Slowest scripts (top 15) from records.
 if [ -s "$RECORDS" ]; then
   rank=1
-  sort -t$'\t' -k5,5nr "$RECORDS" | head -n 15 | while IFS=$'\t' read -r path _family _expected _rc duration _gate; do
+  sort -t$'\t' -k5,5nr "$RECORDS" | head -n 15 | while IFS=$'\t' read -r path _family _expected _rc duration _gate _reason _timed_out; do
     printf 'FM_TEST_SLOWEST rank=%s script=%s duration_ms=%s\n' \
       "$rank" "$path" "$duration"
     rank=$((rank + 1))
@@ -3798,7 +3843,7 @@ if [ -n "$JSON_PATH" ]; then
   set +e
   write_json_artifact "$JSON_PATH" \
     "$RUN_STARTED_ISO" "$RUN_FINISHED_ISO" "$RUN_ID" \
-    "$TOTAL" "$FAILED" "$SKIPPED_GATE" "$RUN_DURATION" \
+    "$TOTAL" "$FAILED" "$SKIPPED_GATE" "$TIMED_OUT" "$RUN_DURATION" \
     "$SELECTION_DESC" "$RECORDS" "$FAMILIES_TSV"
   json_rc=$?
   set -e

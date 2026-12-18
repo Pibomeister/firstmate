@@ -7,12 +7,18 @@
 # a ticket, waits its turn, runs, and leaves.
 #
 # Usage:
-#   fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command> [args...]
+#   fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] [--per-script-timeout-secs <N>] [--project <name>] -- <command> [args...]
 #   fm-test-queue.sh status
 #   fm-test-queue.sh --help
 #
 # run takes the next ticket and waits until all three hold at once:
-#   - its ticket is the oldest live waiting ticket (the head of the line);
+#   - its ticket is the next eligible waiting ticket: normally the oldest live
+#     waiting ticket (the head of the line), except under fair share when
+#     <slots> is greater than 1 and a single known project already holds
+#     <slots> - 1 slots while a ticket from a different project is waiting:
+#     that project cannot take the remaining slot, and the oldest waiting
+#     ticket from another project is admitted instead. When no other project is
+#     waiting, one project may still use all <slots> slots;
 #   - fewer than <slots> tickets are being served;
 #   - the 1-minute load average is below <load ceiling>, except that one
 #     reserved slot always serves the oldest waiting ticket at any load:
@@ -29,6 +35,16 @@
 # While it waits, it prints a line to stderr whenever its position or the
 # reason it waits changes.
 # --label names the run in status output; it defaults to the command line.
+# --project names the caller's project for fair-share admission (a non-empty
+# token without whitespace). When omitted, it is derived from the caller's Git
+# checkout (remote.origin.url's last path segment without .git, else the Git
+# common directory or top-level name; empty outside Git).
+# --per-script-timeout-secs sets the per-script time limit exported as
+# FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS to every run this queue starts
+# (default 900, 15 minutes; a whole number of seconds, 0 disables). Runners
+# such as bin/fm-test-run.sh apply that default unless their caller passes an
+# explicit --per-script-timeout-secs; this queue does not stop a whole run on
+# its own.
 # --max-wait-secs bounds the wait for admission (default 1200, 20 minutes; a
 # positive whole number of seconds). A ticket still unserved once that much
 # time has passed since it was taken leaves the line, within a second after
@@ -49,8 +65,8 @@
 #   test-queue: slots=<N> load_ceiling=<X> load1=<X|unknown> serving=<N>
 #     waiting=<N> stale=<N> spool=<path>
 # (one physical line), then one line per live ticket, served tickets first:
-#   serving ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
-#   waiting position=<N> ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
+#   serving ticket=<N> pid=<pid> age=<duration> task=<id|-> project=<name|-> label=<text>
+#   waiting position=<N> ticket=<N> pid=<pid> age=<duration> task=<id|-> project=<name|-> label=<text>
 # A served ticket's age counts from the moment it was served, a waiting
 # ticket's from the moment it took its ticket. stale counts tickets with no live
 # recorded wrapper, child, or leader group; the next run reclaims them.
@@ -186,7 +202,7 @@
 #           probe failed. It never describes a remote host.
 #   status  - on admit; on done and leave, the status run returned to its caller
 #   reason  - on admit and done; on leave, what the last admission check that
-#           found this ticket saw: line, slots, load, or none
+#           found this ticket saw: line, slots, fair_share, load, or none
 #   task    FM_TASK_ID, or - when empty
 #   label   the run's label, cut to 200 bytes
 # Tabs, carriage returns, and newlines in task and label become spaces.
@@ -244,7 +260,7 @@ CALLER_LC_ALL=${LC_ALL-}
 export LC_ALL=C
 
 usage() {
-  echo "usage: fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command> [args...] | status | --help" >&2
+  echo "usage: fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] [--per-script-timeout-secs <N>] [--project <name>] -- <command> [args...] | status | --help" >&2
   exit 2
 }
 
@@ -279,6 +295,7 @@ LOCK="$SPOOL/lock"
 # Fixed alarm ages, in seconds. Not configuration keys.
 LONG_HOLDER_SECS=2700
 SATURATED_SECS=1800
+DEFAULT_PER_SCRIPT_TIMEOUT_SECS=900
 SCRIPT_DIR=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=bin/fm-test-queue-remote.sh
 . "$SCRIPT_DIR/fm-test-queue-remote.sh"
@@ -493,14 +510,61 @@ lock_cleanup() {
 # --- tickets ----------------------------------------------------------------
 # Each ticket is tickets/<10-digit number>, so lexical order is line order.
 # Fields: pid, start, child_pid, child_start, pgid, caller_pid, holder_pid,
-# holder_start, siblings, enqueued, served, task, label. siblings lists
+# holder_start, siblings, enqueued, served, task, project, label. siblings lists
 # pid@start words. Readers ignore unknown fields, and a field an older queue
 # did not write is read as empty.
-T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_LABEL=""
+T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_PROJECT="" T_LABEL=""
+
+detect_project() {
+  local url name common top
+  url=$(git config --get remote.origin.url 2>/dev/null) || url=""
+  if [ -n "$url" ]; then
+    url=${url%/}
+    url=${url%.git}
+    name=${url##*[/:]}
+    name=$(printf '%s' "$name" | tr '[:space:]' '_')
+    if [ -n "$name" ]; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  fi
+  common=$(git rev-parse --git-common-dir 2>/dev/null) || common=""
+  if [ -n "$common" ]; then
+    case "$common" in
+      /*) ;;
+      *) common="$PWD/$common" ;;
+    esac
+    common=$(CDPATH='' cd "$common" 2>/dev/null && pwd -P) || common=""
+    if [ -n "$common" ]; then
+      name=${common##*/}
+      if [ "$name" = .git ]; then
+        common=${common%/.git}
+        name=${common##*/}
+      else
+        name=${name%.git}
+      fi
+      name=$(printf '%s' "$name" | tr '[:space:]' '_')
+      if [ -n "$name" ]; then
+        printf '%s\n' "$name"
+        return 0
+      fi
+    fi
+  fi
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || top=""
+  if [ -n "$top" ]; then
+    name=${top##*/}
+    name=$(printf '%s' "$name" | tr '[:space:]' '_')
+    if [ -n "$name" ]; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  fi
+  return 1
+}
 
 ticket_read() {  # <file>
   local line k v
-  T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_LABEL=""
+  T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_PROJECT="" T_LABEL=""
   [ -f "$1" ] || return 1
   while IFS= read -r line; do
     k=${line%%=*}
@@ -518,6 +582,7 @@ ticket_read() {  # <file>
       enqueued) T_ENQUEUED=$v ;;
       served) T_SERVED=$v ;;
       task) T_TASK=$v ;;
+      project) T_PROJECT=$v ;;
       label) T_LABEL=$v ;;
     esac
   done < "$1"
@@ -525,8 +590,8 @@ ticket_read() {  # <file>
 
 ticket_write() {  # <file> ; writes the T_* fields atomically
   local tmp="$1.tmp.$$"
-  (umask 077; printf 'pid=%s\nstart=%s\nchild_pid=%s\nchild_start=%s\npgid=%s\ncaller_pid=%s\nholder_pid=%s\nholder_start=%s\nsiblings=%s\nenqueued=%s\nserved=%s\ntask=%s\nlabel=%s\n' \
-    "$T_PID" "$T_START" "$T_CHILD_PID" "$T_CHILD_START" "$T_PGID" "$T_CALLER" "$T_HOLDER_PID" "$T_HOLDER_START" "$T_SIBLINGS" "$T_ENQUEUED" "$T_SERVED" "$T_TASK" "$T_LABEL" > "$tmp") &&
+  (umask 077; printf 'pid=%s\nstart=%s\nchild_pid=%s\nchild_start=%s\npgid=%s\ncaller_pid=%s\nholder_pid=%s\nholder_start=%s\nsiblings=%s\nenqueued=%s\nserved=%s\ntask=%s\nproject=%s\nlabel=%s\n' \
+    "$T_PID" "$T_START" "$T_CHILD_PID" "$T_CHILD_START" "$T_PGID" "$T_CALLER" "$T_HOLDER_PID" "$T_HOLDER_START" "$T_SIBLINGS" "$T_ENQUEUED" "$T_SERVED" "$T_TASK" "$T_PROJECT" "$T_LABEL" > "$tmp") &&
     mv -f "$tmp" "$1"
 }
 
@@ -837,7 +902,7 @@ cleanup() {
 # the number of a dead ticket still in the spool is not issued again, and a
 # lost counter skips one number above that highest ticket.
 MY_NUMBER=""
-take_ticket() {  # <label>
+take_ticket() {  # <label> <project>
   local n f last=""
   (umask 077; mkdir -p "$SPOOL" "$TICKETS") 2>/dev/null || die "cannot create $TICKETS"
   chmod 700 "$SPOOL" "$TICKETS" || die "cannot protect $SPOOL"
@@ -873,6 +938,7 @@ take_ticket() {  # <label>
   T_ENQUEUED=$(date +%s)
   T_SERVED=""
   T_TASK=${FM_TASK_ID:-}
+  T_PROJECT=${2:-}
   T_LABEL=$1
   while :; do
     f=$(printf '%s/%010d' "$TICKETS" "$n")
@@ -954,6 +1020,10 @@ alarm_sync_locked() {
 WAIT_REASON="" POSITION=0 WANT_REMOTE=0 OFFLOAD_LISTED=0 CHECK_REASON=none CHECK_LOAD=""
 admission_check() {
   local f serving=0 head="" pos=0 load=""
+  local sole_project="" sole_same=1 capped_project=""
+  local other_waiting=0 eligible_head="" my_project=""
+  local wcount=0 i=0
+  local -a waiting_files waiting_projects
   POSITION=0
   WANT_REMOTE=0
   CHECK_LOAD=""
@@ -961,20 +1031,62 @@ admission_check() {
     ticket_read "$f" || continue
     if [ -n "$T_SERVED" ]; then
       serving=$((serving + 1))
+      if [ "$serving" -eq 1 ]; then
+        sole_project=$T_PROJECT
+        [ -n "$sole_project" ] || sole_same=0
+      elif [ "$sole_same" = 1 ] && [ "$T_PROJECT" != "$sole_project" ]; then
+        sole_same=0
+      fi
     else
       pos=$((pos + 1))
       [ -n "$head" ] || head=$f
-      [ "$f" = "$MY_TICKET" ] && POSITION=$pos
+      waiting_files[wcount]=$f
+      waiting_projects[wcount]=$T_PROJECT
+      wcount=$((wcount + 1))
+      if [ "$f" = "$MY_TICKET" ]; then
+        POSITION=$pos
+        my_project=$T_PROJECT
+      fi
     fi
   done < <(ticket_files)
-  if [ "$head" != "$MY_TICKET" ]; then
+  # Fair share: when SLOTS > 1 and a free slot exists, one known project holding
+  # SLOTS - 1 slots cannot take the last slot while a ticket from a different
+  # project is waiting. The oldest waiting ticket from another project is
+  # admitted instead; when no other project waits, all slots remain available.
+  if [ "$SLOTS" -gt 1 ] && [ "$serving" -eq $((SLOTS - 1)) ] && [ "$sole_same" = 1 ] && [ -n "$sole_project" ]; then
+    i=0
+    while [ "$i" -lt "$wcount" ]; do
+      if [ "${waiting_projects[$i]}" != "$sole_project" ]; then
+        other_waiting=1
+        eligible_head=${waiting_files[$i]}
+        break
+      fi
+      i=$((i + 1))
+    done
+    if [ "$other_waiting" = 1 ]; then
+      capped_project=$sole_project
+    fi
+  fi
+  [ -n "$eligible_head" ] || eligible_head=$head
+
+  if [ "$serving" -ge "$SLOTS" ]; then
+    if [ "$head" != "$MY_TICKET" ]; then
+      WAIT_REASON="waiting behind $((POSITION - 1)) earlier ticket(s)"
+      # A check that did not find its own ticket observed no line, so the last
+      # reason it did observe stands.
+      [ "$POSITION" = 0 ] || CHECK_REASON=line
+    else
+      WAIT_REASON="all $SLOTS slot(s) busy"
+      CHECK_REASON=slots
+    fi
+  elif [ -n "$capped_project" ] && [ "$my_project" = "$capped_project" ] && [ "$POSITION" -gt 0 ]; then
+    WAIT_REASON="fair share: project $capped_project holds $serving of $SLOTS slot(s) while another project waits"
+    CHECK_REASON=fair_share
+  elif [ "$eligible_head" != "$MY_TICKET" ]; then
     WAIT_REASON="waiting behind $((POSITION - 1)) earlier ticket(s)"
     # A check that did not find its own ticket observed no line, so the last
     # reason it did observe stands.
     [ "$POSITION" = 0 ] || CHECK_REASON=line
-  elif [ "$serving" -ge "$SLOTS" ]; then
-    WAIT_REASON="all $SLOTS slot(s) busy"
-    CHECK_REASON=slots
   else
     load=$(load1) || load=""
     CHECK_LOAD=$load
@@ -1016,12 +1128,43 @@ leave_unserved() {  # <ticket number> <max wait>
   finish 125
 }
 
+PER_SCRIPT_TIMEOUT_SECS=$DEFAULT_PER_SCRIPT_TIMEOUT_SECS
+PER_SCRIPT_TIMEOUT_EXPLICIT=0
+RUN_PROJECT=""
+PROJECT_EXPLICIT=0
+
 cmd_run() {
   local label="" n last="" remote_retry=0 now max_wait=1200 wait_started
+  PER_SCRIPT_TIMEOUT_SECS=$DEFAULT_PER_SCRIPT_TIMEOUT_SECS
+  PER_SCRIPT_TIMEOUT_EXPLICIT=0
+  RUN_PROJECT=""
+  PROJECT_EXPLICIT=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --label) [ $# -ge 2 ] || usage; label=$2; shift 2 ;;
       --max-wait-secs) [ $# -ge 2 ] || usage; max_wait=$2; shift 2 ;;
+      --per-script-timeout-secs)
+        [ $# -ge 2 ] || usage
+        PER_SCRIPT_TIMEOUT_SECS=$2
+        PER_SCRIPT_TIMEOUT_EXPLICIT=1
+        shift 2
+        ;;
+      --per-script-timeout-secs=*)
+        PER_SCRIPT_TIMEOUT_SECS=${1#--per-script-timeout-secs=}
+        PER_SCRIPT_TIMEOUT_EXPLICIT=1
+        shift
+        ;;
+      --project)
+        [ $# -ge 2 ] || usage
+        RUN_PROJECT=$2
+        PROJECT_EXPLICIT=1
+        shift 2
+        ;;
+      --project=*)
+        RUN_PROJECT=${1#--project=}
+        PROJECT_EXPLICIT=1
+        shift
+        ;;
       --) shift; break ;;
       *) usage ;;
     esac
@@ -1031,12 +1174,31 @@ cmd_run() {
     echo "fm-test-queue: --max-wait-secs must be a positive whole number of seconds, got '$max_wait'" >&2
     exit 2
   }
+  is_uint "$PER_SCRIPT_TIMEOUT_SECS" || {
+    echo "fm-test-queue: --per-script-timeout-secs must be a whole number of seconds (0 disables), got '$PER_SCRIPT_TIMEOUT_SECS'" >&2
+    exit 2
+  }
+  if [ "$PROJECT_EXPLICIT" = 1 ]; then
+    case "$RUN_PROJECT" in
+      ''|*[[:space:]]*)
+        echo "fm-test-queue: --project must be a non-empty name without whitespace, got '$RUN_PROJECT'" >&2
+        exit 2
+        ;;
+    esac
+  fi
   load_config
 
   # Already inside a served run: run at once rather than waiting on ourselves.
   if [ -n "${FM_TEST_QUEUE_HELD:-}" ] && ticket_read "$FM_TEST_QUEUE_HELD" &&
     [ -n "$T_SERVED" ] && ticket_alive; then
+    if [ "$PER_SCRIPT_TIMEOUT_EXPLICIT" = 1 ] || [ -z "${FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS:-}" ]; then
+      export FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS=$PER_SCRIPT_TIMEOUT_SECS
+    fi
     command_exec "$@"
+  fi
+
+  if [ "$PROJECT_EXPLICIT" = 0 ]; then
+    RUN_PROJECT=$(detect_project) || RUN_PROJECT=""
   fi
 
   [ -n "$label" ] || label="$*"
@@ -1056,7 +1218,7 @@ cmd_run() {
     OFFLOAD_LISTED=1
   fi
 
-  take_ticket "$label"
+  take_ticket "$label" "$RUN_PROJECT"
   n=$MY_NUMBER
   # The wait is timed with the shell's own clock: a failed fork cannot empty it.
   # SECONDS counts whole seconds, so a difference of max_wait can come from
@@ -1129,6 +1291,7 @@ cmd_run() {
     ticket_write "$MY_TICKET" || die "cannot record child for ticket $n"
     lock_release
     export FM_TEST_QUEUE_HELD=$MY_TICKET
+    export FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS=$PER_SCRIPT_TIMEOUT_SECS
     if [ -n "$REMOTE_HOST" ]; then
       remote_exec "$@"
       exit $?
@@ -1156,12 +1319,12 @@ cmd_status() {
         if [ -n "$T_SERVED" ]; then
           serving=$((serving + 1))
           age=$(human_age $((now - T_SERVED)))
-          lines_s="${lines_s}serving ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} label=$T_LABEL"$'\n'
+          lines_s="${lines_s}serving ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} project=${T_PROJECT:--} label=$T_LABEL"$'\n'
         else
           waiting=$((waiting + 1))
           pos=$((pos + 1))
           age=$(human_age $((now - ${T_ENQUEUED:-$now})))
-          lines_w="${lines_w}waiting position=$pos ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} label=$T_LABEL"$'\n'
+          lines_w="${lines_w}waiting position=$pos ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} project=${T_PROJECT:--} label=$T_LABEL"$'\n'
         fi
       done < <(ticket_files)
     fi
