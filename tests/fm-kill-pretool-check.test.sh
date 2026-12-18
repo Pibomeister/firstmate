@@ -55,6 +55,14 @@ test_pattern_kills_are_denied() {
   expect_deny "timeout 5 pkill node -U 1" "option -U after its pattern"
   # shellcheck disable=SC2016 # the backtick substitution is the literal input under test
   expect_deny 'r=`pkill -f x`' "pkill -f"
+  # shellcheck disable=SC2016 # quoted substitutions are the literal input under test
+  expect_deny 'r="$(pkill -f x)"' "pkill -f"
+  # shellcheck disable=SC2016 # quoted substitutions are the literal input under test
+  expect_deny 'echo "`pkill -f x`"' "pkill -f"
+  expect_deny "sudo --user root pkill -f x" "pkill -f"
+  expect_deny "env --unset FOO pkill -f x" "pkill -f"
+  expect_deny "exec -a alias pkill -f x" "pkill -f"
+  expect_deny "eval eval eval eval eval eval eval eval eval eval pkill -f x" "nested too deeply"
   pass "kill guard: pkill -f and an option after the pattern are denied"
 }
 
@@ -71,6 +79,9 @@ test_exact_and_well_formed_kills_are_allowed() {
   expect_allow "grep pkill -f file"
   expect_allow "pkill -ufoo node"
   expect_allow "pkill -TERM node"
+  expect_allow "command -V pkill -f x"
+  # shellcheck disable=SC2016 # a quoted substitution that runs no kill
+  expect_allow 'echo "$(date)"'
   pass "kill guard: exact pids and options before the pattern are allowed"
 }
 

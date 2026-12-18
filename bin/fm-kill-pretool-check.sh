@@ -62,14 +62,21 @@ SEPARATORS = set(";&|()<>")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 # Wrappers that run the next word as the command, with their value options.
 PREFIXES = {
-    "sudo": {"-u", "-g", "-U", "-C", "-h", "-p", "-r", "-t"},
+    "sudo": {"-u", "-g", "-U", "-C", "-h", "-p", "-r", "-t", "-D", "-R", "-T",
+             "--user", "--group", "--other-user", "--close-from", "--host", "--prompt",
+             "--role", "--type", "--chdir", "--chroot", "--command-timeout"},
     "doas": {"-u", "-C"},
-    "env": {"-u", "-C", "-S"},
-    "xargs": {"-I", "-n", "-P", "-L", "-s", "-E", "-d", "-a", "-J", "-R"},
+    "env": {"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"},
+    "xargs": {"-I", "-n", "-P", "-L", "-s", "-E", "-d", "-a", "-J", "-R",
+              "--max-args", "--max-procs", "--max-lines", "--max-chars", "--eof",
+              "--delimiter", "--arg-file", "--replace"},
     "timeout": {"-s", "-k", "--signal", "--kill-after"},
-    "nice": {"-n"},
-    "command": set(), "exec": set(), "nohup": set(), "builtin": set(), "time": set(),
+    "nice": {"-n", "--adjustment"},
+    "exec": {"-a"},
+    "command": set(), "nohup": set(), "builtin": set(), "time": set(),
 }
+# command -v and command -V only look a name up; they run nothing.
+LOOKUP_ONLY = {"-v", "-V"}
 # Short option letters that take a value; the rest of the word, or the next word, is that value.
 VALUE_LETTERS = {"pkill": "FGgjMNPstUu", "killall": "ctu"}
 VALUE_LONG = {"--signal", "--euid", "--uid", "--group", "--pgroup", "--parent", "--session",
@@ -131,15 +138,26 @@ def check_kill(name, args):
 
 
 def check(text, depth=0):
-    if depth > 4:
+    if depth > 8:
+        if "pkill" in text or "killall" in text:
+            return "pkill or killall is nested too deeply to check"
         return None
     for words in simple_commands(tokenize(text)):
+        # A quoted $( ) or backtick stays one word; its contents still run.
+        for word in words:
+            if "$(" in word or ";" in word:
+                found = check(word.replace("$(", ";"), depth + 1)
+                if found:
+                    return found
         i = 0
         while i < len(words):
             name = os.path.basename(words[i])
             if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[i]):
                 i += 1
             elif name in PREFIXES:
+                if name == "command" and i + 1 < len(words) and words[i + 1] in LOOKUP_ONLY:
+                    i = len(words)
+                    break
                 i += 1
                 while i < len(words):
                     word = words[i]
