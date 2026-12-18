@@ -1,0 +1,17 @@
+--- phase 1: idle home, watcher with 8s timeout (expect no exit = absorbs)
+watcher rc=124 (124 = still blocking, nothing surfaced)
+--- phase 2: append benign working: line to t1 (expect absorbed)
+watcher still blocking after benign line (absorbed)
+--- phase 3: append actionable blocked: line to t2 (expect surfaced)
+watcher rc=0 after ~6s; output:
+signal: /var/tmp/fm-live-home.MyPY0m/state/t2.status
+--- drain shows:
+1797586789	2	signal	t2.status	signal: /var/tmp/fm-live-home.MyPY0m/state/t2.status
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 2 --recovery-generation 1550827.1797586789.6yySP7
+wake annotation: unread wake-EVENT since last drain, not current state: t2.status: working [at=1797586668]: fixture lane 2
+wake annotation: latest wake-EVENT observed at drain, not current state: t2.status: blocked [at=1797586785]: need the staging credential
+OPEN DECISIONS (still open, folded from the durable status logs - not just the latest line):
+t2 [key=default] blocked: need the staging credential
+OPEN DECISIONS: close one by answering it: bin/fm-send.sh <task> --resolve-key <key> '<answer>'
+OPEN DECISIONS: <key> is the [key=...] printed before the verb; a token inside a note is prose, not a key.
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
