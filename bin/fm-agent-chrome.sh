@@ -12,11 +12,11 @@
 #         agent-browser --cdp <port> ...
 #       A port answered by a browser that is not on the agent root is refused.
 #   fm-agent-chrome.sh reset [--dry-run]
-#       Quit every Chrome process whose --user-data-dir is the agent root or a
-#       directory under it (TERM, then KILL after the wait), then delete and
+#       Quit every agent browser (see below) and its helpers
+#       (TERM, then KILL after the wait), then delete and
 #       recreate the agent root. --dry-run prints what it would quit and wipe
-#       and changes nothing. The root is never wiped while a matching process
-#       survives.
+#       and changes nothing. The root is never wiped while any process still
+#       names it; reset waits for them, up to the wait, without signalling.
 #   fm-agent-chrome.sh plist
 #       Print a launchd user agent that runs `reset` daily at 04:00 local time,
 #       with absolute /bin paths. Installing it is the operator's step:
@@ -24,18 +24,24 @@
 #         launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.firstmate.agent-chrome-reset.plist
 #   fm-agent-chrome.sh --help
 #
-# Which processes reset may quit: a process qualifies only when its argument
-# list holds `--user-data-dir=<root>` followed by a space, the end, or `/`,
-# and the text before that flag names Chrome or Chromium. Chrome started on its
-# default profile carries no --user-data-dir at all, so it never matches; an
-# agent Chrome's helpers carry the agent root and match with their browser.
+# Which processes reset may quit: an agent browser is a process whose first
+# argument is exactly `--user-data-dir=<root>` or `--user-data-dir=<root>/...`
+# and whose program, the text before that argument, is an existing executable
+# named like Chrome or Chromium; `start` launches it in that shape. Its helpers
+# are the processes whose parent is an agent browser. Chrome on its default
+# profile carries no --user-data-dir, and a flag-like text inside a later
+# argument (a URL) leaves the text before it something other than an
+# executable, so neither can match. A failed process read stops the reset.
 # ponytail: ps joins argv with spaces, so a sibling directory named
 # "<root> <suffix>" would read as the root; nothing creates one.
 #
 # Root guards (start and reset): the root must be absolute, free of `.` and
-# `..` components, and must not be /, $HOME, the user's Chrome directory
+# `..` components and of symlinks (it must equal its resolved path), and must
+# not be /, $HOME, the user's Chrome directory
 # ($HOME/Library/Application Support/Google/Chrome), inside it, or a parent of
-# it. A refused root exits 1 and touches nothing.
+# it. It must also be absent, empty, or carry the `.fm-agent-chrome` marker
+# that start and reset write, so an arbitrary existing directory is never
+# wiped or used as a profile. A refused root exits 1 and touches nothing.
 #
 # Environment:
 #   FM_AGENT_CHROME_ROOT  agent user-data-dir
@@ -45,6 +51,8 @@
 #                         (default: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome)
 #   FM_AGENT_CHROME_WAIT  seconds reset waits after TERM before KILL (default: 10)
 #   FM_AGENT_CHROME_CURL  curl used by start to probe the port (default: /usr/bin/curl)
+#   FM_AGENT_CHROME_LSOF  lsof used by start to find the port's listener (default: /usr/sbin/lsof)
+#   FM_AGENT_CHROME_PS    ps used to read the process table (default: /bin/ps)
 #
 # Exit: 0 success, 1 refused or failed, 2 usage.
 SCRIPT_DIR=$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -72,9 +80,12 @@ PORT=${FM_AGENT_CHROME_PORT:-9333}
 CHROME_BIN=${FM_AGENT_CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}
 WAIT=${FM_AGENT_CHROME_WAIT:-10}
 CURL=${FM_AGENT_CHROME_CURL:-/usr/bin/curl}
+LSOF=${FM_AGENT_CHROME_LSOF:-/usr/sbin/lsof}
+PS=${FM_AGENT_CHROME_PS:-/bin/ps}
+MARKER=.fm-agent-chrome
 
 check_root() {
-  local root=$1
+  local root=$1 parent resolved
   case "$root" in
     /*) ;;
     *) die "refusing root '$root': not an absolute path" ;;
@@ -89,23 +100,61 @@ check_root() {
   case "$PERSONAL/" in
     "$root"/*) die "refusing root '$root': it contains the user's Chrome profile" ;;
   esac
+  [ ! -L "$root" ] || die "refusing root '$root': it is a symlink"
+  parent=${root%/*}
+  if [ -d "${parent:-/}" ]; then
+    resolved=$(CDPATH='' cd -P -- "${parent:-/}" && pwd -P) || die "refusing root '$root': cannot resolve its parent"
+    [ "${resolved%/}/${root##*/}" = "$root" ] || die "refusing root '$root': it passes through a symlink to '${resolved%/}/${root##*/}'"
+  fi
+  if [ -e "$root" ]; then
+    [ -d "$root" ] || die "refusing root '$root': not a directory"
+    [ -f "$root/$MARKER" ] || [ -z "$(/bin/ls -A "$root")" ] ||
+      die "refusing root '$root': not empty and has no $MARKER marker"
+  fi
   AGENT_ROOT=$root
 }
 
-# Print "<pid> <args>" for each Chrome process on the agent root.
+make_root() {
+  /bin/mkdir -p "$AGENT_ROOT" || die "could not create $AGENT_ROOT"
+  : > "$AGENT_ROOT/$MARKER" || die "could not mark $AGENT_ROOT"
+}
+
+# Print "<pid> <args>" for each agent browser and each of its helpers.
 agent_chrome_pids() {
-  local pid args before
-  /bin/ps -axww -o pid= -o args= | while read -r pid args; do
-    [ "$pid" = "$$" ] && continue
-    case " $args " in
-      *" --user-data-dir=$AGENT_ROOT "* | *" --user-data-dir=$AGENT_ROOT/"*) ;;
+  local table pid ppid args before mains=' '
+  table=$("$PS" -axww -o pid= -o ppid= -o args=) || die "could not read the process table"
+  [ -n "$table" ] || die "the process table read empty"
+  while read -r pid ppid args; do
+    case "$args" in
+      *" --user-data-dir=$AGENT_ROOT" | *" --user-data-dir=$AGENT_ROOT "* | *" --user-data-dir=$AGENT_ROOT/"*) ;;
       *) continue ;;
     esac
     before=${args%%" --user-data-dir=$AGENT_ROOT"*}
-    case "$before" in
-      *Chrome* | *Chromium* | *chrome* | *chromium*) printf '%s %s\n' "$pid" "$args" ;;
+    case "${before##*/}" in
+      *Chrome* | *Chromium* | *chrome* | *chromium*) ;;
+      *) continue ;;
     esac
-  done
+    [ -f "$before" ] && [ -x "$before" ] || continue
+    mains="$mains$pid "
+    printf '%s %s\n' "$pid" "$args"
+  done <<<"$table"
+  [ "$mains" != ' ' ] || return 0
+  while read -r pid ppid args; do
+    case "$mains" in
+      *" $ppid "*) printf '%s %s\n' "$pid" "$args" ;;
+    esac
+  done <<<"$table"
+}
+
+# 0 when any process argument list names the root as a --user-data-dir.
+# Read-only: used only to wait, never to choose what to signal.
+root_named() {
+  local table
+  table=$("$PS" -axww -o args=) || die "could not read the process table"
+  case "$table" in
+    *" --user-data-dir=$AGENT_ROOT"$'\n'* | *" --user-data-dir=$AGENT_ROOT" | *" --user-data-dir=$AGENT_ROOT "* | *" --user-data-dir=$AGENT_ROOT/"*) return 0 ;;
+  esac
+  return 1
 }
 
 cmd_reset() {
@@ -116,7 +165,7 @@ cmd_reset() {
     *) usage >&2; exit 2 ;;
   esac
   check_root "$AGENT_ROOT"
-  targets=$(agent_chrome_pids)
+  targets=$(agent_chrome_pids) || exit 1
   if [ "$dry" = 1 ]; then
     while read -r pid rest; do
       [ -n "$pid" ] && printf 'would quit pid %s: %s\n' "$pid" "$rest"
@@ -130,22 +179,48 @@ cmd_reset() {
       /bin/kill -TERM "$pid" 2>/dev/null
     done <<<"$targets"
     i=0
-    while [ "$i" -lt "$WAIT" ] && [ -n "$(agent_chrome_pids)" ]; do
+    while [ "$i" -lt "$WAIT" ]; do
+      targets=$(agent_chrome_pids) || exit 1
+      [ -n "$targets" ] || break
       /bin/sleep 1
       i=$((i + 1))
     done
-    # Re-read before KILL, so a reused pid is never signalled.
+    # KILL only what a fresh read still shows on the agent root.
+    # ponytail: macOS has no pidfd, so a pid that exits and is reused in the
+    # milliseconds between this read and its kill would be signalled.
+    targets=$(agent_chrome_pids) || exit 1
     while read -r pid rest; do
       [ -n "$pid" ] || continue
       printf 'kill pid %s\n' "$pid"
       /bin/kill -KILL "$pid" 2>/dev/null
-    done <<<"$(agent_chrome_pids)"
+    done <<<"$targets"
     /bin/sleep 1
-    [ -z "$(agent_chrome_pids)" ] || die "an agent Chrome survived KILL; not wiping $AGENT_ROOT"
+    targets=$(agent_chrome_pids) || exit 1
+    [ -z "$targets" ] || die "an agent Chrome survived KILL; not wiping $AGENT_ROOT"
   fi
+  # Helpers orphaned by their browser's exit still name the root while they
+  # wind down. Wait for every process that names it, signalling none of them.
+  i=0
+  while root_named; do
+    [ "$i" -lt "$WAIT" ] || die "a process still names $AGENT_ROOT; not wiping it"
+    /bin/sleep 1
+    i=$((i + 1))
+  done
   /bin/rm -rf "$AGENT_ROOT" || die "could not remove $AGENT_ROOT"
-  /bin/mkdir -p "$AGENT_ROOT" || die "could not recreate $AGENT_ROOT"
+  make_root
   printf 'wiped %s\n' "$AGENT_ROOT"
+}
+
+# 0 when the process listening on $PORT is an agent browser launched with
+# that port.
+port_is_agent() {
+  local listeners mains pid
+  listeners=$("$LSOF" -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null) || return 1
+  mains=$(agent_chrome_pids) || exit 1
+  [ -n "$listeners" ] || return 1
+  for pid in $listeners; do
+    printf '%s\n' "$mains" | /usr/bin/grep -Eq -- "^$pid .* --remote-debugging-port=$PORT( |\$)" || return 1
+  done
 }
 
 cmd_start() {
@@ -158,13 +233,13 @@ cmd_start() {
   check_root "$AGENT_ROOT"
   url="http://127.0.0.1:$PORT"
   if "$CURL" -sf -m 2 "$url/json/version" >/dev/null 2>&1; then
-    if agent_chrome_pids | /usr/bin/grep -Eq -- "--remote-debugging-port=$PORT( |\$)"; then
+    if port_is_agent; then
       printf '%s\n' "$url"
       return 0
     fi
     die "port $PORT answers but is not an agent Chrome on $AGENT_ROOT; set FM_AGENT_CHROME_PORT"
   fi
-  /bin/mkdir -p "$AGENT_ROOT" || die "could not create $AGENT_ROOT"
+  make_root
   # shellcheck disable=SC2086 # $headless is one flag or empty
   nohup "$CHROME_BIN" "--user-data-dir=$AGENT_ROOT" "--remote-debugging-port=$PORT" \
     --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check \
@@ -172,6 +247,7 @@ cmd_start() {
   i=0
   while [ "$i" -lt 30 ]; do
     if "$CURL" -sf -m 2 "$url/json/version" >/dev/null 2>&1; then
+      port_is_agent || die "port $PORT answered but not from the agent Chrome on $AGENT_ROOT"
       printf '%s\n' "$url"
       return 0
     fi

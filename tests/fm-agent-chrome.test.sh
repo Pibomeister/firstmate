@@ -22,9 +22,14 @@ PERSONAL="$GOOGLE/Chrome"
 AGENT="$GOOGLE/Chrome-Agents"
 APP="$TMP_ROOT/Fake Chrome.app/Contents/MacOS"
 mkdir -p "$PERSONAL" "$AGENT" "$APP"
-# A Chrome stand-in: loops until signalled, keeping its args visible to ps.
-printf '#!/bin/bash\nwhile :; do /bin/sleep 1; done\n' > "$APP/Google Chrome"
-printf '#!/bin/bash\nwhile :; do /bin/sleep 1; done\n' > "$TMP_ROOT/not-a-browser"
+: > "$AGENT/.fm-agent-chrome"
+echo keep > "$PERSONAL/sentinel"
+# A Chrome stand-in: a sleep whose ps arguments read exactly like a browser
+# launched as "<program> <args>", so the program path is a real executable.
+# shellcheck disable=SC2016 # the stand-in expands $0 and $* when it runs
+printf '#!/bin/bash\nexec -a "$0 $*" /bin/sleep 300\n' > "$APP/Google Chrome"
+# shellcheck disable=SC2016 # as above
+printf '#!/bin/bash\nexec -a "$0 $*" /bin/sleep 300\n' > "$TMP_ROOT/not-a-browser"
 chmod +x "$APP/Google Chrome" "$TMP_ROOT/not-a-browser"
 OUT=
 RC=0
@@ -58,13 +63,14 @@ test_help_and_usage() {
 }
 
 test_reset_quits_only_agent_chrome() {
-  local agent sub personal_explicit personal_default sibling other_browser
+  local agent sub personal_explicit personal_default sibling other_browser url_arg
   agent=$(start_proc "$APP/Google Chrome" "--user-data-dir=$AGENT" --remote-debugging-port=1)
   sub=$(start_proc "$APP/Google Chrome" "--user-data-dir=$AGENT/run-2")
   personal_explicit=$(start_proc "$APP/Google Chrome" "--user-data-dir=$PERSONAL")
   personal_default=$(start_proc "$APP/Google Chrome" --no-first-run)
   sibling=$(start_proc "$APP/Google Chrome" "--user-data-dir=$AGENT-other")
   other_browser=$(start_proc "$TMP_ROOT/not-a-browser" "--user-data-dir=$AGENT")
+  url_arg=$(start_proc "$APP/Google Chrome" "https://x/Chrome --user-data-dir=$AGENT")
   sleep 0.5
   : > "$AGENT/Local State"
   : > "$PERSONAL/Local State"
@@ -77,9 +83,20 @@ test_reset_quits_only_agent_chrome() {
   assert_not_contains "$OUT" "pid $personal_default" "dry-run never names a default-profile Chrome"
   assert_not_contains "$OUT" "pid $sibling" "dry-run never names a sibling directory"
   assert_not_contains "$OUT" "pid $other_browser" "dry-run never names a non-Chrome process"
+  assert_not_contains "$OUT" "pid $url_arg" "dry-run never names a flag inside a later argument"
   assert_contains "$OUT" "would wipe $AGENT" "dry-run names the wipe"
   alive "$agent" || fail "dry-run left the agent Chrome running"
   assert_present "$AGENT/Local State" "dry-run leaves the agent root intact"
+
+  # Two processes off the agent set still name the root, so reset quits the
+  # agent set, signals neither of them, and refuses to wipe while they live.
+  run reset
+  assert_equals 1 "$RC" "reset refuses to wipe while another process names the root"
+  assert_contains "$OUT" "still names" "the refusal says why"
+  assert_present "$AGENT/Local State" "a refused wipe leaves the root intact"
+  alive "$other_browser" || fail "the refused reset left the non-Chrome process running"
+  alive "$url_arg" || fail "the refused reset left the flag-like URL Chrome running"
+  stop_all "$other_browser" "$url_arg"
 
   run reset
   assert_equals 0 "$RC" "reset exits 0"
@@ -89,17 +106,18 @@ test_reset_quits_only_agent_chrome() {
   alive "$personal_explicit" || fail "reset left the personal-profile Chrome running"
   alive "$personal_default" || fail "reset left the default-profile Chrome running"
   alive "$sibling" || fail "reset left the sibling-directory Chrome running"
-  alive "$other_browser" || fail "reset left the non-Chrome process running"
   [ -d "$AGENT" ] || fail "reset recreated the agent root"
   assert_absent "$AGENT/Local State" "reset wiped the agent root"
+  assert_present "$AGENT/.fm-agent-chrome" "reset marked the recreated root"
   assert_present "$PERSONAL/Local State" "reset never touched the personal profile"
-  stop_all "$agent" "$sub" "$personal_explicit" "$personal_default" "$sibling" "$other_browser"
+  stop_all "$agent" "$sub" "$personal_explicit" "$personal_default" "$sibling"
   pass "reset quits only Chrome on the agent root and wipes only that root"
 }
 
 test_reset_kills_a_chrome_that_ignores_term() {
   local stubborn
-  printf '#!/bin/bash\ntrap "" TERM\nwhile :; do /bin/sleep 1; done\n' > "$APP/Google Chrome Stubborn"
+  # shellcheck disable=SC2016 # the stand-in expands $0 and $* when it runs
+  printf '#!/bin/bash\ntrap "" TERM\nexec -a "$0 $*" /bin/sleep 300\n' > "$APP/Google Chrome Stubborn"
   chmod +x "$APP/Google Chrome Stubborn"
   stubborn=$(start_proc "$APP/Google Chrome Stubborn" "--user-data-dir=$AGENT")
   sleep 0.3
@@ -111,16 +129,56 @@ test_reset_kills_a_chrome_that_ignores_term() {
   pass "reset escalates to KILL after the wait"
 }
 
+test_reset_waits_for_orphaned_helpers() {
+  local helper
+  # shellcheck disable=SC2016 # the stand-in expands $0 and $* when it runs
+  printf '#!/bin/bash\nexec -a "$0 $*" /bin/sleep 2\n' > "$APP/Google Chrome Helper"
+  chmod +x "$APP/Google Chrome Helper"
+  helper=$(start_proc "$APP/Google Chrome Helper" --type=renderer "--user-data-dir=$AGENT")
+  : > "$AGENT/Local State"
+  sleep 0.3
+  run reset
+  assert_equals 0 "$RC" "reset wipes once the orphaned helper exits"
+  assert_not_contains "$OUT" "pid $helper" "reset never signals an orphaned helper"
+  alive "$helper" && fail "the helper had exited before the wipe"
+  assert_absent "$AGENT/Local State" "reset wiped after the wait"
+  stop_all "$helper"
+  pass "reset waits, without signalling, for orphaned helpers"
+}
+
 test_root_guards() {
   local bad
-  for bad in "" "relative/dir" "/" "$H" "$PERSONAL" "$PERSONAL/Default" "$GOOGLE" "$AGENT/../Chrome"; do
+  mkdir -p "$H/Documents"
+  echo mine > "$H/Documents/file"
+  ln -s "$GOOGLE" "$TMP_ROOT/glink"
+  ln -s "$AGENT" "$TMP_ROOT/agent-link"
+  for bad in "" "relative/dir" "/" "$H" "$PERSONAL" "$PERSONAL/Default" "$GOOGLE" "$AGENT/../Chrome" \
+    "$H/Documents" "$TMP_ROOT/glink/Chrome" "$TMP_ROOT/glink/Chrome-Agents" "$TMP_ROOT/agent-link"; do
     RC=0
     OUT=$(HOME="$H" FM_AGENT_CHROME_ROOT="$bad" "$SCRIPT" reset 2>&1) || RC=$?
     assert_equals 1 "$RC" "reset refuses root '$bad'"
     assert_contains "$OUT" "refusing" "the refusal names itself for '$bad'"
   done
-  [ -d "$PERSONAL" ] || fail "a refused root never removed the personal profile"
+  assert_present "$PERSONAL/sentinel" "a refused root never removed the personal profile"
+  assert_present "$H/Documents/file" "a refused root never removed an unmarked directory"
   pass "root guards refuse every path that reaches the personal profile"
+}
+
+test_reset_stops_when_ps_fails() {
+  local agent
+  printf '#!/bin/bash\necho "ps: Operation not permitted" >&2\nexit 1\n' > "$TMP_ROOT/ps-fail"
+  chmod +x "$TMP_ROOT/ps-fail"
+  : > "$AGENT/keep"
+  agent=$(start_proc "$APP/Google Chrome" "--user-data-dir=$AGENT")
+  RC=0
+  OUT=$(HOME="$H" FM_AGENT_CHROME_PS="$TMP_ROOT/ps-fail" "$SCRIPT" reset 2>&1) || RC=$?
+  assert_equals 1 "$RC" "reset stops when the process table cannot be read"
+  assert_contains "$OUT" "could not read the process table" "the stop names the cause"
+  assert_present "$AGENT/keep" "a failed process read never wipes the root"
+  alive "$agent" || fail "a failed process read signals nothing"
+  stop_all "$agent"
+  rm -f "$AGENT/keep"
+  pass "reset stops when the process table cannot be read"
 }
 
 test_plist() {
@@ -141,25 +199,33 @@ test_plist() {
 }
 
 test_start_reuses_live_agent_chrome() {
-  local fake_curl agent
+  local fake_curl fake_lsof agent other
   fake_curl="$TMP_ROOT/curl-ok"
+  fake_lsof="$TMP_ROOT/lsof-fake"
   printf '#!/bin/bash\necho "{\\"Browser\\": \\"Chrome/1\\"}"\n' > "$fake_curl"
-  chmod +x "$fake_curl"
-  # A listener that is not on the agent root is never handed to an agent.
-  RC=0
-  OUT=$(HOME="$H" FM_AGENT_CHROME_PORT=9399 FM_AGENT_CHROME_CURL="$fake_curl" \
-    FM_AGENT_CHROME_BIN="$TMP_ROOT/must-not-run" "$SCRIPT" start 2>&1) || RC=$?
-  assert_equals 1 "$RC" "start refuses a port held by a browser off the agent root"
-  assert_contains "$OUT" "not an agent Chrome" "the refusal says why"
+  # shellcheck disable=SC2016 # the fake expands its variable when it runs
+  printf '#!/bin/bash\ncat "$FAKE_LSOF_PIDS"\n' > "$fake_lsof"
+  chmod +x "$fake_curl" "$fake_lsof"
   agent=$(start_proc "$APP/Google Chrome" "--user-data-dir=$AGENT" --remote-debugging-port=9399)
+  other=$(start_proc "$APP/Google Chrome" --remote-debugging-port=9399)
   sleep 0.3
-  RC=0
-  OUT=$(HOME="$H" FM_AGENT_CHROME_PORT=9399 FM_AGENT_CHROME_CURL="$fake_curl" \
-    FM_AGENT_CHROME_BIN="$TMP_ROOT/must-not-run" "$SCRIPT" start 2>&1) || RC=$?
-  assert_equals 0 "$RC" "start reuses a listening agent Chrome"
+  start_with_listener() {
+    printf '%s\n' "$1" > "$TMP_ROOT/lsof-pids"
+    RC=0
+    OUT=$(HOME="$H" FM_AGENT_CHROME_PORT=9399 FM_AGENT_CHROME_CURL="$fake_curl" \
+      FM_AGENT_CHROME_LSOF="$fake_lsof" FAKE_LSOF_PIDS="$TMP_ROOT/lsof-pids" \
+      FM_AGENT_CHROME_BIN="$TMP_ROOT/must-not-run" "$SCRIPT" start 2>&1) || RC=$?
+  }
+  start_with_listener "$other"
+  assert_equals 1 "$RC" "start refuses a port served by a browser off the agent root"
+  assert_contains "$OUT" "not an agent Chrome" "the refusal says why"
+  start_with_listener ""
+  assert_equals 1 "$RC" "start refuses a port with no identifiable listener"
+  start_with_listener "$agent"
+  assert_equals 0 "$RC" "start reuses the agent Chrome serving the port"
   assert_equals "http://127.0.0.1:9399" "$OUT" "start prints the CDP URL"
-  stop_all "$agent"
-  pass "start reuses only a live agent Chrome"
+  stop_all "$agent" "$other"
+  pass "start reuses only the agent Chrome that serves the port"
 }
 
 if [ "$#" -gt 0 ]; then
@@ -171,6 +237,8 @@ fm_test_run \
   test_help_and_usage \
   test_reset_quits_only_agent_chrome \
   test_reset_kills_a_chrome_that_ignores_term \
+  test_reset_waits_for_orphaned_helpers \
   test_root_guards \
+  test_reset_stops_when_ps_fails \
   test_plist \
   test_start_reuses_live_agent_chrome
