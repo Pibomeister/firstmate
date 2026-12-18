@@ -1,0 +1,24 @@
+$ fm-fmd-shadow.sh run --duration 60 --cpu-pct 1 (stand-in burns 4 s CPU; old kernel cap would be 3 s)
+fm-fmd-shadow: run exit=0 out=/tmp/tmp.iPCLCdEEI6/out
+run exit=0
+ulimit_t=unlimited ulimit_v=65536 nice=19
+run.json:
+{"mode":"shadow","home":"/tmp/tmp.iPCLCdEEI6/home","state":"/tmp/tmp.iPCLCdEEI6/home/state","fmd":"/tmp/tmp.iPCLCdEEI6/fmd","revision":"ab1e31dfa6e8419d2eb774c8b0d25cccbe53b022","budget":{"duration_s":60,"interval_s":5,"cpu_pct":1,"mem_mb":64,"max_frames":5000},"started_at":1797620476,"finished_at":1797620481,"exit":0}
+$ fm-fmd-shadow.sh compare
+fm-fmd-shadow: clean report=/tmp/tmp.iPCLCdEEI6/out/report.md
+compare exit=0
+# fmd shadow report
+
+## Verdict
+
+clean: 0 differences that are not timestamp-only, across 1 frames; shadow exit 0.
+$ stand-in exiting 3 (shadow's own CPU stop)
+fm-fmd-shadow: run exit=3 out=/tmp/tmp.iPCLCdEEI6/out3
+run exit=3
+fm-fmd-shadow: budget-exceeded report=/tmp/tmp.iPCLCdEEI6/out3/report.md
+compare exit=3
+$ stand-in exiting 137 (no longer a budget code)
+fm-fmd-shadow: run exit=137 out=/tmp/tmp.iPCLCdEEI6/out137
+run exit=137
+fm-fmd-shadow: incomplete report=/tmp/tmp.iPCLCdEEI6/out137/report.md
+compare exit=3
