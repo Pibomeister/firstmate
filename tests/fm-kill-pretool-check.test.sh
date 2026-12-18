@@ -63,6 +63,10 @@ test_pattern_kills_are_denied() {
   expect_deny "env --unset FOO pkill -f x" "pkill -f"
   expect_deny "exec -a alias pkill -f x" "pkill -f"
   expect_deny "eval eval eval eval eval eval eval eval eval eval pkill -f x" "nested too deeply"
+  expect_deny "env -S 'pkill -f x'" "pkill -f"
+  expect_deny "env --split-string='pkill -f x'" "pkill -f"
+  local kill_word=pkill
+  expect_deny "bash -c 'echo \$($kill_word -f x)'" "pkill -f"
   pass "kill guard: pkill -f and an option after the pattern are denied"
 }
 
@@ -80,6 +84,11 @@ test_exact_and_well_formed_kills_are_allowed() {
   expect_allow "pkill -ufoo node"
   expect_allow "pkill -TERM node"
   expect_allow "command -V pkill -f x"
+  expect_allow "command -p -v pkill -f x"
+  expect_allow "echo 'pkill -f x; safe text'"
+  local kill_word=pkill
+  expect_allow "echo '\$($kill_word -f x)'"
+  expect_allow "env -S 'ls -l'"
   # shellcheck disable=SC2016 # a quoted substitution that runs no kill
   expect_allow 'echo "$(date)"'
   pass "kill guard: exact pids and options before the pattern are allowed"

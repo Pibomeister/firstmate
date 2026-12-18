@@ -76,7 +76,7 @@ PREFIXES = {
     "command": set(), "nohup": set(), "builtin": set(), "time": set(),
 }
 # command -v and command -V only look a name up; they run nothing.
-LOOKUP_ONLY = {"-v", "-V"}
+LOOKUP_ONLY = {"v", "V"}
 # Short option letters that take a value; the rest of the word, or the next word, is that value.
 VALUE_LETTERS = {"pkill": "FGgjMNPstUu", "killall": "ctu"}
 VALUE_LONG = {"--signal", "--euid", "--uid", "--group", "--pgroup", "--parent", "--session",
@@ -93,6 +93,37 @@ def tokenize(text):
         return list(lexer)
     except ValueError:
         return re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", text)
+
+
+def substitutions(text):
+    """The bodies of every $( ) and backtick the shell would run: those outside
+    single quotes, bare or inside double quotes."""
+    found, i, quote = [], 0, None
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+        elif c == "\\":
+            i += 1
+        elif c == "'" and quote is None:
+            quote = "'"
+        elif c == '"':
+            quote = None if quote == '"' else '"'
+        elif c == "`":
+            end = text.find("`", i + 1)
+            end = len(text) if end < 0 else end
+            found.append(text[i + 1:end])
+            i = end
+        elif text.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            found.append(text[i + 2:j - 1] if depth == 0 else text[i + 2:])
+            i = j - 1
+        i += 1
+    return found
 
 
 def simple_commands(tokens):
@@ -142,25 +173,38 @@ def check(text, depth=0):
         if "pkill" in text or "killall" in text:
             return "pkill or killall is nested too deeply to check"
         return None
+    for body in substitutions(text):
+        found = check(body, depth + 1)
+        if found:
+            return found
     for words in simple_commands(tokenize(text)):
-        # A quoted $( ) or backtick stays one word; its contents still run.
-        for word in words:
-            if "$(" in word or ";" in word:
-                found = check(word.replace("$(", ";"), depth + 1)
-                if found:
-                    return found
         i = 0
         while i < len(words):
             name = os.path.basename(words[i])
             if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[i]):
                 i += 1
             elif name in PREFIXES:
-                if name == "command" and i + 1 < len(words) and words[i + 1] in LOOKUP_ONLY:
+                options = []
+                for word in words[i + 1:]:
+                    if not word.startswith("-"):
+                        break
+                    options.append(word)
+                if name == "command" and any(set(o[1:]) & LOOKUP_ONLY for o in options):
                     i = len(words)
                     break
                 i += 1
                 while i < len(words):
                     word = words[i]
+                    if name == "env" and (word in ("-S", "--split-string") or word.startswith(("-S", "--split-string="))):
+                        if word in ("-S", "--split-string"):
+                            command = words[i + 1] if i + 1 < len(words) else ""
+                        else:
+                            command = word.split("=", 1)[1] if word.startswith("--") else word[2:]
+                        found = check(command, depth + 1)
+                        if found:
+                            return found
+                        i = len(words)
+                        break
                     if word.startswith("-"):
                         i += 2 if word in PREFIXES[name] else 1
                     elif (name == "env" and "=" in word) or (name == "timeout" and word[:1].isdigit()):
