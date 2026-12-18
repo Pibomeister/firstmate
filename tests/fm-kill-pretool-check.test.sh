@@ -119,7 +119,14 @@ test_hosts_register_the_guard() {
   pass "kill guard: Claude and Codex register it as a PreToolUse hook"
 }
 
+test_supervisor_contract_forbids_pattern_kills() {
+  grep -qF 'Never kill by pattern' "$ROOT/AGENTS.md" \
+    || fail "AGENTS.md does not forbid pattern kills for primaries and secondmates"
+  pass "kill guard: the supervisor contract forbids pattern kills"
+}
+
 test_pattern_kills_are_denied
 test_exact_and_well_formed_kills_are_allowed
 test_stdin_payload_is_read
 test_hosts_register_the_guard
+test_supervisor_contract_forbids_pattern_kills
