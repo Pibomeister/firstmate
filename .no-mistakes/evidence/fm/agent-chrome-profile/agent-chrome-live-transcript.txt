@@ -1,0 +1,25 @@
+SCENARIO: dry-run and reset target only tokened agent Chrome
+would quit pid 5000101: /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/Google Chrome --user-data-dir=/Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/home/Library/Application Support/Google/Chrome-Agents --fm-agent-chrome=fixture-token --remote-debugging-port=9399
+would quit pid 5000102: /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/Google Chrome --type=renderer --user-data-dir=/Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/home/Library/Application Support/Google/Chrome-Agents
+would wipe /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/home/Library/Application Support/Google/Chrome-Agents
+quit pid 5000101: /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/Google Chrome --user-data-dir=/Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/home/Library/Application Support/Google/Chrome-Agents --fm-agent-chrome=fixture-token --remote-debugging-port=9399
+quit pid 5000102: /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/Google Chrome --type=renderer --user-data-dir=/Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/home/Library/Application Support/Google/Chrome-Agents
+wiped /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/home/Library/Application Support/Google/Chrome-Agents
+signals: TERM 5000101;TERM 5000102;
+personal sentinel: owner-data
+agent session: wiped
+SCENARIO: foreign process naming agent root prevents wipe
+fm-agent-chrome: a process still names /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/home/Library/Application Support/Google/Chrome-Agents; not wiping it
+reset: refused as expected
+agent keep file: preserved
+SCENARIO: headed start creates tokened listener on isolated root
+http://127.0.0.1:9399
+5000777 5000001 /Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/Google Chrome --user-data-dir=/Users/eduardopicazo/.no-mistakes/worktrees/76ca871d9699/01MA4Z2C7CXRBRZ4H0A1RYFYJB/.agent-chrome-probe.YVyBgq/home/Library/Application Support/Google/Chrome-Agents --fm-agent-chrome=ec3f995f900a2e83e819fcac9f0f8e34 --remote-debugging-port=9399 --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check about:blank
+personal sentinel: preserved
+SCENARIO: generated launchd job is scheduled at 04:00
+hour: 4
+minute: 0
+production flag: 1
+SCENARIO: acting command refuses without production or isolated test mode
+fm-agent-chrome: refusing: set FM_AGENT_CHROME_PRODUCTION=1 to act on the real agent Chrome
+reset: refused as expected
