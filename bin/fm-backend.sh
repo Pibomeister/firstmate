@@ -619,26 +619,6 @@ fm_meta_get_into() {  # <out-var> <meta-file> <key>
 
 # fm_backend_of_meta: the backend recorded in <meta-file>, defaulting to
 # `tmux` when the field is absent - the P1 compatibility contract.
-# fm_meta_grep_into <out-var> <meta-file> <key>: exactly what
-# `$(grep "^<key>=" <meta-file> | cut -d= -f2-)` prints - every matching
-# line's value, newline-joined, trailing newlines removed - without forking.
-fm_meta_grep_into() {
-  local __fm_mgr_line __fm_mgr_value='' __fm_mgr_seen=0
-  if [ -f "$2" ] && [ -r "$2" ]; then
-    while IFS= read -r __fm_mgr_line || [ -n "$__fm_mgr_line" ]; do
-      case "$__fm_mgr_line" in
-        "$3="*)
-          if [ "$__fm_mgr_seen" -eq 1 ]; then __fm_mgr_value+=$'\n'; fi
-          __fm_mgr_value+=${__fm_mgr_line#*=}
-          __fm_mgr_seen=1
-          ;;
-      esac
-    done < "$2" 2>/dev/null || true
-  fi
-  while [ "${__fm_mgr_value%$'\n'}" != "$__fm_mgr_value" ]; do __fm_mgr_value=${__fm_mgr_value%$'\n'}; done
-  printf -v "$1" '%s' "$__fm_mgr_value"
-}
-
 fm_backend_of_meta_into() {  # <out-var> <meta-file>
   local __fm_bom_v=''
   fm_meta_get_into __fm_bom_v "$2" backend

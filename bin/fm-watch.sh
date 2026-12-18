@@ -506,6 +506,18 @@ fm_watch_now() {  # [output-variable]
   fi
 }
 
+# watch_file_into <out-var> <file>: the text `$(cat <file> 2>/dev/null)` gives,
+# read with builtins so the per-cycle marker and lock reads fork nothing.
+# Trailing newlines are dropped as a command substitution drops them. Returns 1
+# with an empty value where cat would fail: a missing, unreadable, or directory
+# path. It reads marker and lock lines as well as multi-line pane captures and
+# check output; a NUL byte ends the read, where `$(cat)` would drop the NUL and
+# keep the text after it. The read itself is fm_read_file_into (fm-path-lib.sh),
+# which the wake and classify libraries share.
+watch_file_into() {  # <out-var> <file>
+  fm_read_file_into "$1" "$2"
+}
+
 # watch_in_declared_wait <status-file>: 0 when the file's declared-wait line
 # (status_declared_wait_line) is a pause or a captain-held transfer.
 watch_in_declared_wait() {  # <status-file>
@@ -514,10 +526,10 @@ watch_in_declared_wait() {  # <status-file>
   status_is_paused_or_captain_held "$__wdw_line"
 }
 
-# watch_file_is <file> <text>: 0 when fm_read_file_into reads exactly <text>.
+# watch_file_is <file> <text>: 0 when watch_file_into reads exactly <text>.
 watch_file_is() {  # <file> <text>
   local __wfs_text
-  fm_read_file_into __wfs_text "$1" || true
+  watch_file_into __wfs_text "$1" || true
   [ "$__wfs_text" = "$2" ]
 }
 
@@ -912,9 +924,28 @@ window_is_busy() {  # <window> <tail40>
 
 # The window_* readers below each have an _into form that assigns <out-var>
 # instead of printing, so the per-poll window loop forks nothing for them; the
-# printing forms are thin wrappers kept for every other caller. Each meta field
-# is read as `grep '^<key>=' <meta> | cut -d= -f2-` prints it
-# (fm_meta_grep_into).
+# printing forms are thin wrappers kept for every other caller.
+
+# watch_meta_values_into <out-var> <meta> <key>: what
+# `$(grep '^<key>=' <meta> | cut -d= -f2-)` gives, as one newline-joined value
+# with trailing newlines dropped as the command substitution drops them.
+watch_meta_values_into() {  # <out-var> <meta> <key>
+  local __wmv_line __wmv_values='' __wmv_n=0
+  {
+    while IFS= read -r __wmv_line || [ -n "$__wmv_line" ]; do
+      case "$__wmv_line" in
+        "$3="*)
+          [ "$__wmv_n" -eq 0 ] || __wmv_values+=$'\n'
+          __wmv_values+=${__wmv_line#*=}
+          __wmv_n=$((__wmv_n + 1))
+          ;;
+      esac
+      __wmv_line=
+    done
+  } 2>/dev/null < "$2"
+  while [ "${__wmv_values%$'\n'}" != "$__wmv_values" ]; do __wmv_values=${__wmv_values%$'\n'}; done
+  printf -v "$1" '%s' "$__wmv_values"
+}
 
 window_kind() {
   local __wk_kind
@@ -926,7 +957,7 @@ window_kind_into() {  # <out-var> <window>
   local __wk_meta='' __wk_value=''
   fm_backend_meta_for_window_into __wk_meta "$2" "$STATE" 2>/dev/null || true
   if [ -n "$__wk_meta" ]; then
-    fm_meta_grep_into __wk_value "$__wk_meta" kind
+    watch_meta_values_into __wk_value "$__wk_meta" kind
     printf -v "$1" '%s' "${__wk_value:-ship}"
     return 0
   fi
@@ -945,7 +976,7 @@ window_backend() {
 window_backend_into() {  # <out-var> <window>
   local __wb_meta='' __wb_value=''
   fm_backend_meta_for_window_into __wb_meta "$2" "$STATE" 2>/dev/null || true
-  [ -z "$__wb_meta" ] || fm_meta_grep_into __wb_value "$__wb_meta" backend
+  [ -z "$__wb_meta" ] || watch_meta_values_into __wb_value "$__wb_meta" backend
   printf -v "$1" '%s' "${__wb_value:-tmux}"
 }
 
@@ -958,7 +989,7 @@ window_harness() {
 window_harness_into() {  # <out-var> <window>
   local __wh_meta='' __wh_value=''
   fm_backend_meta_for_window_into __wh_meta "$2" "$STATE" 2>/dev/null || true
-  [ -z "$__wh_meta" ] || fm_meta_grep_into __wh_value "$__wh_meta" harness
+  [ -z "$__wh_meta" ] || watch_meta_values_into __wh_value "$__wh_meta" harness
   printf -v "$1" '%s' "$__wh_value"
 }
 
@@ -5277,13 +5308,13 @@ watch_owns_singleton_lock() {
   lock_pid_file="$lock_dir/pid"
   if [ -n "${WATCHER_PID:-}" ]; then
     [ -f "$lock_pid_file" ] && [ ! -L "$lock_pid_file" ] || return 1
-    fm_read_file_into owner "$lock_pid_file" || owner=''
+    watch_file_into owner "$lock_pid_file" || true
     [ "$owner" = "$WATCHER_PID" ]
     return $?
   fi
   if [ -e "$lock_pid_file" ] || [ -L "$lock_pid_file" ]; then
     [ -f "$lock_pid_file" ] && [ ! -L "$lock_pid_file" ] || return 1
-    fm_read_file_into owner "$lock_pid_file" || owner=''
+    watch_file_into owner "$lock_pid_file" || true
     [ "$owner" = "$$" ]
     return $?
   fi
@@ -5316,7 +5347,7 @@ watch_record_cycle() {
   watch_owns_singleton_lock || return 0
   [ ! -L "$cycle_file" ] && { [ ! -e "$cycle_file" ] || [ -f "$cycle_file" ]; } || return 0
   if [ -f "$cycle_file" ]; then
-    fm_read_file_into n "$cycle_file" || n=''
+    watch_file_into n "$cycle_file" || true
     case "$n" in
       ''|*[!0-9]*) n=0 ;;
     esac
@@ -5487,34 +5518,6 @@ watcher_stop_signals() {
   trap 'exit 1' INT
 }
 
-# watcher_pgid_into <out-var> <pid>: the process group of <pid>, empty when it
-# is gone, as `ps -o pgid= -p <pid> | tr -d '[:space:]'` prints it. Linux reads
-# the third field after the command name in /proc/<pid>/stat without a fork;
-# elsewhere ps answers.
-watcher_pgid_into() {
-  local __wpg_stat='' __wpg_rest __wpg_pgrp=''
-  if [ -r "/proc/$2/stat" ]; then
-    { IFS= read -r __wpg_stat < "/proc/$2/stat"; } 2>/dev/null || true
-    case "$__wpg_stat" in
-      *') '*)
-        __wpg_rest=${__wpg_stat##*) }
-        __wpg_rest=${__wpg_rest#* }
-        __wpg_rest=${__wpg_rest#* }
-        __wpg_pgrp=${__wpg_rest%% *}
-        case "$__wpg_pgrp" in ''|*[!0-9]*) __wpg_pgrp='' ;; esac
-        ;;
-    esac
-    printf -v "$1" '%s' "$__wpg_pgrp"
-    return 0
-  elif [ -r /proc/self/stat ]; then
-    # A procfs that cannot show <pid> means it is gone; ps would print nothing.
-    printf -v "$1" '%s' ''
-    return 0
-  fi
-  __wpg_pgrp=$(ps -o pgid= -p "$2" 2>/dev/null | tr -d '[:space:]')
-  printf -v "$1" '%s' "$__wpg_pgrp"
-}
-
 run_check_capture() {
   local pgid rc=0
   fm_check_output_cleanup
@@ -5533,7 +5536,7 @@ run_check_capture() {
   set +m
   watcher_stop_signals
   [ -z "$FM_CHECK_SIGNAL_PENDING" ] || exit 1
-  watcher_pgid_into pgid "$FM_ACTIVE_CHECK_PID"
+  watch_pgid_into pgid "$FM_ACTIVE_CHECK_PID"
   if [ -n "$pgid" ] && [ "$pgid" != "$FM_ACTIVE_CHECK_PGID" ]; then
     fm_active_check_stop || true
     fm_check_output_cleanup
@@ -5542,10 +5545,37 @@ run_check_capture() {
   wait "$FM_ACTIVE_CHECK_PID" || true
   FM_ACTIVE_CHECK_PID=
   fm_active_check_stop || return 1
-  fm_read_file_into FM_CHECK_RESULT "$FM_CHECK_OUTPUT" || FM_CHECK_RESULT=
+  watch_file_into FM_CHECK_RESULT "$FM_CHECK_OUTPUT" || true
   fm_check_output_cleanup
   # Keep what the check printed before the cut, then report the cut itself.
   [ "$rc" -ne 124 ] || FM_CHECK_RESULT="${FM_CHECK_RESULT:+$FM_CHECK_RESULT$'\n'}timed out after ${CHECK_TIMEOUT}s"
+}
+
+# watch_pgid_into <out-var> <pid>: the process group `ps -o pgid= -p <pid>`
+# reports, empty when the process is gone. Where /proc exists the group is read
+# from /proc/<pid>/stat with builtins (the fields after the parenthesised
+# command name are state, parent, group), so each pane read and check skips
+# two forks; elsewhere ps answers as before.
+if [ -r /proc/self/stat ]; then
+  WATCH_PGID_PROC=1
+else
+  WATCH_PGID_PROC=0
+fi
+watch_pgid_into() {  # <out-var> <pid>
+  local __wpi_line='' __wpi_pgid=''
+  if [ "$WATCH_PGID_PROC" = 1 ]; then
+    case "$2" in ''|*[!0-9]*) ;; *)
+      if { IFS= read -r __wpi_line || :; } 2>/dev/null < "/proc/$2/stat" && [ -n "$__wpi_line" ]; then
+        __wpi_line=${__wpi_line##*) }
+        __wpi_line=${__wpi_line#* }
+        __wpi_line=${__wpi_line#* }
+        __wpi_pgid=${__wpi_line%% *}
+      fi
+    ;; esac
+  else
+    __wpi_pgid=$(ps -o pgid= -p "$2" 2>/dev/null | tr -d '[:space:]')
+  fi
+  printf -v "$1" '%s' "$__wpi_pgid"
 }
 
 FM_CAPTURE_OUTPUT=
@@ -5585,7 +5615,7 @@ watcher_waited() {  # <command...>
   set +m
   watcher_stop_signals
   [ -z "$FM_CHECK_SIGNAL_PENDING" ] || exit 1
-  watcher_pgid_into pgid "$FM_ACTIVE_CHECK_PID"
+  watch_pgid_into pgid "$FM_ACTIVE_CHECK_PID"
   if [ -n "$pgid" ] && [ "$pgid" != "$FM_ACTIVE_CHECK_PGID" ]; then
     fm_active_check_stop || true
     fm_capture_output_cleanup
@@ -5595,7 +5625,7 @@ watcher_waited() {  # <command...>
   rc=$?
   FM_ACTIVE_CHECK_PID=
   fm_active_check_stop || { fm_capture_output_cleanup; return 2; }
-  fm_read_file_into WATCHER_CAPTURE "$FM_CAPTURE_OUTPUT" || WATCHER_CAPTURE=
+  watch_file_into WATCHER_CAPTURE "$FM_CAPTURE_OUTPUT" || true
   { : > "$FM_CAPTURE_OUTPUT"; } 2>/dev/null || fm_capture_output_cleanup
   return "$rc"
 }
@@ -6357,7 +6387,7 @@ fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the change token s
     nap=$!
     wait "$nap" 2>/dev/null || true
     kill -0 "$WATCHER_PID" 2>/dev/null || exit 0
-    fm_read_file_into ticker_owner "$WATCH_LOCK/pid" || true
+    watch_file_into ticker_owner "$WATCH_LOCK/pid" || true
     [ "$ticker_owner" = "$WATCHER_PID" ] || exit 0
     if [ -n "$FLEET_HEARTBEAT_PID" ] && kill -0 "$FLEET_HEARTBEAT_PID" 2>/dev/null; then
       continue
@@ -6715,7 +6745,7 @@ while :; do
   # no-ops because the lock pid is not ours, so the survivor's lock is untouched.
   # This makes any duplicate self-resolve within one poll instead of persisting
   # and doubling every wake.
-  fm_read_file_into WATCH_LOCK_OWNER "$WATCH_LOCK/pid" || WATCH_LOCK_OWNER=''
+  watch_file_into WATCH_LOCK_OWNER "$WATCH_LOCK/pid" || true
   if [ "$WATCH_LOCK_OWNER" != "$WATCHER_PID" ]; then
     exit 0
   fi
@@ -7280,7 +7310,7 @@ EOF
     ssf="$STATE/.stale-since-$key"
     ewf="$STATE/.wedge-escalations-$key"
     pf="$STATE/.paused-$key"   # flag: this key's stale is using the bounded pause cadence
-    fm_read_file_into prev "$hf" || true
+    watch_file_into prev "$hf" || true
     # Busy match: a backend's native semantic state when available (herdr, rex), else
     # the last 6 non-blank lines only (the TUI footer area, where every verified
     # harness renders its busy indicator) so busy-looking strings in displayed
@@ -7300,7 +7330,7 @@ EOF
       continue
     fi
     if [ "$h" = "$prev" ]; then
-      fm_read_file_into n "$cf" || n=0
+      watch_file_into n "$cf" || n=0
       n=$(( n + 1 ))
       echo "$n" > "$cf"
       if [ "$n" -ge 2 ] && [ "$busy_now" -ne 0 ]; then
@@ -7568,7 +7598,7 @@ EOF
   # work caps the interval below 15 minutes, bounds the terminal wait, and
   # surfaces a heartbeat the absorb branch would otherwise swallow.
   # An empty read (a writer mid-truncate) counts as no streak, as the shift did.
-  fm_read_file_into streak "$STATE/.heartbeat-streak" && [ -n "$streak" ] || streak=0
+  watch_file_into streak "$STATE/.heartbeat-streak" && [ -n "$streak" ] || streak=0
   [ "$streak" -gt 12 ] && streak=12
   hb=$(( HEARTBEAT * (1 << streak) ))
   [ "$hb" -gt "$HEARTBEAT_MAX" ] && hb=$HEARTBEAT_MAX

@@ -45,12 +45,19 @@ fm_basename_to() {  # <output-variable> <path>
 # marker, capture files); a NUL byte ends the read, where the substitution
 # would drop it.
 fm_read_file_into() {  # <output-variable> <file>
-  local __fm_rfi_content=''
-  if [ ! -r "$2" ] || [ -d "$2" ]; then
+  local __fm_rfi_content='' __fm_rfi_ok=0
+  # A failed redirection is not negated by `!`, so the read's status is tested
+  # through `||` instead.
+  [ -d "$2" ] || { { IFS= read -r -d '' __fm_rfi_content || :; } 2>/dev/null < "$2" && __fm_rfi_ok=1; }
+  if [ "$__fm_rfi_ok" -eq 0 ]; then
     printf -v "$1" '%s' ''
     return 1
   fi
-  { IFS= read -r -d '' __fm_rfi_content < "$2"; } 2>/dev/null
-  while [ "${__fm_rfi_content%$'\n'}" != "$__fm_rfi_content" ]; do __fm_rfi_content=${__fm_rfi_content%$'\n'}; done
+  while :; do
+    case "$__fm_rfi_content" in
+      *$'\n') __fm_rfi_content=${__fm_rfi_content%$'\n'} ;;
+      *) break ;;
+    esac
+  done
   printf -v "$1" '%s' "$__fm_rfi_content"
 }
