@@ -1882,7 +1882,6 @@ wd_restart_run() {  # <symptom>
   token=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   pid=$O_LOCK_PID
   wd_rec "$id" "$symptom" restart pending "token=$token old_pid=$pid handoff=$handoff$yolo_note"
-  WD_RESTARTED=1
   if [ "$O_ALIVE" = 1 ]; then
     if [ "$O_INSTANCE" = daemon-endpoint ]; then
       if ! wd_close_daemon_endpoint "$O_HOME/state" "$O_LOCK_TERMINAL"; then
@@ -1905,6 +1904,8 @@ wd_restart_run() {  # <symptom>
       fi
     fi
   fi
+  # The old session is gone: it gets nothing more this pass.
+  WD_RESTARTED=1
   prompt=$(fm_wd_restart_prompt "$handoff" "$O_HOME" "$SCRIPT_DIR" "$token")
   case "$O_BACKEND" in
     orca) fm_orca_cli_mutation fm_run_timed 60 orca terminal create --worktree "path:$O_HOME" --title "firstmate captain" --command "$cmd $(printf '%q' "$prompt")" --json >/dev/null 2>&1 ;;
@@ -2640,13 +2641,14 @@ wd_permission_prompt() {
 # as the away permission page, at most once per nudge-secs, with no pane text.
 # The page and the gap name the worker reroute path for a manual successor:
 # bin/fm-quota-reroute.sh suggest names the pick.
-# wd_page_owner <symptom> <what> <summary>: one page through the home's alert
-# channels, recorded as a page row of <symptom>; <what> names it in a gap.
+# wd_page_owner <symptom> <what> <summary> [detail]: one page through the
+# home's alert channels, recorded as a page row of <symptom> whose detail is
+# [detail], else the summary; <what> names it in a gap.
 wd_page_owner() {
-  local symptom=$1 what=$2 summary=$3 id out rc
+  local symptom=$1 what=$2 summary=$3 detail=${4:-$3} id out rc
   id=$(wd_id)
-  if [ "$(wd_mode)" != act ]; then wd_rec "$id" "$symptom" page dry-run "would page the owner: $summary"; return 0; fi
-  wd_rec "$id" "$symptom" page pending "$summary"
+  if [ "$(wd_mode)" != act ]; then wd_rec "$id" "$symptom" page dry-run "would page the owner; $detail"; return 0; fi
+  wd_rec "$id" "$symptom" page pending "$detail"
   out=$(FM_HOME=$O_HOME FM_STATE_OVERRIDE=$O_HOME/state FM_CONFIG_OVERRIDE=$O_HOME/config \
     fm_run_timed 60 bash "$SCRIPT_DIR/fm-supervise-daemon.sh" page "$summary" "$LEDGER" 2>/dev/null)
   rc=$?
@@ -2951,28 +2953,16 @@ EOF
 # wd_stall_send <symptom> <detail> <summary>: reports the stall as a gap on every
 # pass, and pages the owner at most once per stall-page-secs per home and trigger.
 wd_stall_send() {
-  local symptom=$1 detail=$2 summary=$3 id out rc
+  local symptom=$1 detail=$2 summary=$3
+  WD_STALLED=1
   wd_gap "$detail"
   fm_wd_rate_ok "$LEDGER" "$O_HOME" "$symptom" page "$(cfgi stall-page-secs 3600)" "$(wd_now)" "$O_TAG" || return 0
-  id=$(wd_id)
-  if [ "$(wd_mode)" != act ]; then wd_rec "$id" "$symptom" page dry-run "would page the owner; $detail"; return 0; fi
-  wd_rec "$id" "$symptom" page pending "$detail"
-  out=$(FM_HOME=$O_HOME FM_STATE_OVERRIDE=$O_HOME/state FM_CONFIG_OVERRIDE=$O_HOME/config \
-    fm_run_timed 60 bash "$SCRIPT_DIR/fm-supervise-daemon.sh" page "$summary" "$LEDGER" 2>/dev/null)
-  rc=$?
-  case "$rc:$out" in
-    '0:page: sent') wd_rec "$id" "$symptom" page "done" "owner paged" ;;
-    2:*)
-      wd_rec "$id" "$symptom" page refused "alerts are off or no alert channel is configured"
-      wd_gap "$symptom not paged: alerts are off or no alert channel is configured" ;;
-    *)
-      wd_rec "$id" "$symptom" page failed "no alert channel delivered the page (exit $rc)"
-      wd_gap "$symptom page failed on every alert channel" ;;
-  esac
+  wd_page_owner "$symptom" "$symptom" "$summary" "$detail"
 }
 
 wd_handle_stall() {
   local secs mins
+  WD_STALLED=0
   secs=$(cfgi stall-secs 900)
   wd_stall_scan
   if [ "$S_FLIGHT" -gt 0 ] && [ "$S_IN_N" -gt 0 ] && [ "$S_IN_AGE" -ge "$secs" ]; then
@@ -3798,12 +3788,12 @@ wd_handle_subject() {
 
 # wd_escalation_heal: an escalation lifts itself once its home has read ok,
 # with a proven live owner, on every pass for escalation-clear-secs. A dead,
-# unproven, or symptomatic pass, or a gap of more than three scan intervals
+# unproven, symptomatic, or stalled pass, or a gap of more than three scan intervals
 # with no pass, restarts that healthy streak. The streak's start and last ok
 # pass are kept in state/watchdog/escalated-healthy/<key>.
 wd_escalation_heal() {
   local f=$WD/escalated/$O_KEY mark=$WD/escalated-healthy/$O_KEY now since last
-  if [ ! -f "$f" ] || [ "$O_OWNER" != live ] || [ "$WD_SYMPTOM" != ok ]; then rm -f "$mark"; return 0; fi
+  if [ ! -f "$f" ] || [ "$O_OWNER" != live ] || [ "$WD_SYMPTOM" != ok ] || [ "${WD_STALLED:-0}" = 1 ]; then rm -f "$mark"; return 0; fi
   now=$(wd_now)
   since=$(sed -n 1p "$mark" 2>/dev/null | tr -cd '0-9')
   last=$(sed -n 2p "$mark" 2>/dev/null | tr -cd '0-9')

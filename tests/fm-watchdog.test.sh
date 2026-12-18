@@ -3564,7 +3564,7 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   wait_pickup || fail "the new captain never proved pickup"
   LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
   assert_equals "" "$(cat "$H/typed.log")" "nothing is typed into the pane a dead holder left"
-  assert_equals 1 "$(ledger | wc -l | tr -d ' ')" "the restart is the only action: $(ledger | cut -f5-8)"
+  assert_equals 1 "$(ledger | awk -F'\t' '$6 != "page"' | wc -l | tr -d ' ')" "the restart and its owner page are the only actions: $(ledger | cut -f5-8)"
 
   make_home $'Captain session\n> ' "restart=on
 restart-command=$TMP_ROOT/fake-captain.sh"
@@ -9772,6 +9772,23 @@ restart=off'
     assert_equals 0 "$(ledger_rows frozen restart pending)" "$variant: no restart ran"
     kill -0 "$LOCKPID" 2>/dev/null || fail "$variant: the session was stopped"
   done
+  # A restart whose stop fails leaves the session running, so it still gets its doorbell that pass.
+  make_home $'Captain session\n> ' 'max-nudges=1
+restart=on
+restart-command=/bin/false'
+  ( trap '' TERM; exec sleep "$WD_FIXTURE_SLEEP" ) > /dev/null 2>&1 &
+  LOCKPID=$!
+  printf '%s\n' "$LOCKPID" > "$H/state/.lock"
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock"
+  owner_heartbeat
+  transcript 3000 "Working." "Testing." "Green."
+  owe_input 3000
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 1000 once >/dev/null 2>&1
+  run_wd 2000 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows frozen restart failed)" "the stop failed: $(ledger | cut -f5-8)"
+  assert_equals 2 "$(ledger_rows frozen nudge pending)" "the session the failed stop left running is still nudged: $(ledger | cut -f5-8)"
+  kill -KILL "$LOCKPID" 2>/dev/null
   pass "frozen ladder: an escalated or disabled restart never leaves queued wakes without a doorbell"
 }
 
@@ -9823,6 +9840,18 @@ restart=off'
   assert_equals unconfirmed "$(captain_field alive)" "the stranger pid is unconfirmed"
   run_wd 7200 once >/dev/null 2>&1
   assert_present "$H/state/watchdog/escalated/$(home_key)" "an unproven owner never lifts the escalation"
+  # A ready PR left unlanded is a stall, not health.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  printf 'kind=ship\nbackend=tmux\nwindow=%%9%s\nterminal=term_fm-p\nyolo=on\nendpoint_task_id=fm-p\n' "$CASE_N" > "$H/state/fm-p.meta"
+  printf 'done [at=%s]: PR https://github.com/acme/repo/pull/42 checks green\n' "$((BASE - 2000))" > "$H/state/fm-p.status"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_grep "ready PRs unlanded" "$H/data/watchdog/status.md" "the PR stall is seen"
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a stalled home never lifts the escalation"
+
   # A stretch with no pass is not a healthy one.
   make_home $'Captain session\n> ' 'interval-secs=3600'
   transcript 100 "Working."
