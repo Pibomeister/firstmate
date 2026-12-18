@@ -61,10 +61,6 @@ while [ "$#" -gt 0 ]; do
 done
 if [ -n "$pid" ]; then
   if [ "$want_pid" = 1 ]; then
-    if [ "$pid" = "${FAKE_SWAP_ON_PID:-}" ] && [ ! -e "${FAKE_SWAP_DONE:-/dev/null}" ]; then
-      printf '%s\n' "$FAKE_SWAP_TO_PID" > "$FAKE_SWAP_LOCK/pid"
-      : > "$FAKE_SWAP_DONE"
-    fi
     awk -v p="$pid" '$1 == p { print $1; exit }' "$FAKE_TABLE"
     exit 0
   fi
@@ -106,7 +102,7 @@ fresh() {
   : > "$SIGNALS"
   : > "$STUBBORN"
   : > "$REREAD"
-  rm -rf "$AGENT" "$AGENT.lock" "$AGENT.lock.reclaim"
+  rm -rf "$AGENT" "$AGENT.lock"
   mkdir -p "$AGENT"
   printf 'testtoken' > "$AGENT/.fm-agent-chrome"
 }
@@ -199,114 +195,62 @@ test_dry_run_reports_refusal_for_unselected_root_process() {
   pass "dry-run reports a refusal when an unselected process names the root"
 }
 
+# A lock holder is this suite's own perl child: it takes the flock, records a
+# fixture pid, and exits by itself once the stop file appears. It is never
+# signalled.
+hold_lock() {
+  rm -f "$TMP_ROOT/held" "$TMP_ROOT/stop"
+  /usr/bin/perl -MFcntl=:flock -e '
+    open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die;
+    truncate($f, 0); syswrite($f, "5000901\n");
+    open(my $r, ">", $ARGV[1]) or die; close $r;
+    for (1 .. 300) { last if -e $ARGV[2]; select(undef, undef, undef, 0.1) }
+  ' "$AGENT.lock" "$TMP_ROOT/held" "$TMP_ROOT/stop" &
+  HOLDER=$!
+  for _ in $(seq 1 100); do [ -e "$TMP_ROOT/held" ] && return 0; sleep 0.1; done
+  fail "lock holder never took the lock"
+}
+
+release_holder() {
+  : > "$TMP_ROOT/stop"
+  wait "$HOLDER"
+}
+
 test_live_lock_holder_blocks_acting_commands() {
   fresh
-  mkdir "$AGENT.lock"
-  printf '5000901\n' > "$AGENT.lock/pid"
-  row "5000901 5000001 /sbin/launchd"
   : > "$AGENT/keep"
+  hold_lock
   run reset
-  assert_equals 1 "$RC" "reset refuses a live lock holder"
+  assert_equals 1 "$RC" "reset refuses while another caller holds the lock"
   assert_contains "$OUT" "pid 5000901" "reset names the lock holder"
-  assert_present "$AGENT.lock/pid" "reset preserves the live lock"
   assert_present "$AGENT/keep" "reset preserves the agent root"
   run start
-  assert_equals 1 "$RC" "start refuses a live lock holder"
+  assert_equals 1 "$RC" "start refuses while another caller holds the lock"
   assert_contains "$OUT" "pid 5000901" "start names the lock holder"
-  assert_present "$AGENT.lock/pid" "start preserves the live lock"
   run reset --dry-run
   assert_equals 0 "$RC" "dry-run ignores the acting lock"
-  assert_present "$AGENT.lock/pid" "dry-run leaves the lock untouched"
-  assert_equals "" "$(cat "$SIGNALS")" "a live lock holder causes no signals"
-  pass "live lock holder blocks start and reset without disturbing dry-run"
+  release_holder
+  assert_equals "" "$(cat "$SIGNALS")" "a held lock causes no signals"
+  run reset
+  assert_equals 0 "$RC" "reset proceeds once the holder has exited"
+  assert_absent "$AGENT/keep" "reset wipes after taking the released lock"
+  pass "a held lock blocks start and reset, and its release lets them proceed"
 }
 
-test_stale_lock_is_reclaimed_and_released() {
+test_dead_holder_leaves_no_lock() {
   fresh
-  mkdir "$AGENT.lock"
-  printf '5000902\n' > "$AGENT.lock/pid"
+  printf '5000902\n' > "$AGENT.lock"
   : > "$AGENT/keep"
   run reset
-  assert_equals 0 "$RC" "reset reclaims a dead holder"
-  assert_absent "$AGENT/keep" "reset wipes after reclaiming the lock"
-  assert_absent "$AGENT.lock" "reset releases its lock on exit"
-
-  fresh
-  write_start_fakes
-  : > "$TMP_ROOT/listening"
-  printf '5000801\n' > "$TMP_ROOT/listeners"
-  row "5000801 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken --remote-debugging-port=9399"
-  mkdir "$AGENT.lock"
-  printf '5000903\n' > "$AGENT.lock/pid"
-  start_run
-  assert_equals 0 "$RC" "start reclaims a dead holder"
-  assert_contains "$OUT" "http://127.0.0.1:9399" "start proceeds after reclaiming"
-  assert_absent "$AGENT.lock" "start releases its lock on exit"
-  assert_equals "" "$(cat "$SIGNALS")" "stale lock recovery signals nothing"
-  pass "stale lock is reclaimed once and released after acting commands"
-}
-
-test_incomplete_lock_is_never_reclaimed() {
-  fresh
-  mkdir "$AGENT.lock"
-  : > "$AGENT.lock/pid"
-  : > "$AGENT/keep"
+  assert_equals 0 "$RC" "a lock file naming a dead pid does not block reset"
+  assert_absent "$AGENT/keep" "reset wipes"
+  assert_present "$AGENT.lock" "the lock file is never deleted"
+  rm -f "$AGENT.lock"
+  ln -s "$PERSONAL/sentinel" "$AGENT.lock"
   run reset
-  assert_equals 1 "$RC" "reset refuses an incomplete lock"
-  assert_present "$AGENT.lock/pid" "reset leaves the empty pid file"
-  assert_present "$AGENT/keep" "reset leaves the profile intact"
-  run start
-  assert_equals 1 "$RC" "start refuses an incomplete lock"
-  assert_present "$AGENT.lock/pid" "start leaves the empty pid file"
-  assert_equals "" "$(cat "$SIGNALS")" "incomplete lock causes no signals"
-  pass "empty lock pid is never reclaimed"
-}
-
-test_reclaim_rechecks_a_changed_lock_holder() {
-  fresh
-  mkdir "$AGENT.lock"
-  printf '5000910\n' > "$AGENT.lock/pid"
-  row "5000911 5000001 /sbin/launchd"
-  : > "$AGENT/keep"
-  RC=0
-  OUT=$(HOME="$H" FAKE_SWAP_ON_PID=5000910 FAKE_SWAP_TO_PID=5000911 \
-    FAKE_SWAP_LOCK="$AGENT.lock" FAKE_SWAP_DONE="$TMP_ROOT/swapped" "$SCRIPT" reset 2>&1) || RC=$?
-  assert_equals 1 "$RC" "reset refuses when the lock holder changes during reclaim"
-  assert_equals "5000911" "$(cat "$AGENT.lock/pid")" "reclaim preserves the new live holder"
-  assert_absent "$AGENT.lock.reclaim" "reclaim releases its mutex after seeing the change"
-  assert_present "$AGENT/keep" "reset leaves the profile intact"
-  assert_equals "" "$(cat "$SIGNALS")" "a changed lock holder causes no signals"
-  pass "reclaim leaves a newly live lock holder untouched"
-}
-
-test_live_reclaim_mutex_blocks_stale_recovery() {
-  fresh
-  mkdir "$AGENT.lock" "$AGENT.lock.reclaim"
-  printf '5000912\n' > "$AGENT.lock/pid"
-  printf '5000913\n' > "$AGENT.lock.reclaim/pid"
-  row "5000913 5000001 /sbin/launchd"
-  : > "$AGENT/keep"
-  run reset
-  assert_equals 1 "$RC" "reset waits then refuses a live reclaim holder"
-  assert_present "$AGENT.lock/pid" "reset preserves the main lock"
-  assert_equals "5000913" "$(cat "$AGENT.lock.reclaim/pid")" "reset preserves the live reclaim mutex"
-  assert_present "$AGENT/keep" "reset leaves the profile intact"
-  assert_equals "" "$(cat "$SIGNALS")" "a live reclaim mutex causes no signals"
-  pass "live reclaim mutex blocks stale-lock recovery"
-}
-
-test_dead_reclaim_mutex_is_recovered() {
-  fresh
-  mkdir "$AGENT.lock" "$AGENT.lock.reclaim"
-  printf '5000914\n' > "$AGENT.lock/pid"
-  printf '5000915\n' > "$AGENT.lock.reclaim/pid"
-  : > "$AGENT/keep"
-  run reset
-  assert_equals 0 "$RC" "reset recovers a dead reclaim holder"
-  assert_absent "$AGENT.lock.reclaim" "reset clears the stale reclaim mutex"
-  assert_absent "$AGENT.lock" "reset releases the main lock"
-  assert_absent "$AGENT/keep" "reset wipes after reclaiming"
-  pass "dead reclaim mutex is recovered"
+  assert_equals 1 "$RC" "reset refuses a symlinked lock file"
+  assert_equals "keep" "$(cat "$PERSONAL/sentinel")" "the symlink target is untouched"
+  pass "a dead holder leaves nothing to reclaim; a symlinked lock is refused"
 }
 
 test_reset_kills_a_browser_that_ignores_term() {
@@ -477,7 +421,7 @@ write_start_fakes() {
   # shellcheck disable=SC2016 # as above
   printf '#!/bin/sh\ncat "$FAKE_LISTENERS"\n' > "$TMP_ROOT/lsof"
   # shellcheck disable=SC2016 # as above
-  printf '#!/bin/sh\necho "5000777 5000001 $0 $*" >> "$FAKE_TABLE"\necho 5000777 > "$FAKE_LISTENERS"\n: > "$FAKE_LISTENING"\n' > "$APP/Google Chrome Launch"
+  printf '#!/bin/sh\n[ ! -e /dev/fd/9 ] || : > "$FAKE_TABLE.fd9"\necho "5000777 5000001 $0 $*" >> "$FAKE_TABLE"\necho 5000777 > "$FAKE_LISTENERS"\n: > "$FAKE_LISTENING"\n' > "$APP/Google Chrome Launch"
   chmod +x "$TMP_ROOT/curl" "$TMP_ROOT/lsof" "$APP/Google Chrome Launch"
 }
 
@@ -522,6 +466,7 @@ test_start_launches_a_tokened_browser() {
   assert_equals "http://127.0.0.1:9399" "$OUT" "start prints the new browser's URL"
   assert_contains "$(cat "$TABLE")" "--user-data-dir=$AGENT --fm-agent-chrome=testtoken " \
     "start launches the browser with the root and its existing token first"
+  assert_absent "$TABLE.fd9" "the launched browser does not inherit the lock"
   run reset --dry-run
   assert_contains "$OUT" "would quit pid 5000777:" "reset recognizes the browser start launched"
   rm -f "$TMP_ROOT/listening"
@@ -539,11 +484,7 @@ fm_test_run \
   test_reset_never_selects_look_alikes \
   test_dry_run_reports_refusal_for_unselected_root_process \
   test_live_lock_holder_blocks_acting_commands \
-  test_stale_lock_is_reclaimed_and_released \
-  test_incomplete_lock_is_never_reclaimed \
-  test_reclaim_rechecks_a_changed_lock_holder \
-  test_live_reclaim_mutex_blocks_stale_recovery \
-  test_dead_reclaim_mutex_is_recovered \
+  test_dead_holder_leaves_no_lock \
   test_reset_kills_a_browser_that_ignores_term \
   test_reset_kills_a_selected_helper_after_its_browser_exits \
   test_reset_skips_a_pid_whose_arguments_changed \

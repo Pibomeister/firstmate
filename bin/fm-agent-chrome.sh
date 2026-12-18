@@ -54,15 +54,14 @@
 # which must be a regular file with one link (never a symlink or hard link
 # into another directory). A refused root exits 1 without signalling a
 # process or modifying the root; an acting command may create its lock parent.
-# Acting start and reset hold a mkdir lock at <agent-root>.lock from root
-# validation through launch or wipe. The lock sits outside the wiped root;
-# its pid file records the holder. A dead recorded holder is reclaimed once.
-# A live holder or an incomplete lock is left intact and waited on for up to
-# FM_AGENT_CHROME_WAIT seconds. Dry-run and plist do not take the lock.
-# Stale-lock reclamation uses a sibling mkdir mutex. Its holder is recorded
-# and a dead holder can be reclaimed after a second read. ponytail: the pid
-# or directory can change between that last read and removal; mkdir and pid
-# files cannot make stale reclamation fully atomic.
+# Acting start and reset hold an exclusive flock(2) on the file
+# <agent-root>.lock, beside the wiped root, from root validation through
+# launch or wipe; the file records the holder's pid for messages only. The
+# kernel releases the lock when the holder exits, however it exits, so a dead
+# holder never leaves a lock to reclaim and nothing ever deletes the file. A
+# held lock is waited on for up to FM_AGENT_CHROME_WAIT seconds, then refused.
+# The launched Chrome does not inherit the lock. Dry-run and plist do not
+# take it.
 #
 # Live and test modes: `reset` (without --dry-run) and `start` act on real
 # processes and the real agent root only when FM_AGENT_CHROME_PRODUCTION=1;
@@ -122,7 +121,6 @@ else
 fi
 MARKER=.fm-agent-chrome
 LOCK="$AGENT_ROOT.lock"
-RECLAIM_LOCK="$LOCK.reclaim"
 
 # require_mode: allow an acting command only in live mode or in a complete
 # test mode (see the header).
@@ -168,85 +166,21 @@ check_root() {
   fi
 }
 
-lock_pid() {
-  [ -f "$1/pid" ] && [ ! -L "$1/pid" ] || return 0
-  /bin/cat "$1/pid" 2>/dev/null
-}
-
-pid_alive() {
-  [ -n "$("$PS" -o pid= -p "$1" 2>&1)" ]
-}
-
-release_reclaim_lock() {
-  [ "$(lock_pid "$RECLAIM_LOCK")" = "$$" ] || return 0
-  /bin/rm -f "$RECLAIM_LOCK/pid"
-  /bin/rmdir "$RECLAIM_LOCK"
-}
-
-release_lock() {
-  release_reclaim_lock
-  [ "$(/bin/cat "$LOCK/pid" 2>/dev/null)" = "$$" ] || return 0
-  /bin/rm -f "$LOCK/pid"
-  /bin/rmdir "$LOCK"
-}
-
+# Takes the lock on fd 9, which this shell keeps open until it exits; perl
+# only performs the flock(2) on that shared open file description.
 acquire_lock() {
-  local holder observed reclaim_holder waited=0 reclaimed=0
   check_path "${LOCK%/*}"
   /bin/mkdir -p "${LOCK%/*}" || die "could not create the agent Chrome lock parent"
-  while :; do
-    if /bin/mkdir "$LOCK" 2>/dev/null; then
-      if ! printf '%s\n' "$$" > "$LOCK/pid"; then
-        /bin/rm -f "$LOCK/pid"
-        /bin/rmdir "$LOCK"
-        die "could not record the agent Chrome lock holder"
-      fi
-      trap release_lock EXIT
-      return 0
-    fi
-    [ -d "$LOCK" ] && [ ! -L "$LOCK" ] || die "refusing agent Chrome lock at $LOCK"
-    holder=$(lock_pid "$LOCK")
-    case "$holder" in
-      '' | *[!0-9]*) ;;
-      *)
-        if ! pid_alive "$holder" && [ "$reclaimed" = 0 ]; then
-          if /bin/mkdir "$RECLAIM_LOCK" 2>/dev/null; then
-            if ! printf '%s\n' "$$" > "$RECLAIM_LOCK/pid"; then
-              /bin/rm -f "$RECLAIM_LOCK/pid"
-              /bin/rmdir "$RECLAIM_LOCK"
-              die "could not record the agent Chrome reclaim holder"
-            fi
-            trap release_lock EXIT
-            observed=$(lock_pid "$LOCK")
-            if [ "$observed" = "$holder" ] && ! pid_alive "$observed"; then
-              if ! /bin/rm -f "$LOCK/pid" || ! /bin/rmdir "$LOCK"; then
-                die "could not reclaim stale agent Chrome lock at $LOCK"
-              fi
-            fi
-            release_reclaim_lock
-            reclaimed=1
-            continue
-          fi
-          [ -d "$RECLAIM_LOCK" ] && [ ! -L "$RECLAIM_LOCK" ] || die "refusing agent Chrome reclaim lock at $RECLAIM_LOCK"
-          reclaim_holder=$(lock_pid "$RECLAIM_LOCK")
-          case "$reclaim_holder" in
-            '' | *[!0-9]*) ;;
-            *)
-              if ! pid_alive "$reclaim_holder" &&
-                [ "$(lock_pid "$RECLAIM_LOCK")" = "$reclaim_holder" ] && ! pid_alive "$reclaim_holder"; then
-                if ! /bin/rm -f "$RECLAIM_LOCK/pid" || ! /bin/rmdir "$RECLAIM_LOCK"; then
-                  die "could not reclaim stale agent Chrome reclaim lock at $RECLAIM_LOCK"
-                fi
-              fi
-              ;;
-          esac
-        fi
-        ;;
-    esac
-    [ "$waited" -lt "$WAIT" ] || die "agent Chrome lock held by pid ${holder:-unknown}; refusing"
-    /bin/sleep 1
-    waited=$((waited + 1))
-  done
+  [ ! -L "$LOCK" ] || die "refusing agent Chrome lock at $LOCK: it is a symlink"
+  exec 9>>"$LOCK" || die "could not open the agent Chrome lock at $LOCK"
+  /usr/bin/perl -MFcntl=:flock -e '
+    open(my $f, ">&=", 9) or exit 2;
+    my $wait = $ARGV[0];
+    until (flock($f, LOCK_EX | LOCK_NB)) { exit 1 if $wait-- <= 0; sleep 1 }
+    truncate($f, 0) or exit 2;
+    syswrite($f, "$ARGV[1]\n") or exit 2;
+  ' "$WAIT" "$$" ||
+    die "agent Chrome lock at $LOCK held by pid $(/usr/bin/head -c 20 "$LOCK" 2>/dev/null | /usr/bin/tr -cd 0-9); refusing"
 }
 
 # make_root: create the root and give it a token unless it already has one.
@@ -414,7 +348,7 @@ cmd_start() {
   # shellcheck disable=SC2086 # $headless is one flag or empty
   nohup "$CHROME_BIN" "--user-data-dir=$AGENT_ROOT" "--fm-agent-chrome=$(/bin/cat "$AGENT_ROOT/$MARKER")" "--remote-debugging-port=$PORT" \
     --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check \
-    $headless about:blank >/dev/null 2>&1 &
+    $headless about:blank >/dev/null 2>&1 9>&- &
   i=0
   while [ "$i" -lt 30 ]; do
     if "$CURL" -sf -m 2 "$url/json/version" >/dev/null 2>&1; then
