@@ -219,7 +219,9 @@ acquire_lock() {
             trap release_lock EXIT
             observed=$(lock_pid "$LOCK")
             if [ "$observed" = "$holder" ] && ! pid_alive "$observed"; then
-              /bin/rm -f "$LOCK/pid" && /bin/rmdir "$LOCK" || die "could not reclaim stale agent Chrome lock at $LOCK"
+              if ! /bin/rm -f "$LOCK/pid" || ! /bin/rmdir "$LOCK"; then
+                die "could not reclaim stale agent Chrome lock at $LOCK"
+              fi
             fi
             release_reclaim_lock
             reclaimed=1
@@ -232,8 +234,9 @@ acquire_lock() {
             *)
               if ! pid_alive "$reclaim_holder" &&
                 [ "$(lock_pid "$RECLAIM_LOCK")" = "$reclaim_holder" ] && ! pid_alive "$reclaim_holder"; then
-                /bin/rm -f "$RECLAIM_LOCK/pid" && /bin/rmdir "$RECLAIM_LOCK" ||
+                if ! /bin/rm -f "$RECLAIM_LOCK/pid" || ! /bin/rmdir "$RECLAIM_LOCK"; then
                   die "could not reclaim stale agent Chrome reclaim lock at $RECLAIM_LOCK"
+                fi
               fi
               ;;
           esac
