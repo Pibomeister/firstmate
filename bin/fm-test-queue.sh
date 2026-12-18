@@ -54,17 +54,21 @@
 # A served ticket's age counts from the moment it was served, a waiting
 # ticket's from the moment it took its ticket. stale counts tickets with no live
 # recorded wrapper, child, or leader group; the next run reclaims them.
-# Open alarm lines follow those per-ticket lines.
+# After reading tickets, status tries to take the spool lock without waiting.
+# With the lock, it updates alarms and prints open alarms after the tickets.
+# Otherwise it still reports the summary and tickets but skips alarm updates
+# and output. Missing alarm lines therefore do not rule out an open alarm.
 #
 # A live served ticket older than 2700 seconds (45 minutes) is a long holder.
-# status and every admission check record one line for that ticket:
+# The first admission check or locked status check to detect it records:
 #   fm-test-queue: alarm long-holder ticket=<N> age=<seconds>
 # An admission check that is waiting because every slot is busy records one
 # saturation line when every configured slot is a live served ticket older
 # than 1800 seconds (30 minutes) and at least one ticket is waiting:
 #   fm-test-queue: alarm saturated slots=<N> waiting=<N>
 # Both lines go to $SPOOL/alarms, mode 600, and to stderr once.
-# The same open incident is not recorded again.
+# Each open incident keeps one line. When status holds the lock, it prints
+# that line on stdout with the age or waiting count from the first alert.
 # A long-holder line is removed once that ticket is no longer
 # a live served ticket older than 2700 seconds. A saturated line is removed
 # once its condition is no longer true. These ages are fixed and are not
