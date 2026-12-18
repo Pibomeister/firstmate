@@ -1,0 +1,19 @@
+fm-test-queue: ticket 286, position 1: load 26.15 is not below 16
+fm-test-queue: ticket 286, position 1: load 24.46 is not below 16
+fm-test-queue: ticket 286, position 1: load 22.90 is not below 16
+fm-test-queue: ticket 286, position 1: load 21.87 is not below 16
+fm-test-queue: ticket 286, position 1: load 21.00 is not below 16
+fm-test-queue: ticket 286, position 1: load 19.80 is not below 16
+fm-test-queue: ticket 286, position 1: load 18.85 is not below 16
+fm-test-queue: ticket 286, position 1: load 17.96 is not below 16
+fm-test-queue: ticket 286, position 1: load 17.08 is not below 16
+fm-test-queue: ticket 286, position 1: load 16.35 is not below 16
+fm-test-queue: ticket 286 served
+ok - watch-arm: effective home/state proof handles home-only
+ok - watch-arm: effective home/state proof handles root-only
+ok - watch-arm: effective home/state proof handles code-root
+ok - watch-arm: effective home/state proof handles wrong-home
+ok - watch-arm: effective home/state proof handles wrong-state
+ok - watch-arm: stop bounds a refused stop after complete publication
+not ok - fixture did not preserve the uninterruptible holder
+rc=1

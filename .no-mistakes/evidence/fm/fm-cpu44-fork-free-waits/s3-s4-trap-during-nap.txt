@@ -1,0 +1,7 @@
+== S3: TERM during 10s builtin nap; exiting trap (fm_nap_end + command substitution)
+trap ran: subst-ok after 1s
+rc=7 elapsed=0.72s (signal sent at 0.5s; sleep would delay to 10s)
+== S4: returning trap only sets a variable; nap still returns 0
+nap rc=0 got=1 elapsed=1.00s
+post-nap command substitution: ok
+rc=0

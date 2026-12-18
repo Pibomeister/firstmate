@@ -1,0 +1,7 @@
+fm-test-queue: ticket 289, position 4: waiting behind 3 earlier ticket(s)
+fm-test-queue: ticket 289, position 3: waiting behind 2 earlier ticket(s)
+fm-test-queue: ticket 289, position 2: waiting behind 1 earlier ticket(s)
+fm-test-queue: alarm long-holder ticket=281 age=2701
+fm-test-queue: ticket 289, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 289 waited 1200s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command
+rc=125

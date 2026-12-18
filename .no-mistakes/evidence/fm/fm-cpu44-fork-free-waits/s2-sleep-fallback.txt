@@ -1,0 +1,5 @@
+== S2: sleep fallback (Bash 3.2 seam)
+builtin_rc=1
+nap 0.3 via sleep: 0.309s
+bin/fm-wake-lib.sh: line 165: sleep: command not found
+with no sleep on PATH rc=127 (expected failure proves it forks sleep)

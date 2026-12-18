@@ -1,0 +1,6 @@
+1..3
+ok - a nap waits its whole interval and returns, on the builtin path and on child sleep
+ok - a trapped TERM ends a builtin nap promptly
+ok - trap work that outlasts the nap it interrupted runs to its end
+FM_TEST_COMPLETE
+rc=0

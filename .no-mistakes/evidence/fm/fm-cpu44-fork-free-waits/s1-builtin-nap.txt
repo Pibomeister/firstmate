@@ -1,0 +1,6 @@
+== S1: builtin nap forks nothing after first (PATH emptied, sleep unreachable)
+builtin=yes fd=11
+10 x 0.1s naps took 1.006s with no sleep on PATH
+== S1b: fractional/whole accuracy
+fm_nap 1 took 1.001s
+fm_nap 0 took 0.000s
