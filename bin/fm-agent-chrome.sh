@@ -24,6 +24,9 @@
 #         launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.firstmate.agent-chrome-reset.plist
 #   fm-agent-chrome.sh --help
 #
+# The agent root is fixed: $HOME/Library/Application Support/Google/Chrome-Agents.
+# It is not configurable, so no setting can point a reset at another directory.
+#
 # Which processes reset may quit: an agent browser is a process whose first
 # argument is exactly `--user-data-dir=<root>` or `--user-data-dir=<root>/...`
 # and whose program, the text before that argument, is an existing executable
@@ -32,20 +35,21 @@
 # profile carries no --user-data-dir, and a flag-like text inside a later
 # argument (a URL) leaves the text before it something other than an
 # executable, so neither can match. A failed process read stops the reset.
-# ponytail: ps joins argv with spaces, so a sibling directory named
-# "<root> <suffix>" would read as the root; nothing creates one.
+# Each pid is re-read immediately before it is signalled and skipped unless its
+# arguments are unchanged.
+# ponytail: macOS has no pidfd, so a pid that exits and is reused between that
+# re-read and the signal would be signalled; macOS assigns pids sequentially,
+# so that needs the whole pid space to wrap within that instant.
 #
-# Root guards (start and reset): the root must be absolute, free of `.` and
-# `..` components and of symlinks (it must equal its resolved path), and must
-# not be /, $HOME, the user's Chrome directory
-# ($HOME/Library/Application Support/Google/Chrome), inside it, or a parent of
-# it. It must also be absent, empty, or carry the `.fm-agent-chrome` marker
-# that start and reset write, so an arbitrary existing directory is never
-# wiped or used as a profile. A refused root exits 1 and touches nothing.
+# Root guards (start and reset): $HOME must be absolute; the nearest existing ancestor of the root (or the root)
+# must be a real directory that equals its own resolved path, so no symlink can
+# send the root elsewhere, including into the user's Chrome directory; no
+# directory named "<root> <anything>" may exist, because ps joins arguments
+# with spaces and it would read as the root; and the root must be absent,
+# empty, or carry the `.fm-agent-chrome` marker that start and reset write. A
+# refused root exits 1 and touches nothing.
 #
 # Environment:
-#   FM_AGENT_CHROME_ROOT  agent user-data-dir
-#                         (default: $HOME/Library/Application Support/Google/Chrome-Agents)
 #   FM_AGENT_CHROME_PORT  DevTools port for start (default: 9333)
 #   FM_AGENT_CHROME_BIN   Chrome executable for start
 #                         (default: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome)
@@ -74,8 +78,7 @@ die() {
   exit 1
 }
 
-PERSONAL="$HOME/Library/Application Support/Google/Chrome"
-AGENT_ROOT=${FM_AGENT_CHROME_ROOT-"$HOME/Library/Application Support/Google/Chrome-Agents"}
+AGENT_ROOT="$HOME/Library/Application Support/Google/Chrome-Agents"
 PORT=${FM_AGENT_CHROME_PORT:-9333}
 CHROME_BIN=${FM_AGENT_CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}
 WAIT=${FM_AGENT_CHROME_WAIT:-10}
@@ -85,33 +88,30 @@ PS=${FM_AGENT_CHROME_PS:-/bin/ps}
 MARKER=.fm-agent-chrome
 
 check_root() {
-  local root=$1 parent resolved
+  local root=$AGENT_ROOT probe=$AGENT_ROOT resolved sibling
   case "$root" in
     /*) ;;
-    *) die "refusing root '$root': not an absolute path" ;;
+    *) die "refusing root '$root': HOME is not an absolute path" ;;
   esac
-  case "/$root/" in
-    */./* | */../*) die "refusing root '$root': it has . or .. components" ;;
-  esac
-  root=${root%/}
-  case "$root" in
-    '' | "${HOME%/}" | "$PERSONAL" | "$PERSONAL"/*) die "refusing root '$root': it is or holds the user's Chrome profile or home" ;;
-  esac
-  case "$PERSONAL/" in
-    "$root"/*) die "refusing root '$root': it contains the user's Chrome profile" ;;
-  esac
-  [ ! -L "$root" ] || die "refusing root '$root': it is a symlink"
-  parent=${root%/*}
-  if [ -d "${parent:-/}" ]; then
-    resolved=$(CDPATH='' cd -P -- "${parent:-/}" && pwd -P) || die "refusing root '$root': cannot resolve its parent"
-    [ "${resolved%/}/${root##*/}" = "$root" ] || die "refusing root '$root': it passes through a symlink to '${resolved%/}/${root##*/}'"
-  fi
+  # Resolve the nearest existing ancestor (or the root itself) and require it
+  # to be its own physical path, so no symlink anywhere on the way can send
+  # the root into the user's Chrome directory or anywhere else.
+  while [ ! -e "$probe" ] && [ ! -L "$probe" ]; do
+    probe=${probe%/*}
+    [ -n "$probe" ] || probe=/
+  done
+  [ -d "$probe" ] || die "refusing root '$root': '$probe' is not a directory"
+  resolved=$(CDPATH='' cd -P -- "$probe" && pwd -P) || die "refusing root '$root': cannot resolve '$probe'"
+  [ "$resolved" = "$probe" ] || die "refusing root '$root': '$probe' resolves through a symlink to '$resolved'"
+  # ps joins arguments with spaces, so a directory named "<root> <more>"
+  # would read as the root in the process table.
+  for sibling in "$root "*; do
+    [ ! -e "$sibling" ] || die "refusing root '$root': '$sibling' exists and would read as the root"
+  done
   if [ -e "$root" ]; then
-    [ -d "$root" ] || die "refusing root '$root': not a directory"
     [ -f "$root/$MARKER" ] || [ -z "$(/bin/ls -A "$root")" ] ||
       die "refusing root '$root': not empty and has no $MARKER marker"
   fi
-  AGENT_ROOT=$root
 }
 
 make_root() {
@@ -146,6 +146,13 @@ agent_chrome_pids() {
   done <<<"$table"
 }
 
+# signal_if_same <signal> <pid> <args>: signal pid only while its arguments
+# still read exactly as when it was selected.
+signal_if_same() {
+  [ "$("$PS" -ww -o args= -p "$2" 2>/dev/null)" = "$3" ] || return 1
+  /bin/kill -"$1" "$2" 2>/dev/null
+}
+
 # 0 when any process argument list names the root as a --user-data-dir.
 # Read-only: used only to wait, never to choose what to signal.
 root_named() {
@@ -164,7 +171,7 @@ cmd_reset() {
     --dry-run) dry=1 ;;
     *) usage >&2; exit 2 ;;
   esac
-  check_root "$AGENT_ROOT"
+  check_root
   targets=$(agent_chrome_pids) || exit 1
   if [ "$dry" = 1 ]; then
     while read -r pid rest; do
@@ -175,8 +182,7 @@ cmd_reset() {
   fi
   if [ -n "$targets" ]; then
     while read -r pid rest; do
-      printf 'quit pid %s: %s\n' "$pid" "$rest"
-      /bin/kill -TERM "$pid" 2>/dev/null
+      signal_if_same TERM "$pid" "$rest" && printf 'quit pid %s: %s\n' "$pid" "$rest"
     done <<<"$targets"
     i=0
     while [ "$i" -lt "$WAIT" ]; do
@@ -186,13 +192,10 @@ cmd_reset() {
       i=$((i + 1))
     done
     # KILL only what a fresh read still shows on the agent root.
-    # ponytail: macOS has no pidfd, so a pid that exits and is reused in the
-    # milliseconds between this read and its kill would be signalled.
     targets=$(agent_chrome_pids) || exit 1
     while read -r pid rest; do
       [ -n "$pid" ] || continue
-      printf 'kill pid %s\n' "$pid"
-      /bin/kill -KILL "$pid" 2>/dev/null
+      signal_if_same KILL "$pid" "$rest" && printf 'kill pid %s\n' "$pid"
     done <<<"$targets"
     /bin/sleep 1
     targets=$(agent_chrome_pids) || exit 1
@@ -230,7 +233,7 @@ cmd_start() {
     --headed) headless= ;;
     *) usage >&2; exit 2 ;;
   esac
-  check_root "$AGENT_ROOT"
+  check_root
   url="http://127.0.0.1:$PORT"
   if "$CURL" -sf -m 2 "$url/json/version" >/dev/null 2>&1; then
     if port_is_agent; then
@@ -267,7 +270,7 @@ xml_escape() {
 
 cmd_plist() {
   local self="$SCRIPT_DIR/fm-agent-chrome.sh"
-  check_root "$AGENT_ROOT"
+  check_root
   cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -279,8 +282,6 @@ cmd_plist() {
 	<dict>
 		<key>PATH</key>
 		<string>/usr/bin:/bin:/usr/sbin:/sbin</string>
-		<key>FM_AGENT_CHROME_ROOT</key>
-		<string>$(xml_escape "$AGENT_ROOT")</string>
 	</dict>
 	<key>ProgramArguments</key>
 	<array>

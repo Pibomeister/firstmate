@@ -146,22 +146,41 @@ test_reset_waits_for_orphaned_helpers() {
   pass "reset waits, without signalling, for orphaned helpers"
 }
 
+# refuse_home <home> <what>: reset under that HOME refuses and touches nothing.
+refuse_home() {
+  RC=0
+  OUT=$(HOME="$1" "$SCRIPT" reset 2>&1) || RC=$?
+  assert_equals 1 "$RC" "reset refuses when $2"
+  assert_contains "$OUT" "refusing" "the refusal names itself when $2"
+  RC=0
+  OUT=$(HOME="$1" FM_AGENT_CHROME_BIN="$TMP_ROOT/must-not-run" "$SCRIPT" start 2>&1) || RC=$?
+  assert_equals 1 "$RC" "start refuses when $2"
+}
+
 test_root_guards() {
-  local bad
-  mkdir -p "$H/Documents"
-  echo mine > "$H/Documents/file"
-  ln -s "$GOOGLE" "$TMP_ROOT/glink"
-  ln -s "$AGENT" "$TMP_ROOT/agent-link"
-  for bad in "" "relative/dir" "/" "$H" "$PERSONAL" "$PERSONAL/Default" "$GOOGLE" "$AGENT/../Chrome" \
-    "$H/Documents" "$TMP_ROOT/glink/Chrome" "$TMP_ROOT/glink/Chrome-Agents" "$TMP_ROOT/agent-link"; do
-    RC=0
-    OUT=$(HOME="$H" FM_AGENT_CHROME_ROOT="$bad" "$SCRIPT" reset 2>&1) || RC=$?
-    assert_equals 1 "$RC" "reset refuses root '$bad'"
-    assert_contains "$OUT" "refusing" "the refusal names itself for '$bad'"
-  done
+  local g="$TMP_ROOT/guards"
+  mkdir -p "$g/rel" "$g/link-google/Library/Application Support" "$g/link-agents/Library/Application Support/Google" \
+    "$g/link-library" "$g/unmarked/Library/Application Support/Google/Chrome-Agents"
+  ln -s "$PERSONAL" "$g/link-google/Library/Application Support/Google"
+  ln -s "$PERSONAL" "$g/link-agents/Library/Application Support/Google/Chrome-Agents"
+  ln -s "$PERSONAL" "$g/link-library/Library"
+  echo mine > "$g/unmarked/Library/Application Support/Google/Chrome-Agents/file"
+  mkdir -p "$g/elsewhere/Library"
+  ln -s "$g/elsewhere" "$g/homelink"
+  refuse_home "relative/home" "HOME is relative"
+  refuse_home "$H/../home" "HOME has a .. component"
+  refuse_home "$g/link-google" "the root's parent is a symlink into the personal profile"
+  refuse_home "$g/link-agents" "the root itself is a symlink to the personal profile"
+  refuse_home "$g/link-library" "a symlink sits above a missing parent"
+  refuse_home "$g/homelink" "a symlink sits above the nearest existing directory"
+  refuse_home "$g/unmarked" "the root is an unmarked non-empty directory"
+  mkdir "$AGENT other"
+  refuse_home "$H" "a directory reads as the root in ps"
+  rmdir "$AGENT other"
   assert_present "$PERSONAL/sentinel" "a refused root never removed the personal profile"
-  assert_present "$H/Documents/file" "a refused root never removed an unmarked directory"
-  pass "root guards refuse every path that reaches the personal profile"
+  assert_equals 2 "$(find "$PERSONAL" -mindepth 1 | wc -l | tr -d ' ')" "a refused root never created anything in the personal profile"
+  assert_present "$g/unmarked/Library/Application Support/Google/Chrome-Agents/file" "a refused root never removed an unmarked directory"
+  pass "root guards refuse every path that can reach another directory"
 }
 
 test_reset_stops_when_ps_fails() {
@@ -181,6 +200,24 @@ test_reset_stops_when_ps_fails() {
   pass "reset stops when the process table cannot be read"
 }
 
+test_reset_skips_a_pid_whose_arguments_changed() {
+  local other
+  other=$(start_proc "$APP/Google Chrome" --no-first-run)
+  sleep 0.3
+  # The table read selects the pid as an agent browser; the per-pid re-read
+  # shows its real, different arguments, as after pid reuse.
+  # shellcheck disable=SC2016 # the fake expands its variables when it runs
+  printf '#!/bin/bash\ncase "$*" in *-p*) exec /bin/ps "$@" ;; esac\nprintf "%%s 1 %%s\\n" "$FAKE_PID" "$FAKE_ARGS"\n' > "$TMP_ROOT/ps-stale"
+  chmod +x "$TMP_ROOT/ps-stale"
+  RC=0
+  OUT=$(HOME="$H" FM_AGENT_CHROME_WAIT=1 FM_AGENT_CHROME_PS="$TMP_ROOT/ps-stale" FAKE_PID="$other" \
+    FAKE_ARGS="$APP/Google Chrome --user-data-dir=$AGENT" "$SCRIPT" reset 2>&1) || RC=$?
+  alive "$other" || fail "reset never signals a pid whose arguments changed"
+  assert_equals 1 "$RC" "reset refuses to wipe while the stale entry remains"
+  stop_all "$other"
+  pass "reset skips a pid whose arguments changed since selection"
+}
+
 test_plist() {
   run plist
   assert_equals 0 "$RC" "plist exits 0"
@@ -189,7 +226,7 @@ test_plist() {
   assert_contains "$OUT" "<string>reset</string>" "plist runs reset"
   assert_contains "$OUT" "<key>Hour</key>"$'\n'"		<integer>4</integer>" "plist runs at 04"
   assert_contains "$OUT" "<key>Minute</key>"$'\n'"		<integer>0</integer>" "plist runs on the hour"
-  assert_contains "$OUT" "<string>$AGENT</string>" "plist pins the agent root"
+  assert_contains "$OUT" "<string>/usr/bin:/bin:/usr/sbin:/sbin</string>" "plist pins a system PATH"
   assert_not_contains "$OUT" "RunAtLoad" "plist never runs at load"
   if command -v plutil >/dev/null 2>&1; then
     printf '%s\n' "$OUT" > "$TMP_ROOT/job.plist"
@@ -240,5 +277,6 @@ fm_test_run \
   test_reset_waits_for_orphaned_helpers \
   test_root_guards \
   test_reset_stops_when_ps_fails \
+  test_reset_skips_a_pid_whose_arguments_changed \
   test_plist \
   test_start_reuses_live_agent_chrome
