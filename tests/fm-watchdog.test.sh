@@ -9748,6 +9748,18 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   assert_equals 1 "$(ledger_rows agent-gone restart pending)" "failed stops do not hold the first dead-holder restart: $(ledger | cut -f5-8)"
   wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
 
+  # With no activity source, the quiet is measured from when the holder was first seen dead.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 100 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows agent-gone restart pending)" "a dead holder with no activity source waits the quiet time: $(ledger | cut -f5-8)"
+  run_wd 130 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "a dead holder with no activity source is restarted after it: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+
   # Dry-run passes record what they would do, and none of them is a restart.
   make_home $'Captain session\n> ' "mode=dry-run
 restart=on

@@ -1532,7 +1532,9 @@ wd_dead_backoff() {
 
 # wd_launched_restarts <since>: prints "<count> <last-epoch>" for this home's
 # restarts that went past the stop, counting those started since <since>. A
-# restart whose own failed row says nothing was launched is not one.
+# restart whose own failed row says nothing was launched is not one. A launch
+# that was attempted and failed does count, so a launcher that keeps failing
+# backs off instead of retrying and paging on every pass.
 wd_launched_restarts() {
   [ -f "$LEDGER" ] || { printf '0 \n'; return 0; }
   awk -F'\t' -v h="$O_HOME" -v since="$1" '
@@ -3696,6 +3698,20 @@ wd_visit_worker_dialogs() {
   unset O_REC_SUBJECT WD_PP_REASON
 }
 
+# wd_dead_quiet_age: the dead holder's activity quiet, or with no activity
+# source, how long this lock pid has been seen dead, from
+# state/watchdog/dead-since/<key>; a dead holder never waits on a missing source.
+wd_dead_quiet_age() {
+  local f=$WD/dead-since/$O_KEY pid='' at=''
+  if [ "$O_ACT_AGE" != unknown ]; then printf '%s\n' "$O_ACT_AGE"; return 0; fi
+  read -r pid at < "$f" 2>/dev/null || true
+  if [ "$pid" != "$O_LOCK_PID" ] || ! fm_wd_epoch_ok "$at"; then
+    at=$(wd_now)
+    mkdir -p "${f%/*}" && printf '%s %s\n' "$O_LOCK_PID" "$at" > "$f"
+  fi
+  printf '%s\n' "$(($(wd_now) - at))"
+}
+
 # wd_home_awaits_restart <home>: a restart of that home is still pending pickup.
 wd_home_awaits_restart() {
   fm_wd_open_pending "$LEDGER" | awk -F'\t' -v h="$1" '$2 == h && $4 == "restart" { f = 1 } END { exit !f }'
@@ -3716,13 +3732,14 @@ wd_handle_subject() {
   quiet=$(cfgi restart-quiet-secs 120)
   # A holder whose pid now runs another process is as dead as an exited one.
   if [ -n "$O_LOCK_PID" ] && { [ "$O_ALIVE" = 0 ] || { [ "$O_OWNER" = unconfirmed ] && wd_holder_reused "$O_HOME/state"; }; }; then dead=1; fi
+  [ "$dead" = 1 ] || rm -f "$WD/dead-since/$O_KEY"
   if [ "$O_DIALOG" = unknown ]; then
     wd_gap "the visible pane could not be read; dialog unknown"
   fi
   [ -z "$O_HERDR_MISMATCH" ] || wd_gap "$O_HERDR_MISMATCH"
   if [ "$dead" = 1 ]; then
     symptom='agent-gone'
-    if [ "$O_ACT_AGE" != unknown ] && [ "$O_ACT_AGE" -ge "$quiet" ]; then
+    if [ "$(wd_dead_quiet_age)" -ge "$quiet" ]; then
       O_TURN=0 O_CPU_BUSY=0 O_ALIVE=0 wd_restart agent-gone kernel filesystem
     else
       wd_gap "lock holder is dead; restart needs ${quiet}s of activity quiet; nothing typed"
@@ -3791,7 +3808,7 @@ wd_handle_subject() {
   fi
   WD_SYMPTOM=${symptom:-ok}
   if [ "$O_ACT_AGE" = unknown ]; then
-    wd_gap "no activity source; frozen, dead-holder, and low-context restarts are unavailable"
+    wd_gap "no activity source; frozen and low-context restarts are unavailable, and a dead holder waits from when it was first seen dead"
     WD_SYMPTOM=${symptom:-no-activity-source}
   fi
   if [ -z "$O_BACKEND" ] || [ -z "$O_TARGET" ]; then
