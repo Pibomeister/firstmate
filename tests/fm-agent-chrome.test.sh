@@ -195,14 +195,12 @@ test_dry_run_reports_refusal_for_unselected_root_process() {
   pass "dry-run reports a refusal when an unselected process names the root"
 }
 
-# A lock holder is this suite's own perl child: it takes the flock, records a
-# fixture pid, and exits by itself once the stop file appears. It is never
+# A lock holder is this suite's own perl child: it takes the flock and exits by itself once the stop file appears. It is never
 # signalled.
 hold_lock() {
   rm -f "$TMP_ROOT/held" "$TMP_ROOT/stop"
   /usr/bin/perl -MFcntl=:flock -e '
-    open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die;
-    truncate($f, 0); syswrite($f, "5000901\n");
+    open(my $f, "<", $ARGV[0]) or die; flock($f, LOCK_EX) or die;
     open(my $r, ">", $ARGV[1]) or die; close $r;
     for (1 .. 300) { last if -e $ARGV[2]; select(undef, undef, undef, 0.1) }
   ' "$AGENT.lock" "$TMP_ROOT/held" "$TMP_ROOT/stop" &
@@ -219,14 +217,15 @@ release_holder() {
 test_live_lock_holder_blocks_acting_commands() {
   fresh
   : > "$AGENT/keep"
+  : > "$AGENT.lock"
   hold_lock
   run reset
   assert_equals 1 "$RC" "reset refuses while another caller holds the lock"
-  assert_contains "$OUT" "pid 5000901" "reset names the lock holder"
+  assert_contains "$OUT" "held by another" "reset says the lock is held"
   assert_present "$AGENT/keep" "reset preserves the agent root"
   run start
   assert_equals 1 "$RC" "start refuses while another caller holds the lock"
-  assert_contains "$OUT" "pid 5000901" "start names the lock holder"
+  assert_contains "$OUT" "held by another" "start says the lock is held"
   run reset --dry-run
   assert_equals 0 "$RC" "dry-run ignores the acting lock"
   release_holder
@@ -246,11 +245,19 @@ test_dead_holder_leaves_no_lock() {
   assert_absent "$AGENT/keep" "reset wipes"
   assert_present "$AGENT.lock" "the lock file is never deleted"
   rm -f "$AGENT.lock"
+  : > "$AGENT/keep"
   ln -s "$PERSONAL/sentinel" "$AGENT.lock"
   run reset
   assert_equals 1 "$RC" "reset refuses a symlinked lock file"
   assert_equals "keep" "$(cat "$PERSONAL/sentinel")" "the symlink target is untouched"
-  pass "a dead holder leaves nothing to reclaim; a symlinked lock is refused"
+  rm -f "$AGENT.lock"
+  ln "$PERSONAL/sentinel" "$AGENT.lock"
+  run reset
+  assert_equals 1 "$RC" "reset refuses a hard-linked lock file"
+  assert_present "$AGENT/keep" "a refused lock wipes nothing"
+  assert_equals "keep" "$(cat "$PERSONAL/sentinel")" "the hard-link target is untouched"
+  rm -f "$AGENT.lock"
+  pass "a dead holder leaves nothing to reclaim; a symlinked or hard-linked lock is refused"
 }
 
 test_reset_kills_a_browser_that_ignores_term() {

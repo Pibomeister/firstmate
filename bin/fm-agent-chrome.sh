@@ -56,9 +56,9 @@
 # process or modifying the root; an acting command may create its lock parent.
 # Acting start and reset hold an exclusive flock(2) on the file
 # <agent-root>.lock, beside the wiped root, from root validation through
-# launch or wipe; the file records the holder's pid for messages only. The
-# kernel releases the lock when the holder exits, however it exits, so a dead
-# holder never leaves a lock to reclaim and nothing ever deletes the file. A
+# launch or wipe; the file is never written or deleted. The kernel releases the lock when the holder exits, however it exits, so a dead
+# holder never leaves a lock to reclaim. A symlinked or hard-linked lock is
+# refused (see acquire_lock). A
 # held lock is waited on for up to FM_AGENT_CHROME_WAIT seconds, then refused.
 # The launched Chrome does not inherit the lock. Dry-run and plist do not
 # take it.
@@ -167,20 +167,32 @@ check_root() {
 }
 
 # Takes the lock on fd 9, which this shell keeps open until it exits; perl
-# only performs the flock(2) on that shared open file description.
+# only performs checks and the flock(2) on that shared open file description.
+# The lock file is created with O_NOFOLLOW|O_EXCL, opened read-only, and never
+# written, so no symlink or hard link at its path can change another file. The
+# open descriptor must be the same single-link regular file the path names
+# without following a symlink, so a path swapped before the open is refused.
 acquire_lock() {
   check_path "${LOCK%/*}"
   /bin/mkdir -p "${LOCK%/*}" || die "could not create the agent Chrome lock parent"
-  [ ! -L "$LOCK" ] || die "refusing agent Chrome lock at $LOCK: it is a symlink"
-  exec 9>>"$LOCK" || die "could not open the agent Chrome lock at $LOCK"
+  /usr/bin/perl -MFcntl -e 'sysopen(my $f, $ARGV[0], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or $!{EEXIST} or exit 1' "$LOCK" ||
+    die "could not create the agent Chrome lock at $LOCK"
+  # Checked before the open too, so a symlink to a FIFO cannot block it.
+  [ -f "$LOCK" ] && [ ! -L "$LOCK" ] || die "refusing agent Chrome lock at $LOCK: not a regular file"
+  exec 9<"$LOCK" || die "could not open the agent Chrome lock at $LOCK"
   /usr/bin/perl -MFcntl=:flock -e '
-    open(my $f, ">&=", 9) or exit 2;
-    my $wait = $ARGV[0];
+    open(my $f, "<&=", 9) or exit 2;
+    my @fd = stat($f) or exit 2;
+    my @path = lstat($ARGV[0]) or exit 2;
+    exit 2 unless -f _ && $fd[0] == $path[0] && $fd[1] == $path[1] && $fd[3] == 1;
+    my $wait = $ARGV[1];
     until (flock($f, LOCK_EX | LOCK_NB)) { exit 1 if $wait-- <= 0; sleep 1 }
-    truncate($f, 0) or exit 2;
-    syswrite($f, "$ARGV[1]\n") or exit 2;
-  ' "$WAIT" "$$" ||
-    die "agent Chrome lock at $LOCK held by pid $(/usr/bin/head -c 20 "$LOCK" 2>/dev/null | /usr/bin/tr -cd 0-9); refusing"
+  ' "$LOCK" "$WAIT"
+  case $? in
+    0) ;;
+    1) die "agent Chrome lock at $LOCK is held by another start or reset; refusing" ;;
+    *) die "refusing agent Chrome lock at $LOCK: not the single-link regular file its path names" ;;
+  esac
 }
 
 # make_root: create the root and give it a token unless it already has one.
