@@ -1,0 +1,4 @@
+1..1
+AB-LAUNCHES mode=busy-inherit polls=6 launches=0 epochs=
+ok - a relaunched watcher keeps its predecessor's busy summary pacing and clears it on publication
+FM_TEST_COMPLETE

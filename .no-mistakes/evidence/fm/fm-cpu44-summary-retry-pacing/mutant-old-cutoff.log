@@ -1,0 +1,5 @@
+1..1
+backoff after a expired deadline: <failures=1
+next=1000>
+[2026-12-18T00:18:35Z] refresh exceeded its 3-second deadline in stage producer (stages: lock-wait@1 producer@1)
+not ok - a expired deadline did not record exactly one more failure

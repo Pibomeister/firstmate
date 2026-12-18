@@ -1,0 +1,4 @@
+1..1
+AB-LAUNCHES mode=busy-paced polls=12 launches=5 epochs=1797551988 1797551989 1797551991 1797551994 1797551999 
+ok - consecutive busy summary launches back off up to the summary interval and publish once free
+FM_TEST_COMPLETE

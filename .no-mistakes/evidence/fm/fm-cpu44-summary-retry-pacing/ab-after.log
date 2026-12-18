@@ -1,0 +1,4 @@
+1..1
+AB busy_launches=5 polls=12 gaps=1 2 3 5 49
+ok - consecutive busy summary launches back off up to the summary interval and publish once free
+FM_TEST_COMPLETE

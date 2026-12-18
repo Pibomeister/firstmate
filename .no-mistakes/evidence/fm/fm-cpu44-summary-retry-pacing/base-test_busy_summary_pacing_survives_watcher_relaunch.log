@@ -1,0 +1,3 @@
+1..1
+not ok - a watcher that inherited a busy streak launched at once: 6 launches in 6 polls
+/tmp/fm-ab.q8SXCi/base/tests/lib.sh: line 392: 3877387 Killed                     PATH="$FAKEBIN:$PATH" BASH_ENV="$hook" FM_TEST_SUMMARY_RUNS="$runs" FM_TEST_SUMMARY_MODE="$mode" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=0 FM_HOME_SUMMARY_INTERVAL="$interval" FM_HOME_SUMMARY_JITTER="$jitter" FM_TEST_SEAM=1 FM_WATCH_RANDOM_SEED=42 FM_HEARTBEAT_BIN=/usr/bin/true FM_LOAD_FILE="$home/load" FM_CREW_STATE_BIN="$home/crew-state.sh" FM_CHECK_INTERVAL=9999999 FM_HEARTBEAT=9999999 "$WATCH" > "$home/watch.out" 2> "$home/watch.err"

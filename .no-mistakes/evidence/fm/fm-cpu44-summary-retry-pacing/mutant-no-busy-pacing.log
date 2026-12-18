@@ -1,0 +1,13 @@
+1..2
+not ok - consecutive busy summary exits were not paced: 12 launches in 12 polls (1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+19)

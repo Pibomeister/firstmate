@@ -1,0 +1,3 @@
+ok - failed refresh backs off from 30 to 1800 seconds and resets on publication
+ok - a queued refresh checks backoff after taking the lock
+not ok - an older timeout restored backoff after publication

@@ -1,0 +1,4 @@
+1..1
+backoff after a stalled deadline: <>
+[2026-12-18T00:18:17Z] refresh exceeded its 3-second deadline in stage producer (stages: lock-wait@0 producer@0)
+not ok - a stalled deadline did not record exactly one more failure
