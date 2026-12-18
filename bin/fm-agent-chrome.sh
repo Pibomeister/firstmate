@@ -277,7 +277,7 @@ root_named() {
 }
 
 cmd_reset() {
-  local dry=0 targets pid rest i selected=' '
+  local dry=0 targets initial_targets pid rest i selected=' '
   case "${1:-}" in
     '') ;;
     --dry-run) dry=1 ;;
@@ -303,6 +303,7 @@ cmd_reset() {
     return 0
   fi
   if [ -n "$targets" ]; then
+    initial_targets=$targets
     while read -r pid rest; do
       signal_if_same TERM "$pid" "$rest" && printf 'quit pid %s: %s\n' "$pid" "$rest"
     done <<<"$targets"
@@ -313,12 +314,10 @@ cmd_reset() {
       /bin/sleep 1
       i=$((i + 1))
     done
-    # KILL only what a fresh read still shows on the agent root.
-    targets=$(agent_chrome_pids) || exit 1
     while read -r pid rest; do
       [ -n "$pid" ] || continue
       signal_if_same KILL "$pid" "$rest" && printf 'kill pid %s\n' "$pid"
-    done <<<"$targets"
+    done <<<"$initial_targets"
     /bin/sleep 1
     targets=$(agent_chrome_pids) || exit 1
     [ -z "$targets" ] || die "an agent Chrome survived KILL; not wiping $AGENT_ROOT"

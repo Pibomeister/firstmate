@@ -268,6 +268,19 @@ test_reset_kills_a_browser_that_ignores_term() {
   pass "reset escalates to KILL after the wait"
 }
 
+test_reset_kills_a_selected_helper_after_its_browser_exits() {
+  fresh
+  row "5000402 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
+  row "5000403 5000402 $APP/Google Chrome Helper --type=renderer --user-data-dir=$AGENT"
+  printf '5000403\n' > "$STUBBORN"
+  : > "$AGENT/keep"
+  run reset
+  assert_equals 0 "$RC" "reset succeeds after the browser exits before its helper"
+  assert_equals "TERM 5000402"$'\n'"TERM 5000403"$'\n'"KILL 5000403" "$(cat "$SIGNALS")" "reset escalates only the surviving helper"
+  assert_absent "$AGENT/keep" "reset wipes after the selected helper exits"
+  pass "reset kills a selected helper orphaned by its browser exit"
+}
+
 test_reset_skips_a_pid_whose_arguments_changed() {
   fresh
   row "5000501 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
@@ -454,6 +467,7 @@ fm_test_run \
   test_stale_lock_is_reclaimed_and_released \
   test_incomplete_lock_is_never_reclaimed \
   test_reset_kills_a_browser_that_ignores_term \
+  test_reset_kills_a_selected_helper_after_its_browser_exits \
   test_reset_skips_a_pid_whose_arguments_changed \
   test_reset_stops_when_ps_fails \
   test_acting_commands_need_live_or_test_mode \
