@@ -9683,6 +9683,19 @@ restart-command=$TMP_ROOT/fake-captain.sh"
       assert_absent "$H/state/watchdog/escalated/$(home_key)" "a dead-holder restart never escalates"
     fi
   done
+  # A lock pid reused by another process is a dead holder: restarted, and the stranger is never signaled.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  escalate_home
+  printf '%s\nanchor_pid=%s\nanchor_start=Sat Nov  1 02:00:00 2026\n' "$SID" "$LOCKPID" > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "a reused lock pid restarts the captain: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "the process that reused the pid was signaled"
+
   # Negative control: an escalated live, frozen captain is never restarted.
   make_home $'Captain session\n> ' "restart=on
 max-nudges=0
@@ -9803,7 +9816,7 @@ restart=off'
   transcript 100 "Working."
   escalate_home
   run_wd 0 once >/dev/null 2>&1
-  printf '%s\nanchor_pid=%s\nanchor_start=Sat Nov  1 02:00:00 2026\n' "$SID" "$LOCKPID" > "$H/state/.lock-session"
+  printf '%s\nanchor_pid=1\nanchor_start=Sat Nov  1 02:00:00 2026\n' "$SID" > "$H/state/.lock-session"
   # Dated before the heartbeat, so the pane endpoint stays known and only ownership is unproven.
   fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
   run_wd 3600 once >/dev/null 2>&1

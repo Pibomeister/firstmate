@@ -499,6 +499,20 @@ wd_read_owner() {
   fi
 }
 
+# wd_holder_reused <state-dir>: the lock pid runs, but the lock's own anchor
+# proves it is another process: the anchor names that pid and records a start
+# that differs from the running process's readable start. A missing anchor or
+# an unreadable start proves nothing.
+wd_holder_reused() {
+  local st=$1 pid recorded current
+  pid=$(head -n 1 "$st/.lock" 2>/dev/null | tr -cd '0-9')
+  recorded=$(sed -n 's/^anchor_start=//p' "$st/.lock-session" 2>/dev/null)
+  [ -n "$pid" ] && [ -n "$recorded" ] || return 1
+  [ "$(sed -n 's/^anchor_pid=//p' "$st/.lock-session" 2>/dev/null)" = "$pid" ] || return 1
+  current=$(fm_session_process_start "$pid") || return 1
+  [ "$current" != "$recorded" ]
+}
+
 # wd_same_live_owner <state-dir>: the lock still names the owner wd_read_owner
 # observed (same pid and recorded session, and the same anchor instance or
 # daemon-endpoint binding when proven), and that owner is still live.
@@ -1546,7 +1560,8 @@ wd_dead_restart_gate() {
   # The holder was read dead earlier in this pass: a lock taken since then
   # belongs to a new session, so nothing is launched beside it.
   if [ "$(head -n 1 "$O_HOME/state/.lock" 2>/dev/null | tr -cd '0-9')" != "$O_LOCK_PID" ] \
-    || wd_pid_alive "$O_LOCK_PID" || fm_session_lock_recorded_owner_live "$O_HOME/state" >/dev/null 2>&1; then
+    || { wd_pid_alive "$O_LOCK_PID" && ! wd_holder_reused "$O_HOME/state"; } \
+    || fm_session_lock_recorded_owner_live "$O_HOME/state" >/dev/null 2>&1; then
     wd_gap "lock holder changed or came back before the dead-holder restart; nothing launched"
     return 1
   fi
@@ -3694,7 +3709,8 @@ wd_handle_subject() {
   frozen=$(cfgi frozen-secs 900)
   owed=$(cfgi owed-input-secs 900)
   quiet=$(cfgi restart-quiet-secs 120)
-  if [ -n "$O_LOCK_PID" ] && [ "$O_ALIVE" = 0 ]; then dead=1; fi
+  # A holder whose pid now runs another process is as dead as an exited one.
+  if [ -n "$O_LOCK_PID" ] && { [ "$O_ALIVE" = 0 ] || { [ "$O_OWNER" = unconfirmed ] && wd_holder_reused "$O_HOME/state"; }; }; then dead=1; fi
   if [ "$O_DIALOG" = unknown ]; then
     wd_gap "the visible pane could not be read; dialog unknown"
   fi
@@ -3702,7 +3718,7 @@ wd_handle_subject() {
   if [ "$dead" = 1 ]; then
     symptom='agent-gone'
     if [ "$O_ACT_AGE" != unknown ] && [ "$O_ACT_AGE" -ge "$quiet" ]; then
-      O_TURN=0 O_CPU_BUSY=0 wd_restart agent-gone kernel filesystem
+      O_TURN=0 O_CPU_BUSY=0 O_ALIVE=0 wd_restart agent-gone kernel filesystem
     else
       wd_gap "lock holder is dead; restart needs ${quiet}s of activity quiet; nothing typed"
     fi

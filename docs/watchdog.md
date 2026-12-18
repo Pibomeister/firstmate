@@ -304,6 +304,7 @@ A restart needs every one of these:
 
 A dead lock holder is the exception to the last two items and to escalation: those brake only the stopping of a live session.
 A dead holder is restarted after `restart-quiet-secs` of activity quiet, escalated or not, and a dead-holder restart never writes an escalation.
+A lock pid that now runs another process, which the lock's own `anchor_pid` and `anchor_start` prove, counts as a dead holder; that process is never signaled.
 Its own brake is `dead-restart-backoff`: the Nth restart of the home in the last day waits the Nth listed seconds after the previous restart, the last entry repeating (default `60,300,900`).
 Only started restarts count; a dry-run record is not one.
 The lock is read again right before the launch, and a lock taken or a holder seen live since the pass read it dead launches nothing.
