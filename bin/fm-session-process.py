@@ -81,12 +81,16 @@ def executable_path(pid):
 
 
 def names_harness(path, suffixes=(b"",)):
-    """True when a whole component of path is a harness name. Whole components
-    keep a version-named install (~/.local/share/claude/versions/2.1.220) a
-    match and an ordinary path such as bin/fm-claude-stop-autoarm.sh not one."""
-    return any(part[:len(part) - len(suffix)] in HARNESS_NAMES
-               for part in path.split(b"/") for suffix in suffixes
-               if part.endswith(suffix))
+    """True when path's own name is a harness name (with one of suffixes), or
+    path is a version-named install such as ~/.local/share/claude/versions/2.1.220,
+    whose name is only a version. A harness name elsewhere in the path, as in
+    /home/user/codex/build.js, is not a harness."""
+    parts = path.split(b"/")
+    if len(parts) >= 3 and parts[-2] == b"versions" and parts[-3] in HARNESS_NAMES:
+        return True
+    name = parts[-1]
+    return any(name.endswith(suffix) and name[:len(name) - len(suffix)] in HARNESS_NAMES
+               for suffix in suffixes)
 
 
 def harness_session(executable, argv):

@@ -890,6 +890,9 @@ procs = {
     "111": (b"/u/.local/share/claude/versions/2.1.220", [b"2.1.220"], env),
     "112": (node, [node, b"/opt/pkg/dist/codex.js"], env),
     "113": (node, [node, b"/x/bin/fm-claude-stop-autoarm.sh"], env),
+    "114": (node, [node, b"/home/u/codex/build.js"], env),
+    "115": (b"/opt/codex/tools/helper", [b"/opt/codex/tools/helper"], env),
+    "116": (b"/u/.local/share/claude/versions/2.1.220/helper", [b"helper"], env),
 }
 def scan(pids):
     reader.subprocess.check_output = lambda *a, **k: "".join(f"{p} 1 x\n" for p in pids)
@@ -898,7 +901,7 @@ def scan(pids):
     sys.argv = ["reader", "scan", "TA"]
     return reader.main()
 for case in (["101", "102", "103", "104", "105"], ["101", "106"], ["102", "107"], ["101", "108"],
-             ["109", "110", "113"], ["102", "111"], ["102", "112"]):
+             ["109", "110", "113"], ["102", "111"], ["102", "112"], ["114", "115", "116"]):
     print(",".join(case), scan(case))
 PY
 )
@@ -909,6 +912,7 @@ PY
   assert_contains "$out" "109,110,113 1" "a shell named codex in argv[0], or a launcher running a non-harness script, proves nothing: $out"
   assert_contains "$out" "102,111 0" "a version-named Claude executable is found by its install path: $out"
   assert_contains "$out" "102,112 0" "a launcher running codex.js is found: $out"
+  assert_contains "$out" "114,115,116 1" "a harness name in a directory, not the program's own name, proves nothing: $out"
   pass "session-lock: the thread scan accepts only a harness session process"
 }
 
