@@ -870,6 +870,7 @@ test_codex_scan_accepts_only_a_harness_session() {
   local out
   out=$(python3 - "$ROOT/bin/fm-session-process.py" <<'PY'
 import importlib.util, sys
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("reader", sys.argv[1])
 reader = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reader)
