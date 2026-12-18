@@ -37,6 +37,7 @@ if [ "${FM_FORK_BUDGET_INNER:-}" != 1 ]; then
     printf 'skip: fork budget: this host refuses an unprivileged user, PID, and mount namespace\n'
     exit 0
   fi
+  # shellcheck disable=SC2016  # $0 belongs to the inner sh -c process.
   exec unshare --map-root-user --pid --fork --mount-proc \
     env FM_FORK_BUDGET_INNER=1 sh -c 'mount -t tmpfs tmpfs /tmp && exec bash "$0"' "${BASH_SOURCE[0]}"
 fi
@@ -104,7 +105,8 @@ wait_for_cycle() {  # <n> <limit-ticks>
 make_home() {
   local i gen now
   mkdir -p "$STATE" "$HOME_DIR/config" "$HOME_DIR/data" "$HOME_DIR/projects" "$HOME_DIR/wt"
-  mkdir -p -m 700 "${TMUX_SOCKET%/*}"
+  mkdir -p "${TMUX_SOCKET%/*}"
+  chmod 700 "${TMUX_SOCKET%/*}"
   mkfifo "$WAITER" || fail "could not create the pause FIFO"
   fm_git_init_commit "$HOME_DIR/wt" >/dev/null 2>&1 \
     || { git -C "$HOME_DIR/wt" init -q && git -C "$HOME_DIR/wt" -c user.name=test -c user.email=test@example.invalid \
