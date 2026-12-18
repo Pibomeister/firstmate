@@ -67,6 +67,8 @@ test_pattern_kills_are_denied() {
   expect_deny "env -S 'pkill -f x'" "pkill -f"
   expect_deny "echo \"\$(printf ')'; $kill_word -f x)\"" "pkill -f"
   expect_deny "env --split-string='pkill -f x'" "pkill -f"
+  expect_deny "env -S pkill -f x" "pkill -f"
+  expect_deny "env --split-string='pkill' -f x" "pkill -f"
   expect_deny "bash -c 'echo \$($kill_word -f x)'" "pkill -f"
   pass "kill guard: pkill -f and an option after the pattern are denied"
 }

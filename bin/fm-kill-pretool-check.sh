@@ -219,10 +219,12 @@ def check(text, depth=0):
                     word = words[i]
                     if name == "env" and (word in ("-S", "--split-string") or word.startswith(("-S", "--split-string="))):
                         if word in ("-S", "--split-string"):
-                            command = words[i + 1] if i + 1 < len(words) else ""
+                            command, rest = (words[i + 1], words[i + 2:]) if i + 1 < len(words) else ("", [])
                         else:
                             command = word.split("=", 1)[1] if word.startswith("--") else word[2:]
-                        found = check(command, depth + 1)
+                            rest = words[i + 1:]
+                        # env splits the string into words and appends the remaining arguments.
+                        found = check(" ".join([command] + [shlex.quote(r) for r in rest]), depth + 1)
                         if found:
                             return found
                         i = len(words)
