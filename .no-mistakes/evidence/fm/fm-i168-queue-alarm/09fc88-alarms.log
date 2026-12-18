@@ -1,0 +1,81 @@
+$ ['bin/fm-test-queue.sh', 'run', '--label', 'A', '--max-wait-secs', '60', '--'] hold until release
+synthetic served age 1 2600
+$ status test-queue: slots=2 load_ceiling=9999 load1=59.09 serving=1 waiting=0 stale=0 spool={run-worktree}/.queue-check/live2
+serving ticket=1 pid=71255 age=43m20s task=local label=A
+ stderr '' spool ''
+synthetic served age 1 2702
+$ status test-queue: slots=2 load_ceiling=9999 load1=59.09 serving=1 waiting=0 stale=0 spool={run-worktree}/.queue-check/live2
+serving ticket=1 pid=71255 age=45m02s task=local label=A
+ stderr '' spool ''
+$ status test-queue: slots=2 load_ceiling=9999 load1=59.09 serving=1 waiting=0 stale=0 spool={run-worktree}/.queue-check/live2
+serving ticket=1 pid=71255 age=45m02s task=local label=A
+fm-test-queue: alarm long-holder ticket=1 age=2702
+ stderr 'fm-test-queue: alarm long-holder ticket=1 age=2702\n' spool 'fm-test-queue: alarm long-holder ticket=1 age=2702\n'
+mode 0o600 inode 1958158989
+$ status test-queue: slots=2 load_ceiling=9999 load1=59.09 serving=1 waiting=0 stale=0 spool={run-worktree}/.queue-check/live2
+serving ticket=1 pid=71255 age=45m02s task=local label=A
+fm-test-queue: alarm long-holder ticket=1 age=2702
+ stderr '' spool 'fm-test-queue: alarm long-holder ticket=1 age=2702\n'
+A 0 completed A
+ 
+after cleanup '' lock False
+$ ['bin/fm-test-queue.sh', 'run', '--label', 'B', '--max-wait-secs', '60', '--'] hold until release
+synthetic served age 2 14500
+$ ['bin/fm-test-queue.sh', 'run', '--label', 'C', '--max-wait-secs', '60', '--'] hold until release
+synthetic served age 3 1700
+$ ['bin/fm-test-queue.sh', 'run', '--label', 'D', '--max-wait-secs', '60', '--'] hold until release
+partial fm-test-queue: alarm long-holder ticket=2 age=14500
+
+D 143  fm-test-queue: ticket 4, position 1: all 2 slot(s) busy
+
+synthetic served age 3 1802
+$ status test-queue: slots=2 load_ceiling=9999 load1=59.67 serving=2 waiting=0 stale=0 spool={run-worktree}/.queue-check/live2
+serving ticket=2 pid=75762 age=4h01m task=local label=B
+serving ticket=3 pid=77166 age=30m02s task=local label=C
+fm-test-queue: alarm long-holder ticket=2 age=14500
+ stderr '' spool 'fm-test-queue: alarm long-holder ticket=2 age=14500\n'
+$ ['bin/fm-test-queue.sh', 'run', '--label', 'E', '--max-wait-secs', '60', '--'] hold until release
+E open incidents fm-test-queue: alarm long-holder ticket=2 age=14500
+fm-test-queue: alarm saturated slots=2 waiting=1
+
+E 143  fm-test-queue: alarm saturated slots=2 waiting=1
+fm-test-queue: ticket 5, position 1: all 2 slot(s) busy
+
+after waiter 'fm-test-queue: alarm long-holder ticket=2 age=14500\n'
+$ ['bin/fm-test-queue.sh', 'run', '--label', 'F', '--max-wait-secs', '3', '--'] hold until release
+F open incidents fm-test-queue: alarm long-holder ticket=2 age=14500
+fm-test-queue: alarm saturated slots=2 waiting=1
+
+F 125  fm-test-queue: alarm saturated slots=2 waiting=1
+fm-test-queue: ticket 6, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 6 waited 3s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command
+
+after waiter 'fm-test-queue: alarm long-holder ticket=2 age=14500\n'
+$ ['bin/fm-test-queue.sh', 'run', '--label', 'G', '--max-wait-secs', '60', '--'] hold until release
+G open incidents fm-test-queue: alarm long-holder ticket=2 age=14500
+fm-test-queue: alarm saturated slots=2 waiting=1
+
+B 0 completed B
+ 
+G 0 completed G
+ fm-test-queue: alarm saturated slots=2 waiting=1
+fm-test-queue: ticket 7, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 7 served
+
+after waiter ''
+C 0 completed C
+ fm-test-queue: alarm long-holder ticket=2 age=14500
+
+after cleanup '' lock False
+1797557124	admit	1	local	59.09	-	-	local	A
+1797557126	done	1	local	59.09	0	-	local	A
+1797557127	admit	2	local	59.09	-	-	local	B
+1797557128	admit	3	local	60.60	-	-	local	C
+1797557136	leave	4	-	59.67	143	slots	local	D
+1797557143	leave	5	-	62.00	143	slots	local	E
+1797557149	leave	6	-	59.84	125	slots	local	F
+1797557152	done	2	local	59.84	0	-	local	B
+1797557156	admit	7	local	59.29	-	-	local	G
+1797557157	done	7	local	59.29	0	-	local	G
+1797557158	done	3	local	70.08	0	-	local	C
+

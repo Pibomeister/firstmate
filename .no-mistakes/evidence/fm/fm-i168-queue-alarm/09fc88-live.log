@@ -1,0 +1,30 @@
+$ ['bin/fm-test-queue.sh', 'run', '--label', 'A', '--max-wait-secs', '60', '--'] hold until release
+synthetic served age 1 2600
+$ status test-queue: slots=2 load_ceiling=9999 load1=66.18 serving=1 waiting=0 stale=0 spool={run-worktree}/.queue-check/live
+serving ticket=1 pid=53079 age=43m20s task=local label=A
+ stderr '' spool ''
+synthetic served age 1 2702
+$ status test-queue: slots=2 load_ceiling=9999 load1=64.64 serving=1 waiting=0 stale=0 spool={run-worktree}/.queue-check/live
+serving ticket=1 pid=53079 age=45m02s task=local label=A
+ stderr '' spool ''
+$ status test-queue: slots=2 load_ceiling=9999 load1=64.64 serving=1 waiting=0 stale=0 spool={run-worktree}/.queue-check/live
+serving ticket=1 pid=53079 age=45m03s task=local label=A
+fm-test-queue: alarm long-holder ticket=1 age=2703
+ stderr 'fm-test-queue: alarm long-holder ticket=1 age=2703\n' spool 'fm-test-queue: alarm long-holder ticket=1 age=2703\n'
+mode 0o600 inode 1958143372
+$ status test-queue: slots=2 load_ceiling=9999 load1=64.64 serving=1 waiting=0 stale=0 spool={run-worktree}/.queue-check/live
+serving ticket=1 pid=53079 age=45m03s task=local label=A
+fm-test-queue: alarm long-holder ticket=1 age=2703
+ stderr '' spool 'fm-test-queue: alarm long-holder ticket=1 age=2703\n'
+A 0 completed A
+ 
+after cleanup '' lock False
+$ ['bin/fm-test-queue.sh', 'run', '--label', 'B', '--max-wait-secs', '60', '--'] hold until release
+synthetic served age 2 14500
+$ ['bin/fm-test-queue.sh', 'run', '--label', 'C', '--max-wait-secs', '60', '--'] hold until release
+synthetic served age 3 1700
+$ ['bin/fm-test-queue.sh', 'run', '--label', 'D', '--max-wait-secs', '60', '--'] hold until release
+Traceback (most recent call last):
+  File "<stdin>", line 61, in <module>
+  File "<stdin>", line 15, in until
+Exception: <function <lambda> at 0x107ddab80>
