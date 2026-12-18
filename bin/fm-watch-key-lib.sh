@@ -11,7 +11,14 @@
 # brings that note; until then this body must stay byte-identical in effect
 # to fm-classify-lib.sh's window_key.
 window_key() {  # <window>
-  local key=${1//:/_}
-  key=${key//\//_}
-  printf '%s' "${key//./_}"
+  local key
+  window_key_into key "$1"
+  printf '%s' "$key"
+}
+
+# window_key_into <out-var> <window>: the same key, assigned without a fork.
+window_key_into() {
+  local __wki_key=${2//:/_}
+  __wki_key=${__wki_key//\//_}
+  printf -v "$1" '%s' "${__wki_key//./_}"
 }

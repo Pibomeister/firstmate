@@ -72,6 +72,9 @@ case $- in *u*) _fm_classify_nounset=on ;; *) _fm_classify_nounset=off ;; esac
 . "$_FM_CLASSIFY_LIB_DIR/fm-timeout-lib.sh"
 [ "$_fm_classify_nounset" = on ] || set +u
 unset _fm_classify_nounset
+# Fork-free file reads (fm_read_file_into) for the per-poll marker helpers.
+# shellcheck source=bin/fm-path-lib.sh
+declare -F fm_read_file_into >/dev/null 2>&1 || . "$_FM_CLASSIFY_LIB_DIR/fm-path-lib.sh"
 
 # Captain-relevant status verbs. A status line carrying any of these is work
 # firstmate must see. Lines without these verbs are no-verb signals: the watcher
@@ -369,7 +372,7 @@ status_is_captain_relevant() {
 status_is_paused() {  # <status-line>
   local line=$1 verb
   [ -n "$line" ] || return 1
-  verb=$(status_line_verb "$line")
+  status_line_verb "$line" verb
   [ "$verb" = "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}" ]
 }
 
@@ -382,7 +385,7 @@ status_is_paused() {  # <status-line>
 status_is_captain_held() {  # <status-line>
   local line=$1 verb
   [ -n "$line" ] || return 1
-  verb=$(status_line_verb "$line")
+  status_line_verb "$line" verb
   [ "$verb" = "${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}" ]
 }
 
@@ -978,15 +981,21 @@ _fm_is_pending_reply_escalation() {  # <key> <note>
 }
 
 _fm_status_kind() {
-  local meta=${1%.status}.meta kind=${2:-} line
-  if [ -z "$kind" ]; then
-    [ -f "$meta" ] && [ -r "$meta" ] && [ ! -L "$meta" ] || { printf unknown; return 0; }
+  local kind
+  _fm_status_kind_into kind "$@"
+  printf '%s' "$kind"
+}
+
+_fm_status_kind_into() {  # <out-var> <status-file> [kind]
+  local meta=${2%.status}.meta __fsk_kind=${3:-} line
+  if [ -z "$__fsk_kind" ]; then
+    [ -f "$meta" ] && [ -r "$meta" ] && [ ! -L "$meta" ] || { printf -v "$1" '%s' unknown; return 0; }
     while IFS= read -r line || [ -n "$line" ]; do
-      case "$line" in kind=*) kind=${line#kind=} ;; esac
+      case "$line" in kind=*) __fsk_kind=${line#kind=} ;; esac
     done < "$meta"
-    kind=${kind:-ship}
+    __fsk_kind=${__fsk_kind:-ship}
   fi
-  case "$kind" in ship|scout|secondmate) printf '%s' "$kind" ;; *) printf unknown ;; esac
+  case "$__fsk_kind" in ship|scout|secondmate) printf -v "$1" '%s' "$__fsk_kind" ;; *) printf -v "$1" '%s' unknown ;; esac
 }
 
 _fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed|timed-all] [opening-event-id]
@@ -1513,10 +1522,16 @@ EOF
 # equal to or behind an already-recorded byte position, and the next call
 # re-derives from whatever offset actually landed on disk.
 _fm_open_decisions_cursor_path() {  # <status-file>
-  local f=$1 dir base
-  dir=$(dirname "$f")
-  base=$(basename "$f")
-  printf '%s/.%s.open-decisions-cursor' "$dir" "${base%.status}"
+  local path
+  _fm_open_decisions_cursor_path_into path "$1"
+  printf '%s' "$path"
+}
+
+_fm_open_decisions_cursor_path_into() {  # <out-var> <status-file>
+  local __fodc_dir __fodc_base
+  fm_dirname_to __fodc_dir "$2"
+  fm_basename_to __fodc_base "$2"
+  printf -v "$1" '%s/.%s.open-decisions-cursor' "$__fodc_dir" "${__fodc_base%.status}"
 }
 
 # 4: verb parsing ends at the first "[name=value]" tag rather than only at a
@@ -1555,16 +1570,39 @@ _fm_open_decisions_file_ident() {  # <file> -> strongest available identity
   printf '%s' "$_FM_STAT_IDENTITY"
 }
 
+# _fm_open_decisions_file_ident_into <out-var> <file>: the identity
+# _fm_open_decisions_file_ident prints (as its command substitution captures
+# it), assigned without the substitution's fork. The stat globals are left as
+# the caller had them.
+_fm_open_decisions_file_ident_into() {
+  local __fofi_v _FM_STAT_IDENTITY='' _FM_STAT_SIZE=''
+  if [ -n "${FM_STATUS_IDENTITY_READER:-}" ]; then
+    __fofi_v=$("$FM_STATUS_IDENTITY_READER" "$2") || { printf -v "$1" '%s' "$__fofi_v"; return 1; }
+    printf -v "$1" '%s' "$__fofi_v"
+    return 0
+  fi
+  _fm_status_stat_fields "$2" || { printf -v "$1" '%s' ''; return 1; }
+  printf -v "$1" '%s' "$_FM_STAT_IDENTITY"
+}
+
 # One stat exec sets _FM_STAT_IDENTITY and _FM_STAT_SIZE for <file>, because
 # the drain reads identity and size of every status file several times and
 # each exec is slow on a loaded host.
 _fm_status_stat_fields() {  # <file>
-  local out dev_ino epoch birth rest
+  local out
   if [ "$_FM_CLASSIFY_UNAME_S" = Darwin ]; then
     out=$(LC_ALL=C /usr/bin/stat -f '%d:%i%t%z%t%B%t%FB' "$1" 2>/dev/null) || return 1
   else
     out=$(LC_ALL=C stat -c $'%d:%i\t%s\t%W\t%w' "$1" 2>/dev/null) || return 1
   fi
+  _fm_status_stat_parse "$out"
+}
+
+# Parse one _fm_status_stat_fields record (dev:ino, size, birth epoch, birth
+# time; tab-separated) into _FM_STAT_SIZE and _FM_STAT_IDENTITY. 1 when the
+# record carries no usable identity; _FM_STAT_SIZE is still set.
+_fm_status_stat_parse() {  # <stat-record>
+  local out=$1 dev_ino epoch birth rest
   dev_ino=${out%%$'\t'*}; rest=${out#*$'\t'}
   _FM_STAT_SIZE=${rest%%$'\t'*}; rest=${rest#*$'\t'}
   epoch=${rest%%$'\t'*}; birth=${rest#*$'\t'}
@@ -1618,9 +1656,19 @@ _fm_status_span_scratch() {  # <status-file>
   _fm_status_scratch_path "$(_fm_open_decisions_cursor_path "$1").span.$$"
 }
 
+_fm_status_span_scratch_into() {  # <out-var> <status-file>
+  local __fss_cursor
+  _fm_open_decisions_cursor_path_into __fss_cursor "$2"
+  _fm_status_scratch_path_into "$1" "$__fss_cursor.span.$$"
+}
+
 _fm_status_scratch_path() {
   local path=$1
   printf '%s/%s' "${_FM_STATUS_SCRATCH_DIR:-${path%/*}}" "${path##*/}"
+}
+
+_fm_status_scratch_path_into() {  # <out-var> <path>
+  printf -v "$1" '%s/%s' "${_FM_STATUS_SCRATCH_DIR:-${2%/*}}" "${2##*/}"
 }
 
 _fm_status_read_span() {  # <status-file> <start-offset> <byte-length>
@@ -2307,9 +2355,57 @@ _status_observed_path_state() {
   fi
 }
 
+# Hex of each argument's bytes, NUL-joined: exactly what
+# `printf '%s\0%s...' <args> | LC_ALL=C od -An -v -tx1 | tr -d ' \n'` prints,
+# computed in the shell so a per-poll signature forks no pipeline.
+_fm_hex_nul_join_into() {  # <out-var> <string>...
+  local LC_ALL=C __fm_hx_out=$1 __fm_hx_res='' __fm_hx_s __fm_hx_i __fm_hx_n __fm_hx_first=1
+  shift
+  for __fm_hx_s in "$@"; do
+    [ "$__fm_hx_first" -eq 1 ] || __fm_hx_res+='00'
+    __fm_hx_first=0
+    for (( __fm_hx_i = 0; __fm_hx_i < ${#__fm_hx_s}; __fm_hx_i++ )); do
+      printf -v __fm_hx_n '%d' "'${__fm_hx_s:__fm_hx_i:1}"
+      printf -v __fm_hx_n '%02x' "$(( __fm_hx_n & 255 ))"
+      __fm_hx_res+=$__fm_hx_n
+    done
+  done
+  printf -v "$__fm_hx_out" '%s' "$__fm_hx_res"
+}
+
 status_observed_signature() {
-  local f=$1 size=${2-} ident=${3-} path_state link_target=- access kind encoded
-  path_state=$(_status_observed_path_state "$f") || path_state=stat-error
+  local __fm_sos_sig
+  status_observed_signature_into __fm_sos_sig "$@" || return 1
+  printf '%s' "$__fm_sos_sig"
+}
+
+# status_observed_signature_into <out-var> <file> [size] [identity]: the
+# signature status_observed_signature prints. With neither value supplied and
+# no injected test reader, one stat exec reads the path state, size, and
+# identity together.
+status_observed_signature_into() {
+  local __fm_sos_out=$1 f=$2 size=${3-} ident=${4-} path_state link_target=- access kind encoded stat_all
+  local _FM_STAT_SIZE='' _FM_STAT_IDENTITY=''
+  if [ -z "$size" ] && [ -z "$ident" ] \
+    && [ -z "${FM_STATUS_IDENTITY_READER:-}" ] && [ -z "${FM_STATUS_SIZE_READER:-}" ]; then
+    if [ "$_FM_CLASSIFY_UNAME_S" = Darwin ]; then
+      stat_all=$(LC_ALL=C /usr/bin/stat -f '%HT:%p%t%d:%i%t%z%t%B%t%FB' "$f" 2>/dev/null) || stat_all=''
+    else
+      stat_all=$(LC_ALL=C stat -c $'%F:%f\t%d:%i\t%s\t%W\t%w' "$f" 2>/dev/null) || stat_all=''
+    fi
+    case "$stat_all" in
+      *$'\t'*)
+        path_state=${stat_all%%$'\t'*}
+        if _fm_status_stat_parse "${stat_all#*$'\t'}"; then ident=$_FM_STAT_IDENTITY; else ident=identity-error; fi
+        [ -n "$ident" ] || ident=identity-error
+        size=${_FM_STAT_SIZE//[[:space:]]/}
+        case "$size" in ''|*[!0-9]*) size='size-error' ;; esac
+        ;;
+      *) path_state=stat-error size=size-error ident=identity-error ;;
+    esac
+  else
+    path_state=$(_status_observed_path_state "$f") || path_state=stat-error
+  fi
   if [ -L "$f" ]; then
     link_target=$(readlink "$f" 2>/dev/null) || link_target=readlink-error
     kind=symlink
@@ -2332,15 +2428,13 @@ status_observed_signature() {
     [ -n "$ident" ] || ident=identity-error
   fi
   if [ -r "$f" ]; then access=readable; else access=unreadable; fi
-  encoded=$(printf '%s\0%s\0%s\0%s\0%s\0%s' \
-    "$size" "$ident" "$path_state" "$link_target" "$access" "$kind" \
-    | LC_ALL=C od -An -v -tx1 | tr -d ' \n') || return 1
-  printf 'r1:%s' "$encoded"
+  _fm_hex_nul_join_into encoded "$size" "$ident" "$path_state" "$link_target" "$access" "$kind"
+  printf -v "$__fm_sos_out" 'r1:%s' "$encoded"
 }
 
 status_presentation_marker_reported_matches() {
   local raw
-  raw=$(cat "$1" 2>/dev/null) || return 1
+  fm_read_file_into raw "$1" || return 1
   status_presentation_marker_parse "$raw" || return 1
   [ "$STATUS_PRESENTATION_REPORTED" = "$2" ]
 }
@@ -3292,7 +3386,15 @@ window_key() {  # <window>
 # task id from a recorded window target, falling back to the tmux-shaped
 # "<session>:fm-<id>" form when no metadata state is available.
 window_to_task() {
-  local w=$1 state=${2:-${STATE:-${FM_STATE_OVERRIDE:-}}} meta mw mt t3_thread t line
+  local __fm_wtt_task
+  window_to_task_into __fm_wtt_task "$@"
+  printf '%s' "$__fm_wtt_task"
+}
+
+# window_to_task_into <out-var> <window> [state-dir]: window_to_task without
+# the command-substitution fork, for per-poll callers.
+window_to_task_into() {
+  local __fm_wtt_out=$1 w=$2 state=${3:-${STATE:-${FM_STATE_OVERRIDE:-}}} meta mw mt t3_thread t line
   if [ -n "$state" ]; then
     for meta in "$state"/*.meta; do
       [ -e "$meta" ] || continue
@@ -3313,11 +3415,11 @@ window_to_task() {
       [ "$mw" = "$w" ] || [ "$mt" = "$w" ] || [ "$t3_thread" = "$w" ] || continue
       t=${meta##*/}
       t=${t%.meta}
-      printf '%s' "$t"
+      printf -v "$__fm_wtt_out" '%s' "$t"
       return 0
     done
   fi
-  t="${w##*:}"; t="${t#fm-}"; printf '%s' "$t"
+  t="${w##*:}"; t="${t#fm-}"; printf -v "$__fm_wtt_out" '%s' "$t"
 }
 
 # --- home-owned status-append ledger ----------------------------------------
@@ -3519,14 +3621,30 @@ _fm_status_open_decision_origins() {  # <status-file> [<kind>]
   printf '%s' "$origins"
 }
 
+# The identity and size the span classifier binds to, read with one stat when
+# no test reader is injected (_fm_status_read_ident_size), into the caller's
+# _fm_span_ident and _fm_span_size; the stat globals are left as they were.
+_fm_status_span_ident_size() {  # <status-file>
+  local _FM_STAT_IDENTITY='' _FM_STAT_SIZE=''
+  if [ -n "${FM_STATUS_IDENTITY_READER:-}" ] || [ -n "${FM_STATUS_SIZE_READER:-}" ]; then
+    _fm_span_ident=$(_fm_open_decisions_file_ident "$1") || return 1
+    _fm_span_size=$(_fm_status_file_size "$1") || return 1
+    return 0
+  fi
+  _fm_status_stat_fields "$1" || return 1
+  _fm_span_ident=$_FM_STAT_IDENTITY
+  _fm_span_size=$_FM_STAT_SIZE
+}
+
 status_span_first_actionable_record() {  # <status-file> <start-offset> [record-var] [needs-decision-var] [ignored-blocked-key]
   local f=$1 start=${2:-0} output_var=${3-} needs_var=${4-} ignored_blocked_key=${5-} size ident cur_ident scratch chunk_file result
-  local line verb key origins='' folded=0 rc=1 failed=0 line_number=0 live_line='' events='' _line _key _fm_span_needs_decision=0
+  local line verb key note kind origins='' folded=0 rc=1 failed=0 line_number=0 live_line='' events='' _line _key _fm_span_needs_decision=0
+  local _fm_span_ident='' _fm_span_size=''
   [ -e "$f" ] || { [ -L "$f" ] && return 2; return 1; }
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 2
-  ident=$(_fm_open_decisions_file_ident "$f") || return 2
-  size=$(_fm_status_file_size "$f") || return 2
-  size=${size//[[:space:]]/}
+  _fm_status_span_ident_size "$f" || return 2
+  ident=$_fm_span_ident
+  size=${_fm_span_size//[[:space:]]/}
   case "$size" in ''|*[!0-9]*) return 2 ;; esac
   case "$start" in ''|*[!0-9]*) start=0 ;; esac
   [ "$start" -le "$size" ] || start=0
@@ -3540,11 +3658,11 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
     fi
     return 1
   fi
-  scratch=$(_fm_status_span_scratch "$f") || return 2
+  _fm_status_span_scratch_into scratch "$f"
   chunk_file="${scratch}.span"
   _fm_status_read_span "$f" "$start" "$((size - start))" > "$chunk_file" 2>/dev/null \
     || { rm -f "$chunk_file"; return 2; }
-  cur_ident=$(_fm_open_decisions_file_ident "$f") || {
+  _fm_open_decisions_file_ident_into cur_ident "$f" || {
     rm -f "$chunk_file"; return 2;
   }
   [ "$cur_ident" = "$ident" ] || { rm -f "$chunk_file"; return 2; }
@@ -3560,10 +3678,10 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
       continue
     fi
     status_is_captain_relevant "$line" || continue
-    verb=$(status_line_verb "$line")
+    status_line_verb "$line" verb
     case "$verb" in
       needs-decision|blocked)
-        key=$(_fm_decision_key "$line") || {
+        _fm_decision_key_into key "$line" || {
           [ -n "$events" ] && events="${events} ; "
           events="${events}${line}"
           [ "$verb" = needs-decision ] && _fm_span_needs_decision=1
@@ -3572,7 +3690,8 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
         }
         [ "$verb" = blocked ] && [ -n "$ignored_blocked_key" ] \
           && [ "$key" = "$ignored_blocked_key" ] && continue
-        _fm_decision_key_transition_allowed "$key" "$(status_line_note "$line")" || {
+        status_line_note "$line" note
+        _fm_decision_key_transition_allowed "$key" "$note" || {
           [ -n "$events" ] && events="${events} ; "
           events="${events}reconciliation-required: ${line}"
           [ "$verb" = needs-decision ] && _fm_span_needs_decision=1
@@ -3580,20 +3699,21 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
           continue
         }
         if [ "$folded" -eq 0 ]; then
-          origins=$(_fm_status_open_decision_origins "$chunk_file" "$(_fm_status_kind "$f")") || { failed=1; break; }
+          _fm_status_kind_into kind "$f"
+          origins=$(_fm_status_open_decision_origins "$chunk_file" "$kind") || { failed=1; break; }
           folded=1
         fi
-        live_line=$(while IFS=$(printf '\t') read -r _key _line; do
-          [ "$_key" = "$key" ] && { printf '%s' "$_line"; break; }
+        live_line=''
+        while IFS=$'\t' read -r _key _line; do
+          [ "$_key" = "$key" ] && { live_line=$_line; break; }
         done <<EOF
 $origins
 EOF
-)
         [ -n "$live_line" ] && [ "$line_number" -eq "$live_line" ] || continue
         [ -n "$events" ] && events="${events} ; "
         events="${events}${line}"
         if [ "$verb" = needs-decision ] || { [ "$verb" = blocked ] &&
-          _fm_is_pending_reply_escalation "$key" "$(status_line_note "$line")"; }; then
+          _fm_is_pending_reply_escalation "$key" "$note"; }; then
           _fm_span_needs_decision=1
         fi
         rc=0
