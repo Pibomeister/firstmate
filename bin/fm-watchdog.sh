@@ -513,6 +513,14 @@ wd_holder_reused() {
   [ "$current" != "$recorded" ]
 }
 
+# wd_holder_still_dead <state-dir>: the lock still names the holder this pass
+# read dead, and that holder is still gone or still reused by another process.
+wd_holder_still_dead() {
+  [ "$(head -n 1 "$1/.lock" 2>/dev/null | tr -cd '0-9')" = "$O_LOCK_PID" ] || return 1
+  if wd_pid_alive "$O_LOCK_PID" && ! wd_holder_reused "$1"; then return 1; fi
+  ! fm_session_lock_recorded_owner_live "$1" >/dev/null 2>&1
+}
+
 # wd_same_live_owner <state-dir>: the lock still names the owner wd_read_owner
 # observed (same pid and recorded session, and the same anchor instance or
 # daemon-endpoint binding when proven), and that owner is still live.
@@ -1574,14 +1582,6 @@ wd_dead_restart_gate() {
     wd_rate_open agent-gone restart "$wait" && wd_rec "$id" agent-gone restart dry-run "would restart the dead lock holder"
     return 1
   fi
-  # The holder was read dead earlier in this pass: a lock taken since then
-  # belongs to a new session, so nothing is launched beside it.
-  if [ "$(head -n 1 "$O_HOME/state/.lock" 2>/dev/null | tr -cd '0-9')" != "$O_LOCK_PID" ] \
-    || { wd_pid_alive "$O_LOCK_PID" && ! wd_holder_reused "$O_HOME/state"; } \
-    || fm_session_lock_recorded_owner_live "$O_HOME/state" >/dev/null 2>&1; then
-    wd_gap "lock holder changed or came back before the dead-holder restart; nothing launched"
-    return 1
-  fi
   [ ! -f "$WD/escalated/$O_KEY" ] || wd_gap "restarts are escalated, but a dead lock holder is restarted anyway"
   return 0
 }
@@ -1920,6 +1920,12 @@ wd_restart_run() {  # <symptom>
         return 0
       fi
     fi
+  fi
+  # A dead holder was read earlier in this pass: right before the launch, a
+  # lock taken or a holder back since then means a session is already there.
+  if [ "$O_ALIVE" = 0 ] && ! wd_holder_still_dead "$O_HOME/state"; then
+    wd_rec "$id" "$symptom" restart failed "lock holder changed or came back before the launch; nothing launched"
+    return 0
   fi
   # The old session is gone: it gets nothing more this pass.
   WD_RESTARTED=1

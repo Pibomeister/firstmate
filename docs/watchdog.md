@@ -307,7 +307,7 @@ A dead holder is restarted after `restart-quiet-secs` of activity quiet, escalat
 A lock pid that now runs another process, which the lock's own `anchor_pid` and `anchor_start` prove, counts as a dead holder; that process is never signaled.
 Its own brake is `dead-restart-backoff`: the Nth restart of the home in the last day waits the Nth listed seconds after the previous restart, the last entry repeating (default `60,300,900`).
 Only started restarts count; a dry-run record is not one.
-The lock is read again right before the launch, and a lock taken or a holder seen live since the pass read it dead launches nothing.
+The lock is read again right before the launch, after the handoff is written, and a lock taken or a holder seen live since the pass read it dead launches nothing.
 Before a live holder is stopped, its owner is proven again, and a changed owner is never signaled.
 Each dead-holder restart pages the owner through the home's alert channels.
 `restart=on`, `mode=act`, and `do-not-touch` still apply.
