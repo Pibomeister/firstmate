@@ -1531,14 +1531,25 @@ wd_dead_restart_gate() {
     wd_rate_open agent-gone restart "$(cfgi restart-secs 7200)" && wd_rec "$id" agent-gone restart refused "restart is off; the lock holder is dead"
     return 1
   fi
-  count=$(fm_wd_count_since "$LEDGER" "$O_HOME" '*' restart '^(pending|dry-run)$' "$((now - 86400))")
-  last=$(fm_wd_last_epoch "$LEDGER" "$O_HOME" '*' restart '^(pending|dry-run)$')
+  # Only started restarts count: a dry-run record is not a restart.
+  count=$(fm_wd_count_since "$LEDGER" "$O_HOME" '*' restart '^pending$' "$((now - 86400))")
+  last=$(fm_wd_last_epoch "$LEDGER" "$O_HOME" '*' restart '^pending$')
   wait=$(wd_dead_backoff "$count")
   if [ -n "$last" ] && [ $((now - last)) -lt "$wait" ]; then
     wd_gap "lock holder is dead; restart backs off until ${wait}s after the last restart ($((now - last))s ago)"
     return 1
   fi
-  if [ "$(wd_mode)" != act ]; then wd_rec "$id" agent-gone restart dry-run "would restart the dead lock holder"; return 1; fi
+  if [ "$(wd_mode)" != act ]; then
+    wd_rate_open agent-gone restart "$wait" && wd_rec "$id" agent-gone restart dry-run "would restart the dead lock holder"
+    return 1
+  fi
+  # The holder was read dead earlier in this pass: a lock taken since then
+  # belongs to a new session, so nothing is launched beside it.
+  if [ "$(head -n 1 "$O_HOME/state/.lock" 2>/dev/null | tr -cd '0-9')" != "$O_LOCK_PID" ] \
+    || wd_pid_alive "$O_LOCK_PID" || fm_session_lock_recorded_owner_live "$O_HOME/state" >/dev/null 2>&1; then
+    wd_gap "lock holder changed or came back before the dead-holder restart; nothing launched"
+    return 1
+  fi
   [ ! -f "$WD/escalated/$O_KEY" ] || wd_gap "restarts are escalated, but a dead lock holder is restarted anyway"
   return 0
 }
@@ -1685,7 +1696,9 @@ wd_restart() {  # <symptom> <kind>...
   wd_restart_run "$symptom" || rc=$?
   [ -z "$launch_lock" ] || fm_lock_release "$launch_lock"
   if [ "$symptom" = agent-gone ] && [ "$WD_RESTARTED" = 1 ]; then
-    wd_page_owner agent-gone "the captain of $O_TAG" "Firstmate watchdog: the captain session of $O_TAG had exited (lock pid $O_LOCK_PID gone) and was restarted. Its ledger is $LEDGER."
+    local outcome='a replacement was launched; its pickup is verified on a later pass'
+    [ "$(fm_wd_last_epoch "$LEDGER" "$O_HOME" agent-gone restart '^failed$')" != "$(wd_now)" ] || outcome='launching the replacement failed; it is retried after the backoff'
+    wd_page_owner agent-gone "the captain of $O_TAG" "Firstmate watchdog: the captain session of $O_TAG had exited (lock pid $O_LOCK_PID gone); $outcome. Its ledger is $LEDGER."
   fi
   return "$rc"
 }
@@ -1862,6 +1875,12 @@ wd_restart_run() {  # <symptom>
         return 0
       fi
     else
+      # The owner was proven earlier in this pass; prove it again right before
+      # the signal, so a pid that exited and was reused is never signaled.
+      if ! wd_same_live_owner "$O_HOME/state"; then
+        wd_rec "$id" "$symptom" restart failed "lock owner changed before the stop; nothing signaled, nothing launched"
+        return 0
+      fi
       kill -TERM "$pid" 2>/dev/null || true
       i=0
       while wd_pid_alive "$pid" && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
@@ -3669,6 +3688,7 @@ wd_handle_subject() {
   wd_rearm_feedback_dialog "$O_BACKEND" "$O_TARGET" "${O_HARNESS:-}" "$O_PANE"
   if wd_home_awaits_restart "$O_HOME"; then
     WD_SYMPTOM='restart-awaiting-pickup'
+    wd_escalation_heal
     return 0
   fi
   frozen=$(cfgi frozen-secs 900)
@@ -3730,7 +3750,7 @@ wd_handle_subject() {
     wd_handle_heartbeat_frozen
   fi
   # A restart this pass stopped the recorded session, so its old endpoint gets nothing more.
-  if [ "$WD_RESTARTED" = 1 ]; then WD_SYMPTOM=$symptom; return 0; fi
+  if [ "$WD_RESTARTED" = 1 ]; then WD_SYMPTOM=$symptom; wd_escalation_heal; return 0; fi
   if [ -z "$O_HUMAN_STEP" ] && [ -n "$O_PANE" ] && [ "$O_DIALOG" != unknown ]; then wd_human_step_clear; fi
   if [ "$dead" = 1 ] || [ "$symptom" = usage-limit-autowait ] || [ "$symptom" = human-step ]; then reachable=0; fi
   if [ "$reachable" = 1 ] && [ "$O_AFK" = 1 ] && [ "$O_DAEMON" = 0 ]; then
@@ -3760,20 +3780,22 @@ wd_handle_subject() {
   wd_escalation_heal
 }
 
-# wd_escalation_heal: an escalation lifts itself once its home has read ok on
-# every pass for escalation-clear-secs. An ok pass needs a live holder and an
-# endpoint, which only a proven owner publishes; a dead, unproven, or symptomatic
-# pass restarts that healthy streak, kept in state/watchdog/escalated-healthy/.
+# wd_escalation_heal: an escalation lifts itself once its home has read ok,
+# with a proven live owner, on every pass for escalation-clear-secs. A dead,
+# unproven, or symptomatic pass, or a gap of more than three scan intervals
+# with no pass, restarts that healthy streak. The streak's start and last ok
+# pass are kept in state/watchdog/escalated-healthy/<key>.
 wd_escalation_heal() {
-  local f=$WD/escalated/$O_KEY mark=$WD/escalated-healthy/$O_KEY now since
-  if [ ! -f "$f" ] || [ "$WD_SYMPTOM" != ok ]; then rm -f "$mark"; return 0; fi
+  local f=$WD/escalated/$O_KEY mark=$WD/escalated-healthy/$O_KEY now since last
+  if [ ! -f "$f" ] || [ "$O_OWNER" != live ] || [ "$WD_SYMPTOM" != ok ]; then rm -f "$mark"; return 0; fi
   now=$(wd_now)
-  since=$(head -n 1 "$mark" 2>/dev/null | tr -cd '0-9')
-  if [ -z "$since" ]; then
-    mkdir -p "${mark%/*}" && printf '%s\n' "$now" > "$mark"
+  since=$(sed -n 1p "$mark" 2>/dev/null | tr -cd '0-9')
+  last=$(sed -n 2p "$mark" 2>/dev/null | tr -cd '0-9')
+  if [ -z "$since" ] || [ -z "$last" ] || [ $((now - last)) -gt $((3 * $(cfgi interval-secs 120))) ]; then since=$now; fi
+  if [ $((now - since)) -lt "$(cfgi escalation-clear-secs 7200)" ]; then
+    mkdir -p "${mark%/*}" && printf '%s\n%s\n' "$since" "$now" > "$mark"
     return 0
   fi
-  [ $((now - since)) -ge "$(cfgi escalation-clear-secs 7200)" ] || return 0
   rm -f "$f" "$mark"
   wd_rec "$(wd_id)" restart-loop escalation cleared "owner live with no symptom for $(((now - since) / 60))m"
 }

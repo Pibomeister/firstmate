@@ -923,7 +923,8 @@ restart-command=/bin/true'
   for off in 0 1000 2000 3000 4000; do FM_WD_TEST_COMPOSER=pending run_wd "$off" once >/dev/null 2>&1; done
   assert_equals 0 "$(ledger_rows pasted-input key pending)" "a plain draft on the restart path gets no Enter: $(ledger | cut -f5-8)"
   assert_equals 1 "$(ledger_rows frozen restart pending)" "a plain draft still reaches the restart: $(ledger | cut -f5-8)"
-  handoff=$(ls "$H/data/watchdog/handoffs/"*.md)
+  # The frozen restart's handoff; the dead holder it left gets restarts of its own.
+  handoff=$(ls "$H/data/watchdog/handoffs/"*.md | head -n 1)
   assert_grep "GAP: an unsent draft could not be read" "$handoff" "the handoff names the unproven draft"
 
   make_home $'> finish the summary\n  7% until auto-compact' 'restart=on
@@ -9716,6 +9717,21 @@ restart-command=$TMP_ROOT/fake-captain.sh"
     assert_equals 1 "$(ledger_rows agent-gone restart pending)" "$spec: the restart runs once the backoff passed: $(ledger | cut -f5-8)"
     wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
   done
+  # Dry-run passes record what they would do, and none of them is a restart.
+  make_home $'Captain session\n> ' "mode=dry-run
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 300 "Working." "Testing." "Green."
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 120 once >/dev/null 2>&1
+  run_wd 240 once >/dev/null 2>&1
+  assert_equals 3 "$(ledger_rows agent-gone restart dry-run)" "dry-run records each would-be restart: $(ledger | cut -f5-8)"
+  sed 's/^mode=dry-run$/mode=act/' "$H/config/watchdog" > "$H/config/watchdog.new" && mv "$H/config/watchdog.new" "$H/config/watchdog"
+  run_wd 260 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "the first real restart is not held by dry-run records: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
   pass "agent gone: dead-holder restarts back off 1, 5, then 15 minutes after the previous restart"
 }
 
@@ -9747,7 +9763,7 @@ restart=off'
 }
 
 test_escalation_clears_after_a_healthy_streak() {
-  make_home $'Captain session\n> '
+  make_home $'Captain session\n> ' 'interval-secs=3600'
   transcript 100 "Working."
   escalate_home
   run_wd 0 once >/dev/null 2>&1
@@ -9758,7 +9774,7 @@ test_escalation_clears_after_a_healthy_streak() {
   assert_equals 1 "$(ledger_rows restart-loop escalation cleared)" "the lift is recorded: $(ledger | cut -f5-8)"
 
   # An unhealthy pass restarts the streak.
-  make_home $'Captain session\n> '
+  make_home $'Captain session\n> ' 'interval-secs=3600'
   transcript 100 "Working."
   escalate_home
   run_wd 0 once >/dev/null 2>&1
@@ -9773,7 +9789,8 @@ test_escalation_clears_after_a_healthy_streak() {
   assert_absent "$H/state/watchdog/escalated/$(home_key)" "the new streak lifts it after two hours"
 
   # A dead owner is never healthy.
-  make_home $'Captain session\n> ' 'restart=off'
+  make_home $'Captain session\n> ' 'interval-secs=3600
+restart=off'
   transcript 100 "Working."
   escalate_home
   kill_holder_with_anchor
@@ -9782,15 +9799,40 @@ test_escalation_clears_after_a_healthy_streak() {
   assert_present "$H/state/watchdog/escalated/$(home_key)" "a dead owner never lifts the escalation"
 
   # Nor is a running lock pid that is not the proven owner.
-  make_home $'Captain session\n> '
+  make_home $'Captain session\n> ' 'interval-secs=3600'
   transcript 100 "Working."
   escalate_home
   run_wd 0 once >/dev/null 2>&1
   printf '%s\nanchor_pid=%s\nanchor_start=Sat Nov  1 02:00:00 2026\n' "$SID" "$LOCKPID" > "$H/state/.lock-session"
+  # Dated before the heartbeat, so the pane endpoint stays known and only ownership is unproven.
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
   run_wd 3600 once >/dev/null 2>&1
   assert_equals unconfirmed "$(captain_field alive)" "the stranger pid is unconfirmed"
   run_wd 7200 once >/dev/null 2>&1
   assert_present "$H/state/watchdog/escalated/$(home_key)" "an unproven owner never lifts the escalation"
+  # A stretch with no pass is not a healthy one.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 11000 once >/dev/null 2>&1
+  run_wd 14600 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "an unobserved gap restarts the healthy streak"
+  run_wd 18200 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "two observed healthy hours after the gap lift it"
+
+  # A restart awaiting pickup is not healthy either.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  printf '%s\tq1\t%s\thome\tfrozen\trestart\tpending\ttoken=cd old_pid=1\n' "$((BASE + 3500))" "$(cd -P "$H" && pwd -P)" >> "$H/state/watchdog/actions.tsv"
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  run_wd 10800 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a pass awaiting a restart pickup restarts the healthy streak: $(ledger | cut -f5-8)"
+  run_wd 14400 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "two healthy hours after the pickup wait lift it"
   pass "escalation: lifts itself after two hours of a live owner with no symptom, and only then"
 }
 

@@ -305,6 +305,9 @@ A restart needs every one of these:
 A dead lock holder is the exception to the last two items and to escalation: those brake only the stopping of a live session.
 A dead holder is restarted after `restart-quiet-secs` of activity quiet, escalated or not, and a dead-holder restart never writes an escalation.
 Its own brake is `dead-restart-backoff`: the Nth restart of the home in the last day waits the Nth listed seconds after the previous restart, the last entry repeating (default `60,300,900`).
+Only started restarts count; a dry-run record is not one.
+The lock is read again right before the launch, and a lock taken or a holder seen live since the pass read it dead launches nothing.
+Before a live holder is stopped, its owner is proven again, and a changed owner is never signaled.
 Each dead-holder restart pages the owner through the home's alert channels.
 `restart=on`, `mode=act`, and `do-not-touch` still apply.
 
@@ -322,7 +325,7 @@ The restart stays pending until a pass finds a new live process in the second ma
 With no such proof within `pickup-secs`, the restart is marked failed and a self-heal issue is filed, the same as an unproven primary pickup.
 A captain quit on purpose leaves the same dead lock as a crash, so the watchdog restarts it. To stop a home from being restarted, list it in `do-not-touch`.
 Restarting `max-restarts` times in a day stops further restarts of a live session for that home, writes `state/watchdog/escalated/<home-basename>-<path-cksum>`, and files a self-heal issue; remove that file after review to re-enable restarts.
-The escalation also lifts itself, with an `escalation cleared` ledger row, once every pass for `escalation-clear-secs` has read the home ok: a live proven owner with an endpoint and no symptom. A pass that is not ok restarts that streak.
+The escalation also lifts itself, with an `escalation cleared` ledger row, once every pass for `escalation-clear-secs` has read the home ok: a live proven owner with an endpoint and no symptom. A pass that is not ok, a pass awaiting a restart pickup, or a stretch of more than three `interval-secs` with no pass restarts that streak.
 
 ## The decision council
 
