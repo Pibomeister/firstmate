@@ -7,7 +7,7 @@
 # a ticket, waits its turn, runs, and leaves.
 #
 # Usage:
-#   fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] [--per-script-timeout-secs <N>] [--project <name>] -- <command> [args...]
+#   fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command> [args...]
 #   fm-test-queue.sh status
 #   fm-test-queue.sh --help
 #
@@ -35,16 +35,8 @@
 # While it waits, it prints a line to stderr whenever its position or the
 # reason it waits changes.
 # --label names the run in status output; it defaults to the command line.
-# --project names the caller's project for fair-share admission (a non-empty
-# token without whitespace). When omitted, it is derived from the caller's Git
-# checkout (remote.origin.url's last path segment without .git, else the Git
-# common directory or top-level name; empty outside Git).
-# --per-script-timeout-secs sets the per-script time limit exported as
-# FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS to every run this queue starts
-# (default 900, 15 minutes; a whole number of seconds, 0 disables). Runners
-# such as bin/fm-test-run.sh apply that default unless their caller passes an
-# explicit --per-script-timeout-secs; this queue does not stop a whole run on
-# its own.
+# Fair share uses the Git origin name, then the common directory or checkout
+# name when no origin is available. Outside Git the project is empty.
 # --max-wait-secs bounds the wait for admission (default 1200, 20 minutes; a
 # positive whole number of seconds). A ticket still unserved once that much
 # time has passed since it was taken leaves the line, within a second after
@@ -260,7 +252,7 @@ CALLER_LC_ALL=${LC_ALL-}
 export LC_ALL=C
 
 usage() {
-  echo "usage: fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] [--per-script-timeout-secs <N>] [--project <name>] -- <command> [args...] | status | --help" >&2
+  echo "usage: fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command> [args...] | status | --help" >&2
   exit 2
 }
 
@@ -295,7 +287,6 @@ LOCK="$SPOOL/lock"
 # Fixed alarm ages, in seconds. Not configuration keys.
 LONG_HOLDER_SECS=2700
 SATURATED_SECS=1800
-DEFAULT_PER_SCRIPT_TIMEOUT_SECS=900
 SCRIPT_DIR=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=bin/fm-test-queue-remote.sh
 . "$SCRIPT_DIR/fm-test-queue-remote.sh"
@@ -1128,43 +1119,12 @@ leave_unserved() {  # <ticket number> <max wait>
   finish 125
 }
 
-PER_SCRIPT_TIMEOUT_SECS=$DEFAULT_PER_SCRIPT_TIMEOUT_SECS
-PER_SCRIPT_TIMEOUT_EXPLICIT=0
-RUN_PROJECT=""
-PROJECT_EXPLICIT=0
-
 cmd_run() {
-  local label="" n last="" remote_retry=0 now max_wait=1200 wait_started
-  PER_SCRIPT_TIMEOUT_SECS=$DEFAULT_PER_SCRIPT_TIMEOUT_SECS
-  PER_SCRIPT_TIMEOUT_EXPLICIT=0
-  RUN_PROJECT=""
-  PROJECT_EXPLICIT=0
+  local label="" n last="" remote_retry=0 now max_wait=1200 wait_started RUN_PROJECT
   while [ $# -gt 0 ]; do
     case "$1" in
       --label) [ $# -ge 2 ] || usage; label=$2; shift 2 ;;
       --max-wait-secs) [ $# -ge 2 ] || usage; max_wait=$2; shift 2 ;;
-      --per-script-timeout-secs)
-        [ $# -ge 2 ] || usage
-        PER_SCRIPT_TIMEOUT_SECS=$2
-        PER_SCRIPT_TIMEOUT_EXPLICIT=1
-        shift 2
-        ;;
-      --per-script-timeout-secs=*)
-        PER_SCRIPT_TIMEOUT_SECS=${1#--per-script-timeout-secs=}
-        PER_SCRIPT_TIMEOUT_EXPLICIT=1
-        shift
-        ;;
-      --project)
-        [ $# -ge 2 ] || usage
-        RUN_PROJECT=$2
-        PROJECT_EXPLICIT=1
-        shift 2
-        ;;
-      --project=*)
-        RUN_PROJECT=${1#--project=}
-        PROJECT_EXPLICIT=1
-        shift
-        ;;
       --) shift; break ;;
       *) usage ;;
     esac
@@ -1174,32 +1134,21 @@ cmd_run() {
     echo "fm-test-queue: --max-wait-secs must be a positive whole number of seconds, got '$max_wait'" >&2
     exit 2
   }
-  is_uint "$PER_SCRIPT_TIMEOUT_SECS" || {
-    echo "fm-test-queue: --per-script-timeout-secs must be a whole number of seconds (0 disables), got '$PER_SCRIPT_TIMEOUT_SECS'" >&2
-    exit 2
-  }
-  if [ "$PROJECT_EXPLICIT" = 1 ]; then
-    case "$RUN_PROJECT" in
-      ''|*[[:space:]]*)
-        echo "fm-test-queue: --project must be a non-empty name without whitespace, got '$RUN_PROJECT'" >&2
-        exit 2
-        ;;
-    esac
-  fi
   load_config
 
   # Already inside a served run: run at once rather than waiting on ourselves.
   if [ -n "${FM_TEST_QUEUE_HELD:-}" ] && ticket_read "$FM_TEST_QUEUE_HELD" &&
     [ -n "$T_SERVED" ] && ticket_alive; then
-    if [ "$PER_SCRIPT_TIMEOUT_EXPLICIT" = 1 ] || [ -z "${FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS:-}" ]; then
-      export FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS=$PER_SCRIPT_TIMEOUT_SECS
-    fi
     command_exec "$@"
   fi
 
-  if [ "$PROJECT_EXPLICIT" = 0 ]; then
+  if [ "${FM_TEST_QUEUE_REMOTE_DISABLE:-}" = 1 ] && [ "${FM_TEST_QUEUE_REMOTE_PROJECT:-}" ] &&
+    [ "$SCRIPT_DIR" -ef "${FM_HOME:-}/../queue" ]; then
+    RUN_PROJECT=$FM_TEST_QUEUE_REMOTE_PROJECT
+  else
     RUN_PROJECT=$(detect_project) || RUN_PROJECT=""
   fi
+  unset FM_TEST_QUEUE_REMOTE_PROJECT
 
   [ -n "$label" ] || label="$*"
   label=$(printf '%s' "$label" | tr '\n\r' '  ')
@@ -1291,7 +1240,6 @@ cmd_run() {
     ticket_write "$MY_TICKET" || die "cannot record child for ticket $n"
     lock_release
     export FM_TEST_QUEUE_HELD=$MY_TICKET
-    export FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS=$PER_SCRIPT_TIMEOUT_SECS
     if [ -n "$REMOTE_HOST" ]; then
       remote_exec "$@"
       exit $?

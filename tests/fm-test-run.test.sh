@@ -2028,13 +2028,10 @@ SH
     || fail "the per-script bound did not stop a 600s hang (took $((ended - began))s)"
   grep -Fq 'exceeded the per-script bound' "$tmp/out" \
     || fail "the terminated script was not named: $(cat "$tmp/out")"
-  grep -Fq '(timed out)' "$tmp/out" \
-    || fail "the terminated script was not labelled timed out: $(cat "$tmp/out")"
-  grep -Eq 'FM_TEST_END .* exit=124 .* timed_out=true$' "$tmp/out" \
-    || fail "a terminated script must be recorded as exit 124 and timed_out=true: $(cat "$tmp/out")"
-  # The run still completes and accounts for the script as timed_out, distinct from failed.
-  grep -Fq 'FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 timed_out=1' "$tmp/out" \
-    || fail "the bounded run did not report timed_out distinct from failed: $(cat "$tmp/out")"
+  grep -Eq 'FM_TEST_END .* exit=124 .* timed_out=false$' "$tmp/out" \
+    || fail "direct timeout must be recorded as exit 124: $(cat "$tmp/out")"
+  grep -Fq 'FM_TEST_SUMMARY total=1 failed=1 skipped_gate=0 timed_out=0' "$tmp/out" \
+    || fail "direct timeout must count as a failure: $(cat "$tmp/out")"
   [ -s "$grandchild_pid" ] || fail "the hanging fixture did not record its grandchild"
   grandchild=$(cat "$grandchild_pid")
   waited=0
@@ -2491,6 +2488,13 @@ test_changed_bounds_and_long_script_allowlist() {
     [ -n "$bound" ] && [ "$bound" -gt 300 ] && [ "$bound" -le 900 ] \
       || fail "an allowlisted long script must get the 900s suite bound as its own (jobs=$jobs), got '${bound}': $(cat "$tmp/bounds")"
   done
+  : >"$tmp/bounds"
+  queue_fixture_run FM_TEST_QUEUE_HELD="$tmp/ticket" BOUND_LOG="$tmp/bounds" \
+    "$repo/bin/fm-test-run.sh" --changed --base HEAD --suite-timeout-secs 1200 \
+    >"$tmp/out" 2>"$tmp/err" || fail "queued changed run failed: $(cat "$tmp/err")"
+  [ "$(recorded_bound "$tmp/bounds" "$short")" = 900 ] || fail "queued changed run must use 900s"
+  bound=$(recorded_bound "$tmp/bounds" "$long")
+  [ "$bound" -gt 900 ] && [ "$bound" -le 1200 ] || fail "queued long script lost the suite bound"
   # An explicit per-script bound applies to every script alike.
   : >"$tmp/bounds"
   (cd "$repo" && BOUND_LOG="$tmp/bounds" bin/fm-test-run.sh --changed --base HEAD --per-script-timeout-secs 7) \
@@ -2551,12 +2555,12 @@ SH
     || fail "the interrupted script was not named: $(cat "$tmp/out")"
   grep -Fq "$second was not started: the suite bound of 5s was reached" "$tmp/out" \
     || fail "the script kept from starting was not named: $(cat "$tmp/out")"
-  grep -Eq "^FM_TEST_END .+ $first exit=124 .* timed_out=true\$" "$tmp/out" \
-    || fail "the interrupted script must be recorded as exit 124 and timed_out=true: $(cat "$tmp/out")"
-  grep -Eq "^FM_TEST_END .+ $second exit=124 .* timed_out=true\$" "$tmp/out" \
-    || fail "the script kept from starting must be recorded as exit 124 and timed_out=true: $(cat "$tmp/out")"
-  grep -Fq 'FM_TEST_SUMMARY total=2 failed=0 skipped_gate=0 timed_out=2' "$tmp/out" \
-    || fail "the bounded run did not report timed_out distinct from failed: $(cat "$tmp/out")"
+  grep -Eq "^FM_TEST_END .+ $first exit=124 .* timed_out=false\$" "$tmp/out" \
+    || fail "the interrupted script must be recorded as exit 124 and timed_out=false: $(cat "$tmp/out")"
+  grep -Eq "^FM_TEST_END .+ $second exit=124 .* timed_out=false\$" "$tmp/out" \
+    || fail "the script kept from starting must be recorded as exit 124 and timed_out=false: $(cat "$tmp/out")"
+  grep -Fq 'FM_TEST_SUMMARY total=2 failed=2 skipped_gate=0 timed_out=0' "$tmp/out" \
+    || fail "direct suite exhaustion must count both failures: $(cat "$tmp/out")"
   grep -Fq 'suite bound of 5s reached: 1 script(s) not started' "$tmp/err" \
     || fail "the runner did not report the scripts the suite bound kept from starting: $(cat "$tmp/err")"
   rm -rf "$tmp"
@@ -3199,7 +3203,7 @@ SH
   [ -s "$tmp/ssh-exec.log" ] || fail "broad selection above the offload threshold was not offloaded: $(cat "$tmp/offload.err")"
   exec_line=$(cat "$tmp/ssh-exec.log")
   case "$exec_line" in
-    *"fm-test-queue.sh' run -- 'bash' '/tmp/fm-test-offload."*"/repo/bin/fm-test-run.sh' '--family' 'pure-contract-unit'"*) ;;
+    *"FM_TEST_QUEUE_REMOTE_PROJECT='firstmate' bash "*"fm-test-queue.sh' run -- 'bash' '/tmp/fm-test-offload."*"/repo/bin/fm-test-run.sh' '--family' 'pure-contract-unit'"*) ;;
     *) fail "the offloaded command must name bash and the remote copy of the runner: $exec_line" ;;
   esac
   case "$exec_line" in
@@ -3293,8 +3297,7 @@ SH
   [ ! -s "$tmp/bounds" ] \
     || fail "explicit --per-script-timeout-secs 0 must disable the per-script limit: $(cat "$tmp/bounds")"
 
-  # 4. Direct invocation through fm-test-queue.sh run -- gets 900s by default,
-  #    and fm-test-queue.sh --per-script-timeout-secs overrides it.
+  # 4. Direct invocation through fm-test-queue.sh run -- gets 900s by default.
   : >"$tmp/bounds"
   queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-queue.sh" run -- \
     "$repo/bin/fm-test-run.sh" tests/fm-brief.test.sh >"$tmp/qdef.out" 2>"$tmp/qdef.err" \
@@ -3302,14 +3305,6 @@ SH
   bound=$(recorded_bound "$tmp/bounds" "tests/fm-brief.test.sh")
   [ "$bound" = 900 ] \
     || fail "queue-wrapped run must get the 900s default per-script limit, got '${bound}': $(cat "$tmp/bounds")"
-
-  : >"$tmp/bounds"
-  queue_fixture_run "${qenv[@]}" "$repo/bin/fm-test-queue.sh" run --per-script-timeout-secs 33 -- \
-    "$repo/bin/fm-test-run.sh" tests/fm-brief.test.sh >"$tmp/qov.out" 2>"$tmp/qov.err" \
-    || fail "queue-wrapped explicit override run failed: $(cat "$tmp/qov.err")"
-  bound=$(recorded_bound "$tmp/bounds" "tests/fm-brief.test.sh")
-  [ "$bound" = 33 ] \
-    || fail "queue --per-script-timeout-secs override must win, got '${bound}': $(cat "$tmp/bounds")"
 
   # 5. Real timeout under the queue labels timed-out scripts as timed_out,
   #    distinct from failed, in markers, summary, family summary, and JSON.
@@ -3331,8 +3326,8 @@ SH
   chmod +x "$repo/tests/fm-pass.test.sh" "$repo/tests/fm-fail.test.sh" "$repo/tests/fm-hang.test.sh"
   set +e
   queue_fixture_run FM_TEST_QUEUE_DIR="$spool" FM_TEST_QUEUE_LOAD_FILE="$tmp/load" \
-    "$repo/bin/fm-test-queue.sh" run --per-script-timeout-secs 2 -- \
-    "$repo/bin/fm-test-run.sh" --jobs 1 --json "$tmp/mixed.json" \
+    "$repo/bin/fm-test-queue.sh" run -- \
+    "$repo/bin/fm-test-run.sh" --per-script-timeout-secs 2 --jobs 1 --json "$tmp/mixed.json" \
     tests/fm-pass.test.sh tests/fm-fail.test.sh tests/fm-hang.test.sh \
     >"$tmp/mixed.out" 2>"$tmp/mixed.err"
   rc=$?

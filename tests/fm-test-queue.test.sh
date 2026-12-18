@@ -171,7 +171,7 @@ test_help_and_usage() {
   new_case usage
   out=$(q --help); rc=$?
   expect_code 0 "$rc" "--help"
-  assert_contains "$out" "fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] [--per-script-timeout-secs <N>] [--project <name>] -- <command>" "help omitted the run usage"
+  assert_contains "$out" "fm-test-queue.sh run [--label <text>] [--max-wait-secs <N>] -- <command>" "help omitted the run usage"
   assert_contains "$out" "Exit status:" "help omitted the exit-status contract"
   for args in "" "bogus" "run" "run --" "run sleep 1" "status extra" "alarms"; do
     # shellcheck disable=SC2086 # Word splitting builds the argument vector.
@@ -1148,7 +1148,7 @@ export HOME="${SSH_LOG%/*}/remote-home"
 mkdir -p "$HOME"
 export FM_TEST_QUEUE_DIR="${SSH_LOG%/*}/remote-spool"
 export FM_TEST_QUEUE_LOAD_FILE="${SSH_LOG%/*}/remote-load"
-unset FM_TEST_QUEUE_HELD
+unset FM_TEST_QUEUE_HELD FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS
 if [ -n "${REMOTE_UMASK:-}" ]; then umask "$REMOTE_UMASK"; fi
 # Like sshd, start the remote command as the leader of a new session.
 exec python3 -c 'import os, sys
@@ -2133,83 +2133,20 @@ test_cleanup_lock_failure_removes_its_candidate() {
   pass "fm-test-queue.sh: cleanup that cannot take a live lock removes only its own candidate"
 }
 
-test_per_script_timeout_default_and_override() {
-  local out rc bad saved_path=$PATH
-  new_case per-script-timeout
-  echo slots=1 > "$FM_TEST_QUEUE_DIR/config"
-
-  # Every run started by the queue gets the 900s per-script limit by default.
-  out=$(q run -- sh -c 'printf "%s\n" "${FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS-unset}"' 2>/dev/null); rc=$?
-  expect_code 0 "$rc" "default per-script timeout run"
-  assert_equals 900 "$out" "the queue did not export the 900s default per-script timeout"
-
-  # Explicit override wins, including 0 to disable and = syntax.
-  out=$(q run --per-script-timeout-secs 45 -- sh -c 'printf "%s\n" "${FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS-unset}"' 2>/dev/null); rc=$?
-  expect_code 0 "$rc" "explicit --per-script-timeout-secs 45"
-  assert_equals 45 "$out" "explicit --per-script-timeout-secs did not win"
-
-  out=$(q run --per-script-timeout-secs=0 -- sh -c 'printf "%s\n" "${FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS-unset}"' 2>/dev/null); rc=$?
-  expect_code 0 "$rc" "explicit --per-script-timeout-secs=0"
-  assert_equals 0 "$out" "explicit --per-script-timeout-secs=0 did not disable the limit"
-
-  # Nested run preserves the outer timeout unless overridden explicitly.
-  out=$(q run --per-script-timeout-secs 120 -- "$QBASH" "$QUEUE" run -- sh -c 'printf "%s\n" "${FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS-unset}"' 2>/dev/null); rc=$?
-  expect_code 0 "$rc" "nested run inheriting outer timeout"
-  assert_equals 120 "$out" "nested run overwrote the outer per-script timeout"
-
-  out=$(q run --per-script-timeout-secs 120 -- "$QBASH" "$QUEUE" run --per-script-timeout-secs 30 -- sh -c 'printf "%s\n" "${FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS-unset}"' 2>/dev/null); rc=$?
-  expect_code 0 "$rc" "nested run overriding outer timeout"
-  assert_equals 30 "$out" "nested explicit override did not win"
-
-  # Invalid values exit 2 without taking a ticket or running the command.
-  for bad in -1 nope 1.5 ""; do
-    q run --per-script-timeout-secs "$bad" -- touch "$CASE/bad-ran" >/dev/null 2>&1; rc=$?
-    expect_code 2 "$rc" "--per-script-timeout-secs '$bad'"
-  done
-  q run --per-script-timeout-secs >/dev/null 2>&1; rc=$?
-  expect_code 2 "$rc" "--per-script-timeout-secs with no value"
-  q run -- true --per-script-timeout-secs >/dev/null 2>&1; rc=$?
-  expect_code 0 "$rc" "--per-script-timeout-secs after -- belongs to the command"
-  assert_absent "$CASE/bad-ran" "malformed --per-script-timeout-secs ran its command"
-
-  # Remote offload forwards an explicit --per-script-timeout-secs to the remote queue.
-  mkdir -p "$CASE/fakebin"
-  offload_fixture_repo "$CASE/repo" https://example.invalid/owner/firstmate.git
-  printf 'slots=1\nload_ceiling=150\nremote_hosts=m3\n' > "$FM_TEST_QUEUE_DIR/config"
-  echo 9 > "$CASE/load"
-  echo 1 > "$CASE/remote-load"
-  fake_remote_ssh "$CASE/fakebin/ssh"
-  export SSH_LOG="$CASE/ssh.log"
-  PATH="$CASE/fakebin:$PATH"
-  out=$( ( cd "$CASE/repo" && q run --per-script-timeout-secs 77 -- sh -c 'printf "%s\n" "${FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS-unset}"' ) 2>"$CASE/offload.err"); rc=$?
-  PATH=$saved_path
-  expect_code 0 "$rc" "offloaded run with explicit --per-script-timeout-secs"
-  assert_equals 77 "$out" "offloaded run did not receive the explicit per-script timeout"
-  line_is_empty || fail "per-script timeout tests left a ticket behind"
-  pass "fm-test-queue.sh: default 900s per-script timeout applies and explicit overrides win"
-}
-
-start_held_project() {  # <project> <name> -> sets HELD_PID
+start_held_project() {
   CASE_RELEASES+=("$CASE/release-$2")
-  qbg run --project "$1" --label "$2" -- sh -c ': > "$1/started-$2"; while [ ! -e "$1/release-$2" ]; do sleep 0.05; done; echo "$2" >> "$1/order"' _ "$CASE" "$2" \
-    2>>"$CASE/stderr" &
+  if [ ! -d "$CASE/$1" ]; then
+    offload_fixture_repo "$CASE/$1" "https://example.invalid/org/$1.git"
+  fi
+  ( cd "$CASE/$1" && qbg run --label "$2" -- sh -c ': > "$1/started-$2"; while [ ! -e "$1/release-$2" ]; do sleep 0.05; done' _ "$CASE" "$2" ) 2>>"$CASE/stderr" &
   HELD_PID=$!
   track_pids "$HELD_PID"
 }
 
 test_fair_share_reserves_third_slot_when_another_project_waits() {
-  local a1 a2 a3 b1 c1 rc bad
+  local a1 a2 a3 b1 c1
   new_case fair-share-refusal
   echo slots=3 > "$FM_TEST_QUEUE_DIR/config"
-
-  # Malformed --project values are refused with exit 2.
-  for bad in "" "has space" $'has\ttab'; do
-    q run --project "$bad" -- touch "$CASE/bad-proj" >/dev/null 2>&1; rc=$?
-    expect_code 2 "$rc" "--project '$bad'"
-  done
-  q run --project >/dev/null 2>&1; rc=$?
-  expect_code 2 "$rc" "--project with no value"
-  assert_absent "$CASE/bad-proj" "malformed --project ran its command"
 
   # Fill all 3 slots first: 2 from alpha and 1 from gamma, so both alpha's
   # third ticket and beta's ticket are already waiting when gamma releases slot 3.
@@ -2287,48 +2224,45 @@ test_fair_share_allows_all_slots_when_no_other_project_waits_and_detects_git_wor
   wait "$a1" "$a2" "$a3"
   line_is_empty || fail "all-slots case left tickets behind"
 
-  # Auto-detection from Git repos and linked worktrees (no --project flag):
-  # two linked worktrees of repo-alpha share one project identity, while
-  # repo-beta is a different project.
   new_case fair-share-git-detect
+  local saved_path=$PATH source_spool=$FM_TEST_QUEUE_DIR
+  mkdir -p "$CASE/fakebin" "$CASE/remote-spool"
+  fake_remote_ssh "$CASE/fakebin/ssh"
+  export SSH_LOG="$CASE/ssh.log"
+  PATH="$CASE/fakebin:$PATH"
+  printf 'slots=3\nload_ceiling=150\nremote_hosts=m3\noffload_projects=alpha\n' > "$source_spool/config"
+  echo 9 > "$CASE/load"
+  echo 1 > "$CASE/remote-load"
+  export FM_TEST_QUEUE_DIR="$CASE/remote-spool"
   echo slots=3 > "$FM_TEST_QUEUE_DIR/config"
-  offload_fixture_repo "$CASE/repo-alpha" https://example.invalid/org/repo-alpha.git
-  offload_fixture_repo "$CASE/repo-beta" https://example.invalid/org/repo-beta.git
-  offload_fixture_repo "$CASE/repo-gamma" https://example.invalid/org/repo-gamma.git
-  wt2="$CASE/wt-alpha-2"
-  git -C "$CASE/repo-alpha" worktree add -q -b wt-branch "$wt2" HEAD
+  offload_fixture_repo "$CASE/main-checkout" https://example.invalid/org/alpha.git
+  wt2="$CASE/linked-checkout"
+  git -C "$CASE/main-checkout" worktree add -q -b wt-branch "$wt2" HEAD || fail "linked checkout setup failed"
 
-  CASE_RELEASES+=("$CASE/release-ga1" "$CASE/release-ga2" "$CASE/release-ga3" "$CASE/release-gb1" "$CASE/release-gc1")
-  ( cd "$CASE/repo-alpha" && qbg run --label ga1 -- sh -c ': > "$1/started-ga1"; while [ ! -e "$1/release-ga1" ]; do sleep 0.05; done' _ "$CASE" ) 2>>"$CASE/stderr" &
-  a1=$!; track_pids "$a1"
-  wait_until "ga1 served" status_has '^serving .*project=repo-alpha label=ga1$'
-  ( cd "$wt2" && qbg run --label ga2 -- sh -c ': > "$1/started-ga2"; while [ ! -e "$1/release-ga2" ]; do sleep 0.05; done' _ "$CASE" ) 2>>"$CASE/stderr" &
-  a2=$!; track_pids "$a2"
-  wait_until "ga2 served from linked worktree" status_has '^serving .*project=repo-alpha label=ga2$'
-  ( cd "$CASE/repo-gamma" && qbg run --label gc1 -- sh -c ': > "$1/started-gc1"; while [ ! -e "$1/release-gc1" ]; do sleep 0.05; done' _ "$CASE" ) 2>>"$CASE/stderr" &
-  c1=$!; track_pids "$c1"
-  wait_until "gc1 served" status_has '^serving .*project=repo-gamma label=gc1$'
-
-  ( cd "$CASE/repo-alpha" && qbg run --label ga3 -- sh -c ': > "$1/started-ga3"; while [ ! -e "$1/release-ga3" ]; do sleep 0.05; done' _ "$CASE" ) 2>>"$CASE/stderr" &
-  a3=$!; track_pids "$a3"
-  wait_until "ga3 waiting" status_has '^waiting position=1 .*project=repo-alpha label=ga3$'
-  ( cd "$CASE/repo-beta" && qbg run --label gb1 -- sh -c ': > "$1/started-gb1"; while [ ! -e "$1/release-gb1" ]; do sleep 0.05; done' _ "$CASE" ) 2>>"$CASE/stderr" &
-  b1=$!; track_pids "$b1"
-  wait_until "gb1 waiting" status_has '^waiting position=2 .*project=repo-beta label=gb1$'
+  FM_TEST_QUEUE_DIR=$source_spool start_held_project main-checkout ga1; a1=$HELD_PID
+  wait_until "ga1 served remotely" status_has '^serving .*project=alpha .*ga1$'
+  FM_TEST_QUEUE_DIR=$source_spool start_held_project linked-checkout ga2; a2=$HELD_PID
+  wait_until "linked checkout served remotely" status_has '^serving .*project=alpha .*ga2$'
+  start_held_project gamma gc1; c1=$HELD_PID
+  wait_until "gc1 served" status_has '^serving .*project=gamma label=gc1$'
+  FM_TEST_QUEUE_DIR=$source_spool start_held_project main-checkout ga3; a3=$HELD_PID
+  wait_until "ga3 waiting remotely" status_has '^waiting position=1 .*project=alpha .*ga3$'
+  start_held_project beta gb1; b1=$HELD_PID
+  wait_until "gb1 waiting" status_has '^waiting position=2 .*project=beta label=gb1$'
 
   release gc1; wait "$c1"
-  wait_until "gb1 admitted via auto-detected project" status_has '^serving .*project=repo-beta label=gb1$'
-  assert_absent "$CASE/started-ga3" "auto-detected repo-alpha took all 3 slots while repo-beta waited"
+  wait_until "beta admitted on remote host" file_exists "$CASE/started-gb1"
+  assert_absent "$CASE/started-ga3" "alpha took all remote slots while beta waited"
   release gb1; wait "$b1"
-  wait_until "ga3 admitted once repo-beta finished" status_has '^serving .*project=repo-alpha label=ga3$'
+  wait_until "alpha admitted after beta finished" file_exists "$CASE/started-ga3"
   release ga1; release ga2; release ga3
   wait "$a1" "$a2" "$a3"
-  line_is_empty || fail "git-detect fair-share case left tickets behind"
-  pass "fm-test-queue.sh: one project uses all 3 slots when alone, and Git worktrees share project identity"
+  PATH=$saved_path
+  line_is_empty || fail "remote fair-share case left tickets behind"
+  pass "fm-test-queue.sh: one project uses all slots alone and offloaded worktrees share admission"
 }
 
 test_help_and_usage
-test_per_script_timeout_default_and_override
 test_fair_share_reserves_third_slot_when_another_project_waits
 test_fair_share_allows_all_slots_when_no_other_project_waits_and_detects_git_worktrees
 test_status_and_cleanup_with_busy_lock

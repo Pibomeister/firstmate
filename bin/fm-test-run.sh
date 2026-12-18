@@ -70,10 +70,10 @@
 #                   script paths, which use the bounded automatic scheduler.
 #   --per-script-timeout-secs N
 #                   terminate a script that runs longer than N seconds and
-#                   record it as exit 124 and timed_out=true (0 disables, the
+#                   record it as exit 124 (0 disables, the
 #                   default outside --changed and runs started by
 #                   bin/fm-test-queue.sh). Runs started by bin/fm-test-queue.sh
-#                   default to FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS (900s)
+#                   default to 900s per script
 #                   unless an explicit --per-script-timeout-secs is passed.
 #                   --max-wall-ms is checked after the run and so cannot catch
 #                   a hang on its own. With a bound set, external interruption
@@ -100,9 +100,9 @@
 #                   sinks that block finalization are explicitly out of scope.
 #   -h, --help      print this header
 #
-# --changed is always bounded: a --changed run given no
-# --per-script-timeout-secs (or 0) uses 300s per script, and one given no
-# --suite-timeout-secs (or 0) uses 900s for the whole run. With the default
+# --changed is always bounded. Its default is 300s per script for direct runs
+# and 900s for queued runs. An explicit 0 uses 300s. The default suite limit
+# is 900s (also used for --suite-timeout-secs 0). With the default
 # per-script bound, only a script on the explicit changed_long_script_runtimes
 # allowlist, each entry a recorded successful runtime above 300s, gets the
 # suite bound as its own; the scheduling weight tables never set a bound, and
@@ -118,9 +118,8 @@
 #   FM_TEST_SUMMARY_FAMILY family=<name> count=<n> duration_ms=<n> failed=<n> timed_out=<n>
 #   FM_TEST_SLOWEST rank=<k> script=<path> duration_ms=<n>
 #   FM_TEST_BUDGET max_wall_ms=<n> duration_ms=<n>   (only with --max-wall-ms)
-# A script stopped by --per-script-timeout-secs or --suite-timeout-secs is
-# reported as timed_out=true and counted under timed_out rather than failed,
-# while still giving the run a non-zero exit status.
+# Queued runs count scripts stopped by a time limit under timed_out.
+# Direct runs count them under failed. Both return a non-zero status.
 #
 # Placement refusal:
 #   A task worker is assigned an isolated worktree, and that placement is
@@ -145,8 +144,7 @@
 #   Inside a served ticket the run uses at most 2 concurrent inner scripts:
 #   a larger automatic or explicit --jobs is lowered to 2 after the --jobs
 #   admission checks above have passed, and the timing artifact records the
-#   lowered count. Outside --changed, a run inside a served ticket also
-#   applies FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS (default 900s) unless the
+#   lowered count. A served run defaults to 900s per script unless the
 #   caller passed an explicit --per-script-timeout-secs (including 0 to
 #   disable). A runner started by one of this runner's own scripts
 #   (FM_TEST_RUN_INNER, exported to every script it runs) leaves admission,
@@ -2964,12 +2962,17 @@ if [ -n "${MODE:-}" ] && [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ] \
   refuse_primary_checkout_for_task
 fi
 
-# --changed is always bounded (header "--changed is always bounded"), whatever
-# its --jobs, and its file selection already counts against the suite bound.
+QUEUED_RUN=false
+if [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ -n "${FM_TEST_QUEUE_HELD:-}" ]; then
+  QUEUED_RUN=true
+  if [ "$PER_SCRIPT_TIMEOUT_EXPLICIT" -eq 0 ]; then
+    PER_SCRIPT_TIMEOUT_SECS=$QUEUE_DEFAULT_PER_SCRIPT_TIMEOUT_SECS
+  fi
+fi
 if [ "${MODE:-}" = changed ]; then
-  if [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
-    PER_SCRIPT_TIMEOUT_SECS=$CHANGED_DEFAULT_TIMEOUT_SECS
+  if [ "$PER_SCRIPT_TIMEOUT_EXPLICIT" -eq 0 ] || [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
     CHANGED_LONG_SCRIPT_EXCEPTION=1
+    [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ] || PER_SCRIPT_TIMEOUT_SECS=$CHANGED_DEFAULT_TIMEOUT_SECS
   fi
   [ "$SUITE_TIMEOUT_SECS" -gt 0 ] || SUITE_TIMEOUT_SECS=$CHANGED_DEFAULT_SUITE_TIMEOUT_SECS
 fi
@@ -3161,21 +3164,12 @@ elif [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ "$QUEUE_ADMISSION" -eq 1 ]; then
       ;;
   esac
 fi
-if [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ -n "${FM_TEST_QUEUE_HELD:-}" ] \
-  && [ "$JOBS" -gt "$SLOT_JOBS_MAX" ]; then
+if [ "$QUEUED_RUN" = true ] && [ "$JOBS" -gt "$SLOT_JOBS_MAX" ]; then
   log "inside a served test-queue ticket: lowering --jobs $JOBS to $SLOT_JOBS_MAX inner scripts per slot"
   case "$SELECTION_DESC" in
     *";jobs=$JOBS") SELECTION_DESC="${SELECTION_DESC%;jobs="$JOBS"};jobs=$SLOT_JOBS_MAX" ;;
   esac
   JOBS=$SLOT_JOBS_MAX
-fi
-if [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ -n "${FM_TEST_QUEUE_HELD:-}" ] \
-  && [ "$PER_SCRIPT_TIMEOUT_EXPLICIT" -eq 0 ] && [ "$MODE" != changed ]; then
-  queue_timeout=${FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS:-$QUEUE_DEFAULT_PER_SCRIPT_TIMEOUT_SECS}
-  case "$queue_timeout" in
-    ''|*[!0-9]*) die "FM_TEST_QUEUE_PER_SCRIPT_TIMEOUT_SECS requires a whole number of seconds (0 disables), got '$queue_timeout'" ;;
-  esac
-  PER_SCRIPT_TIMEOUT_SECS=$queue_timeout
 fi
 export FM_TEST_RUN_INNER=1
 
@@ -3511,8 +3505,7 @@ script_bound() {  # <script>
   SCRIPT_BOUND_KIND=$kind
 }
 
-# Record a script the suite bound kept from starting: markers, a not ok line,
-# and an exit-124 result that counts as failed and never as executed.
+# Record a script the suite bound kept from starting.
 record_not_started() {  # <script>
   local script=$1 base family expected out
   base=$(basename "$script")
@@ -3524,7 +3517,7 @@ record_not_started() {  # <script>
     "$(now_iso)" "$script" "$family" "$expected"
   printf 'not ok - %s was not started: the suite bound of %ss was reached\n' \
     "$script" "$SUITE_TIMEOUT_SECS" | tee "$out"
-  record_script_result "$script" 124 0 "$out" "$(now_iso)" true
+  record_script_result "$script" 124 0 "$out" "$(now_iso)" "$QUEUED_RUN"
 }
 
 # fm_run_timed with job control on for the call, so a bounded script receives
@@ -3606,12 +3599,12 @@ run_script_bounded() {  # <script> <out> <stream> <id> <bound> <kind>
     rc=$?
   fi
   if [ "$bound" -gt 0 ] && [ "$rc" -eq 124 ]; then
-    LAST_SCRIPT_TIMED_OUT=true
+    LAST_SCRIPT_TIMED_OUT=$QUEUED_RUN
     if [ "$kind" = suite ]; then
-      printf 'not ok - %s reached the suite bound of %ss and was terminated (timed out)\n' \
+      printf 'not ok - %s reached the suite bound of %ss and was terminated\n' \
         "$script" "$SUITE_TIMEOUT_SECS" >>"$out"
     else
-      printf 'not ok - %s exceeded the per-script bound of %ss and was terminated (timed out)\n' \
+      printf 'not ok - %s exceeded the per-script bound of %ss and was terminated\n' \
         "$script" "$bound" >>"$out"
     fi
     [ "$stream" -eq 1 ] && tail -1 "$out"
