@@ -1,0 +1,37 @@
+[
+  {
+    "scenario": "ordinary Bash command",
+    "exit_code": 0,
+    "stdout": "",
+    "decision": null,
+    "stderr": ""
+  },
+  {
+    "scenario": "broad pattern kill blocked",
+    "exit_code": 2,
+    "stdout": "",
+    "decision": "deny",
+    "stderr": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\"},\"systemMessage\":\"[pattern-kill] pkill -f matches every process whose full command line contains the pattern, including other lanes and captains; stop only a process you started, by its exact pid (kill <pid>)\"}"
+  },
+  {
+    "scenario": "nested pattern kill blocked",
+    "exit_code": 2,
+    "stdout": "",
+    "decision": "deny",
+    "stderr": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\"},\"systemMessage\":\"[pattern-kill] pkill -f matches every process whose full command line contains the pattern, including other lanes and captains; stop only a process you started, by its exact pid (kill <pid>)\"}"
+  },
+  {
+    "scenario": "scoped exact PID allowed",
+    "exit_code": 0,
+    "stdout": "",
+    "decision": null,
+    "stderr": ""
+  },
+  {
+    "scenario": "PreToolUse JSON payload blocked",
+    "exit_code": 2,
+    "stdout": "",
+    "decision": "deny",
+    "stderr": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\"},\"systemMessage\":\"[pattern-kill] pkill -f matches every process whose full command line contains the pattern, including other lanes and captains; stop only a process you started, by its exact pid (kill <pid>)\"}"
+  }
+]
