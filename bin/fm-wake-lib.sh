@@ -1018,9 +1018,9 @@ _fm_recovery_marker_write_locked() {
   case "$status" in pending|announced|acked) ;; *) return 1 ;; esac
   tmp=$(mktemp "${marker}.tmp.XXXXXX") || return 1
   if [ -z "$generation" ]; then
-    # Prefer the output-var forms so neither the pid nor the clock is a $().
+    # Prefer fm_current_pid's output-var form so the pid is not itself a $().
     fm_current_pid pid
-    fm_epoch_seconds_to epoch
+    epoch=$(date +%s)
     generation="${pid}.${epoch}.${tmp##*.}"
   fi
   token="$status:$kind:$generation"
@@ -3099,7 +3099,7 @@ fm_wake_append_locked() {
 
   fm_wake_clean_field_into clean_key "$key"
   fm_wake_clean_field_into clean_payload "$payload"
-  fm_epoch_seconds_to epoch
+  epoch=$(date +%s)
   seq_file="$STATE/.wake-queue.seq"
   recovery_marker="$STATE/.watcher-down"
   status=0
