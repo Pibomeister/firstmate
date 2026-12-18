@@ -5988,6 +5988,49 @@ EOF
   pass "missing lsof falls back to reaping the tmux pane process group"
 }
 
+test_lsof_absent_spares_process_group_holding_tmux() {
+  local case_dir rc pid member path_without_lsof
+  case_dir=$(make_case lsof-absent-group-holds-tmux)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  path_without_lsof=$(make_path_without_lsof "$case_dir")
+  # sleep run through a link named tmux: ps reports its command as tmux, and
+  # unlike a copy of a system binary it is not refused at exec on macOS.
+  mkdir -p "$case_dir/tmuxbin"
+  ln -s "$(command -v sleep)" "$case_dir/tmuxbin/tmux"
+
+  perl -e 'setpgrp(0, 0); my ($wt, $t) = @ARGV; chdir $wt or die; if (fork() == 0) { exec { $t } $t, "300"; } exec "sleep", "300"' \
+    "$case_dir/wt" "$case_dir/tmuxbin/tmux" &
+  pid=$!
+  disown
+  sleep 0.3
+  kill -0 "$pid" 2>/dev/null || fail "lsof-absent-group-holds-tmux: setup group leader did not start"
+  member=$(ps -A -o pid= -o pgid= -o comm= | awk -v g="$pid" '$2 == g && $3 ~ /(^|\/)tmux$/ { print $1 }')
+  [ -n "$member" ] || fail "lsof-absent-group-holds-tmux: setup tmux member is not in the leader's process group"
+  cat > "$case_dir/fakebin/tmux" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = display-message ] && [ "\${*: -1}" = '#{pane_pid}' ]; then
+  printf '%s\n' '$pid'
+fi
+exit 0
+EOF
+  chmod +x "$case_dir/fakebin/tmux"
+
+  rc=0
+  FM_TEARDOWN_TEST_PATH="$path_without_lsof" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  if ! kill -0 "$member" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+    fail "lsof-absent-group-holds-tmux: teardown signalled a process group holding a tmux process"
+  fi
+  kill -KILL "$member" "$pid" 2>/dev/null || true
+  expect_code 0 "$rc" "lsof-absent-group-holds-tmux: teardown should still succeed"
+  assert_grep "not signalling process group $pid" "$case_dir/stderr" \
+    "lsof-absent-group-holds-tmux: teardown did not report sparing the group"
+  pass "missing lsof never signals a pane process group that holds a tmux process"
+}
+
 test_lsof_error_refuses_before_removal() {
   local case_dir rc
   case_dir=$(make_case lsof-error-refusal)
@@ -7262,6 +7305,7 @@ test_tmux_server_under_worktree_is_spared
 test_tmux_socket_holder_under_worktree_is_spared
 test_leaked_tasktmp_process_is_reaped
 test_lsof_absent_reaps_tmux_process_group
+test_lsof_absent_spares_process_group_holding_tmux
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed
 test_exec_changed_process_is_still_reaped

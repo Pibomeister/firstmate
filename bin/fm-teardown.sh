@@ -2779,6 +2779,21 @@ $dir_pids"
   TASK_PIDS=$(printf '%s\n' "$pids" | grep -E '^[0-9]+$' | sort -un || true)
 }
 
+# task_pgid_has_no_tmux <pgid>: 0 only when ps lists the group's members and
+# none of them is a tmux process.
+task_pgid_has_no_tmux() {  # <pgid>
+  local table pid pgid comm
+  table=$(ps -A -o pid= -o pgid= -o comm= 2>/dev/null) || return 1
+  [ -n "$table" ] || return 1
+  while read -r pid pgid comm; do
+    [ "$pgid" = "$1" ] || continue
+    case "${comm##*/}" in tmux|tmux:*) return 1 ;; esac
+  done <<EOF
+$table
+EOF
+  return 0
+}
+
 reap_task_backend_process_group() {  # <label>
   local label=$1 leader leader_start pgid current_pgid own_pgid
   if [ "$BACKEND" != tmux ]; then
@@ -2812,6 +2827,13 @@ reap_task_backend_process_group() {  # <label>
   current_pgid=$(ps -o pgid= -p "$leader" 2>/dev/null) || current_pgid=""
   current_pgid=$(printf '%s' "$current_pgid" | tr -d '[:space:]')
   [ "$current_pgid" = "$pgid" ] || return 0
+  # Without lsof a socket holder cannot be recognized, but a tmux process can:
+  # leave the whole group alone when any member is one, or when the group's
+  # members cannot be listed.
+  if ! task_pgid_has_no_tmux "$pgid"; then
+    echo "warning: lsof is unavailable; not signalling process group $pgid for $ID because it holds a tmux process or its members cannot be listed" >&2
+    return 0
+  fi
   echo "teardown: reaping leaked $label process group for $ID: $pgid" >&2
   kill -TERM -- "-$pgid" 2>/dev/null || true
   sleep 1
@@ -2850,6 +2872,15 @@ task_terminal_server() {  # <pid>
     return 2
   fi
   rm -f "$err"
+  # lsof also exits 1 on some failures, so an empty socket answer counts only
+  # when lsof can read this same process's cwd.
+  if [ -z "$out" ]; then
+    case "$(LC_ALL=C lsof -w -a -p "$1" -d cwd -Fn 2>/dev/null)" in
+      *"
+n"/*) ;;
+      *) return 2 ;;
+    esac
+  fi
   while IFS= read -r line; do
     case "$line" in "n$dir"/*|"n$dir_p"/*) return 0 ;; esac
   done <<EOF
@@ -2895,8 +2926,9 @@ EOF
 # first, then KILL after a short grace period for anything still alive; a
 # process that exits on its own between the two passes is simply absent from
 # the recheck. A terminal server (task_terminal_server), or a process it
-# cannot classify, is never signalled and does not block removal. A missing lsof uses the backend process-group
-# fallback; an lsof scan error refuses before destructive teardown.
+# cannot classify, is never signalled and does not block removal. A missing
+# lsof uses the backend process-group fallback, which leaves a group holding a
+# tmux process alone; an lsof scan error refuses before destructive teardown.
 reap_task_worktree_processes() {  # <label> <dir>...
   local label=$1 pids pid identity current_pids i pass=1 max_passes=3
   local -a tracked_pids tracked_identities remaining_pids remaining_identities
