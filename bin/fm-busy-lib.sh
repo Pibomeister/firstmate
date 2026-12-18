@@ -265,9 +265,9 @@ fm_busy_codex_native_turn_state() {  # <backend> <target> <state-dir> <id>
 }
 
 fm_busy_record_path() {  # <state-dir> <id>
-  local path
-  fm_busy_record_path_into path "$1" "$2"
-  printf '%s' "$path"
+  local __fbrp_path
+  fm_busy_record_path_into __fbrp_path "$1" "$2"
+  printf '%s' "$__fbrp_path"
 }
 
 fm_busy_record_path_into() {  # <out-var> <state-dir> <id>
@@ -275,9 +275,9 @@ fm_busy_record_path_into() {  # <out-var> <state-dir> <id>
 }
 
 fm_busy_gen_path() {  # <state-dir> <id>
-  local path
-  fm_busy_gen_path_into path "$1" "$2"
-  printf '%s' "$path"
+  local __fbgp_path
+  fm_busy_gen_path_into __fbgp_path "$1" "$2"
+  printf '%s' "$__fbgp_path"
 }
 
 fm_busy_gen_path_into() {  # <out-var> <state-dir> <id>
@@ -375,21 +375,21 @@ fm_busy_token_valid() {  # <value>
 # fm_busy_current_gen: the task's armed gen token, or failure when the busy
 # contract has never been armed for this task.
 fm_busy_current_gen() {  # <state-dir> <id>
-  local gen
-  fm_busy_current_gen_into gen "$1" "$2" || return 1
-  printf '%s' "$gen"
+  local __fbcg_gen
+  fm_busy_current_gen_into __fbcg_gen "$1" "$2" || return 1
+  printf '%s' "$__fbcg_gen"
 }
 
-# fm_busy_current_gen_into <out-var> <state-dir> <id>: the armed gen, assigned
-# without a fork; empty and 1 when none is armed or it is not a valid token.
-fm_busy_current_gen_into() {
-  local __fbcg_file __fbcg_gen
+# fm_busy_current_gen_into <out-var> <state-dir> <id>: the same token assigned
+# to <out-var>, empty on failure.
+fm_busy_current_gen_into() {  # <out-var> <state-dir> <id>
+  local __fbcg_file __fbcg_value
   printf -v "$1" '%s' ''
   fm_busy_gen_path_into __fbcg_file "$2" "$3"
   [ -f "$__fbcg_file" ] || return 1
-  IFS= read -r __fbcg_gen < "$__fbcg_file" 2>/dev/null || __fbcg_gen=
-  fm_busy_token_valid "$__fbcg_gen" || return 1
-  printf -v "$1" '%s' "$__fbcg_gen"
+  IFS= read -r __fbcg_value < "$__fbcg_file" 2>/dev/null || __fbcg_value=
+  fm_busy_token_valid "$__fbcg_value" || return 1
+  printf -v "$1" '%s' "$__fbcg_value"
 }
 
 # fm_busy_sources_for_harness: the semantic sources trusted to classify a
@@ -401,14 +401,16 @@ fm_busy_current_gen_into() {
 # record. Listing a source here without a writer that can clear it would seed a
 # busy record nothing could ever settle.
 fm_busy_sources_for_harness() {  # <harness>
-  local sources
-  fm_busy_sources_for_harness_into sources "${1:-}"
-  printf '%s' "$sources"
+  local __fbsh_sources
+  fm_busy_sources_for_harness_into __fbsh_sources "${1:-}"
+  printf '%s' "$__fbsh_sources"
 }
 
+# fm_busy_sources_for_harness_into <out-var> <harness>: the same list assigned
+# to <out-var>.
 fm_busy_sources_for_harness_into() {  # <out-var> <harness>
-  local __fbsh_out=$1 adapter=
-  printf -v "$__fbsh_out" '%s' ''
+  local adapter=
+  printf -v "$1" '%s' ''
   case "${2:-}" in
     claude*) adapter=claude-hook ;;
     codex*)
@@ -432,7 +434,7 @@ fm_busy_sources_for_harness_into() {  # <out-var> <harness>
       ;;
     *) return 0 ;;
   esac
-  printf -v "$__fbsh_out" '%s fm-spawn fm-interrupt fm-recovery' "$adapter"
+  printf -v "$1" '%s fm-spawn fm-interrupt fm-recovery' "$adapter"
 }
 
 fm_busy_source_trusted() {  # <harness> <source>
@@ -452,30 +454,30 @@ fm_busy_source_trusted() {  # <harness> <source>
 #                existing record
 #   gen-mismatch a record from a stale incarnation
 fm_busy_record_read() {  # <state-dir> <id>
-  local __fbrr_res __fbrr_rc
-  fm_busy_record_read_into __fbrr_res "$1" "$2" && __fbrr_rc=0 || __fbrr_rc=$?
-  printf '%s' "$__fbrr_res"
+  local __fbrr_out __fbrr_rc=0
+  fm_busy_record_read_into __fbrr_out "$1" "$2" || __fbrr_rc=$?
+  printf '%s' "$__fbrr_out"
   return "$__fbrr_rc"
 }
 
-# fm_busy_record_read_into <out-var> <state-dir> <id>: what fm_busy_record_read
-# prints and returns, assigned without a fork.
-fm_busy_record_read_into() {
-  local __fbrr_out=$1 state=$2 id=$3 rec gen line extra ver f
+# fm_busy_record_read_into <out-var> <state-dir> <id>: the same verdict, the
+# record or the failure reason, assigned to <out-var> with the same status.
+fm_busy_record_read_into() {  # <out-var> <state-dir> <id>
+  local __fbrr_into=$1 state=$2 id=$3 rec gen line extra ver f
   local r_gen='' r_seq='' r_state='' r_source='' r_event='' r_ts=''
   fm_busy_record_path_into rec "$state" "$id"
   if [ ! -f "$rec" ]; then
-    printf -v "$__fbrr_out" '%s' 'missing'
+    printf -v "$__fbrr_into" '%s' missing
     return 1
   fi
   if ! fm_busy_current_gen_into gen "$state" "$id"; then
     # A record without an armed gen has no incarnation to bind to.
-    printf -v "$__fbrr_out" '%s' 'malformed'
+    printf -v "$__fbrr_into" '%s' malformed
     return 1
   fi
   # shellcheck disable=SC2034 # extra exists only to prove the record is one line
   { IFS= read -r line && ! IFS= read -r extra; } < "$rec" 2>/dev/null || {
-    printf -v "$__fbrr_out" '%s' 'malformed'
+    printf -v "$__fbrr_into" '%s' malformed
     return 1
   }
   # `read -a` rather than `set --`: it never glob-expands a field and never
@@ -483,7 +485,7 @@ fm_busy_record_read_into() {
   local -a fields
   IFS=' ' read -r -a fields <<< "$line"
   ver=${fields[0]:-}
-  [ "$ver" = "$FM_BUSY_LIB_VERSION" ] || { printf -v "$__fbrr_out" '%s' 'malformed'; return 1; }
+  [ "$ver" = "$FM_BUSY_LIB_VERSION" ] || { printf -v "$__fbrr_into" '%s' malformed; return 1; }
   for f in "${fields[@]:1}"; do
     case "$f" in
       gen=*) r_gen=${f#gen=} ;;
@@ -492,20 +494,20 @@ fm_busy_record_read_into() {
       source=*) r_source=${f#source=} ;;
       event=*) r_event=${f#event=} ;;
       ts=*) r_ts=${f#ts=} ;;
-      *) printf -v "$__fbrr_out" '%s' 'malformed'; return 1 ;;
+      *) printf -v "$__fbrr_into" '%s' malformed; return 1 ;;
     esac
   done
-  fm_busy_token_valid "$r_gen" || { printf -v "$__fbrr_out" '%s' 'malformed'; return 1; }
-  fm_busy_token_valid "$r_source" || { printf -v "$__fbrr_out" '%s' 'malformed'; return 1; }
-  fm_busy_token_valid "$r_event" || { printf -v "$__fbrr_out" '%s' 'malformed'; return 1; }
-  case "$r_seq" in ''|*[!0-9]*) printf -v "$__fbrr_out" '%s' 'malformed'; return 1 ;; esac
-  case "$r_ts" in ''|*[!0-9]*) printf -v "$__fbrr_out" '%s' 'malformed'; return 1 ;; esac
-  case "$r_state" in busy|idle|unknown) : ;; *) printf -v "$__fbrr_out" '%s' 'malformed'; return 1 ;; esac
+  fm_busy_token_valid "$r_gen" || { printf -v "$__fbrr_into" '%s' malformed; return 1; }
+  fm_busy_token_valid "$r_source" || { printf -v "$__fbrr_into" '%s' malformed; return 1; }
+  fm_busy_token_valid "$r_event" || { printf -v "$__fbrr_into" '%s' malformed; return 1; }
+  case "$r_seq" in ''|*[!0-9]*) printf -v "$__fbrr_into" '%s' malformed; return 1 ;; esac
+  case "$r_ts" in ''|*[!0-9]*) printf -v "$__fbrr_into" '%s' malformed; return 1 ;; esac
+  case "$r_state" in busy|idle|unknown) : ;; *) printf -v "$__fbrr_into" '%s' malformed; return 1 ;; esac
   if [ "$r_gen" != "$gen" ]; then
-    printf -v "$__fbrr_out" '%s' 'gen-mismatch'
+    printf -v "$__fbrr_into" '%s' gen-mismatch
     return 1
   fi
-  printf -v "$__fbrr_out" '%s %s %s %s' "$r_state" "$r_source" "$r_event" "$r_seq"
+  printf -v "$__fbrr_into" '%s %s %s %s' "$r_state" "$r_source" "$r_event" "$r_seq"
 }
 
 # fm_busy_record_ts: the ts of a valid, gen-matching record whose source is

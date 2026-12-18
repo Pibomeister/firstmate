@@ -2903,27 +2903,44 @@ fm_composer_blocking_dialog() {  # <screen> -> dialog name
 # name, assigned rather than printed. Every recorded dialog below is matched in
 # ONE awk pass over the ANSI-stripped screen, in the order listed; the verdict
 # for the last screen read is kept, so the several per-poll readers of one
-# capture share a single pass.
+# capture share a single pass. Each recorded structure needs literal text that
+# the stripped screen must hold (_fm_composer_dialog_text_present), so a screen
+# holding none of it skips the pass; the pass itself is unchanged.
 _FM_COMPOSER_DIALOG_MEMO_SCREEN=
 _FM_COMPOSER_DIALOG_MEMO_NAME=
 _FM_COMPOSER_DIALOG_MEMO_SET=0
 fm_composer_blocking_dialog_into() {
-  local __fcbd_out=$1 __fcbd_screen=${2-} __fcbd_name=
+  local __fcbd_out=$1 __fcbd_screen=${2-} __fcbd_name='' __fcbd_plain
   printf -v "$__fcbd_out" '%s' ''
   [ -n "$__fcbd_screen" ] || return 1
   if [ "$_FM_COMPOSER_DIALOG_MEMO_SET" = 1 ] && [ "$__fcbd_screen" = "$_FM_COMPOSER_DIALOG_MEMO_SCREEN" ]; then
     __fcbd_name=$_FM_COMPOSER_DIALOG_MEMO_NAME
   else
     case "$__fcbd_screen" in
-      *$'\033'*) __fcbd_name=$(printf '%s\n' "$__fcbd_screen" | fm_composer_strip_ansi | LC_ALL=C awk "$_FM_COMPOSER_YES_NO_AWK$_FM_COMPOSER_DIALOG_AWK") ;;
-      *) __fcbd_name=$(LC_ALL=C awk "$_FM_COMPOSER_YES_NO_AWK$_FM_COMPOSER_DIALOG_AWK" <<< "$__fcbd_screen") ;;
+      *$'\033'*) __fcbd_plain=$(printf '%s\n' "$__fcbd_screen" | fm_composer_strip_ansi) ;;
+      *) __fcbd_plain=$__fcbd_screen ;;
     esac
+    if _fm_composer_dialog_text_present "$__fcbd_plain"; then
+      __fcbd_name=$(LC_ALL=C awk "$_FM_COMPOSER_YES_NO_AWK$_FM_COMPOSER_DIALOG_AWK" <<< "$__fcbd_plain")
+    fi
     _FM_COMPOSER_DIALOG_MEMO_SCREEN=$__fcbd_screen
     _FM_COMPOSER_DIALOG_MEMO_NAME=$__fcbd_name
     _FM_COMPOSER_DIALOG_MEMO_SET=1
   fi
   [ -n "$__fcbd_name" ] || return 1
   printf -v "$__fcbd_out" '%s' "$__fcbd_name"
+}
+
+# 0 when the ANSI-stripped <screen> holds literal text that some recorded
+# dialog below requires: a dialog heading or first option, or the yes/no row,
+# which lowercased holds `y/n`, `s/n` (yes/no), or `for yes`.
+_fm_composer_dialog_text_present() {  # <screen>
+  case "$1" in
+    *'Background work is running'*|*'You hit your weekly limit.'*) return 0 ;;
+    *'Sign in with ChatGPT'*|*'Background server has incompatible feature settings'*) return 0 ;;
+    *[yYsS]/[nN]*|*[Ff][Oo][Rr]' '[Yy][Ee][Ss]*) return 0 ;;
+  esac
+  return 1
 }
 
 # The recorded dialogs, one state set each, read in a single pass:

@@ -1071,16 +1071,16 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
 }
 
 fm_backend_meta_for_window() {  # <target> <state-dir>
-  local __fm_bmw_meta
-  fm_backend_meta_for_window_into __fm_bmw_meta "$@" || return 1
-  printf '%s' "$__fm_bmw_meta"
+  local __fbmw_meta=''
+  fm_backend_meta_for_window_into __fbmw_meta "$@" || return 1
+  printf '%s' "$__fbmw_meta"
 }
 
 # fm_backend_meta_for_window_into <out-var> <target> <state-dir>: the same
-# lookup without the command-substitution fork; empty and 1 on no match.
-fm_backend_meta_for_window_into() {
-  local __fm_bmw_out=$1 target=$2 state=$3 meta line window terminal thread
-  printf -v "$__fm_bmw_out" '%s' ''
+# metadata path assigned to <out-var> (empty and status 1 when none matches).
+fm_backend_meta_for_window_into() {  # <out-var> <target> <state-dir>
+  local __fbmw_out=$1 target=$2 state=$3 meta line window terminal thread
+  printf -v "$__fbmw_out" '%s' ''
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
     window=''
@@ -1097,7 +1097,7 @@ fm_backend_meta_for_window_into() {
     fi
     [ -n "$terminal" ] || terminal=$thread
     { [ -n "$window" ] && [ "$window" = "$target" ]; } || { [ -n "$terminal" ] && [ "$terminal" = "$target" ]; } || continue
-    printf -v "$__fm_bmw_out" '%s' "$meta"
+    printf -v "$__fbmw_out" '%s' "$meta"
     return 0
   done
   return 1
