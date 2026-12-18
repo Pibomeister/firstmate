@@ -27,27 +27,28 @@
 # The agent root is fixed: $HOME/Library/Application Support/Google/Chrome-Agents.
 # It is not configurable, so no setting can point a reset at another directory.
 #
-# Which processes reset may quit: an agent browser is a process whose first
-# argument is exactly `--user-data-dir=<root>` or `--user-data-dir=<root>/...`
-# and whose program, the text before that argument, is an existing executable
-# named like Chrome or Chromium; `start` launches it in that shape. Its helpers
-# are the processes whose parent is an agent browser. Chrome on its default
-# profile carries no --user-data-dir, and a flag-like text inside a later
-# argument (a URL) leaves the text before it something other than an
-# executable, so neither can match. A failed process read stops the reset.
+# Which processes reset may quit: an agent browser is one that start
+# launched. Its first two arguments are exactly `--user-data-dir=<root>` and
+# `--fm-agent-chrome=<token>`, where the token is the random value in the root's
+# `.fm-agent-chrome` marker; its program, the text before them, is an existing
+# executable named like Chrome or Chromium. Its helpers are its children that
+# name exactly the root as --user-data-dir. Identity rests on the token, not
+# on a path: a browser on another directory, on a path alias of the root, or on
+# a directory renamed after launch never carries it. A Chrome on the root that
+# start did not launch is never signalled; reset waits for it to exit and
+# refuses to wipe while it runs. A failed process read stops the reset.
 # Each pid is re-read immediately before it is signalled and skipped unless its
 # arguments are unchanged.
 # ponytail: macOS has no pidfd, so a pid that exits and is reused between that
 # re-read and the signal would be signalled; macOS assigns pids sequentially,
 # so that needs the whole pid space to wrap within that instant.
 #
-# Root guards (start and reset): $HOME must be absolute; the nearest existing ancestor of the root (or the root)
-# must be a real directory that equals its own resolved path, so no symlink can
-# send the root elsewhere, including into the user's Chrome directory; no
-# directory named "<root> <anything>" may exist, because ps joins arguments
-# with spaces and it would read as the root; and the root must be absent,
-# empty, or carry the `.fm-agent-chrome` marker that start and reset write. A
-# refused root exits 1 and touches nothing.
+# Root guards (start and reset): $HOME must be absolute; the nearest
+# existing ancestor of the root (or the root) must be a real directory that
+# equals its own resolved path, so no symlink can send the root elsewhere,
+# including into the user's Chrome directory; and the root must be absent,
+# empty, or carry the `.fm-agent-chrome` marker that start and reset write.
+# A refused root exits 1 and touches nothing.
 #
 # Environment:
 #   FM_AGENT_CHROME_PORT  DevTools port for start (default: 9333)
@@ -88,7 +89,7 @@ PS=${FM_AGENT_CHROME_PS:-/bin/ps}
 MARKER=.fm-agent-chrome
 
 check_root() {
-  local root=$AGENT_ROOT probe=$AGENT_ROOT resolved sibling
+  local root=$AGENT_ROOT probe=$AGENT_ROOT resolved
   case "$root" in
     /*) ;;
     *) die "refusing root '$root': HOME is not an absolute path" ;;
@@ -103,33 +104,45 @@ check_root() {
   [ -d "$probe" ] || die "refusing root '$root': '$probe' is not a directory"
   resolved=$(CDPATH='' cd -P -- "$probe" && pwd -P) || die "refusing root '$root': cannot resolve '$probe'"
   [ "$resolved" = "$probe" ] || die "refusing root '$root': '$probe' resolves through a symlink to '$resolved'"
-  # ps joins arguments with spaces, so a directory named "<root> <more>"
-  # would read as the root in the process table.
-  for sibling in "$root "*; do
-    [ ! -e "$sibling" ] || die "refusing root '$root': '$sibling' exists and would read as the root"
-  done
   if [ -e "$root" ]; then
     [ -f "$root/$MARKER" ] || [ -z "$(/bin/ls -A "$root")" ] ||
       die "refusing root '$root': not empty and has no $MARKER marker"
   fi
 }
 
+# make_root: create the root and give it a token unless it already has one.
 make_root() {
   /bin/mkdir -p "$AGENT_ROOT" || die "could not create $AGENT_ROOT"
-  : > "$AGENT_ROOT/$MARKER" || die "could not mark $AGENT_ROOT"
+  [ -s "$AGENT_ROOT/$MARKER" ] && return 0
+  /usr/bin/od -An -tx1 -N16 /dev/urandom | /usr/bin/tr -d ' \n' > "$AGENT_ROOT/$MARKER" &&
+    [ -s "$AGENT_ROOT/$MARKER" ] || die "could not write the token in $AGENT_ROOT"
 }
 
-# Print "<pid> <args>" for each agent browser and each of its helpers.
+# names_root <args>: 0 when the argument text names exactly the root as a
+# --user-data-dir, as a whole word.
+names_root() {
+  case "$1" in
+    *" --user-data-dir=$AGENT_ROOT" | *" --user-data-dir=$AGENT_ROOT "*) return 0 ;;
+  esac
+  return 1
+}
+
+# Print "<pid> <args>" for each agent browser and each of its helpers. An agent browser is launched by start as
+# "<chrome> --user-data-dir=<root> --fm-agent-chrome=<token> ...", so it
+# carries the root's current token; a helper is a child of one that also
+# names the root.
 agent_chrome_pids() {
-  local table pid ppid args before mains=' '
+  local table token pid ppid args before mains=' '
   table=$("$PS" -axww -o pid= -o ppid= -o args=) || die "could not read the process table"
   [ -n "$table" ] || die "the process table read empty"
+  token=$(/bin/cat "$AGENT_ROOT/$MARKER" 2>/dev/null)
+  [ -n "$token" ] || return 0
   while read -r pid ppid args; do
     case "$args" in
-      *" --user-data-dir=$AGENT_ROOT" | *" --user-data-dir=$AGENT_ROOT "* | *" --user-data-dir=$AGENT_ROOT/"*) ;;
+      *" --user-data-dir=$AGENT_ROOT --fm-agent-chrome=$token" | *" --user-data-dir=$AGENT_ROOT --fm-agent-chrome=$token "*) ;;
       *) continue ;;
     esac
-    before=${args%%" --user-data-dir=$AGENT_ROOT"*}
+    before=${args%%" --user-data-dir=$AGENT_ROOT --fm-agent-chrome=$token"*}
     case "${before##*/}" in
       *Chrome* | *Chromium* | *chrome* | *chromium*) ;;
       *) continue ;;
@@ -141,7 +154,7 @@ agent_chrome_pids() {
   [ "$mains" != ' ' ] || return 0
   while read -r pid ppid args; do
     case "$mains" in
-      *" $ppid "*) printf '%s %s\n' "$pid" "$args" ;;
+      *" $ppid "*) names_root " $args" && printf '%s %s\n' "$pid" "$args" ;;
     esac
   done <<<"$table"
 }
@@ -244,7 +257,7 @@ cmd_start() {
   fi
   make_root
   # shellcheck disable=SC2086 # $headless is one flag or empty
-  nohup "$CHROME_BIN" "--user-data-dir=$AGENT_ROOT" "--remote-debugging-port=$PORT" \
+  nohup "$CHROME_BIN" "--user-data-dir=$AGENT_ROOT" "--fm-agent-chrome=$(/bin/cat "$AGENT_ROOT/$MARKER")" "--remote-debugging-port=$PORT" \
     --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check \
     $headless about:blank >/dev/null 2>&1 &
   i=0
