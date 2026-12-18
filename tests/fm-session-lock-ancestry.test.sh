@@ -875,22 +875,30 @@ spec = importlib.util.spec_from_file_location("reader", sys.argv[1])
 reader = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reader)
 env = [b"CODEX_THREAD_ID=TA", b"CODEX_SESSION_ID=TA"]
+node, codex = b"/usr/local/bin/node", b"/opt/codex/bin/codex"
 procs = {
-    "101": ([b"herdr", b"server", b"--session", b"default"], env),
-    "102": ([b"-zsh"], env),
-    "103": ([b"/bin/bash", b"/x/bin/fm-watch.sh"], env),
-    "104": ([b"/opt/codex/bin/codex", b"app-server", b"daemon"], env),
-    "105": ([b"/usr/local/bin/node", b"/opt/bin/codex", b"app-server", b"daemon"], env),
-    "106": ([b"/opt/codex/bin/codex", b"-c", b"x=1"], env),
-    "107": ([b"/usr/local/bin/node", b"/opt/bin/claude"], env),
-    "108": ([b"/opt/codex/bin/codex", b"resume", b"TA"], []),
+    "101": (b"/opt/herdr/herdr", [b"herdr", b"server", b"--session", b"default"], env),
+    "102": (b"/bin/zsh", [b"-zsh"], env),
+    "103": (b"/bin/bash", [b"/bin/bash", b"/x/bin/fm-watch.sh"], env),
+    "104": (codex, [codex, b"app-server", b"daemon"], env),
+    "105": (node, [node, b"/opt/bin/codex", b"app-server", b"daemon"], env),
+    "106": (codex, [codex, b"-c", b"x=1"], env),
+    "107": (node, [node, b"/opt/bin/claude"], env),
+    "108": (codex, [codex, b"resume", b"TA"], []),
+    "109": (b"/bin/zsh", [b"codex"], env),
+    "110": (b"/bin/zsh", [b"codex", b"resume", b"TA"], []),
+    "111": (b"/u/.local/share/claude/versions/2.1.220", [b"2.1.220"], env),
+    "112": (node, [node, b"/opt/pkg/dist/codex.js"], env),
+    "113": (node, [node, b"/x/bin/fm-claude-stop-autoarm.sh"], env),
 }
 def scan(pids):
     reader.subprocess.check_output = lambda *a, **k: "".join(f"{p} 1 x\n" for p in pids)
-    reader.process_fields = lambda pid: procs[str(pid)]
+    reader.executable_path = lambda pid: procs[str(pid)][0]
+    reader.process_fields = lambda pid: procs[str(pid)][1:]
     sys.argv = ["reader", "scan", "TA"]
     return reader.main()
-for case in (["101", "102", "103", "104", "105"], ["101", "106"], ["102", "107"], ["101", "108"]):
+for case in (["101", "102", "103", "104", "105"], ["101", "106"], ["102", "107"], ["101", "108"],
+             ["109", "110", "113"], ["102", "111"], ["102", "112"]):
     print(",".join(case), scan(case))
 PY
 )
@@ -898,6 +906,9 @@ PY
   assert_contains "$out" "101,106 0" "a Codex session carrying the id is still found: $out"
   assert_contains "$out" "102,107 0" "a launcher-run Claude session carrying the id is found: $out"
   assert_contains "$out" "101,108 0" "a Codex resume of the thread is found: $out"
+  assert_contains "$out" "109,110,113 1" "a shell named codex in argv[0], or a launcher running a non-harness script, proves nothing: $out"
+  assert_contains "$out" "102,111 0" "a version-named Claude executable is found by its install path: $out"
+  assert_contains "$out" "102,112 0" "a launcher running codex.js is found: $out"
   pass "session-lock: the thread scan accepts only a harness session process"
 }
 
