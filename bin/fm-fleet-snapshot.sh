@@ -1062,7 +1062,7 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 # a metadata change, a relaunch, or a run that starts, changes step, parks, or
 # ends changes the key, so that task is observed again at once.
 # FM_SNAPSHOT_REUSE_SECS=0 turns reuse off. An endpoint probe that did not complete
-# or a current state of unknown, which is also what a read that hit its bound
+# (it failed, hit its bound, or printed no answer) or a current state of unknown, which is also what a read that hit its bound
 # reports, is never stored, a write is a same-directory temporary file renamed into
 # place, and any unreadable, mismatched, or future-dated entry is a miss that falls
 # back to the live read. Reused rows carry the observed_at of the pass that read
@@ -1315,6 +1315,11 @@ prefetch_task_observations() {  # <meta> <id>
           done <<EOF_PROBE
 $probe_out
 EOF_PROBE
+          # A probe that ended cleanly without an answer did not complete.
+          if [ "$endpoint_exists" = null ]; then
+            observe_epoch=
+            [ "$kind" != secondmate ] || agent_alive=unknown
+          fi
         fi
       fi
     fi
