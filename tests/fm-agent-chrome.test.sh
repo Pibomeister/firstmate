@@ -375,22 +375,46 @@ test_root_guards() {
   pass "root guards refuse every path that can reach another directory"
 }
 
+plist_value() {
+  if [ -x /usr/bin/plutil ]; then
+    /usr/bin/plutil -extract "$1" raw "$TMP_ROOT/job.plist"
+  else
+    python3 - "$TMP_ROOT/job.plist" "$1" <<'PY'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as source:
+    value = plistlib.load(source)
+try:
+    for part in sys.argv[2].split("."):
+        value = value[int(part)] if isinstance(value, list) else value[part]
+except (IndexError, KeyError):
+    sys.exit(1)
+print(value)
+PY
+  fi
+}
+
 test_plist() {
   run plist
   assert_equals 0 "$RC" "plist exits 0"
-  assert_contains "$OUT" "<string>/bin/bash</string>" "plist runs /bin/bash"
-  assert_contains "$OUT" "<string>$ROOT/bin/fm-agent-chrome.sh</string>" "plist names the script by absolute path"
-  assert_contains "$OUT" "<string>reset</string>" "plist runs reset"
-  assert_contains "$OUT" "<key>FM_AGENT_CHROME_PRODUCTION</key>"$'\n'"		<string>1</string>" "plist runs reset live"
-  assert_contains "$OUT" "<key>Hour</key>"$'\n'"		<integer>4</integer>" "plist runs at 04"
-  assert_contains "$OUT" "<key>Minute</key>"$'\n'"		<integer>0</integer>" "plist runs on the hour"
-  assert_contains "$OUT" "<string>/usr/bin:/bin:/usr/sbin:/sbin</string>" "plist pins a system PATH"
-  assert_not_contains "$OUT" "RunAtLoad" "plist never runs at load"
-  assert_not_contains "$OUT" "FM_AGENT_CHROME_TEST_ROOT" "plist carries no test setting"
-  if command -v plutil >/dev/null 2>&1; then
-    printf '%s\n' "$OUT" > "$TMP_ROOT/job.plist"
-    plutil -lint "$TMP_ROOT/job.plist" >/dev/null || fail "plist is valid"
+  printf '%s\n' "$OUT" > "$TMP_ROOT/job.plist"
+  if [ -x /usr/bin/plutil ]; then
+    /usr/bin/plutil -lint "$TMP_ROOT/job.plist" >/dev/null || fail "plist is valid"
   fi
+  assert_equals "com.firstmate.agent-chrome-reset" "$(plist_value Label)" "plist has the expected label"
+  assert_equals "/bin/bash" "$(plist_value ProgramArguments.0)" "plist runs /bin/bash"
+  assert_equals "$ROOT/bin/fm-agent-chrome.sh" "$(plist_value ProgramArguments.1)" "plist names the script by absolute path"
+  assert_equals "reset" "$(plist_value ProgramArguments.2)" "plist runs reset"
+  plist_value ProgramArguments.3 >/dev/null 2>&1 && fail "plist has an extra program argument"
+  assert_equals "1" "$(plist_value EnvironmentVariables.FM_AGENT_CHROME_PRODUCTION)" "plist runs reset live"
+  assert_equals "/usr/bin:/bin:/usr/sbin:/sbin" "$(plist_value EnvironmentVariables.PATH)" "plist pins a system PATH"
+  assert_equals "4" "$(plist_value StartCalendarInterval.Hour)" "plist runs at 04"
+  assert_equals "0" "$(plist_value StartCalendarInterval.Minute)" "plist runs on the hour"
+  assert_equals "$H/Library/Logs/firstmate-agent-chrome-reset.log" "$(plist_value StandardOutPath)" "plist sends stdout to the reset log"
+  assert_equals "$H/Library/Logs/firstmate-agent-chrome-reset.log" "$(plist_value StandardErrorPath)" "plist sends stderr to the reset log"
+  plist_value RunAtLoad >/dev/null 2>&1 && fail "plist runs at load"
+  plist_value EnvironmentVariables.FM_AGENT_CHROME_TEST_ROOT >/dev/null 2>&1 && fail "plist carries a test setting"
   pass "plist is a valid live 04:00 job with absolute /bin paths"
 }
 
