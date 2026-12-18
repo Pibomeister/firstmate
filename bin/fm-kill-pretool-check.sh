@@ -95,6 +95,31 @@ def tokenize(text):
         return re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", text)
 
 
+def closing_paren(text, start):
+    """Index of the ) that closes a $( ) whose body starts at start, skipping
+    parentheses inside quotes; len(text) when it never closes."""
+    depth, quote, j = 1, None, start
+    while j < len(text):
+        c = text[j]
+        if quote == "'":
+            if c == "'":
+                quote = None
+        elif c == "\\":
+            j += 1
+        elif c in "'\"" and quote is None:
+            quote = c
+        elif c == '"' and quote == '"':
+            quote = None
+        elif quote is None and c == "(":
+            depth += 1
+        elif quote is None and c == ")":
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return len(text)
+
+
 def substitutions(text):
     """The bodies of every $( ) and backtick the shell would run: those outside
     single quotes, bare or inside double quotes."""
@@ -116,12 +141,9 @@ def substitutions(text):
             found.append(text[i + 1:end])
             i = end
         elif text.startswith("$(", i):
-            depth, j = 1, i + 2
-            while j < len(text) and depth:
-                depth += {"(": 1, ")": -1}.get(text[j], 0)
-                j += 1
-            found.append(text[i + 2:j - 1] if depth == 0 else text[i + 2:])
-            i = j - 1
+            end = closing_paren(text, i + 2)
+            found.append(text[i + 2:end])
+            i = end
         i += 1
     return found
 

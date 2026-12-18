@@ -38,6 +38,7 @@ expect_allow() {  # <command>
 }
 
 test_pattern_kills_are_denied() {
+  local kill_word=pkill
   expect_deny "pkill -f 'bo-preview/apps/backoffice.*server.js|node server.js' -U \$(id -u)" "pkill -f"
   expect_deny "pkill -f foo" "pkill -f"
   expect_deny "pkill -lf foo" "pkill -f"
@@ -64,8 +65,8 @@ test_pattern_kills_are_denied() {
   expect_deny "exec -a alias pkill -f x" "pkill -f"
   expect_deny "eval eval eval eval eval eval eval eval eval eval pkill -f x" "nested too deeply"
   expect_deny "env -S 'pkill -f x'" "pkill -f"
+  expect_deny "echo \"\$(printf ')'; $kill_word -f x)\"" "pkill -f"
   expect_deny "env --split-string='pkill -f x'" "pkill -f"
-  local kill_word=pkill
   expect_deny "bash -c 'echo \$($kill_word -f x)'" "pkill -f"
   pass "kill guard: pkill -f and an option after the pattern are denied"
 }
