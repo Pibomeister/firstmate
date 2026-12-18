@@ -849,7 +849,7 @@ test_empty_selection_emits_summary() {
   grep -q 'executed no test cannot pass' "$tmp/err" \
     || fail "an empty selection must say it executed no test: $(cat "$tmp/err")"
   printf '%s\n' "$out" | grep -Eq \
-    '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 timed_out=0 duration_ms=[0-9]+$' \
+    '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=[0-9]+$' \
     || fail "empty selection summary is missing or malformed: $out"
   json="$tmp/artifacts/timing.json"
   python3 -c '
@@ -858,7 +858,6 @@ doc = json.load(open(sys.argv[1]))
 assert doc["summary"]["total"] == 0
 assert doc["summary"]["failed"] == 0
 assert doc["summary"]["skipped_gate"] == 0
-assert doc["summary"]["timed_out"] == 0
 assert doc["summary"]["duration_ms"] >= 0
 assert doc["scripts"] == []
 assert doc["families"] == []
@@ -884,7 +883,7 @@ SH
   rc=$?
   set -e
   [ "$rc" -eq 1 ] || fail "an empty run past its budget must fail normally, got $rc"
-  grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 timed_out=0 duration_ms=[0-9]+$' "$tmp/slow-selection.out" \
+  grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=[0-9]+$' "$tmp/slow-selection.out" \
     || fail "over-budget empty selection omitted its summary"
   grep -Eq '^FM_TEST_BUDGET max_wall_ms=100 duration_ms=[0-9]+$' "$tmp/slow-selection.out" \
     || fail "over-budget empty selection omitted its budget result"
@@ -927,7 +926,7 @@ test_docs_only_change_passes_with_one_line() {
     || fail "a documentation-only change must say so in one line: $(cat "$tmp/err")"
   ! grep -q 'cannot pass' "$tmp/err" \
     || fail "a documentation-only change must not report that it cannot pass: $(cat "$tmp/err")"
-  printf '%s\n' "$out" | grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 timed_out=0 duration_ms=[0-9]+$' \
+  printf '%s\n' "$out" | grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=[0-9]+$' \
     || fail "a documentation-only change omitted its summary: $out"
   # A removed source file with no test consumer also selects nothing, but it is
   # not documentation, so the same empty selection fails.
@@ -1097,7 +1096,7 @@ SH
     || fail "a selection that outran the suite bound must say so: $(cat "$tmp/err")"
   ! grep -q 'documentation-only change' "$tmp/err" \
     || fail "an unfinished selection must never pass as documentation-only: $(cat "$tmp/err")"
-  duration=$(sed -n 's/^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 timed_out=0 duration_ms=\([0-9][0-9]*\)$/\1/p' "$tmp/out")
+  duration=$(sed -n 's/^FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=\([0-9][0-9]*\)$/\1/p' "$tmp/out")
   [ -n "$duration" ] || fail "a selection that outran the suite bound omitted its summary: $(cat "$tmp/out")"
   # Two stalled diff reads take 20s unbounded; the bound ends the run near 1s.
   [ "$duration" -lt 8000 ] && [ "$elapsed" -lt 9 ] \
@@ -1126,13 +1125,12 @@ SH
   [ "$end_n" -eq 1 ] || fail "expected one FM_TEST_END, got $end_n"
   grep -Eq '^FM_TEST_BEGIN .+ family=unclassified expected_gate_skip=none$' "$out" \
     || fail "BEGIN line missing family/expected_gate_skip: $(grep '^FM_TEST_BEGIN' "$out")"
-  grep -Eq '^FM_TEST_END .+ exit=0 duration_ms=[0-9]+ gate_skip=false timed_out=false$' "$out" \
-    || fail "END line missing exit/duration/gate_skip/timed_out: $(grep '^FM_TEST_END' "$out")"
+  grep -Eq '^FM_TEST_END .+ exit=0 duration_ms=[0-9]+ gate_skip=false$' "$out" \
+    || fail "END line missing exit/duration/gate_skip: $(grep '^FM_TEST_END' "$out")"
   summary=$(grep '^FM_TEST_SUMMARY ' "$out" || true)
   assert_contains "$summary" "total=1" "summary total"
   assert_contains "$summary" "failed=0" "summary failed"
   assert_contains "$summary" "skipped_gate=0" "summary skipped_gate"
-  assert_contains "$summary" "timed_out=0" "summary timed_out"
   grep -q '^FM_TEST_SLOWEST rank=1 ' "$out" \
     || fail "expected FM_TEST_SLOWEST rank=1"
   [ -f "$json" ] || fail "JSON timing artifact was not written"
@@ -1142,6 +1140,7 @@ SH
 import json, sys
 doc = json.load(open(sys.argv[1]))
 assert "scripts" in doc and len(doc["scripts"]) == 1, doc
+assert all("timed_out" not in row for row in [doc["summary"], *doc["scripts"], *doc["families"]])
 assert doc["scripts"][0]["exit"] == 0
 assert doc["scripts"][0]["gate_skip"] is False
 assert doc["summary"]["total"] == 1
@@ -1205,7 +1204,7 @@ SH
   chmod +x "$skip_f" "$ran_f"
   "$RUNNER" --json "$json" "$skip_f" "$ran_f" >"$out" 2>"$tmp/err.txt" \
     || fail "a gate skip beside an executed script must exit 0 from the runner: $(cat "$tmp/err.txt")"
-  grep -Eq "^FM_TEST_END .+ $skip_f exit=0 duration_ms=[0-9]+ gate_skip=true timed_out=false\$" "$out" \
+  grep -Eq "^FM_TEST_END .+ $skip_f exit=0 duration_ms=[0-9]+ gate_skip=true\$" "$out" \
     || fail "END must mark gate_skip=true: $(grep '^FM_TEST_END' "$out")"
   grep -q 'FM_TEST_SUMMARY total=2 failed=0 skipped_gate=1' "$out" \
     || fail "summary must count skipped_gate=1: $(grep FM_TEST_SUMMARY "$out")"
@@ -2028,10 +2027,11 @@ SH
     || fail "the per-script bound did not stop a 600s hang (took $((ended - began))s)"
   grep -Fq 'exceeded the per-script bound' "$tmp/out" \
     || fail "the terminated script was not named: $(cat "$tmp/out")"
-  grep -Eq 'FM_TEST_END .* exit=124 .* timed_out=false$' "$tmp/out" \
-    || fail "direct timeout must be recorded as exit 124: $(cat "$tmp/out")"
-  grep -Fq 'FM_TEST_SUMMARY total=1 failed=1 skipped_gate=0 timed_out=0' "$tmp/out" \
-    || fail "direct timeout must count as a failure: $(cat "$tmp/out")"
+  grep -Eq 'FM_TEST_END .* exit=124 ' "$tmp/out" \
+    || fail "a terminated script must be recorded as exit 124: $(cat "$tmp/out")"
+  # The run still completes and accounts for the script, rather than dying.
+  grep -Fq 'FM_TEST_SUMMARY total=1 failed=1' "$tmp/out" \
+    || fail "the bounded run did not report a complete summary: $(cat "$tmp/out")"
   [ -s "$grandchild_pid" ] || fail "the hanging fixture did not record its grandchild"
   grandchild=$(cat "$grandchild_pid")
   waited=0
@@ -2556,12 +2556,12 @@ SH
     || fail "the interrupted script was not named: $(cat "$tmp/out")"
   grep -Fq "$second was not started: the suite bound of 5s was reached" "$tmp/out" \
     || fail "the script kept from starting was not named: $(cat "$tmp/out")"
-  grep -Eq "^FM_TEST_END .+ $first exit=124 .* timed_out=false\$" "$tmp/out" \
-    || fail "the interrupted script must be recorded as exit 124 and timed_out=false: $(cat "$tmp/out")"
-  grep -Eq "^FM_TEST_END .+ $second exit=124 .* timed_out=false\$" "$tmp/out" \
-    || fail "the script kept from starting must be recorded as exit 124 and timed_out=false: $(cat "$tmp/out")"
-  grep -Fq 'FM_TEST_SUMMARY total=2 failed=2 skipped_gate=0 timed_out=0' "$tmp/out" \
-    || fail "direct suite exhaustion must count both failures: $(cat "$tmp/out")"
+  grep -Eq "^FM_TEST_END .+ $first exit=124 " "$tmp/out" \
+    || fail "the interrupted script must be recorded as exit 124: $(cat "$tmp/out")"
+  grep -Eq "^FM_TEST_END .+ $second exit=124 " "$tmp/out" \
+    || fail "the script kept from starting must be recorded as exit 124: $(cat "$tmp/out")"
+  grep -Fq 'FM_TEST_SUMMARY total=2 failed=2 skipped_gate=0' "$tmp/out" \
+    || fail "the bounded run did not report a complete summary: $(cat "$tmp/out")"
   grep -Fq 'suite bound of 5s reached: 1 script(s) not started' "$tmp/err" \
     || fail "the runner did not report the scripts the suite bound kept from starting: $(cat "$tmp/err")"
   rm -rf "$tmp"
@@ -2599,7 +2599,7 @@ SH
   rc=$?
   set -e
   [ "$rc" -eq 1 ] || fail "an over-budget run must fail through the result path, got $rc"
-  grep -Eq '^FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 timed_out=0 duration_ms=[0-9]+$' "$tmp/over" \
+  grep -Eq '^FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=[0-9]+$' "$tmp/over" \
     || fail "an over-budget run omitted its summary: $(cat "$tmp/over")"
   grep -Eq '^FM_TEST_SUMMARY_FAMILY .+$' "$tmp/over" \
     || fail "an over-budget run omitted its family summary: $(cat "$tmp/over")"
@@ -2756,7 +2756,7 @@ SH
   printf '#!/usr/bin/env bash\necho "ok - executed beside the gate skip"\n' >"$repo/$b"
   "$runner" --jobs 2 "$d" "$b" >"$tmp/out6" 2>"$tmp/err6" \
     || { rm -rf "$tmp"; fail "ordinary parallel stderr gate skip must remain successful"; }
-  grep -Eq "^FM_TEST_END .+ $d exit=0 duration_ms=[0-9]+ gate_skip=true timed_out=false\$" "$tmp/out6" \
+  grep -Eq "^FM_TEST_END .+ $d exit=0 duration_ms=[0-9]+ gate_skip=true\$" "$tmp/out6" \
     || { rm -rf "$tmp"; fail "parallel stderr gate skip was not recorded"; }
   grep -q 'FM_TEST_SUMMARY total=2 failed=0 skipped_gate=1' "$tmp/out6" \
     || { rm -rf "$tmp"; fail "parallel stderr skip summary wrong: $(grep FM_TEST_SUMMARY "$tmp/out6")"; }
@@ -2800,7 +2800,7 @@ puts JSON.generate(
 }
 
 test_aggregate_json() {
-  local tmp a b
+  local tmp out
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-aggjson.XXXXXX")
   cat >"$tmp/a.json" <<'JSON'
 {
@@ -2826,17 +2826,23 @@ JSON
 }
 JSON
   out=$("$RUNNER" --aggregate-json "$tmp/out.json" "$tmp/a.json" "$tmp/b.json")
-  assert_contains "$out" "FM_TEST_AGGREGATE lanes=2 total=3 failed=1" "aggregate summary line"
+  assert_equals "FM_TEST_AGGREGATE lanes=2 total=3 failed=1 skipped_gate=0 critical_path_duration_ms=2000" "$out" "aggregate summary line"
   python3 -c '
 import json,sys
 doc=json.load(open(sys.argv[1]))
 assert doc["kind"]=="aggregate"
+assert "timed_out" not in doc["summary"]
 assert doc["summary"]["lanes"]==2
 assert doc["summary"]["total"]==3
 assert doc["summary"]["failed"]==1
 assert doc["summary"]["critical_path_duration_ms"]==2000
 assert len(doc["scripts"])==3
 ' "$tmp/out.json" || { rm -rf "$tmp"; fail "aggregate JSON shape wrong"; }
+  printf '%s\n' '{"summary":{"total":1,"failed":0,"timed_out":0}}' >"$tmp/queued.json"
+  out=$("$RUNNER" --aggregate-json "$tmp/out.json" "$tmp/a.json" "$tmp/queued.json")
+  assert_contains "$out" " timed_out=0 " "mixed aggregate omitted queued timeout count"
+  python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["summary"]["timed_out"] == 0' "$tmp/out.json" \
+    || fail "mixed aggregate dropped the queued zero count"
   rm -rf "$tmp"
   pass "aggregate-json merges lane timing artifacts"
 }

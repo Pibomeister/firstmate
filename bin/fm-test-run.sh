@@ -111,11 +111,11 @@
 #
 # Per-script machine-parseable markers (stdout):
 #   FM_TEST_BEGIN <iso8601> <script> family=<family> expected_gate_skip=<class>
-#   FM_TEST_END <iso8601> <script> exit=<code> duration_ms=<n> gate_skip=<true|false> timed_out=<true|false>
+#   FM_TEST_END <iso8601> <script> exit=<code> duration_ms=<n> gate_skip=<true|false> [timed_out=<true|false>]
 #
 # After all scripts (stdout):
-#   FM_TEST_SUMMARY total=<n> failed=<n> skipped_gate=<n> timed_out=<n> duration_ms=<n>
-#   FM_TEST_SUMMARY_FAMILY family=<name> count=<n> duration_ms=<n> failed=<n> timed_out=<n>
+#   FM_TEST_SUMMARY total=<n> failed=<n> skipped_gate=<n> [timed_out=<n>] duration_ms=<n>
+#   FM_TEST_SUMMARY_FAMILY family=<name> count=<n> duration_ms=<n> failed=<n> [timed_out=<n>]
 #   FM_TEST_SLOWEST rank=<k> script=<path> duration_ms=<n>
 #   FM_TEST_BUDGET max_wall_ms=<n> duration_ms=<n>   (only with --max-wall-ms)
 # Queued runs count scripts stopped by a time limit under timed_out.
@@ -1674,7 +1674,7 @@ lanes = []
 all_scripts = []
 failed = 0
 skipped = 0
-timed_out = 0
+timed_out = None
 total = 0
 wall_ms = 0
 for path in inputs:
@@ -1692,7 +1692,8 @@ for path in inputs:
     total += int(summary.get("total") or 0)
     failed += int(summary.get("failed") or 0)
     skipped += int(summary.get("skipped_gate") or 0)
-    timed_out += int(summary.get("timed_out") or 0)
+    if "timed_out" in summary:
+        timed_out = (timed_out or 0) + int(summary["timed_out"])
     wall_ms = max(wall_ms, int(summary.get("duration_ms") or 0))
     for s in doc.get("scripts") or []:
         row = dict(s)
@@ -1709,15 +1710,18 @@ agg = {
         "total": total,
         "failed": failed,
         "skipped_gate": skipped,
-        "timed_out": timed_out,
         "critical_path_duration_ms": wall_ms,
     },
     "scripts": all_scripts,
     "slowest": all_scripts[:15],
 }
+timeout_field = ""
+if timed_out is not None:
+    agg["summary"]["timed_out"] = timed_out
+    timeout_field = f" timed_out={timed_out}"
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps(agg, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-print(f"FM_TEST_AGGREGATE lanes={len(lanes)} total={total} failed={failed} skipped_gate={skipped} timed_out={timed_out} critical_path_duration_ms={wall_ms}")
+print(f"FM_TEST_AGGREGATE lanes={len(lanes)} total={total} failed={failed} skipped_gate={skipped}{timeout_field} critical_path_duration_ms={wall_ms}")
 PY
 }
 
@@ -2636,7 +2640,7 @@ write_json_artifact() {
   local total=$5
   local failed=$6
   local skipped=$7
-  local timed_out=$8
+  local timed_out=${QUEUED_RUN:+$8}
   local duration=$9
   local selection=${10}
   local records_file=${11}
@@ -2666,7 +2670,7 @@ with open(records_file, encoding="utf-8") as fh:
             "exit": int(exit_s),
             "gate_skip": gate == "true",
             "gate_skip_reason": reason,
-            "timed_out": to_s == "true",
+            **({"timed_out": to_s == "true"} if timed_out else {}),
         })
 
 families = []
@@ -2681,7 +2685,7 @@ with open(families_file, encoding="utf-8") as fh:
             "count": int(count_s),
             "duration_ms": int(dur_s),
             "failed": int(failed_s),
-            "timed_out": int(to_s),
+            **({"timed_out": int(to_s)} if timed_out else {}),
         })
 
 doc = {
@@ -2693,7 +2697,7 @@ doc = {
         "total": int(total),
         "failed": int(failed),
         "skipped_gate": int(skipped),
-        "timed_out": int(timed_out),
+        **({"timed_out": int(timed_out)} if timed_out else {}),
         "duration_ms": int(duration),
     },
     "scripts": scripts,
@@ -2962,7 +2966,7 @@ if [ -n "${MODE:-}" ] && [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ] \
   refuse_primary_checkout_for_task
 fi
 
-QUEUED_RUN=false
+QUEUED_RUN=
 if [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ -n "${FM_TEST_QUEUE_HELD:-}" ]; then
   QUEUED_RUN=true
   if [ "$PER_SCRIPT_TIMEOUT_EXPLICIT" -eq 0 ]; then
@@ -3065,7 +3069,7 @@ if [ "${#SCRIPTS[@]}" -eq 0 ]; then
   empty_finished_ms=$(now_ms)
   empty_duration=$((empty_finished_ms - RUN_STARTED_MS))
   [ "$empty_duration" -ge 0 ] || empty_duration=0
-  printf 'FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 timed_out=0 duration_ms=%s\n' "$empty_duration"
+  printf 'FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0%s duration_ms=%s\n' "${QUEUED_RUN:+ timed_out=0}" "$empty_duration"
   # The budget covers the whole invocation, so a selection phase that outran it
   # still fails - reporting zero work is not the same as reporting no time.
   if [ -n "$MAX_WALL_MS" ]; then
@@ -3313,8 +3317,8 @@ record_script_result() {
     log "gate skip: $script: ${gate_reason:-<no reason given>}"
   fi
 
-  printf 'FM_TEST_END %s %s exit=%s duration_ms=%s gate_skip=%s timed_out=%s\n' \
-    "$end_iso" "$script" "$rc" "$duration" "$gate_skip" "$timed_out"
+  printf 'FM_TEST_END %s %s exit=%s duration_ms=%s gate_skip=%s%s\n' \
+    "$end_iso" "$script" "$rc" "$duration" "$gate_skip" "${QUEUED_RUN:+ timed_out=$timed_out}"
 
   fail_delta=0
   timed_out_delta=0
@@ -3517,7 +3521,7 @@ record_not_started() {  # <script>
     "$(now_iso)" "$script" "$family" "$expected"
   printf 'not ok - %s was not started: the suite bound of %ss was reached\n' \
     "$script" "$SUITE_TIMEOUT_SECS" | tee "$out"
-  record_script_result "$script" 124 0 "$out" "$(now_iso)" "$QUEUED_RUN"
+  record_script_result "$script" 124 0 "$out" "$(now_iso)" "${QUEUED_RUN:-false}"
 }
 
 # fm_run_timed with job control on for the call, so a bounded script receives
@@ -3599,7 +3603,7 @@ run_script_bounded() {  # <script> <out> <stream> <id> <bound> <kind>
     rc=$?
   fi
   if [ "$bound" -gt 0 ] && [ "$rc" -eq 124 ] && [ ! -e "$out.exit124" ]; then
-    LAST_SCRIPT_TIMED_OUT=$QUEUED_RUN
+    LAST_SCRIPT_TIMED_OUT=${QUEUED_RUN:-false}
     if [ "$kind" = suite ]; then
       printf 'not ok - %s reached the suite bound of %ss and was terminated\n' \
         "$script" "$SUITE_TIMEOUT_SECS" >>"$out"
@@ -3795,8 +3799,8 @@ if [ "$RUN_DURATION" -lt 0 ]; then
   RUN_DURATION=0
 fi
 
-printf 'FM_TEST_SUMMARY total=%s failed=%s skipped_gate=%s timed_out=%s duration_ms=%s\n' \
-  "$TOTAL" "$FAILED" "$SKIPPED_GATE" "$TIMED_OUT" "$RUN_DURATION"
+printf 'FM_TEST_SUMMARY total=%s failed=%s skipped_gate=%s%s duration_ms=%s\n' \
+  "$TOTAL" "$FAILED" "$SKIPPED_GATE" "${QUEUED_RUN:+ timed_out=$TIMED_OUT}" "$RUN_DURATION"
 
 if [ "$NOT_STARTED" -gt 0 ]; then
   log "suite bound of ${SUITE_TIMEOUT_SECS}s reached: $NOT_STARTED script(s) not started for $SELECTION_DESC"
@@ -3810,8 +3814,8 @@ fi
 if [ -s "$FAMILIES_TSV" ]; then
   # Stable family summary order by name.
   sort -t$'\t' -k1,1 "$FAMILIES_TSV" | while IFS=$'\t' read -r name count duration failed_count timed_out_count; do
-    printf 'FM_TEST_SUMMARY_FAMILY family=%s count=%s duration_ms=%s failed=%s timed_out=%s\n' \
-      "$name" "$count" "$duration" "$failed_count" "$timed_out_count"
+    printf 'FM_TEST_SUMMARY_FAMILY family=%s count=%s duration_ms=%s failed=%s%s\n' \
+      "$name" "$count" "$duration" "$failed_count" "${QUEUED_RUN:+ timed_out=$timed_out_count}"
   done
 fi
 

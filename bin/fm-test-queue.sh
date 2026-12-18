@@ -57,8 +57,8 @@
 #   test-queue: slots=<N> load_ceiling=<X> load1=<X|unknown> serving=<N>
 #     waiting=<N> stale=<N> spool=<path>
 # (one physical line), then one line per live ticket, served tickets first:
-#   serving ticket=<N> pid=<pid> age=<duration> task=<id|-> project=<name|-> label=<text>
-#   waiting position=<N> ticket=<N> pid=<pid> age=<duration> task=<id|-> project=<name|-> label=<text>
+#   serving ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
+#   waiting position=<N> ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
 # A served ticket's age counts from the moment it was served, a waiting
 # ticket's from the moment it took its ticket. stale counts tickets with no live
 # recorded wrapper, child, or leader group; the next run reclaims them.
@@ -530,6 +530,9 @@ detect_project() {
     host=$(printf '%s' "${host##*@}" | tr '[:upper:]' '[:lower:]')
     [ -z "$host" ] || path=${path#/}
     path=${path%/}
+    if [ "${host%%:*}" = github.com ]; then
+      path=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
+    fi
     name="${host:+$host/}${path%.git}"
     name=$(printf '%s' "$name" | tr '[:space:]' '_')
     if [ -n "$name" ]; then
@@ -1070,7 +1073,7 @@ admission_check() {
       CHECK_REASON=slots
     fi
   elif [ -n "$capped_project" ] && [ "$my_project" = "$capped_project" ] && [ "$POSITION" -gt 0 ]; then
-    WAIT_REASON="fair share: project $capped_project holds $serving of $SLOTS slot(s) while another project waits"
+    WAIT_REASON="fair share: this project holds $serving of $SLOTS slot(s) while another project waits"
     CHECK_REASON=fair_share
   elif [ "$eligible_head" != "$MY_TICKET" ]; then
     WAIT_REASON="waiting behind $((POSITION - 1)) earlier ticket(s)"
@@ -1266,12 +1269,12 @@ cmd_status() {
         if [ -n "$T_SERVED" ]; then
           serving=$((serving + 1))
           age=$(human_age $((now - T_SERVED)))
-          lines_s="${lines_s}serving ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} project=${T_PROJECT:--} label=$T_LABEL"$'\n'
+          lines_s="${lines_s}serving ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} label=$T_LABEL"$'\n'
         else
           waiting=$((waiting + 1))
           pos=$((pos + 1))
           age=$(human_age $((now - ${T_ENQUEUED:-$now})))
-          lines_w="${lines_w}waiting position=$pos ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} project=${T_PROJECT:--} label=$T_LABEL"$'\n'
+          lines_w="${lines_w}waiting position=$pos ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} label=$T_LABEL"$'\n'
         fi
       done < <(ticket_files)
     fi
