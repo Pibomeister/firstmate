@@ -1,0 +1,5 @@
+1..2
+ok - standard merge-review prompts require reporting all same-theme instances in one round
+ok - converging merge-review full and closure prompts require reporting all same-theme instances in one round
+FM_TEST_COMPLETE
+Focused review scenarios and shared-cause-key boundary passed.

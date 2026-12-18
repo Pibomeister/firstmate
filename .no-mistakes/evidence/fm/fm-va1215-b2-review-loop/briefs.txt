@@ -1,0 +1,42 @@
+fm-brief.sh nm sample --mode no-mistakes
+When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.
+Pass `--instructions` (or `--instructions-file`) with that fix call telling the fixer to name each finding's root cause before fixing, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in its round report.
+
+fm-brief.sh nm-manual sample --mode no-mistakes --pr manual
+When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.
+Pass `--instructions` (or `--instructions-file`) with that fix call telling the fixer to name each finding's root cause before fixing, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in its round report.
+
+fm-brief.sh nm-forgejo sample --mode no-mistakes --forge forgejo
+When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.
+Pass `--instructions` (or `--instructions-file`) with that fix call telling the fixer to name each finding's root cause before fixing, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in its round report.
+
+fm-brief.sh nm-gerrit sample --mode no-mistakes --forge gerrit
+When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.
+Pass `--instructions` (or `--instructions-file`) with that fix call telling the fixer to name each finding's root cause before fixing, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in its round report.
+
+fm-brief.sh direct sample --mode direct-PR
+When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.
+
+fm-brief.sh direct-forgejo sample --mode direct-PR --forge forgejo
+When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.
+
+fm-brief.sh direct-gerrit sample --mode direct-PR --forge gerrit
+When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.
+
+fm-brief.sh direct-external sample --mode direct-PR --forge external
+When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.
+
+fm-brief.sh localonly sample --mode local-only
+When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.
+
+fm-brief.sh mate --secondmate alpha
+You are a persistent second mate managed by the main firstmate. Work on your own; do not wait for a human.
+
+# Charter
+Supervise sample work.
+
+fm-brief.sh scout sample --scout
+When reviewing code and a finding has a theme, search the whole change for every instance of that theme and report all of them in the same round rather than flagging one instance at a time.
+
+fm-promote.sh scout --mode direct-PR --yolo off
+When addressing review findings in a fix round, before fixing any finding: name its root cause, search the whole change for every instance of that root cause, fix all of them in the same round rather than only the flagged line, and list every fixed instance in your round report.

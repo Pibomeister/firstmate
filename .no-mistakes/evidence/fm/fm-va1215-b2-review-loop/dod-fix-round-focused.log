@@ -1,0 +1,5 @@
+all fm-dod-lib tests passed
+1..1
+ok - every ship DoD and promoted scout carries the root-cause fix-round rule
+FM_TEST_COMPLETE
+Preserved delivery-mode and promoted-scout generated contracts.

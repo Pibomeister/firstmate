@@ -1,0 +1,12 @@
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+promoted live-promoted-scout to ship mode=direct-PR yolo=off (teardown protection restored)
+wrote ship instructions for mode=direct-PR: /tmp/fm-review-loop-brief.29nRCZ/promote-home/data/live-promoted-scout/ship-instructions.md
+error: no-mistakes gate agent must not drive the fleet (NO_MISTAKES_GATE set)
+error: live-promoted-scout is promoted, but delivering its ship instructions was not confirmed (fm-send exit 3); re-run this promotion command to retry delivery, which never duplicates a delivered copy

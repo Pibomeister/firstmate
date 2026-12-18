@@ -1,0 +1,2 @@
+{"kind":"finding","cause_key":"missing-prefix","anchor":{"file":"items.txt","line":1,"symbol":"item","blob":"sha256:acadda60a86d56e836b3df33c0bd3205d7e0f0ffb12733b44866917582286cde"},"text":"The first label lacks a prefix."}
+{"kind":"finding","cause_key":"wrong-index","anchor":{"file":"items.txt","line":21,"symbol":"item","blob":"sha256:18561dec1c3171ac750473086c666157d73f2256c77897fe7f2bf74a4356148f"},"text":"The later label uses the wrong index."}

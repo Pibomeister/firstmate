@@ -1,0 +1,31 @@
+[
+  {
+    "kind": "verdict",
+    "seat": "reviewer",
+    "word": "block"
+  },
+  {
+    "kind": "finding",
+    "seat": "reviewer",
+    "severity": "P1",
+    "category": "correctness",
+    "origin": "introduced",
+    "file": "checkout",
+    "line": 8,
+    "cause_key": "retry-reset",
+    "text": "Missing discount on retry.",
+    "n": 1
+  },
+  {
+    "kind": "finding",
+    "seat": "reviewer",
+    "severity": "P1",
+    "category": "correctness",
+    "origin": "introduced",
+    "file": "cart",
+    "line": 18,
+    "cause_key": "conversion-order",
+    "text": "Missing discount after currency conversion.",
+    "n": 2
+  }
+]
