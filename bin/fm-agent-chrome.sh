@@ -210,16 +210,21 @@ signal_if_same() {
 # 0 when any process argument list names the root as a --user-data-dir.
 # Read-only: used only to wait, never to choose what to signal.
 root_named() {
-  local table
-  table=$("$PS" -axww -o args=) || die "could not read the process table"
-  case "$table" in
-    *" --user-data-dir=$AGENT_ROOT"$'\n'* | *" --user-data-dir=$AGENT_ROOT" | *" --user-data-dir=$AGENT_ROOT "* | *" --user-data-dir=$AGENT_ROOT/"*) return 0 ;;
-  esac
+  local table pid ppid args excluded=${1:-' '}
+  table=$("$PS" -axww -o pid= -o ppid= -o args=) || die "could not read the process table"
+  while read -r pid ppid args; do
+    case "$excluded" in
+      *" $pid "*) continue ;;
+    esac
+    case " $args" in
+      *" --user-data-dir=$AGENT_ROOT" | *" --user-data-dir=$AGENT_ROOT "* | *" --user-data-dir=$AGENT_ROOT/"*) return 0 ;;
+    esac
+  done <<<"$table"
   return 1
 }
 
 cmd_reset() {
-  local dry=0 targets pid rest i
+  local dry=0 targets pid rest i selected=' '
   case "${1:-}" in
     '') ;;
     --dry-run) dry=1 ;;
@@ -230,8 +235,14 @@ cmd_reset() {
   targets=$(agent_chrome_pids) || exit 1
   if [ "$dry" = 1 ]; then
     while read -r pid rest; do
-      [ -n "$pid" ] && printf 'would quit pid %s: %s\n' "$pid" "$rest"
+      [ -n "$pid" ] || continue
+      printf 'would quit pid %s: %s\n' "$pid" "$rest"
+      selected="$selected$pid "
     done <<<"$targets"
+    if root_named "$selected"; then
+      printf 'would refuse to wipe %s: another process still names it\n' "$AGENT_ROOT"
+      return 0
+    fi
     printf 'would wipe %s\n' "$AGENT_ROOT"
     return 0
   fi

@@ -171,6 +171,24 @@ test_reset_never_selects_look_alikes() {
   pass "reset never selects a look-alike and never wipes under one"
 }
 
+test_dry_run_reports_refusal_for_unselected_root_process() {
+  fresh
+  row "5000311 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
+  row "5000312 5000311 $APP/Google Chrome Helper --type=renderer --user-data-dir=$AGENT"
+  row "5000313 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=other"
+  : > "$AGENT/keep"
+  run reset --dry-run
+  assert_equals 0 "$RC" "dry-run reports the expected reset outcome"
+  assert_contains "$OUT" "would quit pid 5000311:" "dry-run lists the selected browser"
+  assert_contains "$OUT" "would quit pid 5000312:" "dry-run lists the selected helper"
+  assert_not_contains "$OUT" "would quit pid 5000313:" "dry-run does not select the other browser"
+  assert_contains "$OUT" "would refuse to wipe $AGENT" "dry-run reports the acting reset refusal"
+  assert_not_contains "$OUT" "would wipe $AGENT" "dry-run does not promise a wipe"
+  assert_equals "" "$(cat "$SIGNALS")" "dry-run signals nothing"
+  assert_present "$AGENT/keep" "dry-run preserves the agent root"
+  pass "dry-run reports a refusal when an unselected process names the root"
+}
+
 test_reset_kills_a_browser_that_ignores_term() {
   fresh
   row "5000401 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
@@ -362,6 +380,7 @@ fm_test_run \
   test_help_and_usage \
   test_reset_quits_only_agent_browsers \
   test_reset_never_selects_look_alikes \
+  test_dry_run_reports_refusal_for_unselected_root_process \
   test_reset_kills_a_browser_that_ignores_term \
   test_reset_skips_a_pid_whose_arguments_changed \
   test_reset_stops_when_ps_fails \
