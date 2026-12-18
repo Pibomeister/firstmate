@@ -61,6 +61,10 @@ while [ "$#" -gt 0 ]; do
 done
 if [ -n "$pid" ]; then
   if [ "$want_pid" = 1 ]; then
+    if [ "$pid" = "${FAKE_SWAP_ON_PID:-}" ] && [ ! -e "${FAKE_SWAP_DONE:-/dev/null}" ]; then
+      printf '%s\n' "$FAKE_SWAP_TO_PID" > "$FAKE_SWAP_LOCK/pid"
+      : > "$FAKE_SWAP_DONE"
+    fi
     awk -v p="$pid" '$1 == p { print $1; exit }' "$FAKE_TABLE"
     exit 0
   fi
@@ -102,7 +106,7 @@ fresh() {
   : > "$SIGNALS"
   : > "$STUBBORN"
   : > "$REREAD"
-  rm -rf "$AGENT" "$AGENT.lock"
+  rm -rf "$AGENT" "$AGENT.lock" "$AGENT.lock.reclaim"
   mkdir -p "$AGENT"
   printf 'testtoken' > "$AGENT/.fm-agent-chrome"
 }
@@ -256,6 +260,53 @@ test_incomplete_lock_is_never_reclaimed() {
   assert_present "$AGENT.lock/pid" "start leaves the empty pid file"
   assert_equals "" "$(cat "$SIGNALS")" "incomplete lock causes no signals"
   pass "empty lock pid is never reclaimed"
+}
+
+test_reclaim_rechecks_a_changed_lock_holder() {
+  fresh
+  mkdir "$AGENT.lock"
+  printf '5000910\n' > "$AGENT.lock/pid"
+  row "5000911 5000001 /sbin/launchd"
+  : > "$AGENT/keep"
+  RC=0
+  OUT=$(HOME="$H" FAKE_SWAP_ON_PID=5000910 FAKE_SWAP_TO_PID=5000911 \
+    FAKE_SWAP_LOCK="$AGENT.lock" FAKE_SWAP_DONE="$TMP_ROOT/swapped" "$SCRIPT" reset 2>&1) || RC=$?
+  assert_equals 1 "$RC" "reset refuses when the lock holder changes during reclaim"
+  assert_equals "5000911" "$(cat "$AGENT.lock/pid")" "reclaim preserves the new live holder"
+  assert_absent "$AGENT.lock.reclaim" "reclaim releases its mutex after seeing the change"
+  assert_present "$AGENT/keep" "reset leaves the profile intact"
+  assert_equals "" "$(cat "$SIGNALS")" "a changed lock holder causes no signals"
+  pass "reclaim leaves a newly live lock holder untouched"
+}
+
+test_live_reclaim_mutex_blocks_stale_recovery() {
+  fresh
+  mkdir "$AGENT.lock" "$AGENT.lock.reclaim"
+  printf '5000912\n' > "$AGENT.lock/pid"
+  printf '5000913\n' > "$AGENT.lock.reclaim/pid"
+  row "5000913 5000001 /sbin/launchd"
+  : > "$AGENT/keep"
+  run reset
+  assert_equals 1 "$RC" "reset waits then refuses a live reclaim holder"
+  assert_present "$AGENT.lock/pid" "reset preserves the main lock"
+  assert_equals "5000913" "$(cat "$AGENT.lock.reclaim/pid")" "reset preserves the live reclaim mutex"
+  assert_present "$AGENT/keep" "reset leaves the profile intact"
+  assert_equals "" "$(cat "$SIGNALS")" "a live reclaim mutex causes no signals"
+  pass "live reclaim mutex blocks stale-lock recovery"
+}
+
+test_dead_reclaim_mutex_is_recovered() {
+  fresh
+  mkdir "$AGENT.lock" "$AGENT.lock.reclaim"
+  printf '5000914\n' > "$AGENT.lock/pid"
+  printf '5000915\n' > "$AGENT.lock.reclaim/pid"
+  : > "$AGENT/keep"
+  run reset
+  assert_equals 0 "$RC" "reset recovers a dead reclaim holder"
+  assert_absent "$AGENT.lock.reclaim" "reset clears the stale reclaim mutex"
+  assert_absent "$AGENT.lock" "reset releases the main lock"
+  assert_absent "$AGENT/keep" "reset wipes after reclaiming"
+  pass "dead reclaim mutex is recovered"
 }
 
 test_reset_kills_a_browser_that_ignores_term() {
@@ -490,6 +541,9 @@ fm_test_run \
   test_live_lock_holder_blocks_acting_commands \
   test_stale_lock_is_reclaimed_and_released \
   test_incomplete_lock_is_never_reclaimed \
+  test_reclaim_rechecks_a_changed_lock_holder \
+  test_live_reclaim_mutex_blocks_stale_recovery \
+  test_dead_reclaim_mutex_is_recovered \
   test_reset_kills_a_browser_that_ignores_term \
   test_reset_kills_a_selected_helper_after_its_browser_exits \
   test_reset_skips_a_pid_whose_arguments_changed \

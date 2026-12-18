@@ -58,6 +58,10 @@
 # its pid file records the holder. A dead recorded holder is reclaimed once.
 # A live holder or an incomplete lock is left intact and waited on for up to
 # FM_AGENT_CHROME_WAIT seconds. Dry-run and plist do not take the lock.
+# Stale-lock reclamation uses a sibling mkdir mutex. Its holder is recorded
+# and a dead holder can be reclaimed after a second read. ponytail: the pid
+# or directory can change between that last read and removal; mkdir and pid
+# files cannot make stale reclamation fully atomic.
 #
 # Live and test modes: `reset` (without --dry-run) and `start` act on real
 # processes and the real agent root only when FM_AGENT_CHROME_PRODUCTION=1;
@@ -117,6 +121,7 @@ else
 fi
 MARKER=.fm-agent-chrome
 LOCK="$AGENT_ROOT.lock"
+RECLAIM_LOCK="$LOCK.reclaim"
 
 # require_mode: allow an acting command only in live mode or in a complete
 # test mode (see the header).
@@ -162,14 +167,30 @@ check_root() {
   fi
 }
 
+lock_pid() {
+  [ -f "$1/pid" ] && [ ! -L "$1/pid" ] || return 0
+  /bin/cat "$1/pid" 2>/dev/null
+}
+
+pid_alive() {
+  [ -n "$("$PS" -o pid= -p "$1" 2>&1)" ]
+}
+
+release_reclaim_lock() {
+  [ "$(lock_pid "$RECLAIM_LOCK")" = "$$" ] || return 0
+  /bin/rm -f "$RECLAIM_LOCK/pid"
+  /bin/rmdir "$RECLAIM_LOCK"
+}
+
 release_lock() {
+  release_reclaim_lock
   [ "$(/bin/cat "$LOCK/pid" 2>/dev/null)" = "$$" ] || return 0
   /bin/rm -f "$LOCK/pid"
   /bin/rmdir "$LOCK"
 }
 
 acquire_lock() {
-  local holder alive waited=0 reclaimed=0
+  local holder observed reclaim_holder waited=0 reclaimed=0
   check_path "${LOCK%/*}"
   /bin/mkdir -p "${LOCK%/*}" || die "could not create the agent Chrome lock parent"
   while :; do
@@ -183,18 +204,38 @@ acquire_lock() {
       return 0
     fi
     [ -d "$LOCK" ] && [ ! -L "$LOCK" ] || die "refusing agent Chrome lock at $LOCK"
-    holder=
-    if [ -f "$LOCK/pid" ] && [ ! -L "$LOCK/pid" ]; then
-      holder=$(/bin/cat "$LOCK/pid" 2>/dev/null)
-    fi
+    holder=$(lock_pid "$LOCK")
     case "$holder" in
       '' | *[!0-9]*) ;;
       *)
-        alive=$("$PS" -o pid= -p "$holder" 2>&1)
-        if [ -z "$alive" ] && [ "$reclaimed" = 0 ]; then
-          /bin/rm -f "$LOCK/pid" && /bin/rmdir "$LOCK" || die "could not reclaim stale agent Chrome lock at $LOCK"
-          reclaimed=1
-          continue
+        if ! pid_alive "$holder" && [ "$reclaimed" = 0 ]; then
+          if /bin/mkdir "$RECLAIM_LOCK" 2>/dev/null; then
+            if ! printf '%s\n' "$$" > "$RECLAIM_LOCK/pid"; then
+              /bin/rm -f "$RECLAIM_LOCK/pid"
+              /bin/rmdir "$RECLAIM_LOCK"
+              die "could not record the agent Chrome reclaim holder"
+            fi
+            trap release_lock EXIT
+            observed=$(lock_pid "$LOCK")
+            if [ "$observed" = "$holder" ] && ! pid_alive "$observed"; then
+              /bin/rm -f "$LOCK/pid" && /bin/rmdir "$LOCK" || die "could not reclaim stale agent Chrome lock at $LOCK"
+            fi
+            release_reclaim_lock
+            reclaimed=1
+            continue
+          fi
+          [ -d "$RECLAIM_LOCK" ] && [ ! -L "$RECLAIM_LOCK" ] || die "refusing agent Chrome reclaim lock at $RECLAIM_LOCK"
+          reclaim_holder=$(lock_pid "$RECLAIM_LOCK")
+          case "$reclaim_holder" in
+            '' | *[!0-9]*) ;;
+            *)
+              if ! pid_alive "$reclaim_holder" &&
+                [ "$(lock_pid "$RECLAIM_LOCK")" = "$reclaim_holder" ] && ! pid_alive "$reclaim_holder"; then
+                /bin/rm -f "$RECLAIM_LOCK/pid" && /bin/rmdir "$RECLAIM_LOCK" ||
+                  die "could not reclaim stale agent Chrome reclaim lock at $RECLAIM_LOCK"
+              fi
+              ;;
+          esac
         fi
         ;;
     esac
