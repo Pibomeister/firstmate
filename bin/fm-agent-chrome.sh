@@ -143,9 +143,8 @@ check_root() {
   done
   resolved=$(CDPATH='' cd -P -- "$probe" && pwd -P) || die "refusing root '$root': cannot resolve '$probe'"
   [ "$resolved" = "$probe" ] || die "refusing root '$root': '$probe' resolves through a symlink to '$resolved'"
-  [ ! -L "$root/$MARKER" ] || die "refusing root '$root': its $MARKER marker is a symlink"
   [ ! -e "$root/$MARKER" ] || [ -n "$(/usr/bin/find "$root/$MARKER" -prune -type f -links 1)" ] ||
-    die "refusing root '$root': its $MARKER marker is not a regular file with one link"
+    die "refusing root '$root': its $MARKER marker is not a regular file with one link (a symlink is not)"
   if [ -e "$root" ]; then
     [ -f "$root/$MARKER" ] || [ -z "$(/bin/ls -A "$root")" ] ||
       die "refusing root '$root': not empty and has no $MARKER marker"
