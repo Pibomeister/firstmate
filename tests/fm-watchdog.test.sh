@@ -49,7 +49,7 @@ test_tmux_endpoint_is_read_on_its_recorded_server() {
   # The body runs in a subshell whose EXIT trap stops both private servers and
   # restores the fake tmux even when an assertion fails.
   (
-  local sd sh sock dflt pid start out
+  local sd sh sock dflt pid start out f pane
   # AF_UNIX paths cap near 104 bytes, so the sockets live under a short /tmp dir.
   sd=$(mktemp -d /tmp/fm-wdsk.XXXXXX) || fail "mktemp for the socket dir failed"
   sd=$(cd -P -- "$sd" && pwd -P)
@@ -92,8 +92,37 @@ test_tmux_endpoint_is_read_on_its_recorded_server() {
   assert_equals "tmux %0 $sock" \
     "$(for k in backend target tmux_socket; do sed -n "s/^$k=//p" "$sh/state/watchdog/captain"; done | tr '\n' ' ' | sed 's/ $//')" \
     "pickup records the captain's server socket"
+  # The watchdog acts on the recorded server too. Both servers get a %1 that
+  # shows the same dismissable survey and logs the key it receives; the lock
+  # names the captain server's %1, so only that pane may get the key.
+  for f in captain default; do
+    cat > "$sd/$f-agent.sh" <<SH
+#!/usr/bin/env bash
+printf 'work output\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n'
+stty -echo raw
+dd bs=1 count=1 of="$sd/$f-key" 2>/dev/null
+stty sane -echo
+clear
+printf '> \n'
+exec sleep 300
+SH
+    chmod +x "$sd/$f-agent.sh"
+  done
+  pane=$(tx -S "$sock" new-window -d -P -F '#{pane_id}' "$sd/captain-agent.sh")
+  assert_equals %1 "$pane" "the captain server's survey pane is %1"
+  assert_equals %1 "$(tx new-window -d -P -F '#{pane_id}' "$sd/default-agent.sh")" "the default server's survey pane is also %1"
+  sleep 0.5
+  pid=$(tx -S "$sock" display-message -p -t %1 '#{pane_pid}')
+  start=$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$pid")
+  printf '%s\n' "$pid" > "$sh/state/.lock"
+  printf 'sess\nanchor_pid=%s\nanchor_start=%s\nbackend=tmux\nterminal=%%1\nworktree=%s\ntmux_socket=%s\n' \
+    "$pid" "$start" "$sh" "$sock" > "$sh/state/.lock-session"
+  printf 'mode=act\nkey-settle-secs=1\nmodels=\nquota-guard=off\nmemory-guard=off\n' > "$sh/config/watchdog"
+  (unset TMUX TMUX_PANE; TMUX_TMPDIR="$sd" FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER=empty FM_HOME="$sh" bash "$WD" once >/dev/null 2>&1)
+  [ -s "$sd/captain-key" ] || fail "the dialog key must reach the captain server's %1: $(cat "$sh/state/watchdog/ledger.tsv" 2>/dev/null)"
+  [ ! -s "$sd/default-key" ] || fail "the default server's %1 must get no key, got: $(cat "$sd/default-key")"
   ) || exit 1
-  pass "a tmux endpoint is read on the server its record names"
+  pass "a tmux endpoint is read and acted on on the server its record names"
 }
 
 restore_fake_tmux() {
