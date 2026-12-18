@@ -39,6 +39,57 @@ done
 PATH="$FAKEBIN:$PATH"
 export PATH
 
+# A tmux pane id addresses a pane only on its own server, and every server
+# numbers its panes from %0. Here two private servers each hold a %0: the
+# captain's, and the test's own default (TMUX_TMPDIR, never the user's). The
+# watchdog reads the primary's pane on the server its session lock records,
+# keeps its own default server when none is recorded, drops an endpoint whose
+# recorded socket it cannot address, and pickup records the socket.
+test_tmux_endpoint_is_read_on_its_recorded_server() {
+  local T H sock dflt pid start out
+  # AF_UNIX paths cap near 104 bytes, so the sockets live under a short /tmp dir.
+  T=$(mktemp -d /tmp/fm-wdsk.XXXXXX) || fail "mktemp for the socket dir failed"
+  T=$(cd -P -- "$T" && pwd -P)
+  sock="$T/captain.sock"
+  dflt="$T/tmux-$(id -u)/default"
+  H="$T/home"
+  mkdir -p "$H/state" "$H/config" "$H/data"
+  printf 'mode=report\n' > "$H/config/watchdog"
+  printf '#!/usr/bin/env bash\nexec %q -f /dev/null "$@"\n' "$REAL_TMUX" > "$FAKEBIN/tmux"
+  chmod +x "$FAKEBIN/tmux"
+  tx() { env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$T" tmux "$@"; }
+  tx -S "$sock" new-session -d -x 120 -y 30 "printf 'To continue, enter the verification code sent to your phone:\n'; sleep 300"
+  tx new-session -d -x 120 -y 30 "printf 'plain shell output\n'; sleep 300"
+  [ "$(tx display-message -p -t %0 '#{socket_path}')" = "$dflt" ] || fail "the default server must hold its own %0"
+  pid=$(tx -S "$sock" display-message -p -t %0 '#{pane_pid}')
+  printf '%s\n' "$pid" > "$H/state/.lock"
+  start=$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$pid")
+  printf 'sess\nanchor_pid=%s\nanchor_start=%s\nbackend=tmux\nterminal=%%0\nworktree=%s\n' "$pid" "$start" "$H" > "$T/side"
+  wd_scan_socket() { (unset TMUX TMUX_PANE; TMUX_TMPDIR="$T" FM_HOME="$H" bash "$WD" scan 2>&1); }
+  sleep 1
+  { cat "$T/side"; printf 'tmux_socket=%s\n' "$sock"; } > "$H/state/.lock-session"
+  out=$(wd_scan_socket)
+  assert_contains "$out" "endpoint=tmux:%0" "the lock's tmux endpoint is observed: $out"
+  assert_contains "$out" "human_step=verification-code" "the pane is read on the recorded server: $out"
+  cp "$T/side" "$H/state/.lock-session"
+  out=$(wd_scan_socket)
+  assert_contains "$out" "human_step=none" "with no recorded socket the default server's %0 is read: $out"
+  { cat "$T/side"; printf 'tmux_socket=relative.sock\n'; } > "$H/state/.lock-session"
+  out=$(wd_scan_socket)
+  assert_contains "$out" "endpoint=none:none" "a socket that cannot be addressed drops the endpoint: $out"
+  { cat "$T/side"; printf 'tmux_socket=%s\n' "$sock"; } > "$H/state/.lock-session"
+  (unset FM_SUPERVISOR_TARGET FM_SUPERVISOR_BACKEND; TMUX="$sock,1,0" TMUX_PANE=%0 TMUX_TMPDIR="$T" FM_HOME="$H" bash "$WD" pickup abc123 >/dev/null 2>&1) \
+    || fail "pickup failed"
+  assert_equals "tmux %0 $sock" \
+    "$(for k in backend target tmux_socket; do sed -n "s/^$k=//p" "$H/state/watchdog/captain"; done | tr '\n' ' ' | sed 's/ $//')" \
+    "pickup records the captain's server socket"
+  tx -S "$sock" kill-server 2>/dev/null || true
+  tx -S "$dflt" kill-server 2>/dev/null || true
+  restore_fake_tmux
+  rm -rf "$T"
+  pass "a tmux endpoint is read on the server its record names"
+}
+
 restore_fake_tmux() {
   cat > "$FAKEBIN/tmux" <<REST
 #!/usr/bin/env bash
@@ -9814,4 +9865,5 @@ fm_test_run \
   test_daemon_codex_active_turn_refuses_restart_and_close \
   test_daemon_codex_foreign_worktree_and_unconfirmed_owner_refuse \
   test_daemon_codex_heartbeat_frozen_recovers_via_endpoint_close \
-  test_daemon_codex_failed_endpoint_close_fails_closed
+  test_daemon_codex_failed_endpoint_close_fails_closed \
+  test_tmux_endpoint_is_read_on_its_recorded_server

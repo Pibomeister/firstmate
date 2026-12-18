@@ -228,15 +228,23 @@ context_epoch_same() {
 }
 
 read_handle() {
+  local socket
   BACKEND=$(sed -n 's/^backend=//p' "$STATE/captain-handle" 2>/dev/null | head -n 1)
   TARGET=$(sed -n 's/^target=//p' "$STATE/captain-handle" 2>/dev/null | head -n 1)
-  [ -n "$BACKEND" ] && [ -n "$TARGET" ]
+  [ -n "$BACKEND" ] && [ -n "$TARGET" ] || return 1
+  # A tmux handle is read and rung only on the server it records
+  # (bin/fm-supervisor-target-lib.sh owns the tmux_socket field).
+  socket=$(sed -n 's/^tmux_socket=//p' "$STATE/captain-handle" 2>/dev/null | head -n 1)
+  [ "$BACKEND" = tmux ] && [ -n "$socket" ] || return 0
+  fm_address_tmux_socket "$socket"
 }
 
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh" >/dev/null 2>&1 || finish failed "bin/fm-backend.sh could not be loaded"
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh" >/dev/null 2>&1 || finish failed "bin/fm-task-inbox-lib.sh could not be loaded"
+# shellcheck source=bin/fm-supervisor-target-lib.sh
+. "$SCRIPT_DIR/fm-supervisor-target-lib.sh" >/dev/null 2>&1 || finish failed "bin/fm-supervisor-target-lib.sh could not be loaded"
 if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_RESUME_DOORBELL_TEST_LIB:-}" ]; then
   # shellcheck source=/dev/null
   . "$FM_RESUME_DOORBELL_TEST_LIB" || finish failed "the test seam library could not be loaded"

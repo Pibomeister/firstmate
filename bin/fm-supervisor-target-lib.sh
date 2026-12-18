@@ -323,3 +323,37 @@ discover_supervisor_backend() {
   printf '%s' "$FM_SUPERVISOR_BACKEND_DEFAULT"
   return 1
 }
+
+# A tmux pane id such as %0 names a pane only within one tmux server, and every
+# server numbers its panes from %0, so a recorded tmux endpoint is an address
+# only together with its server's socket. The writers of the captain's address
+# (bin/fm-lock.sh's state/.lock-session, bin/fm-order.sh's state/captain-handle,
+# and bin/fm-watchdog.sh's state/watchdog/captain) record that socket as
+# tmux_socket=, and a reader outside the captain's pane addresses it through
+# fm_address_tmux_socket before any tmux call on the recorded target.
+
+# fm_tmux_socket_token_ok <path>: an absolute socket path that can be carried
+# in $TMUX and in a key=value record (no comma, tab, or line break).
+fm_tmux_socket_token_ok() {
+  case "$1" in /?*) ;; *) return 1 ;; esac
+  case "$1" in *,* | *$'\t'* | *$'\n'* | *$'\r'*) return 1 ;; esac
+  return 0
+}
+
+# discover_supervisor_tmux_socket: the socket of the tmux server this process's
+# pane belongs to, read from $TMUX. Prints nothing and returns 1 outside tmux or
+# when $TMUX does not name a usable socket path.
+discover_supervisor_tmux_socket() {
+  [ -n "${TMUX:-}" ] || return 1
+  fm_tmux_socket_token_ok "${TMUX%%,*}" || return 1
+  printf '%s\n' "${TMUX%%,*}"
+}
+
+# fm_address_tmux_socket <socket>: make this shell's bare `tmux` calls address
+# <socket>, the way they would from a pane on that server. Exports TMUX, so
+# callers scope it to a subshell or one subject. Returns 1 and changes nothing
+# for an unusable path.
+fm_address_tmux_socket() {
+  fm_tmux_socket_token_ok "$1" || return 1
+  export TMUX="$1,0,0"
+}
