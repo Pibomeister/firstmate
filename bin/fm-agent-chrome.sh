@@ -125,7 +125,14 @@ LOCK="$AGENT_ROOT.lock"
 # require_mode: allow an acting command only in live mode or in a complete
 # test mode (see the header).
 require_mode() {
-  local test_root
+  local test_root cmd
+  # acquire_lock changes the working directory, so every command must be absolute.
+  for cmd in "$CHROME_BIN" "$CURL" "$LSOF" "$PS" "$KILL"; do
+    case "$cmd" in
+      '' | /*) ;;
+      *) die "refusing: command path '$cmd' must be absolute" ;;
+    esac
+  done
   [ "$PRODUCTION" = 1 ] && return 0
   [ "$PRODUCTION" = 0 ] || die "refusing: FM_AGENT_CHROME_PRODUCTION must be 1 or unset"
   test_root=${FM_AGENT_CHROME_TEST_ROOT:-}

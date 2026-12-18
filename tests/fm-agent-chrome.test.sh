@@ -331,6 +331,13 @@ test_acting_commands_need_live_or_test_mode() {
   assert_equals 1 "$RC" "reset refuses a malformed live flag"
   assert_present "$AGENT/keep" "a refused command never wipes"
   assert_equals "" "$(cat "$SIGNALS")" "a refused command signals nothing"
+  RC=0
+  OUT=$(HOME="$H" FM_AGENT_CHROME_BIN=./chrome "$SCRIPT" start 2>&1) || RC=$?
+  assert_equals 1 "$RC" "start refuses a relative Chrome path"
+  assert_contains "$OUT" "must be absolute" "the refusal names the relative path"
+  RC=0
+  OUT=$(HOME="$H" FM_AGENT_CHROME_KILL=kill "$SCRIPT" reset 2>&1) || RC=$?
+  assert_equals 1 "$RC" "reset refuses a relative injected kill"
   pass "acting commands run only live or in a complete test mode"
 }
 
