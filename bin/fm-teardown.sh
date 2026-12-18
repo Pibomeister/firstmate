@@ -377,7 +377,8 @@
 #     the user's tmux socket directory), or a process that cannot be
 #     classified, is spared even when its working directory is there,
 #     because a tmux server keeps the directory of the client that first
-#     started it and hosts every lane's panes.
+#     started it and hosts every lane's panes. Without lsof nothing can be
+#     identified, so the reap is skipped with a warning and signals nothing.
 #     Idempotent: nothing left to find is a silent no-op.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
@@ -2779,72 +2780,6 @@ $dir_pids"
   TASK_PIDS=$(printf '%s\n' "$pids" | grep -E '^[0-9]+$' | sort -un || true)
 }
 
-# task_pgid_has_no_tmux <pgid>: 0 only when ps lists the group's members and
-# none of them is a tmux process.
-task_pgid_has_no_tmux() {  # <pgid>
-  local table pid pgid comm
-  table=$(ps -A -o pid= -o pgid= -o comm= 2>/dev/null) || return 1
-  [ -n "$table" ] || return 1
-  while read -r pid pgid comm; do
-    [ "$pgid" = "$1" ] || continue
-    case "${comm##*/}" in tmux|tmux:*) return 1 ;; esac
-  done <<EOF
-$table
-EOF
-  return 0
-}
-
-reap_task_backend_process_group() {  # <label>
-  local label=$1 leader leader_start pgid current_pgid own_pgid
-  if [ "$BACKEND" != tmux ]; then
-    echo "warning: lsof is unavailable; cannot resolve a process-group fallback for $BACKEND task $ID" >&2
-    return 0
-  fi
-  leader=$(tmux display-message -p -t "$T" '#{pane_pid}' 2>/dev/null) || leader=""
-  case "$leader" in ''|*[!0-9]*)
-    echo "warning: lsof is unavailable; cannot resolve the tmux pane process group for $ID" >&2
-    return 0
-    ;;
-  esac
-  leader_start=$(task_process_identity "$leader") || {
-    echo "warning: lsof is unavailable; cannot identify the tmux pane process group for $ID" >&2
-    return 0
-  }
-  pgid=$(ps -o pgid= -p "$leader" 2>/dev/null) || pgid=""
-  pgid=$(printf '%s' "$pgid" | tr -d '[:space:]')
-  case "$pgid" in ''|*[!0-9]*|0|1)
-    echo "warning: lsof is unavailable; cannot resolve the tmux pane process group for $ID" >&2
-    return 0
-    ;;
-  esac
-  own_pgid=$(ps -o pgid= -p "$$" 2>/dev/null) || own_pgid=""
-  own_pgid=$(printf '%s' "$own_pgid" | tr -d '[:space:]')
-  if [ "$pgid" = "$own_pgid" ]; then
-    echo "warning: lsof is unavailable; refusing to signal teardown's own process group for $ID" >&2
-    return 0
-  fi
-  task_process_identity_matches "$leader" "$leader_start" || return 0
-  current_pgid=$(ps -o pgid= -p "$leader" 2>/dev/null) || current_pgid=""
-  current_pgid=$(printf '%s' "$current_pgid" | tr -d '[:space:]')
-  [ "$current_pgid" = "$pgid" ] || return 0
-  # Without lsof a socket holder cannot be recognized, but a tmux process can:
-  # leave the whole group alone when any member is one, or when the group's
-  # members cannot be listed.
-  if ! task_pgid_has_no_tmux "$pgid"; then
-    echo "warning: lsof is unavailable; not signalling process group $pgid for $ID because it holds a tmux process or its members cannot be listed" >&2
-    return 0
-  fi
-  echo "teardown: reaping leaked $label process group for $ID: $pgid" >&2
-  kill -TERM -- "-$pgid" 2>/dev/null || true
-  sleep 1
-  if task_process_identity_matches "$leader" "$leader_start" \
-     && [ "$(ps -o pgid= -p "$leader" 2>/dev/null | tr -d '[:space:]')" = "$pgid" ] \
-     && kill -0 -- "-$pgid" 2>/dev/null; then
-    echo "teardown: force-killing leaked $label process group for $ID: $pgid" >&2
-    kill -KILL -- "-$pgid" 2>/dev/null || true
-  fi
-}
-
 # task_terminal_server <pid>: 0 when the process is a tmux server or client,
 # or holds a Unix socket in this user's tmux socket directory
 # (${TMUX_TMPDIR:-/tmp}/tmux-<uid>); 1 when it is neither; 2 when either
@@ -2922,15 +2857,15 @@ EOF
 # first, then KILL after a short grace period for anything still alive; a
 # process that exits on its own between the two passes is simply absent from
 # the recheck. A terminal server (task_terminal_server), or a process it
-# cannot classify, is never signalled and does not block removal. A missing
-# lsof uses the backend process-group fallback, which leaves a group holding a
-# tmux process alone; an lsof scan error refuses before destructive teardown.
+# cannot classify, is never signalled and does not block removal. Without lsof
+# no process can be identified, so the reap is skipped with a warning; an lsof
+# scan error refuses before destructive teardown.
 reap_task_worktree_processes() {  # <label> <dir>...
   local label=$1 pids pid identity current_pids i pass=1 max_passes=3
   local -a tracked_pids tracked_identities remaining_pids remaining_identities
   shift
   if ! command -v lsof >/dev/null 2>&1; then
-    reap_task_backend_process_group "$label"
+    echo "warning: lsof is unavailable; skipping the leaked $label process reap for $ID because no process can be identified" >&2
     return 0
   fi
   while [ "$pass" -le "$max_passes" ]; do
