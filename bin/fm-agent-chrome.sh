@@ -52,7 +52,8 @@
 # including into the user's Chrome directory; and the root must be absent,
 # empty, or carry the `.fm-agent-chrome` marker that start and reset write,
 # which must be a regular file with one link (never a symlink or hard link
-# into another directory). A refused root exits 1 and touches nothing.
+# into another directory). A refused root exits 1 without signalling a
+# process or modifying the root; an acting command may create its lock parent.
 # Acting start and reset hold a mkdir lock at <agent-root>.lock from root
 # validation through launch or wipe. The lock sits outside the wiped root;
 # its pid file records the holder. A dead recorded holder is reclaimed once.
