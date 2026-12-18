@@ -1,0 +1,8 @@
+ok - fm-test-queue.sh: busy status stays readable and cleanup waits for the first alarm
+ok - fm-test-queue.sh: one long-holder alarm is recorded once and the sleeper stays alive
+ok - fm-test-queue.sh: an admission check records one long-holder alarm and leaves the holder running
+ok - fm-test-queue.sh: saturation alarms once when every served slot is old and a ticket is waiting
+ok - fm-test-queue.sh: a lock left by a dead process is broken
+ok - fm-test-queue.sh: a signal releases the ticket and the slot
+ok - fm-test-queue.sh: a run nested inside a served run does not take a second ticket
+ok - fm-test-queue.sh: a wait limit that passes during admission is checked again before the ticket is served

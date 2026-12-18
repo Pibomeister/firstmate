@@ -1,0 +1,666 @@
++ set -u
+++ dirname tests/.fm-test-queue-focus.sh
++ . tests/lib.sh
+++ '[' -n '' ']'
+++ FM_TEST_LIB_SOURCED=1
+++ umask 022
++++ dirname tests/lib.sh
+++ . tests/git-config-helpers.sh
++++ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
++++ GIT_CONFIG_GLOBAL=/dev/null
++++ GIT_CONFIG_NOSYSTEM=1
++++ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+++ export FM_GATE_REFUSE_BYPASS=1
+++ FM_GATE_REFUSE_BYPASS=1
+++ export FM_TEST_SEAM=1
+++ FM_TEST_SEAM=1
+++ export FM_HEARTBEAT_BIN=true
+++ FM_HEARTBEAT_BIN=true
+++ export FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
+++ FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
+++ unset FM_TASK_ID
+++ unset FM_HOME
+++ unset TASKS_AXI_FILE TASKS_AXI_BACKEND
+++ unset REX_SESSION REX_BLOCK
+++ unset ORCA_TERMINAL_HANDLE
+++ '[' 0 '!=' 1 ']'
+++ fm_test_scrub_ambient_env
+++ local name
+++ IFS=
+++ read -r name
++++ compgen -e
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ unset -v -- CLAUDE_DISABLE_PATH_WARNING
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++++ dirname tests/lib.sh
++++ cd tests/..
++++ pwd
+++ ROOT={run-worktree}
++++ fm_test_tmpdir
++++ local base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/ physical
++++ base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -n /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T ']'
++++ case "$base" in
+++++ CDPATH=
+++++ cd -- /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++++ pwd -P
++++ physical=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.git ']'
++++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ FM_TEST_TMPDIR=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ FM_TEST_CLEANUP_DIRS=()
++++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-cleanup.63830.XXXXXX
+++ FM_TEST_CLEANUP_REGISTRY=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-cleanup.63830.z1hm8r
++++ fm_test_pid_identity 63830
++++ local pid=63830
++++ FM_STATE_OVERRIDE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ bash -c '. "$1"; fm_pid_identity "$2"' _ {run-worktree}/bin/fm-wake-lib.sh 63830
+++ FM_TEST_OWNER_IDENTITY='Thu Dec 17 21:35:37 2026     bash -x tests/.fm-test-queue-focus.sh'
++++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.63830.XXXXXX
+++ FM_TEST_PROCEVENT_REGISTRY=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.63830.FymH0n
++++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.63830.XXXXXX
+++ FM_TEST_WATCHER_REGISTRY=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.63830.Y0NEMv
+++ FM_TEST_STUB_MAX_BLOCK_SECONDS=120
+++ export FM_TEST_STUB_MAX_BLOCK_SECONDS
+++ FM_TEST_SUITE_PID=63830
+++ export FM_TEST_SUITE_PID
+++ trap fm_test_cleanup EXIT
+++ trap 'fm_test_cleanup; exit 130' INT
+++ trap 'fm_test_cleanup; exit 143' TERM
+++ trap 'fm_test_cleanup; exit 129' HUP
+++ trap 'fm_test_cleanup; exit 131' QUIT
+++ FM_TEST_ORPHAN_MAX_AGE_SECONDS=3600
+++ '[' 0 '!=' 1 ']'
+++ fm_test_reap_orphans
+++ local marker dir mtime now owner_pid owner_identity current_identity
++++ date +%s
+++ now=1797543337
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.0g5uXP/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.0g5uXP/.fm-test-fixture
+++ owner_pid=98578
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.0g5uXP/.fm-test-fixture
+++ owner_identity='Thu Dec 17 21:07:34 2026     bash tests/fm-hung-ladder.test.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 98578
+++ current_identity='Thu Dec 17 21:07:34 2026     bash tests/fm-hung-ladder.test.sh'
+++ '[' -n 'Thu Dec 17 21:07:34 2026     bash tests/fm-hung-ladder.test.sh' ']'
+++ '[' 'Thu Dec 17 21:07:34 2026     bash tests/fm-hung-ladder.test.sh' = 'Thu Dec 17 21:07:34 2026     bash tests/fm-hung-ladder.test.sh' ']'
+++ continue
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.3Omc0D/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.3Omc0D/.fm-test-fixture
+++ owner_pid=97728
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.3Omc0D/.fm-test-fixture
+++ owner_identity='Thu Dec 17 21:07:33 2026     bash tests/fm-hung-ladder.test.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 97728
+++ current_identity='Thu Dec 17 21:07:33 2026     bash tests/fm-hung-ladder.test.sh'
+++ '[' -n 'Thu Dec 17 21:07:33 2026     bash tests/fm-hung-ladder.test.sh' ']'
+++ '[' 'Thu Dec 17 21:07:33 2026     bash tests/fm-hung-ladder.test.sh' = 'Thu Dec 17 21:07:33 2026     bash tests/fm-hung-ladder.test.sh' ']'
+++ continue
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7nJL9C/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7nJL9C/.fm-test-fixture
+++ owner_pid=6962
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7nJL9C/.fm-test-fixture
+++ owner_identity='Thu Dec 17 21:17:51 2026     bash tests/fm-test-queue.test.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 6962
+++ current_identity=
+++ current_identity=
+++ '[' -n 'Thu Dec 17 21:17:51 2026     bash tests/fm-test-queue.test.sh' ']'
+++ '[' '' = 'Thu Dec 17 21:17:51 2026     bash tests/fm-test-queue.test.sh' ']'
++++ stat -c %Y /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7nJL9C/.fm-test-fixture
++++ stat -f %m /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7nJL9C/.fm-test-fixture
+++ mtime=1797542277
+++ '[' 1060 -ge 3600 ']'
+++ continue
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.mnl0Em/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.mnl0Em/.fm-test-fixture
+++ owner_pid=92804
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.mnl0Em/.fm-test-fixture
+++ owner_identity='Thu Dec 17 21:34:28 2026     bash tests/.fm-test-queue-focus.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 92804
+++ current_identity=
+++ current_identity=
+++ '[' -n 'Thu Dec 17 21:34:28 2026     bash tests/.fm-test-queue-focus.sh' ']'
+++ '[' '' = 'Thu Dec 17 21:34:28 2026     bash tests/.fm-test-queue-focus.sh' ']'
++++ stat -c %Y /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.mnl0Em/.fm-test-fixture
++++ stat -f %m /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.mnl0Em/.fm-test-fixture
+++ mtime=1797543269
+++ '[' 68 -ge 3600 ']'
+++ continue
+++ FM_TEST_AUTHOR_META=(harness=claude model=claude-test-author)
+++ fm_test_tmproot fm-test-queue
+++ local prefix=fm-test-queue root tmp_base
++++ fm_test_tmpdir
++++ local base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/ physical
++++ base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -n /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T ']'
++++ case "$base" in
+++++ CDPATH=
+++++ cd -- /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++++ pwd -P
++++ physical=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.git ']'
++++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ tmp_base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ tmp_base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ mktemp -d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.XXXXXX
+++ root=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi
++++ cd -P -- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi
++++ pwd -P
+++ root=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi
+++ printf '%s\n%s\n' 63830 'Thu Dec 17 21:35:37 2026     bash -x tests/.fm-test-queue-focus.sh'
+++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi
+++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi
++ TMP_ROOT=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi
++ QUEUE={run-worktree}/bin/fm-test-queue.sh
++ QBASH=bash
++ CASE_PIDS=()
++ CASE_RELEASES=()
++ CASE_PID_FILES=()
++ trap 'reap_case_pids; fm_test_cleanup' EXIT
++ test_remote_incremental_manifest_and_uncertain_run
++ local saved_path=~/.factory/bin/droid-self-kill-guard:~/.factory/bin:~/.local/bin:/opt/homebrew/opt/openjdk@17/bin:~/Library/Android/sdk/platform-tools:~/Library/Android/sdk/emulator:~/.grok/bin:~/.kimi-code/bin:~/Library/pnpm:~/.bun/bin:~/Library/Python/3.9/bin:/Library/TeX/texbin:~/.local/bin:/opt/homebrew/opt/node@24/bin:~/.antigravity/antigravity/bin:/opt/homebrew/opt/node@24/bin:~/.local/bin:/opt/homebrew/opt/openjdk@17/bin:~/Library/Android/sdk/platform-tools:~/Library/Android/sdk/emulator:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Library/TeX/texbin:/opt/homebrew/bin:~/go/bin:~/.local/bin:~/.cargo/bin:~/bin:/opt/homebrew/sbin:/usr/local/sbin:~/.orbstack/bin:~/.lmstudio/bin out rc started elapsed mirror warm prepared
++ new_case offload-incremental
++ reap_case_pids
++ local p e age mtime
++ for p in '"${CASE_RELEASES[@]:-}"'
++ '[' -n '' ']'
++ for p in '"${CASE_PID_FILES[@]:-}"'
++ '[' -n '' ']'
++ continue
++ for e in '"${CASE_PIDS[@]:-}"'
++ p=
++ '[' -n '' ']'
++ continue
++ CASE_PIDS=()
++ CASE_PID_FILES=()
++ CASE_RELEASES=()
++ CASE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental
++ echo 1
++ export FM_TEST_QUEUE_DIR=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/spool
++ FM_TEST_QUEUE_DIR=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/spool
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/spool
++ export FM_TEST_QUEUE_LOAD_FILE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/load
++ FM_TEST_QUEUE_LOAD_FILE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/load
++ export FM_TEST_QUEUE_POLL=0.1
++ FM_TEST_QUEUE_POLL=0.1
++ export FM_TEST_SEAM=1
++ FM_TEST_SEAM=1
++ unset FM_TEST_QUEUE_SLOTS FM_TEST_QUEUE_LOAD_CEILING FM_TEST_QUEUE_HELD FM_TEST_QUEUE_REMOTE_DISABLE
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/fakebin
++ offload_fixture_repo /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo https://example.invalid/owner/firstmate.git
++ fm_git_init_commit /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo
++ local dir=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo init -q -b main
+++ basename /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo
++ printf '# %s\n' repo
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo add README.md
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo -c 'user.name=Firstmate Tests' -c user.email=tests@example.invalid commit -qm initial
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo remote add origin https://example.invalid/owner/firstmate.git
++ printf original
++ printf removed
++ printf 'ignored\n'
++ dd if=/dev/urandom of=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo/large bs=1048576 count=4
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo add .
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo -c user.name=Tests -c user.email=tests@example.invalid commit -qm fixture
++ printf 'slots=1\nload_ceiling=150\nremote_hosts=m3\n'
++ echo 9
++ echo 1
++ fake_remote_ssh /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/fakebin/ssh
++ cat
++ chmod +x /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/fakebin/ssh
++ cat
++ chmod +x /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/fakebin/rsync
++ export REAL_RSYNC
+++ command -v rsync
++ REAL_RSYNC=/usr/bin/rsync
++ export SSH_LOG=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/ssh.log
++ SSH_LOG=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/ssh.log
++ PATH=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/fakebin:~/.factory/bin/droid-self-kill-guard:~/.factory/bin:~/.local/bin:/opt/homebrew/opt/openjdk@17/bin:~/Library/Android/sdk/platform-tools:~/Library/Android/sdk/emulator:~/.grok/bin:~/.kimi-code/bin:~/Library/pnpm:~/.bun/bin:~/Library/Python/3.9/bin:/Library/TeX/texbin:~/.local/bin:/opt/homebrew/opt/node@24/bin:~/.antigravity/antigravity/bin:/opt/homebrew/opt/node@24/bin:~/.local/bin:/opt/homebrew/opt/openjdk@17/bin:~/Library/Android/sdk/platform-tools:~/Library/Android/sdk/emulator:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Library/TeX/texbin:/opt/homebrew/bin:~/go/bin:~/.local/bin:~/.cargo/bin:~/bin:/opt/homebrew/sbin:/usr/local/sbin:~/.orbstack/bin:~/.lmstudio/bin
++ printf committed
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo add committed
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo -c user.name=Tests -c user.email=tests@example.invalid commit -qm advance
++ printf changed
++ rm /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo/deleted
++ printf extra
++ printf secret
++ ln -s source /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo/link
++ chmod 755 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo/source
++ :
+++ date +%s
++ started=1797543348
++ warm=74131
++ track_pids 74131
++ local p
++ for p in '"$@"'
++ '[' -n 74131 ']'
++ CASE_PIDS+=("$p@$(case_pid_start "$p")")
+++ case_pid_start 74131
+++ TZ=UTC
+++ LC_ALL=C
+++ ps -p 74131 -o lstart=
+++ sed 's/^ *//; s/ *$//'
++ prepared=
++ kill -0 74131
++ grep -Fq 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.err
++ sleep 0.2
++ kill -0 74131
++ grep -Fq 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.err
++ sleep 0.2
++ kill -0 74131
++ grep -Fq 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.err
++ sleep 0.2
++ kill -0 74131
++ grep -Fq 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.err
++ sleep 0.2
++ kill -0 74131
++ grep -Fq 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.err
++ sleep 0.2
++ kill -0 74131
++ grep -Fq 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.err
++ sleep 0.2
++ kill -0 74131
++ grep -Fq 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.err
++ sleep 0.2
++ kill -0 74131
++ grep -Fq 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.err
++ sleep 0.2
++ kill -0 74131
++ grep -Fq 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.err
+++ date +%s
++ prepared=1797543351
++ break
++ wait 74131
++ '[' -n 1797543351 ']'
++ elapsed=3
+++ cat /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.out
++ out='changed|extra'
++ assert_equals 'changed|extra' 'changed|extra' 'warm manifest snapshot'
++ '[' 'changed|extra' = 'changed|extra' ']'
++ assert_grep 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.err 'warm prepare fell back locally'
++ grep -F -- 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/warm.err
++ '[' 3 -lt 30 ']'
++ python3 - /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/ssh.log.rsync
+++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/remote-home/.cache/firstmate/test-mirrors/a08d944e0fd98f065123ab7cd975cf269121c5bd4cc6bb6bd2cf1a797a72d6a6
++ mirror=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/remote-home/.cache/firstmate/test-mirrors/a08d944e0fd98f065123ab7cd975cf269121c5bd4cc6bb6bd2cf1a797a72d6a6
++ mkdir /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/remote-home/.cache/firstmate/test-mirrors/a08d944e0fd98f065123ab7cd975cf269121c5bd4cc6bb6bd2cf1a797a72d6a6/lock
++ out=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo
+++ cd /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo
+++ pwd -P
++ assert_equals /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo 'busy mirror did not run locally'
++ '[' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo = /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo ']'
++ '[' -d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/remote-home/.cache/firstmate/test-mirrors/a08d944e0fd98f065123ab7cd975cf269121c5bd4cc6bb6bd2cf1a797a72d6a6/lock ']'
++ rmdir /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/remote-home/.cache/firstmate/test-mirrors/a08d944e0fd98f065123ab7cd975cf269121c5bd4cc6bb6bd2cf1a797a72d6a6/lock
++ out=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo
+++ cd /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo
+++ pwd -P
++ assert_equals /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo 'manifest mismatch did not run locally'
++ '[' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo = /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/repo ']'
++ assert_grep 'no remote prepared' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/mismatch.err 'manifest mismatch was accepted'
++ grep -F -- 'no remote prepared' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/mismatch.err
++ rc=255
++ expect_code 255 255 'uncertain SSH result'
++ local expected=255 actual=255 'label=uncertain SSH result'
++ '[' 255 = 255 ']'
++ assert_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/ran 'uncertain remote execution retried locally'
++ '[' '!' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/ran ']'
++ assert_grep 'execution uncertain' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/uncertain.err 'uncertain scratch was not preserved'
++ grep -F -- 'execution uncertain' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/uncertain.err
++ python3 - /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-incremental/ssh.log.executions
++ PATH=~/.factory/bin/droid-self-kill-guard:~/.factory/bin:~/.local/bin:/opt/homebrew/opt/openjdk@17/bin:~/Library/Android/sdk/platform-tools:~/Library/Android/sdk/emulator:~/.grok/bin:~/.kimi-code/bin:~/Library/pnpm:~/.bun/bin:~/Library/Python/3.9/bin:/Library/TeX/texbin:~/.local/bin:/opt/homebrew/opt/node@24/bin:~/.antigravity/antigravity/bin:/opt/homebrew/opt/node@24/bin:~/.local/bin:/opt/homebrew/opt/openjdk@17/bin:~/Library/Android/sdk/platform-tools:~/Library/Android/sdk/emulator:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Library/TeX/texbin:/opt/homebrew/bin:~/go/bin:~/.local/bin:~/.cargo/bin:~/bin:/opt/homebrew/sbin:/usr/local/sbin:~/.orbstack/bin:~/.lmstudio/bin
++ pass 'fm-test-queue.sh: warm delta prepared in 3s; mismatch falls back and uncertain execution does not'
++ printf 'ok - %s\n' 'fm-test-queue.sh: warm delta prepared in 3s; mismatch falls back and uncertain execution does not'
+ok - fm-test-queue.sh: warm delta prepared in 3s; mismatch falls back and uncertain execution does not
++ test_remote_offload_hardening
++ local saved_path=~/.factory/bin/droid-self-kill-guard:~/.factory/bin:~/.local/bin:/opt/homebrew/opt/openjdk@17/bin:~/Library/Android/sdk/platform-tools:~/Library/Android/sdk/emulator:~/.grok/bin:~/.kimi-code/bin:~/Library/pnpm:~/.bun/bin:~/Library/Python/3.9/bin:/Library/TeX/texbin:~/.local/bin:/opt/homebrew/opt/node@24/bin:~/.antigravity/antigravity/bin:/opt/homebrew/opt/node@24/bin:~/.local/bin:/opt/homebrew/opt/openjdk@17/bin:~/Library/Android/sdk/platform-tools:~/Library/Android/sdk/emulator:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Library/TeX/texbin:/opt/homebrew/bin:~/go/bin:~/.local/bin:~/.cargo/bin:~/bin:/opt/homebrew/sbin:/usr/local/sbin:~/.orbstack/bin:~/.lmstudio/bin out mirror old_epoch sha
++ new_case offload-hardening
++ reap_case_pids
++ local p e age mtime
++ for p in '"${CASE_RELEASES[@]:-}"'
++ '[' -n '' ']'
++ for p in '"${CASE_PID_FILES[@]:-}"'
++ '[' -n '' ']'
++ continue
++ for e in '"${CASE_PIDS[@]:-}"'
++ p=74131
++ '[' -n 74131 ']'
++ '[' 74131 '!=' '74131@Thu Dec 17 21:35:48 2026' ']'
++ '[' -n 'Thu Dec 17 21:35:48 2026' ']'
+++ case_pid_start 74131
+++ TZ=UTC
+++ LC_ALL=C
+++ ps -p 74131 -o lstart=
+++ sed 's/^ *//; s/ *$//'
++ '[' '' = 'Thu Dec 17 21:35:48 2026' ']'
++ CASE_PIDS=()
++ CASE_PID_FILES=()
++ CASE_RELEASES=()
++ CASE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening
++ echo 1
++ export FM_TEST_QUEUE_DIR=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/spool
++ FM_TEST_QUEUE_DIR=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/spool
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/spool
++ export FM_TEST_QUEUE_LOAD_FILE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/load
++ FM_TEST_QUEUE_LOAD_FILE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/load
++ export FM_TEST_QUEUE_POLL=0.1
++ FM_TEST_QUEUE_POLL=0.1
++ export FM_TEST_SEAM=1
++ FM_TEST_SEAM=1
++ unset FM_TEST_QUEUE_SLOTS FM_TEST_QUEUE_LOAD_CEILING FM_TEST_QUEUE_HELD FM_TEST_QUEUE_REMOTE_DISABLE
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/fakebin
++ offload_fixture_repo /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo https://example.invalid/owner/firstmate.git
++ fm_git_init_commit /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo
++ local dir=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo init -q -b main
+++ basename /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo
++ printf '# %s\n' repo
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo add README.md
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo -c 'user.name=Firstmate Tests' -c user.email=tests@example.invalid commit -qm initial
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo remote add origin https://example.invalid/owner/firstmate.git
++ printf 'original-content\n'
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo add .
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo -c user.name=Tests -c user.email=tests@example.invalid commit -qm fixture
++ printf 'slots=1\nload_ceiling=150\nremote_hosts=m3\n'
++ echo 9
++ echo 1
++ fake_remote_ssh /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/fakebin/ssh
++ cat
++ chmod +x /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/fakebin/ssh
++ cat
++ chmod +x /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/fakebin/rsync
++ export REAL_RSYNC
+++ command -v rsync
++ REAL_RSYNC=/usr/bin/rsync
++ export SSH_LOG=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/ssh.log
++ SSH_LOG=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/ssh.log
++ PATH=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/fakebin:~/.factory/bin/droid-self-kill-guard:~/.factory/bin:~/.local/bin:/opt/homebrew/opt/openjdk@17/bin:~/Library/Android/sdk/platform-tools:~/Library/Android/sdk/emulator:~/.grok/bin:~/.kimi-code/bin:~/Library/pnpm:~/.bun/bin:~/Library/Python/3.9/bin:/Library/TeX/texbin:~/.local/bin:/opt/homebrew/opt/node@24/bin:~/.antigravity/antigravity/bin:/opt/homebrew/opt/node@24/bin:~/.local/bin:/opt/homebrew/opt/openjdk@17/bin:~/Library/Android/sdk/platform-tools:~/Library/Android/sdk/emulator:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Library/TeX/texbin:/opt/homebrew/bin:~/go/bin:~/.local/bin:~/.cargo/bin:~/bin:/opt/homebrew/sbin:/usr/local/sbin:~/.orbstack/bin:~/.lmstudio/bin
++ assert_grep 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/cold.err 'hardening cold run was not offloaded (rsync path semantics)'
++ grep -F -- 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/cold.err
++ printf advance
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo add committed
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo -c user.name=Tests -c user.email=tests@example.invalid commit -qm advance
++ out=revlist-ok
++ assert_equals revlist-ok revlist-ok 'delta shallow history does not traverse (rev-list --all)'
++ '[' revlist-ok = revlist-ok ']'
++ assert_grep 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/delta.err 'hardening delta run was not offloaded'
++ grep -F -- 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/delta.err
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo/nested
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo/nested init -q
++ printf 'inner\n'
+++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo rev-parse HEAD
++ sha=2866625b82cf45e4645871aabf6f2d09553f5323
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo/sub
++ printf 'gitlink-content\n'
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo update-index --add --cacheinfo 160000,2866625b82cf45e4645871aabf6f2d09553f5323,sub
++ out='inner|present'
++ assert_equals 'inner|present' 'inner|present' 'nested repo or submodule working tree was not staged'
++ '[' 'inner|present' = 'inner|present' ']'
++ assert_grep 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/nested.err 'nested repo disabled offload instead of staging recursively'
++ grep -F -- 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/nested.err
++ git -C /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo rm -q --cached sub
++ true
++ rm -rf /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo/sub /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/repo/nested
+++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/remote-home/.cache/firstmate/test-mirrors/6d646a60cd05bb611882c2063b759256ccc1d17818ec23adb8be8d69bef3650d
++ mirror=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/remote-home/.cache/firstmate/test-mirrors/6d646a60cd05bb611882c2063b759256ccc1d17818ec23adb8be8d69bef3650d
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/remote-home/.cache/firstmate/test-mirrors/6d646a60cd05bb611882c2063b759256ccc1d17818ec23adb8be8d69bef3650d/lock
+++ python3 -c 'import time; print(int(time.time()) - 7200)'
++ old_epoch=1797536178
++ printf 'host=old\npid=1\nepoch=%s\n' 1797536178
++ out=stale-ok
++ assert_equals stale-ok stale-ok 'stale lock was not reclaimed'
++ '[' stale-ok = stale-ok ']'
++ assert_grep 'reclaimed stale test-mirror lock' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/stale.err 'stale lock reclaim printed no diagnostic'
++ grep -F -- 'reclaimed stale test-mirror lock' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/stale.err
++ assert_grep 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/stale.err 'run after stale lock reclaim was not offloaded'
++ grep -F -- 'offloading to m3' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/offload-hardening/stale.err
++ out=
+++ fm_test_cleanup
+++ local d
+++ fm_test_reap_watchers
+++ local state lock_home 'seen=
+'
+++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.63830.Y0NEMv ']'
+++ IFS=
+++ read -r state
+++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.63830.Y0NEMv
+++ fm_test_reap_procevent_homes
+++ local home claim_root 'seen=
+'
+++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.63830.FymH0n ']'
+++ IFS='	'
+++ read -r home claim_root
+++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.63830.FymH0n
+++ for d in '"${FM_TEST_CLEANUP_DIRS[@]:-}"'
+++ '[' -n '' ']'
+++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-cleanup.63830.z1hm8r ']'
+++ IFS=
+++ read -r d
+++ '[' -n /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi ']'
+++ fm_test_reap_root_processes /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi
+++ local root=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi chain pid pids signal i
+++ '[' -n /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi ']'
+++ '[' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi '!=' / ']'
+++ chain=' '
+++ pid=63830
+++ '[' -n 63830 ']'
+++ '[' 63830 -gt 1 ']'
+++ chain=' 63830 '
++++ ps -o ppid= -p 63830
++++ tr -d '[:space:]'
+++ pid=1
+++ '[' -n 1 ']'
+++ '[' 1 -gt 1 ']'
+++ for signal in TERM KILL
+++ i=0
+++ '[' 0 -lt 20 ']'
++++ ps -ww -eo pid=,args=
++++ FM_TEST_REAP_ROOT=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/
++++ awk -v 'chain= 63830 ' 'index($0, ENVIRON["FM_TEST_REAP_ROOT"]) && index(chain, " " $1 " ") == 0 { print $1 }'

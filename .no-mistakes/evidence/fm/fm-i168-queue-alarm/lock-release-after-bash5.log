@@ -1,0 +1,7 @@
+fm-test-queue: alarm long-holder ticket=1 age=2701
+OBSERVED: holder exit=0
+OBSERVED: lock directory absent immediately after cleanup
+OBSERVED: finished ticket removed
+OBSERVED: finished alarm pruned
+OBSERVED: next run completed and released its lock
+RESULT: PASS cleanup released lock after alarm pruning

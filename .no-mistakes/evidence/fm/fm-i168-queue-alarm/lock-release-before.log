@@ -1,0 +1,3 @@
+fm-test-queue: alarm long-holder ticket=1 age=2701
+OBSERVED: holder exit=0
+RESULT: FAIL lock-left owner=75342 Fri Dec 18 00:30:54 2026 

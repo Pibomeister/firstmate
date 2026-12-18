@@ -1,0 +1,57 @@
+$ bin/fm-test-queue.sh run --label first -- sh -c touch "$HOME/$1.ready"; while ! test -e "$HOME/$1.stop"; do sleep 0.1; done; echo completed-$1 _ first
+$ bin/fm-test-queue.sh run --label second -- sh -c touch "$HOME/$1.ready"; while ! test -e "$HOME/$1.stop"; do sleep 0.1; done; echo completed-$1 _ second
+Synthetic served age 2640 seconds for ticket 1
+Synthetic served age 1650 seconds for ticket 2
+$ bin/fm-test-queue.sh status exit 0 stderr ''
+test-queue: slots=2 load_ceiling=9999 load1=94.06 serving=2 waiting=0 stale=0 spool={run-worktree}/tmptbfacpu6/spool
+serving ticket=1 pid=65432 age=44m00s task=- label=first
+serving ticket=2 pid=66752 age=27m30s task=- label=second
+$ bin/fm-test-queue.sh run --label mixed --max-wait-secs 3 -- echo UNEXPECTED
+mixed exit 125 stdout '' stderr 'fm-test-queue: ticket 3, position 1: all 2 slot(s) busy\nfm-test-queue: ticket 3 waited 3s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command\n' alarms '' lock exists False
+Synthetic served age 14500 seconds for ticket 1
+Live test process owns lock
+$ bin/fm-test-queue.sh status exit 0 stderr ''
+test-queue: slots=2 load_ceiling=9999 load1=105.05 serving=2 waiting=0 stale=0 spool={run-worktree}/tmptbfacpu6/spool
+serving ticket=1 pid=65432 age=4h01m task=- label=first
+serving ticket=2 pid=66752 age=27m36s task=- label=second
+Lock released
+$ bin/fm-test-queue.sh status exit 0 stderr 'fm-test-queue: alarm long-holder ticket=1 age=14501\n'
+test-queue: slots=2 load_ceiling=9999 load1=105.05 serving=2 waiting=0 stale=0 spool={run-worktree}/tmptbfacpu6/spool
+serving ticket=1 pid=65432 age=4h01m task=- label=first
+serving ticket=2 pid=66752 age=27m37s task=- label=second
+fm-test-queue: alarm long-holder ticket=1 age=14501
+$ bin/fm-test-queue.sh status exit 0 stderr ''
+test-queue: slots=2 load_ceiling=9999 load1=105.05 serving=2 waiting=0 stale=0 spool={run-worktree}/tmptbfacpu6/spool
+serving ticket=1 pid=65432 age=4h01m task=- label=first
+serving ticket=2 pid=66752 age=27m37s task=- label=second
+fm-test-queue: alarm long-holder ticket=1 age=14501
+Unchanged inode 1955824936 mode 0o600
+Synthetic served age 1850 seconds for ticket 2
+$ bin/fm-test-queue.sh status exit 0 stderr ''
+test-queue: slots=2 load_ceiling=9999 load1=105.05 serving=2 waiting=0 stale=0 spool={run-worktree}/tmptbfacpu6/spool
+serving ticket=1 pid=65432 age=4h01m task=- label=first
+serving ticket=2 pid=66752 age=30m50s task=- label=second
+fm-test-queue: alarm long-holder ticket=1 age=14501
+$ bin/fm-test-queue.sh run --label waiting1 --max-wait-secs 3 -- echo UNEXPECTED
+Open alarms 'fm-test-queue: alarm long-holder ticket=1 age=14501\nfm-test-queue: alarm saturated slots=2 waiting=1\n'
+waiting1 exit 125 stdout '' stderr 'fm-test-queue: alarm saturated slots=2 waiting=1\nfm-test-queue: ticket 4, position 1: all 2 slot(s) busy\nfm-test-queue: ticket 4 waited 3s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command\n' alarms 'fm-test-queue: alarm long-holder ticket=1 age=14501\n' lock exists False
+$ bin/fm-test-queue.sh run --label waiting2 --max-wait-secs 3 -- echo UNEXPECTED
+Open alarms 'fm-test-queue: alarm long-holder ticket=1 age=14501\nfm-test-queue: alarm saturated slots=2 waiting=1\n'
+waiting2 exit 125 stdout '' stderr 'fm-test-queue: alarm saturated slots=2 waiting=1\nfm-test-queue: ticket 5, position 1: all 2 slot(s) busy\nfm-test-queue: ticket 5 waited 3s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command\n' alarms 'fm-test-queue: alarm long-holder ticket=1 age=14501\n' lock exists False
+first exit 0 stdout 'completed-first\n' stderr '' alarms '' lock exists False
+Synthetic served age 2900 seconds for ticket 2
+$ bin/fm-test-queue.sh run --label admitted -- sh -c touch "$HOME/$1.ready"; while ! test -e "$HOME/$1.stop"; do sleep 0.1; done; echo completed-$1 _ admitted
+admitted exit 0 stdout 'completed-admitted\n' stderr 'fm-test-queue: alarm long-holder ticket=2 age=2901\n' alarms 'fm-test-queue: alarm long-holder ticket=2 age=2901\n' lock exists False
+second exit 0 stdout 'completed-second\n' stderr '' alarms '' lock exists False
+$ bin/fm-test-queue.sh status exit 0 stderr ''
+test-queue: slots=2 load_ceiling=9999 load1=113.21 serving=0 waiting=0 stale=0 spool={run-worktree}/tmptbfacpu6/spool
+1797544476	admit	1	local	94.06	-	-	-	first
+1797544477	admit	2	local	94.06	-	-	-	second
+1797544483	leave	3	-	105.05	125	slots	-	mixed
+1797544490	leave	4	-	103.53	125	slots	-	waiting1
+1797544497	leave	5	-	104.53	125	slots	-	waiting2
+1797544497	done	1	local	104.53	0	-	-	first
+1797544498	admit	6	local	104.53	-	-	-	admitted
+1797544498	done	6	local	104.53	0	-	-	admitted
+1797544498	done	2	local	113.21	0	-	-	second
+

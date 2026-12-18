@@ -1,0 +1,61 @@
+queue run --label A -- controlled child
+synthetic served age 1 2650
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool={run-worktree}/tmp78raz_mp
+serving ticket=1 pid=5053 age=44m10s task=- label=A
+stderr: 
+spool alarms []
+synthetic served age 1 14500
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool={run-worktree}/tmp78raz_mp
+serving ticket=1 pid=5053 age=4h01m task=- label=A
+stderr: 
+spool alarms []
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool={run-worktree}/tmp78raz_mp
+serving ticket=1 pid=5053 age=4h01m task=- label=A
+fm-test-queue: alarm long-holder ticket=1 age=14501
+stderr: fm-test-queue: alarm long-holder ticket=1 age=14501
+spool alarms ['fm-test-queue: alarm long-holder ticket=1 age=14501']
+mode 0o600 inode 1955203501
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool={run-worktree}/tmp78raz_mp
+serving ticket=1 pid=5053 age=4h01m task=- label=A
+fm-test-queue: alarm long-holder ticket=1 age=14501
+stderr: 
+queue run --label B -- controlled child
+$ bin/fm-test-queue.sh run --max-wait-secs 2 -- false exit 125 
+stderr: fm-test-queue: ticket 3, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 3 waited 2s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command
+A 0 completed A
+ 
+spool alarms []
+queue run --label C -- controlled child
+synthetic served age 2 1900
+synthetic served age 4 1900
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=2 waiting=0 stale=0 spool={run-worktree}/tmp78raz_mp
+serving ticket=2 pid=6144 age=31m40s task=- label=B
+serving ticket=4 pid=9811 age=31m40s task=- label=C
+stderr: 
+spool alarms []
+synthetic served age 2 2800
+$ bin/fm-test-queue.sh run --max-wait-secs 3 -- false exit 125 
+stderr: fm-test-queue: alarm long-holder ticket=2 age=2800
+fm-test-queue: alarm saturated slots=2 waiting=1
+fm-test-queue: ticket 5, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 5 waited 3s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command
+spool alarms ['fm-test-queue: alarm long-holder ticket=2 age=2800']
+$ bin/fm-test-queue.sh run --max-wait-secs 3 -- false exit 125 
+stderr: fm-test-queue: alarm saturated slots=2 waiting=1
+fm-test-queue: ticket 6, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 6 waited 3s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command
+spool alarms ['fm-test-queue: alarm long-holder ticket=2 age=2800']
+B 0 completed B
+ 
+C 0 completed C
+ 
+spool alarms []
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=0 waiting=0 stale=0 spool={run-worktree}/tmp78raz_mp
+stderr: 

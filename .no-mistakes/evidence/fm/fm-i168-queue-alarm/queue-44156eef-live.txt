@@ -1,0 +1,61 @@
+run --label A wrapper pid 44926
+Set served age for ticket 1 to 2600 seconds
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool={run-worktree}/tmpberxl0bw
+serving ticket=1 pid=44926 age=43m21s task=- label=A
+stderr: (empty)
+Set served age for ticket 1 to 2701 seconds
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool={run-worktree}/tmpberxl0bw
+serving ticket=1 pid=44926 age=45m01s task=- label=A
+stderr: (empty)
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool={run-worktree}/tmpberxl0bw
+serving ticket=1 pid=44926 age=45m01s task=- label=A
+fm-test-queue: alarm long-holder ticket=1 age=2701
+stderr: fm-test-queue: alarm long-holder ticket=1 age=2701
+alarms mode 0o600 inode 1957422641
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool={run-worktree}/tmpberxl0bw
+serving ticket=1 pid=44926 age=45m01s task=- label=A
+fm-test-queue: alarm long-holder ticket=1 age=2701
+stderr: (empty)
+A completed  exit 0 lock exists: False open alarms: (none)
+run --label B wrapper pid 48552
+run --label C wrapper pid 50492
+Set served age for ticket 2 to 1900 seconds
+$ bin/fm-test-queue.sh run --max-wait-secs 2 -- echo unexpected exit 125 
+stderr: fm-test-queue: ticket 4, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 4 waited 2s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command
+After timeout, lock exists: False open alarms: (none)
+Set served age for ticket 3 to 1900 seconds
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=2 waiting=0 stale=0 spool={run-worktree}/tmpberxl0bw
+serving ticket=2 pid=48552 age=31m43s task=- label=B
+serving ticket=3 pid=50492 age=31m40s task=- label=C
+stderr: (empty)
+$ bin/fm-test-queue.sh run --max-wait-secs 2 -- echo unexpected exit 125 
+stderr: fm-test-queue: alarm saturated slots=2 waiting=1
+fm-test-queue: ticket 5, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 5 waited 2s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command
+After timeout, lock exists: False open alarms: (none)
+$ bin/fm-test-queue.sh run --max-wait-secs 2 -- echo unexpected exit 125 
+stderr: fm-test-queue: alarm saturated slots=2 waiting=1
+fm-test-queue: ticket 6, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 6 waited 2s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command
+After timeout, lock exists: False open alarms: (none)
+Set served age for ticket 2 to 15000 seconds
+$ bin/fm-test-queue.sh run --max-wait-secs 2 -- echo unexpected exit 125 
+stderr: fm-test-queue: alarm long-holder ticket=2 age=15000
+fm-test-queue: alarm saturated slots=2 waiting=1
+fm-test-queue: ticket 7, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 7 waited 2s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command
+After timeout, lock exists: False open alarms: fm-test-queue: alarm long-holder ticket=2 age=15000
+B completed  exit 0 lock exists: False open alarms: (none)
+C completed  exit 0 lock exists: False open alarms: (none)
+$ bin/fm-test-queue.sh run -- sh -c echo next-command; exit 7 exit 7 
+next-command
+stderr: (empty)
+$ bin/fm-test-queue.sh status exit 0 
+test-queue: slots=2 load_ceiling=16 load1=1 serving=0 waiting=0 stale=0 spool={run-worktree}/tmpberxl0bw
+stderr: (empty)

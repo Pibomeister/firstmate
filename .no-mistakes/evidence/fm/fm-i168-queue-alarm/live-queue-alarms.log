@@ -1,0 +1,84 @@
+
+===== long-holder =====
+-- below-threshold status --
+test-queue: slots=1 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-i168-live.s0S4Jd4L/long-holder/spool
+serving ticket=1 pid=47108 age=43m20s task=- label=sleeper
+-- first threshold status (stdout) --
+test-queue: slots=1 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-i168-live.s0S4Jd4L/long-holder/spool
+serving ticket=1 pid=47108 age=45m01s task=- label=sleeper
+fm-test-queue: alarm long-holder ticket=1 age=2701
+-- first threshold announcement (stderr) --
+fm-test-queue: alarm long-holder ticket=1 age=2701
+-- persisted alarm after repeated status --
+fm-test-queue: alarm long-holder ticket=1 age=2701
+unchanged alarm inode preserved: yes; mode: 600; second stderr bytes: 0
+47108 S    00:02 bash {run-worktree}/bin/fm-test-queue.sh run --label sleeper -- sh -c : > "$1/started-$2"; while [ ! -e "$1/release-$2" ]; do sleep 0.05; done; printf "%s\n" "$2" >> "$1/order" _ /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-i168-live.s0S4Jd4L/long-holder sleeper
+-- status after holder completion --
+test-queue: slots=1 load_ceiling=16 load1=1 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-i168-live.s0S4Jd4L/long-holder/spool
+-- alarms after holder completion --
+<no open alarms>
+
+===== admission-long-holder =====
+-- waiter stderr from admission observation --
+fm-test-queue: alarm long-holder ticket=1 age=2701
+fm-test-queue: alarm saturated slots=1 waiting=1
+fm-test-queue: ticket 2, position 1: all 1 slot(s) busy
+-- alarm spool from admission observation --
+fm-test-queue: alarm long-holder ticket=1 age=2701
+fm-test-queue: alarm saturated slots=1 waiting=1
+53235 S    00:02 bash {run-worktree}/bin/fm-test-queue.sh run --label holder -- sh -c : > "$1/started-$2"; while [ ! -e "$1/release-$2" ]; do sleep 0.05; done; printf "%s\n" "$2" >> "$1/order" _ /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-i168-live.s0S4Jd4L/admission-long-holder holder
+
+===== saturation =====
+-- status with two old slots and no waiter --
+test-queue: slots=2 load_ceiling=16 load1=1 serving=2 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-i168-live.s0S4Jd4L/saturation/spool
+serving ticket=1 pid=57815 age=30m02s task=- label=A
+serving ticket=2 pid=58591 age=30m02s task=- label=B
+-- first saturation alarm --
+fm-test-queue: alarm saturated slots=2 waiting=1
+-- waiter stderr --
+fm-test-queue: alarm saturated slots=2 waiting=1
+fm-test-queue: ticket 3, position 1: all 2 slot(s) busy
+-- alarms after last waiter terminated --
+<no open alarms>
+-- successive waiter timeout stderr --
+fm-test-queue: alarm saturated slots=2 waiting=1
+fm-test-queue: ticket 4, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 4 waited 1s (--max-wait-secs) without being served (position 1: all 2 slot(s) busy); leaving the line without running the command
+-- alarms after replacement timeout --
+<no open alarms>
+-- alarms after one slot freed --
+<no open alarms>
+
+===== saturation-partial =====
+-- two of three slots old, with waiter --
+test-queue: slots=3 load_ceiling=16 load1=1 serving=3 waiting=1 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-i168-live.s0S4Jd4L/saturation-partial/spool
+serving ticket=1 pid=67538 age=30m02s task=- label=A
+serving ticket=2 pid=68047 age=30m02s task=- label=B
+serving ticket=3 pid=69058 age=1s task=- label=C
+waiting position=1 ticket=4 pid=70688 age=0s task=- label=W
+-- partial-slot alarm state --
+<no open alarms>
+
+===== busy-lock =====
+-- status when lock creation fails --
+test-queue: slots=2 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-i168-live.s0S4Jd4L/busy-lock/spool
+serving ticket=1 pid=75054 age=45m01s task=- label=sleeper
+-- status while another owner holds the lock --
+test-queue: slots=2 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-i168-live.s0S4Jd4L/busy-lock/spool
+serving ticket=1 pid=75054 age=45m01s task=- label=sleeper
+-- ticket and first alarm while cleanup waits for lock --
+pid=75054
+served=1797548380
+label=sleeper
+fm-test-queue: alarm long-holder ticket=1 age=2701
+-- alarms after cleanup acquired the lock --
+<no open alarms>
+
+===== admission-deadline =====
+-- delayed served-time admission stderr --
+fm-test-queue: ticket 1 waited 1s (--max-wait-secs) without being served (position 1: a slot had just freed); leaving the line without running the command
+date calls: 5; delay reached: yes; workload marker absent: yes
+-- queue after expired admission --
+test-queue: slots=1 load_ceiling=16 load1=1 serving=0 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-i168-live.s0S4Jd4L/admission-deadline/spool
+
+ALL LIVE QUEUE-ALARM SCENARIOS PASSED

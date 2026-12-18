@@ -1,0 +1,3 @@
+ok - fm-test-queue.sh: warm delta prepared in 2s; mismatch falls back and uncertain execution does not
+ok - fm-test-queue.sh: rsync paths, delta shallow, stale lock, nested staging, and quick-check self-heal hold
+ok - fm-test-queue.sh: help prints the header and malformed calls are usage errors

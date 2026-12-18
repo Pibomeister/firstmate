@@ -1,0 +1,7 @@
+ok - fm-test-queue.sh: warm delta prepared in 3s; mismatch falls back and uncertain execution does not
+ok - fm-test-queue.sh: rsync paths, delta shallow, stale lock, nested staging, and quick-check self-heal hold
+ok - fm-test-queue.sh: help prints the header and malformed calls are usage errors
+ok - fm-test-queue.sh: busy status stays readable and cleanup waits for the first alarm
+ok - fm-test-queue.sh: one long-holder alarm is recorded once and the sleeper stays alive
+ok - fm-test-queue.sh: an admission check records one long-holder alarm and leaves the holder running
+ok - fm-test-queue.sh: saturation alarms once when every served slot is old and a ticket is waiting

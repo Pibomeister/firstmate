@@ -1,0 +1,593 @@
++ set -u
+++ dirname tests/.fm-test-queue-focus.sh
++ . tests/lib.sh
+++ '[' -n '' ']'
+++ FM_TEST_LIB_SOURCED=1
+++ umask 022
++++ dirname tests/lib.sh
+++ . tests/git-config-helpers.sh
++++ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
++++ GIT_CONFIG_GLOBAL=/dev/null
++++ GIT_CONFIG_NOSYSTEM=1
++++ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+++ export FM_GATE_REFUSE_BYPASS=1
+++ FM_GATE_REFUSE_BYPASS=1
+++ export FM_TEST_SEAM=1
+++ FM_TEST_SEAM=1
+++ export FM_HEARTBEAT_BIN=true
+++ FM_HEARTBEAT_BIN=true
+++ export FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
+++ FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
+++ unset FM_TASK_ID
+++ unset FM_HOME
+++ unset TASKS_AXI_FILE TASKS_AXI_BACKEND
+++ unset REX_SESSION REX_BLOCK
+++ unset ORCA_TERMINAL_HANDLE
+++ '[' 0 '!=' 1 ']'
+++ fm_test_scrub_ambient_env
+++ local name
++++ compgen -e
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ unset -v -- CLAUDE_DISABLE_PATH_WARNING
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++ case "$name" in
+++ IFS=
+++ read -r name
+++++ dirname tests/lib.sh
++++ cd tests/..
++++ pwd
+++ ROOT={run-worktree}
++++ fm_test_tmpdir
++++ local base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/ physical
++++ base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -n /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T ']'
++++ case "$base" in
+++++ CDPATH=
+++++ cd -- /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++++ pwd -P
++++ physical=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.git ']'
++++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ FM_TEST_TMPDIR=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ FM_TEST_CLEANUP_DIRS=()
++++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-cleanup.2468.XXXXXX
+++ FM_TEST_CLEANUP_REGISTRY=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-cleanup.2468.Vy03rc
++++ fm_test_pid_identity 2468
++++ local pid=2468
++++ FM_STATE_OVERRIDE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ bash -c '. "$1"; fm_pid_identity "$2"' _ {run-worktree}/bin/fm-wake-lib.sh 2468
+++ FM_TEST_OWNER_IDENTITY='Thu Dec 17 21:38:14 2026     bash -x tests/.fm-test-queue-focus.sh'
++++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.2468.XXXXXX
+++ FM_TEST_PROCEVENT_REGISTRY=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.2468.7vpx5g
++++ mktemp /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.2468.XXXXXX
+++ FM_TEST_WATCHER_REGISTRY=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.2468.fxNdcw
+++ FM_TEST_STUB_MAX_BLOCK_SECONDS=120
+++ export FM_TEST_STUB_MAX_BLOCK_SECONDS
+++ FM_TEST_SUITE_PID=2468
+++ export FM_TEST_SUITE_PID
+++ trap fm_test_cleanup EXIT
+++ trap 'fm_test_cleanup; exit 130' INT
+++ trap 'fm_test_cleanup; exit 143' TERM
+++ trap 'fm_test_cleanup; exit 129' HUP
+++ trap 'fm_test_cleanup; exit 131' QUIT
+++ FM_TEST_ORPHAN_MAX_AGE_SECONDS=3600
+++ '[' 0 '!=' 1 ']'
+++ fm_test_reap_orphans
+++ local marker dir mtime now owner_pid owner_identity current_identity
++++ date +%s
+++ now=1797543494
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.0g5uXP/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.0g5uXP/.fm-test-fixture
+++ owner_pid=98578
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.0g5uXP/.fm-test-fixture
+++ owner_identity='Thu Dec 17 21:07:34 2026     bash tests/fm-hung-ladder.test.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 98578
+++ current_identity='Thu Dec 17 21:07:34 2026     bash tests/fm-hung-ladder.test.sh'
+++ '[' -n 'Thu Dec 17 21:07:34 2026     bash tests/fm-hung-ladder.test.sh' ']'
+++ '[' 'Thu Dec 17 21:07:34 2026     bash tests/fm-hung-ladder.test.sh' = 'Thu Dec 17 21:07:34 2026     bash tests/fm-hung-ladder.test.sh' ']'
+++ continue
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.3Omc0D/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.3Omc0D/.fm-test-fixture
+++ owner_pid=97728
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-hung-ladder.3Omc0D/.fm-test-fixture
+++ owner_identity='Thu Dec 17 21:07:33 2026     bash tests/fm-hung-ladder.test.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 97728
+++ current_identity='Thu Dec 17 21:07:33 2026     bash tests/fm-hung-ladder.test.sh'
+++ '[' -n 'Thu Dec 17 21:07:33 2026     bash tests/fm-hung-ladder.test.sh' ']'
+++ '[' 'Thu Dec 17 21:07:33 2026     bash tests/fm-hung-ladder.test.sh' = 'Thu Dec 17 21:07:33 2026     bash tests/fm-hung-ladder.test.sh' ']'
+++ continue
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/.fm-test-fixture
+++ owner_pid=63830
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/.fm-test-fixture
+++ owner_identity='Thu Dec 17 21:35:37 2026     bash -x tests/.fm-test-queue-focus.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 63830
+++ current_identity=
+++ current_identity=
+++ '[' -n 'Thu Dec 17 21:35:37 2026     bash -x tests/.fm-test-queue-focus.sh' ']'
+++ '[' '' = 'Thu Dec 17 21:35:37 2026     bash -x tests/.fm-test-queue-focus.sh' ']'
++++ stat -c %Y /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/.fm-test-fixture
++++ stat -f %m /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7lKETi/.fm-test-fixture
+++ mtime=1797543339
+++ '[' 155 -ge 3600 ']'
+++ continue
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7nJL9C/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7nJL9C/.fm-test-fixture
+++ owner_pid=6962
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7nJL9C/.fm-test-fixture
+++ owner_identity='Thu Dec 17 21:17:51 2026     bash tests/fm-test-queue.test.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 6962
+++ current_identity=
+++ current_identity=
+++ '[' -n 'Thu Dec 17 21:17:51 2026     bash tests/fm-test-queue.test.sh' ']'
+++ '[' '' = 'Thu Dec 17 21:17:51 2026     bash tests/fm-test-queue.test.sh' ']'
++++ stat -c %Y /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7nJL9C/.fm-test-fixture
++++ stat -f %m /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.7nJL9C/.fm-test-fixture
+++ mtime=1797542277
+++ '[' 1217 -ge 3600 ']'
+++ continue
+++ for marker in '"$FM_TEST_TMPDIR"/fm-*/.fm-test-fixture'
+++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.mnl0Em/.fm-test-fixture ']'
++++ sed -n 1p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.mnl0Em/.fm-test-fixture
+++ owner_pid=92804
++++ sed -n '2,$p' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.mnl0Em/.fm-test-fixture
+++ owner_identity='Thu Dec 17 21:34:28 2026     bash tests/.fm-test-queue-focus.sh'
+++ case "$owner_pid" in
++++ fm_test_pid_identity 92804
+++ current_identity=
+++ current_identity=
+++ '[' -n 'Thu Dec 17 21:34:28 2026     bash tests/.fm-test-queue-focus.sh' ']'
+++ '[' '' = 'Thu Dec 17 21:34:28 2026     bash tests/.fm-test-queue-focus.sh' ']'
++++ stat -c %Y /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.mnl0Em/.fm-test-fixture
++++ stat -f %m /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.mnl0Em/.fm-test-fixture
+++ mtime=1797543269
+++ '[' 225 -ge 3600 ']'
+++ continue
+++ FM_TEST_AUTHOR_META=(harness=claude model=claude-test-author)
+++ fm_test_tmproot fm-test-queue
+++ local prefix=fm-test-queue root tmp_base
++++ fm_test_tmpdir
++++ local base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/ physical
++++ base=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -n /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T ']'
++++ case "$base" in
+++++ CDPATH=
+++++ cd -- /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++++ pwd -P
++++ physical=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ '[' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.git ']'
++++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ tmp_base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
+++ tmp_base=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T
++++ mktemp -d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.XXXXXX
+++ root=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ
++++ cd -P -- /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ
++++ pwd -P
+++ root=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ
+++ printf '%s\n%s\n' 2468 'Thu Dec 17 21:38:14 2026     bash -x tests/.fm-test-queue-focus.sh'
+++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ
+++ printf '%s\n' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ
++ TMP_ROOT=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ
++ QUEUE={run-worktree}/bin/fm-test-queue.sh
++ QBASH=bash
++ CASE_PIDS=()
++ CASE_RELEASES=()
++ CASE_PID_FILES=()
++ trap 'reap_case_pids; fm_test_cleanup' EXIT
++ test_stale_lock_is_broken
++ local dead rc record p
++ new_case lock
++ reap_case_pids
++ local p e age mtime
++ for p in '"${CASE_RELEASES[@]:-}"'
++ '[' -n '' ']'
++ for p in '"${CASE_PID_FILES[@]:-}"'
++ '[' -n '' ']'
++ continue
++ for e in '"${CASE_PIDS[@]:-}"'
++ p=
++ '[' -n '' ']'
++ continue
++ CASE_PIDS=()
++ CASE_PID_FILES=()
++ CASE_RELEASES=()
++ CASE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock
++ echo 1
++ export FM_TEST_QUEUE_DIR=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool
++ FM_TEST_QUEUE_DIR=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool
++ export FM_TEST_QUEUE_LOAD_FILE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/load
++ FM_TEST_QUEUE_LOAD_FILE=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/load
++ export FM_TEST_QUEUE_POLL=0.1
++ FM_TEST_QUEUE_POLL=0.1
++ export FM_TEST_SEAM=1
++ FM_TEST_SEAM=1
++ unset FM_TEST_QUEUE_SLOTS FM_TEST_QUEUE_LOAD_CEILING FM_TEST_QUEUE_HELD FM_TEST_QUEUE_REMOTE_DISABLE
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock
++ dead=4200
++ wait 4200
++ sh -c 'exit 0'
++ printf '%s %s\n' 4200 'Thu Jan  1 00:00:00 1970'
++ q run -- true
++ rc=0
++ expect_code 0 0 'a run past a dead holder'\''s lock'
++ local expected=0 actual=0 'label=a run past a dead holder'\''s lock'
++ '[' 0 = 0 ']'
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock
++ touch -t 200001010000 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock
++ q run -- true
++ rc=0
++ expect_code 0 0 'a run past an old ownerless lock'
++ local expected=0 actual=0 'label=a run past an old ownerless lock'
++ '[' 0 = 0 ']'
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock
++ :
++ p=5617
++ track_pids 5617
++ local p
++ for p in '"$@"'
++ '[' -n 5617 ']'
++ CASE_PIDS+=("$p@$(case_pid_start "$p")")
++ qbg run -- true
+++ case_pid_start 5617
+++ TZ=UTC
+++ LC_ALL=C
+++ ps -p 5617 -o lstart=
+++ sed 's/^ *//; s/ *$//'
++ sleep 0.3
++ assert_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/tickets/0000000003 'a fresh uninitialized lock bypassed its grace period'
++ '[' '!' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/tickets/0000000003 ']'
++ touch -t 200001010000 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock
++ wait 5617
++ rc=0
++ expect_code 0 0 'a run past an initialized lock'\''s grace period'
++ local expected=0 actual=0 'label=a run past an initialized lock'\''s grace period'
++ '[' 0 = 0 ']'
++ for record in empty malformed unreadable
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock
++ case "$record" in
++ :
++ touch -t 200001010000 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock
++ q run -- true
++ rc=0
++ expect_code 0 0 'a run past an old empty owner record'
++ local expected=0 actual=0 'label=a run past an old empty owner record'
++ '[' 0 = 0 ']'
++ for record in empty malformed unreadable
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock
++ case "$record" in
++ echo broken
++ touch -t 200001010000 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock
++ q run -- true
++ rc=0
++ expect_code 0 0 'a run past an old malformed owner record'
++ local expected=0 actual=0 'label=a run past an old malformed owner record'
++ '[' 0 = 0 ']'
++ for record in empty malformed unreadable
++ mkdir -p /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock
++ case "$record" in
++ ln -s /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/missing-owner /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock/owner
+ln: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock/owner: File exists
++ touch -t 200001010000 /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock
++ q run -- true
++ rc=0
++ expect_code 0 0 'a run past an old unreadable owner record'
++ local expected=0 actual=0 'label=a run past an old unreadable owner record'
++ '[' 0 = 0 ']'
++ assert_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock 'the lock was left behind after the runs'
++ '[' '!' -e /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/lock/spool/lock ']'
++ fail 'the lock was left behind after the runs'
++ printf 'not ok - %s\n' 'the lock was left behind after the runs'
+not ok - the lock was left behind after the runs
++ exit 1
++ reap_case_pids
++ local p e age mtime
++ for p in '"${CASE_RELEASES[@]:-}"'
++ '[' -n '' ']'
++ for p in '"${CASE_PID_FILES[@]:-}"'
++ '[' -n '' ']'
++ continue
++ for e in '"${CASE_PIDS[@]:-}"'
++ p=5617
++ '[' -n 5617 ']'
++ '[' 5617 '!=' '5617@Thu Dec 17 21:38:19 2026' ']'
++ '[' -n 'Thu Dec 17 21:38:19 2026' ']'
+++ case_pid_start 5617
+++ TZ=UTC
+++ LC_ALL=C
+++ ps -p 5617 -o lstart=
+++ sed 's/^ *//; s/ *$//'
++ '[' '' = 'Thu Dec 17 21:38:19 2026' ']'
++ CASE_PIDS=()
++ CASE_PID_FILES=()
++ CASE_RELEASES=()
++ fm_test_cleanup
++ local d
++ fm_test_reap_watchers
++ local state lock_home 'seen=
+'
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.2468.fxNdcw ']'
++ IFS=
++ read -r state
++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-watcher.2468.fxNdcw
++ fm_test_reap_procevent_homes
++ local home claim_root 'seen=
+'
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.2468.7vpx5g ']'
++ IFS='	'
++ read -r home claim_root
++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-procevent.2468.7vpx5g
++ for d in '"${FM_TEST_CLEANUP_DIRS[@]:-}"'
++ '[' -n '' ']'
++ '[' -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-cleanup.2468.Vy03rc ']'
++ IFS=
++ read -r d
++ '[' -n /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ ']'
++ fm_test_reap_root_processes /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ
++ local root=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ chain pid pids signal i
++ '[' -n /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ ']'
++ '[' /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ '!=' / ']'
++ chain=' '
++ pid=2468
++ '[' -n 2468 ']'
++ '[' 2468 -gt 1 ']'
++ chain=' 2468 '
+++ ps -o ppid= -p 2468
+++ tr -d '[:space:]'
++ pid=2455
++ '[' -n 2455 ']'
++ '[' 2455 -gt 1 ']'
++ chain=' 2468 2455 '
+++ ps -o ppid= -p 2455
+++ tr -d '[:space:]'
++ pid=2445
++ '[' -n 2445 ']'
++ '[' 2445 -gt 1 ']'
++ chain=' 2468 2455 2445 '
+++ ps -o ppid= -p 2445
+++ tr -d '[:space:]'
++ pid=29217
++ '[' -n 29217 ']'
++ '[' 29217 -gt 1 ']'
++ chain=' 2468 2455 2445 29217 '
+++ ps -o ppid= -p 29217
+++ tr -d '[:space:]'
++ pid=28813
++ '[' -n 28813 ']'
++ '[' 28813 -gt 1 ']'
++ chain=' 2468 2455 2445 29217 28813 '
+++ ps -o ppid= -p 28813
+++ tr -d '[:space:]'
++ pid=1559
++ '[' -n 1559 ']'
++ '[' 1559 -gt 1 ']'
++ chain=' 2468 2455 2445 29217 28813 1559 '
+++ ps -o ppid= -p 1559
+++ tr -d '[:space:]'
++ pid=1
++ '[' -n 1 ']'
++ '[' 1 -gt 1 ']'
++ for signal in TERM KILL
++ i=0
++ '[' 0 -lt 20 ']'
+++ ps -ww -eo pid=,args=
+++ FM_TEST_REAP_ROOT=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ/
+++ awk -v 'chain= 2468 2455 2445 29217 28813 1559 ' 'index($0, ENVIRON["FM_TEST_REAP_ROOT"]) && index(chain, " " $1 " ") == 0 { print $1 }'
++ pids=
++ '[' -n '' ']'
++ return 0
++ fm_test_remove_tree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ
++ local dir=/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ
++ '[' -d /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ ']'
++ '[' '!' -L /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ ']'
++ find /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ -type d -exec chmod u+rwx '{}' +
++ rm -rf /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-test-queue.zEKhQQ
++ IFS=
++ read -r d
++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/.fm-test-cleanup.2468.Vy03rc

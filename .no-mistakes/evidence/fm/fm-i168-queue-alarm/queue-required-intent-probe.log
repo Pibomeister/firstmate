@@ -1,0 +1,17 @@
+=== required short lease: serve_ttl_secs=2, grace=1 ===
+exit=125
+stderr:
+fm-test-queue: unknown key in /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-queue-intent.myA4BU/lease/spool/config: serve_ttl_secs
+FAIL: the required lease configuration was rejected before the command ran.
+=== required status reclaim of a dead served holder ===
+status exit=0
+test-queue: slots=2 load_ceiling=16 load1=1 serving=0 waiting=0 stale=1 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-queue-intent.myA4BU/dead-status/spool
+FAIL: status left the dead ticket in the private spool.
+=== required stale-live report, without signalling the surviving child ===
+status exit=0
+test-queue: slots=2 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool=/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-queue-intent.myA4BU/stale-live/spool
+serving ticket=1 pid=24025 age=4h00m task=- label=stale-holder
+fm-test-queue: alarm long-holder ticket=1 age=14401
+OBSERVED: the surviving child was not signalled.
+FAIL: status did not report the past-lease survivor as stale-live.
+=== probes complete ===
