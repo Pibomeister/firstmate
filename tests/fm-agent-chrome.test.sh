@@ -21,7 +21,11 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-TMP_ROOT=$(fm_test_tmproot fm-agentprofile)
+TMP_ROOT=$(fm_test_tmproot fm-agentprofile) || { echo "not ok - could not create the fixture root" >&2; exit 1; }
+case "$TMP_ROOT" in
+  /?*/?*) [ -d "$TMP_ROOT" ] || { echo "not ok - fixture root $TMP_ROOT is not a directory" >&2; exit 1; } ;;
+  *) echo "not ok - unusable fixture root '$TMP_ROOT'" >&2; exit 1 ;;
+esac
 SCRIPT="$ROOT/bin/fm-agent-chrome.sh"
 H="$TMP_ROOT/home"
 GOOGLE="$H/Library/Application Support/Google"
@@ -261,7 +265,10 @@ test_root_guards() {
   refuse_home "$g/homelink" "a symlink sits above the nearest existing directory"
   refuse_home "$g/unmarked" "the root is an unmarked non-empty directory"
   refuse_home "$g/marklink" "the marker is a symlink"
-  assert_equals 0 "$(wc -c < "$PERSONAL/empty-file" | tr -d ' ')" "a symlinked marker is never written through"
+  mkdir -p "$g/markhard/Library/Application Support/Google/Chrome-Agents"
+  ln "$PERSONAL/empty-file" "$g/markhard/Library/Application Support/Google/Chrome-Agents/.fm-agent-chrome"
+  refuse_home "$g/markhard" "the marker is a hard link"
+  assert_equals 0 "$(wc -c < "$PERSONAL/empty-file" | tr -d ' ')" "a linked marker is never written through"
   assert_present "$PERSONAL/sentinel" "a refused root never removed the user's Chrome directory"
   assert_equals "" "$(find "$PERSONAL" -name Chrome-Agents -o -name .fm-agent-chrome)" "a refused root never created anything in the user's Chrome directory"
   assert_present "$g/unmarked/Library/Application Support/Google/Chrome-Agents/file" "a refused root never removed an unmarked directory"

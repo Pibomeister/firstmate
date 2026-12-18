@@ -50,8 +50,9 @@
 # existing ancestor of the root (or the root) must be a real directory that
 # equals its own resolved path, so no symlink can send the root elsewhere,
 # including into the user's Chrome directory; and the root must be absent,
-# empty, or carry the `.fm-agent-chrome` marker that start and reset write.
-# A refused root exits 1 and touches nothing.
+# empty, or carry the `.fm-agent-chrome` marker that start and reset write,
+# which must be a regular file with one link (never a symlink or hard link
+# into another directory). A refused root exits 1 and touches nothing.
 #
 # Live and test modes: `reset` (without --dry-run) and `start` act on real
 # processes and the real agent root only when FM_AGENT_CHROME_PRODUCTION=1;
@@ -143,6 +144,8 @@ check_root() {
   resolved=$(CDPATH='' cd -P -- "$probe" && pwd -P) || die "refusing root '$root': cannot resolve '$probe'"
   [ "$resolved" = "$probe" ] || die "refusing root '$root': '$probe' resolves through a symlink to '$resolved'"
   [ ! -L "$root/$MARKER" ] || die "refusing root '$root': its $MARKER marker is a symlink"
+  [ ! -e "$root/$MARKER" ] || [ -n "$(/usr/bin/find "$root/$MARKER" -prune -type f -links 1)" ] ||
+    die "refusing root '$root': its $MARKER marker is not a regular file with one link"
   if [ -e "$root" ]; then
     [ -f "$root/$MARKER" ] || [ -z "$(/bin/ls -A "$root")" ] ||
       die "refusing root '$root': not empty and has no $MARKER marker"
