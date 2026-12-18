@@ -7,7 +7,10 @@
 # complete test mode; the launchd plist runs live at 04:00 with absolute /bin
 # paths; and start launches and reuses only a tokened agent browser.
 #
-# No real process is ever read to pick a target, started, or signalled. The
+# No real process is ever read to pick a target, started, or signalled, and
+# every fixture pid is above any real pid (macOS stays below 100000, Linux
+# pid_max is at most 4194304), so even a script that wrongly reached the real
+# kill could not name a live process. The
 # process listing is a fake that prints a fixture table, the kill step is a
 # fake that records each signal and edits that table, and lsof, curl and the
 # Chrome executable are fakes too. HOME is a temp directory, so the user's
@@ -58,7 +61,7 @@ if [ -n "$pid" ]; then
   exit 0
 fi
 [ "${FAKE_PS_FAIL:-0}" = 1 ] && { echo "ps: Operation not permitted" >&2; exit 1; }
-printf '1 0 /sbin/launchd\n'
+printf '5000001 5000000 /sbin/launchd\n'
 if [ "$want_ppid" = 1 ]; then cat "$FAKE_TABLE"; else awk '{ $1 = ""; $2 = ""; sub(/^  /, ""); print }' "$FAKE_TABLE"; fi
 SH
 # Fake kill: record the signal; TERM ends a pid unless it is stubborn, KILL
@@ -111,20 +114,20 @@ test_help_and_usage() {
 test_reset_quits_only_agent_browsers() {
   local p
   fresh
-  row "101 1 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken --remote-debugging-port=1"
-  row "102 101 $APP/Google Chrome Helper --type=renderer --user-data-dir=$AGENT"
-  row "103 101 $CHROME --no-first-run"
-  row "201 1 $CHROME"
-  row "202 1 $CHROME --user-data-dir=$PERSONAL"
-  row "203 1 $CHROME --no-first-run"
+  row "5000101 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken --remote-debugging-port=1"
+  row "5000102 5000101 $APP/Google Chrome Helper --type=renderer --user-data-dir=$AGENT"
+  row "5000103 5000101 $CHROME --no-first-run"
+  row "5000201 5000001 $CHROME"
+  row "5000202 5000001 $CHROME --user-data-dir=$PERSONAL"
+  row "5000203 5000001 $CHROME --no-first-run"
   : > "$AGENT/Local State"
   : > "$PERSONAL/Local State"
 
   run reset --dry-run
   assert_equals 0 "$RC" "dry-run exits 0"
-  assert_contains "$OUT" "would quit pid 101:" "dry-run names the agent browser"
-  assert_contains "$OUT" "would quit pid 102:" "dry-run names its helper"
-  for p in 103 201 202 203; do
+  assert_contains "$OUT" "would quit pid 5000101:" "dry-run names the agent browser"
+  assert_contains "$OUT" "would quit pid 5000102:" "dry-run names its helper"
+  for p in 5000103 5000201 5000202 5000203; do
     assert_not_contains "$OUT" "pid $p:" "dry-run never names non-agent pid $p"
   done
   assert_contains "$OUT" "would wipe $AGENT" "dry-run names the wipe"
@@ -133,9 +136,9 @@ test_reset_quits_only_agent_browsers() {
 
   run reset
   assert_equals 0 "$RC" "reset exits 0"
-  signalled 101 || fail "reset signalled the agent browser"
-  signalled 102 || fail "reset signalled its helper"
-  for p in 103 201 202 203; do
+  signalled 5000101 || fail "reset signalled the agent browser"
+  signalled 5000102 || fail "reset signalled its helper"
+  for p in 5000103 5000201 5000202 5000203; do
     signalled "$p" && fail "reset signalled non-agent pid $p"
   done
   assert_absent "$AGENT/Local State" "reset wiped the agent root"
@@ -148,17 +151,17 @@ test_reset_never_selects_look_alikes() {
   local p
   fresh
   # Each row names the agent root but is not a browser start launched.
-  row "301 1 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=wrong"
-  row "302 1 $CHROME --user-data-dir=$AGENT/../Chrome --fm-agent-chrome=testtoken"
-  row "303 1 $CHROME --user-data-dir=$AGENT other --fm-agent-chrome=testtoken"
-  row "304 1 $TMP_ROOT/not-a-browser --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
-  row "305 1 $CHROME https://x/Chrome --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
-  row "306 1 $CHROME --user-data-dir=$AGENT"
+  row "5000301 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=wrong"
+  row "5000302 5000001 $CHROME --user-data-dir=$AGENT/../Chrome --fm-agent-chrome=testtoken"
+  row "5000303 5000001 $CHROME --user-data-dir=$AGENT other --fm-agent-chrome=testtoken"
+  row "5000304 5000001 $TMP_ROOT/not-a-browser --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
+  row "5000305 5000001 $CHROME https://x/Chrome --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
+  row "5000306 5000001 $CHROME --user-data-dir=$AGENT"
   : > "$AGENT/Local State"
   run reset
   assert_equals 1 "$RC" "reset refuses to wipe while another process names the root"
   assert_contains "$OUT" "still names" "the refusal says why"
-  for p in 301 302 303 304 305 306; do
+  for p in 5000301 5000302 5000303 5000304 5000305 5000306; do
     signalled "$p" && fail "reset signalled look-alike pid $p"
   done
   assert_present "$AGENT/Local State" "a refused wipe leaves the root intact"
@@ -167,19 +170,19 @@ test_reset_never_selects_look_alikes() {
 
 test_reset_kills_a_browser_that_ignores_term() {
   fresh
-  row "401 1 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
-  echo 401 > "$STUBBORN"
+  row "5000401 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
+  echo 5000401 > "$STUBBORN"
   run reset
   assert_equals 0 "$RC" "reset exits 0 after escalating"
-  assert_equals "TERM 401"$'\n'"KILL 401" "$(cat "$SIGNALS")" "reset sends TERM, then KILL"
+  assert_equals "TERM 5000401"$'\n'"KILL 5000401" "$(cat "$SIGNALS")" "reset sends TERM, then KILL"
   pass "reset escalates to KILL after the wait"
 }
 
 test_reset_skips_a_pid_whose_arguments_changed() {
   fresh
-  row "501 1 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
+  row "5000501 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
   # The per-pid re-read shows other arguments, as after pid reuse.
-  echo "501 $CHROME --no-first-run" > "$REREAD"
+  echo "5000501 $CHROME --no-first-run" > "$REREAD"
   run reset
   assert_equals 1 "$RC" "reset refuses to wipe while the selected entry remains"
   assert_equals "" "$(cat "$SIGNALS")" "reset never signals a pid whose arguments changed"
@@ -188,7 +191,7 @@ test_reset_skips_a_pid_whose_arguments_changed() {
 
 test_reset_stops_when_ps_fails() {
   fresh
-  row "601 1 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
+  row "5000601 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken"
   : > "$AGENT/keep"
   RC=0
   OUT=$(HOME="$H" FAKE_PS_FAIL=1 "$SCRIPT" reset 2>&1) || RC=$?
@@ -247,6 +250,9 @@ test_root_guards() {
   ln -s "$PERSONAL" "$g/link-library/Library"
   ln -s "$g/elsewhere" "$g/homelink"
   echo mine > "$g/unmarked/Library/Application Support/Google/Chrome-Agents/file"
+  mkdir -p "$g/marklink/Library/Application Support/Google/Chrome-Agents"
+  : > "$PERSONAL/empty-file"
+  ln -s "$PERSONAL/empty-file" "$g/marklink/Library/Application Support/Google/Chrome-Agents/.fm-agent-chrome"
   refuse_home "relative/home" "HOME is relative"
   refuse_home "$H/../home" "HOME has a .. component"
   refuse_home "$g/link-google" "the root's parent is a symlink into the user's Chrome directory"
@@ -254,6 +260,8 @@ test_root_guards() {
   refuse_home "$g/link-library" "a symlink sits above a missing parent"
   refuse_home "$g/homelink" "a symlink sits above the nearest existing directory"
   refuse_home "$g/unmarked" "the root is an unmarked non-empty directory"
+  refuse_home "$g/marklink" "the marker is a symlink"
+  assert_equals 0 "$(wc -c < "$PERSONAL/empty-file" | tr -d ' ')" "a symlinked marker is never written through"
   assert_present "$PERSONAL/sentinel" "a refused root never removed the user's Chrome directory"
   assert_equals "" "$(find "$PERSONAL" -name Chrome-Agents -o -name .fm-agent-chrome)" "a refused root never created anything in the user's Chrome directory"
   assert_present "$g/unmarked/Library/Application Support/Google/Chrome-Agents/file" "a refused root never removed an unmarked directory"
@@ -288,7 +296,7 @@ write_start_fakes() {
   # shellcheck disable=SC2016 # as above
   printf '#!/bin/sh\ncat "$FAKE_LISTENERS"\n' > "$TMP_ROOT/lsof"
   # shellcheck disable=SC2016 # as above
-  printf '#!/bin/sh\necho "777 1 $0 $*" >> "$FAKE_TABLE"\necho 777 > "$FAKE_LISTENERS"\n: > "$FAKE_LISTENING"\n' > "$APP/Google Chrome Launch"
+  printf '#!/bin/sh\necho "5000777 5000001 $0 $*" >> "$FAKE_TABLE"\necho 5000777 > "$FAKE_LISTENERS"\n: > "$FAKE_LISTENING"\n' > "$APP/Google Chrome Launch"
   chmod +x "$TMP_ROOT/curl" "$TMP_ROOT/lsof" "$APP/Google Chrome Launch"
 }
 
@@ -302,17 +310,17 @@ test_start_reuses_only_the_agent_listener() {
   fresh
   write_start_fakes
   : > "$TMP_ROOT/listening"
-  row "801 1 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken --remote-debugging-port=9399"
-  row "802 1 $CHROME --remote-debugging-port=9399"
+  row "5000801 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken --remote-debugging-port=9399"
+  row "5000802 5000001 $CHROME --remote-debugging-port=9399"
   export FM_AGENT_CHROME_BIN="$TMP_ROOT/must-not-run"
-  echo 802 > "$TMP_ROOT/listeners"
+  echo 5000802 > "$TMP_ROOT/listeners"
   start_run
   assert_equals 1 "$RC" "start refuses a port served by a browser off the agent root"
   assert_contains "$OUT" "not an agent Chrome" "the refusal says why"
   : > "$TMP_ROOT/listeners"
   start_run
   assert_equals 1 "$RC" "start refuses a port with no identifiable listener"
-  echo 801 > "$TMP_ROOT/listeners"
+  echo 5000801 > "$TMP_ROOT/listeners"
   start_run
   assert_equals 0 "$RC" "start reuses the agent browser serving the port"
   assert_equals "http://127.0.0.1:9399" "$OUT" "start prints the CDP URL"
@@ -334,7 +342,7 @@ test_start_launches_a_tokened_browser() {
   assert_contains "$(cat "$TABLE")" "--user-data-dir=$AGENT --fm-agent-chrome=testtoken " \
     "start launches the browser with the root and its existing token first"
   run reset --dry-run
-  assert_contains "$OUT" "would quit pid 777:" "reset recognizes the browser start launched"
+  assert_contains "$OUT" "would quit pid 5000777:" "reset recognizes the browser start launched"
   rm -f "$TMP_ROOT/listening"
   pass "start launches a browser that reset recognizes"
 }

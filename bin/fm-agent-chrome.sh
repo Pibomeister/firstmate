@@ -41,8 +41,10 @@
 # Each pid is re-read immediately before it is signalled and skipped unless its
 # arguments are unchanged.
 # ponytail: macOS has no pidfd, so a pid that exits and is reused between that
-# re-read and the signal would be signalled; macOS assigns pids sequentially,
-# so that needs the whole pid space to wrap within that instant.
+# re-read and the signal would be signalled. The re-read requires the root's
+# random token, so a reused pid that passes it is itself an agent browser; the
+# residual window is the instant between the re-read and kill(2), and macOS
+# assigns pids sequentially, so it needs the whole pid space to wrap there.
 #
 # Root guards (start and reset): $HOME must be absolute; the nearest
 # existing ancestor of the root (or the root) must be a real directory that
@@ -140,6 +142,7 @@ check_root() {
   done
   resolved=$(CDPATH='' cd -P -- "$probe" && pwd -P) || die "refusing root '$root': cannot resolve '$probe'"
   [ "$resolved" = "$probe" ] || die "refusing root '$root': '$probe' resolves through a symlink to '$resolved'"
+  [ ! -L "$root/$MARKER" ] || die "refusing root '$root': its $MARKER marker is a symlink"
   if [ -e "$root" ]; then
     [ -f "$root/$MARKER" ] || [ -z "$(/bin/ls -A "$root")" ] ||
       die "refusing root '$root': not empty and has no $MARKER marker"
