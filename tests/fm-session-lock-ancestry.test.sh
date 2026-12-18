@@ -861,6 +861,45 @@ test_codex_thread_binding() {
   pass "session-lock: real argv and separate environment fields bind only their own thread"
 }
 
+# The process scan is fake-only here: the reader is loaded as a module with a
+# fake process table and fake argv and environment per pid, so no process is
+# started or signalled. A shell or server that inherited the thread id from a
+# dead session must never prove it live; a Codex or Claude session process
+# carrying the id still does.
+test_codex_scan_accepts_only_a_harness_session() {
+  local out
+  out=$(python3 - "$ROOT/bin/fm-session-process.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("reader", sys.argv[1])
+reader = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reader)
+env = [b"CODEX_THREAD_ID=TA", b"CODEX_SESSION_ID=TA"]
+procs = {
+    "101": ([b"herdr", b"server", b"--session", b"default"], env),
+    "102": ([b"-zsh"], env),
+    "103": ([b"/bin/bash", b"/x/bin/fm-watch.sh"], env),
+    "104": ([b"/opt/codex/bin/codex", b"app-server", b"daemon"], env),
+    "105": ([b"/usr/local/bin/node", b"/opt/bin/codex", b"app-server", b"daemon"], env),
+    "106": ([b"/opt/codex/bin/codex", b"-c", b"x=1"], env),
+    "107": ([b"/usr/local/bin/node", b"/opt/bin/claude"], env),
+    "108": ([b"/opt/codex/bin/codex", b"resume", b"TA"], []),
+}
+def scan(pids):
+    reader.subprocess.check_output = lambda *a, **k: "".join(f"{p} 1 x\n" for p in pids)
+    reader.process_fields = lambda pid: procs[str(pid)]
+    sys.argv = ["reader", "scan", "TA"]
+    return reader.main()
+for case in (["101", "102", "103", "104", "105"], ["101", "106"], ["102", "107"], ["101", "108"]):
+    print(",".join(case), scan(case))
+PY
+)
+  assert_contains "$out" "101,102,103,104,105 1" "an inherited thread id in a shell, server, watcher or daemon proves nothing: $out"
+  assert_contains "$out" "101,106 0" "a Codex session carrying the id is still found: $out"
+  assert_contains "$out" "102,107 0" "a launcher-run Claude session carrying the id is found: $out"
+  assert_contains "$out" "101,108 0" "a Codex resume of the thread is found: $out"
+  pass "session-lock: the thread scan accepts only a harness session process"
+}
+
 # --- Cygwin / Git-for-Windows layer ------------------------------------------
 #
 # Both of this platform's departures are reproduced here rather than assumed, so
@@ -2671,6 +2710,7 @@ test_codex_direct_tui_launch
 test_codex_two_sessions_one_daemon_never_cross_own
 test_codex_thread_id_trust_gate
 test_codex_thread_binding
+test_codex_scan_accepts_only_a_harness_session
 test_reused_anchor_instance_does_not_inherit_ownership
 test_codex_restart_reanchors_same_thread
 test_codex_retained_thread_requires_endpoint_stop_proof

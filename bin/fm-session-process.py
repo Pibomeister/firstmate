@@ -64,6 +64,26 @@ def process_class(argv):
     return "session"
 
 
+HARNESS_NAMES = (b"codex", b"claude")
+
+
+def harness_session(argv):
+    """True for a Codex or Claude session process: the harness binary itself,
+    or a node or bun launcher running it, and never a Codex daemon or host.
+    A scan accepts only such a process, because any child that inherited
+    CODEX_THREAD_ID (a shell, a server it started) can outlive the session."""
+    if not argv:
+        return False
+    name = os.path.basename(argv[0])
+    if name not in HARNESS_NAMES:
+        if not (name.startswith(b"node") or name == b"bun") or len(argv) < 2:
+            return False
+        if os.path.basename(argv[1]) not in HARNESS_NAMES:
+            return False
+        argv = argv[1:]
+    return process_class(argv) == "session"
+
+
 def bound(pid, identity):
     argv, env = process_fields(pid)
     if (os.path.basename(argv[0]) == b"codex" and len(argv) >= 3
@@ -214,7 +234,7 @@ def main():
             if len(fields) != 3 or not fields[0].isdigit():
                 continue
             try:
-                if bound(fields[0], os.fsencode(value)):
+                if harness_session(process_fields(fields[0])[0]) and bound(fields[0], os.fsencode(value)):
                     print(fields[0])
                     return 0
             except (OSError, ValueError, IndexError):
