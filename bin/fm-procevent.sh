@@ -1021,7 +1021,7 @@ owner_lease_refresh() {
 owner_lease_keepalive() {  # <parent-pid> <parent-identity>
   local parent=$1 identity=$2 state
   while :; do
-    sleep 1
+    fm_nap 1
     fm_procevent_pid_state "$parent" "$identity"
     state=$?
     case "$state" in
@@ -1612,7 +1612,7 @@ cmd_owner_watchdog() {  # <source-id> <runner-pid> <runner-identity> <ready-file
   printf 'ready\n' > "$ready" || die "cannot confirm owner guard initialization"
   trap - EXIT
   while :; do
-    sleep "$half"
+    fm_nap "$half"
     fm_procevent_pid_state "$pid" "$identity"
     pid_state=$?
     case "$pid_state" in
