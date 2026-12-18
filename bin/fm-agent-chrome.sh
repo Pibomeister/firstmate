@@ -53,6 +53,11 @@
 # empty, or carry the `.fm-agent-chrome` marker that start and reset write,
 # which must be a regular file with one link (never a symlink or hard link
 # into another directory). A refused root exits 1 and touches nothing.
+# Acting start and reset hold a mkdir lock at <agent-root>.lock from root
+# validation through launch or wipe. The lock sits outside the wiped root;
+# its pid file records the holder. A dead recorded holder is reclaimed once.
+# A live holder or an incomplete lock is left intact and waited on for up to
+# FM_AGENT_CHROME_WAIT seconds. Dry-run and plist do not take the lock.
 #
 # Live and test modes: `reset` (without --dry-run) and `start` act on real
 # processes and the real agent root only when FM_AGENT_CHROME_PRODUCTION=1;
@@ -111,6 +116,7 @@ else
   KILL=${FM_AGENT_CHROME_KILL:-}
 fi
 MARKER=.fm-agent-chrome
+LOCK="$AGENT_ROOT.lock"
 
 # require_mode: allow an acting command only in live mode or in a complete
 # test mode (see the header).
@@ -128,11 +134,11 @@ require_mode() {
     die "refusing: test mode needs FM_AGENT_CHROME_PS and FM_AGENT_CHROME_KILL injected"
 }
 
-check_root() {
-  local root=$AGENT_ROOT probe=$AGENT_ROOT resolved
-  case "$root" in
+check_path() {
+  local path=$1 probe=$1 resolved
+  case "$path" in
     /*) ;;
-    *) die "refusing root '$root': HOME is not an absolute path" ;;
+    *) die "refusing root '$path': HOME is not an absolute path" ;;
   esac
   # Resolve the nearest existing ancestor (or the root itself) and require it
   # to be its own physical path, so no symlink anywhere on the way can send
@@ -141,14 +147,61 @@ check_root() {
     probe=${probe%/*}
     [ -n "$probe" ] || probe=/
   done
-  resolved=$(CDPATH='' cd -P -- "$probe" && pwd -P) || die "refusing root '$root': cannot resolve '$probe'"
-  [ "$resolved" = "$probe" ] || die "refusing root '$root': '$probe' resolves through a symlink to '$resolved'"
+  resolved=$(CDPATH='' cd -P -- "$probe" && pwd -P) || die "refusing root '$path': cannot resolve '$probe'"
+  [ "$resolved" = "$probe" ] || die "refusing root '$path': '$probe' resolves through a symlink to '$resolved'"
+}
+
+check_root() {
+  local root=$AGENT_ROOT
+  check_path "$root"
   [ ! -e "$root/$MARKER" ] || [ -n "$(/usr/bin/find "$root/$MARKER" -prune -type f -links 1)" ] ||
     die "refusing root '$root': its $MARKER marker is not a regular file with one link (a symlink is not)"
   if [ -e "$root" ]; then
     [ -f "$root/$MARKER" ] || [ -z "$(/bin/ls -A "$root")" ] ||
       die "refusing root '$root': not empty and has no $MARKER marker"
   fi
+}
+
+release_lock() {
+  [ "$(/bin/cat "$LOCK/pid" 2>/dev/null)" = "$$" ] || return 0
+  /bin/rm -f "$LOCK/pid"
+  /bin/rmdir "$LOCK"
+}
+
+acquire_lock() {
+  local holder alive waited=0 reclaimed=0
+  check_path "${LOCK%/*}"
+  /bin/mkdir -p "${LOCK%/*}" || die "could not create the agent Chrome lock parent"
+  while :; do
+    if /bin/mkdir "$LOCK" 2>/dev/null; then
+      if ! printf '%s\n' "$$" > "$LOCK/pid"; then
+        /bin/rm -f "$LOCK/pid"
+        /bin/rmdir "$LOCK"
+        die "could not record the agent Chrome lock holder"
+      fi
+      trap release_lock EXIT
+      return 0
+    fi
+    [ -d "$LOCK" ] && [ ! -L "$LOCK" ] || die "refusing agent Chrome lock at $LOCK"
+    holder=
+    if [ -f "$LOCK/pid" ] && [ ! -L "$LOCK/pid" ]; then
+      holder=$(/bin/cat "$LOCK/pid" 2>/dev/null)
+    fi
+    case "$holder" in
+      '' | *[!0-9]*) ;;
+      *)
+        alive=$("$PS" -o pid= -p "$holder" 2>&1)
+        if [ -z "$alive" ] && [ "$reclaimed" = 0 ]; then
+          /bin/rm -f "$LOCK/pid" && /bin/rmdir "$LOCK" || die "could not reclaim stale agent Chrome lock at $LOCK"
+          reclaimed=1
+          continue
+        fi
+        ;;
+    esac
+    [ "$waited" -lt "$WAIT" ] || die "agent Chrome lock held by pid ${holder:-unknown}; refusing"
+    /bin/sleep 1
+    waited=$((waited + 1))
+  done
 }
 
 # make_root: create the root and give it a token unless it already has one.
@@ -230,7 +283,10 @@ cmd_reset() {
     --dry-run) dry=1 ;;
     *) usage >&2; exit 2 ;;
   esac
-  [ "$dry" = 1 ] || require_mode
+  if [ "$dry" != 1 ]; then
+    require_mode
+    acquire_lock
+  fi
   check_root
   targets=$(agent_chrome_pids) || exit 1
   if [ "$dry" = 1 ]; then
@@ -300,6 +356,7 @@ cmd_start() {
     *) usage >&2; exit 2 ;;
   esac
   require_mode
+  acquire_lock
   check_root
   url="http://127.0.0.1:$PORT"
   if "$CURL" -sf -m 2 "$url/json/version" >/dev/null 2>&1; then

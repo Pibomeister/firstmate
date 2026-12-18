@@ -50,14 +50,20 @@ cat > "$TMP_ROOT/ps" <<'SH'
 #!/bin/bash
 pid=
 want_ppid=0
+want_pid=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -p) pid=$2; shift ;;
     ppid=) want_ppid=1 ;;
+    pid=) want_pid=1 ;;
   esac
   shift
 done
 if [ -n "$pid" ]; then
+  if [ "$want_pid" = 1 ]; then
+    awk -v p="$pid" '$1 == p { print $1; exit }' "$FAKE_TABLE"
+    exit 0
+  fi
   row=$(awk -v p="$pid" '$1 == p { $1 = ""; sub(/^ /, ""); print; exit }' "$FAKE_REREAD" 2>/dev/null)
   [ -n "$row" ] || row=$(awk -v p="$pid" '$1 == p { $1 = ""; $2 = ""; sub(/^  /, ""); print; exit }' "$FAKE_TABLE")
   [ -n "$row" ] && printf '%s\n' "$row"
@@ -96,7 +102,7 @@ fresh() {
   : > "$SIGNALS"
   : > "$STUBBORN"
   : > "$REREAD"
-  rm -rf "$AGENT"
+  rm -rf "$AGENT" "$AGENT.lock"
   mkdir -p "$AGENT"
   printf 'testtoken' > "$AGENT/.fm-agent-chrome"
 }
@@ -187,6 +193,69 @@ test_dry_run_reports_refusal_for_unselected_root_process() {
   assert_equals "" "$(cat "$SIGNALS")" "dry-run signals nothing"
   assert_present "$AGENT/keep" "dry-run preserves the agent root"
   pass "dry-run reports a refusal when an unselected process names the root"
+}
+
+test_live_lock_holder_blocks_acting_commands() {
+  fresh
+  mkdir "$AGENT.lock"
+  printf '5000901\n' > "$AGENT.lock/pid"
+  row "5000901 5000001 /sbin/launchd"
+  : > "$AGENT/keep"
+  run reset
+  assert_equals 1 "$RC" "reset refuses a live lock holder"
+  assert_contains "$OUT" "pid 5000901" "reset names the lock holder"
+  assert_present "$AGENT.lock/pid" "reset preserves the live lock"
+  assert_present "$AGENT/keep" "reset preserves the agent root"
+  run start
+  assert_equals 1 "$RC" "start refuses a live lock holder"
+  assert_contains "$OUT" "pid 5000901" "start names the lock holder"
+  assert_present "$AGENT.lock/pid" "start preserves the live lock"
+  run reset --dry-run
+  assert_equals 0 "$RC" "dry-run ignores the acting lock"
+  assert_present "$AGENT.lock/pid" "dry-run leaves the lock untouched"
+  assert_equals "" "$(cat "$SIGNALS")" "a live lock holder causes no signals"
+  pass "live lock holder blocks start and reset without disturbing dry-run"
+}
+
+test_stale_lock_is_reclaimed_and_released() {
+  fresh
+  mkdir "$AGENT.lock"
+  printf '5000902\n' > "$AGENT.lock/pid"
+  : > "$AGENT/keep"
+  run reset
+  assert_equals 0 "$RC" "reset reclaims a dead holder"
+  assert_absent "$AGENT/keep" "reset wipes after reclaiming the lock"
+  assert_absent "$AGENT.lock" "reset releases its lock on exit"
+
+  fresh
+  write_start_fakes
+  : > "$TMP_ROOT/listening"
+  printf '5000801\n' > "$TMP_ROOT/listeners"
+  row "5000801 5000001 $CHROME --user-data-dir=$AGENT --fm-agent-chrome=testtoken --remote-debugging-port=9399"
+  mkdir "$AGENT.lock"
+  printf '5000903\n' > "$AGENT.lock/pid"
+  start_run
+  assert_equals 0 "$RC" "start reclaims a dead holder"
+  assert_contains "$OUT" "http://127.0.0.1:9399" "start proceeds after reclaiming"
+  assert_absent "$AGENT.lock" "start releases its lock on exit"
+  assert_equals "" "$(cat "$SIGNALS")" "stale lock recovery signals nothing"
+  pass "stale lock is reclaimed once and released after acting commands"
+}
+
+test_incomplete_lock_is_never_reclaimed() {
+  fresh
+  mkdir "$AGENT.lock"
+  : > "$AGENT.lock/pid"
+  : > "$AGENT/keep"
+  run reset
+  assert_equals 1 "$RC" "reset refuses an incomplete lock"
+  assert_present "$AGENT.lock/pid" "reset leaves the empty pid file"
+  assert_present "$AGENT/keep" "reset leaves the profile intact"
+  run start
+  assert_equals 1 "$RC" "start refuses an incomplete lock"
+  assert_present "$AGENT.lock/pid" "start leaves the empty pid file"
+  assert_equals "" "$(cat "$SIGNALS")" "incomplete lock causes no signals"
+  pass "empty lock pid is never reclaimed"
 }
 
 test_reset_kills_a_browser_that_ignores_term() {
@@ -381,6 +450,9 @@ fm_test_run \
   test_reset_quits_only_agent_browsers \
   test_reset_never_selects_look_alikes \
   test_dry_run_reports_refusal_for_unselected_root_process \
+  test_live_lock_holder_blocks_acting_commands \
+  test_stale_lock_is_reclaimed_and_released \
+  test_incomplete_lock_is_never_reclaimed \
   test_reset_kills_a_browser_that_ignores_term \
   test_reset_skips_a_pid_whose_arguments_changed \
   test_reset_stops_when_ps_fails \
