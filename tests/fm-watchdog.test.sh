@@ -9714,6 +9714,67 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   pass "agent gone: a dead captain restarts and pages despite escalation or max-restarts, and never escalates"
 }
 
+# A second mate seen dead is relaunched only while its lock still names that
+# dead holder. A patched copy of the code root moves the lock to a live
+# session right after the handoff is written, the boundary before the relaunch.
+test_dead_second_mate_taken_over_before_relaunch_is_left_alone() {
+  local parent mate code=$TMP_ROOT/takeover-code takeover=$TMP_ROOT/takeover.pid live
+  rm -rf "$code"
+  mkdir -p "$code"
+  cp -R "$ROOT/bin" "$code/bin"
+  cat > "$code/bin/fm-control.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$code/control.log"
+exit 0
+SH
+  chmod +x "$code/bin/fm-control.sh"
+  awk -v f="$takeover" '{ print } /handoff=\$\(wd_write_handoff "\$symptom"\)/ {
+    print "  [ ! -f \"" f "\" ] || { cat \"" f "\" > \"$O_HOME/state/.lock\"; rm -f \"" f "\"; }" }' \
+    "$ROOT/bin/fm-watchdog.sh" > "$code/bin/fm-watchdog.sh"
+  grep -q "$takeover" "$code/bin/fm-watchdog.sh" || fail "the takeover seam was not inserted"
+  local takes
+  for takes in no yes; do
+    : > "$code/control.log"
+    make_home $'Captain session\n> '
+    parent=$H
+    make_home $'Mate session\n> '
+    mate=$H
+    transcript 3000 "Working." "Testing." "Green."
+    kill_holder_with_anchor
+    printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+    printf 'mode=act\nclaude-config-dirs=%s\nkey-settle-secs=1\nmodels=\nrestart=on\nrelaunch-timeout-secs=20\n' "$mate/claude" > "$parent/config/watchdog"
+    rm -f "$takeover"
+    if [ "$takes" = yes ]; then live=$(live_pid); LOCK_PIDS="$LOCK_PIDS $live"; printf '%s\n' "$live" > "$takeover"; fi
+    H=$parent
+    WD=$code/bin/fm-watchdog.sh run_wd 0 once >/dev/null 2>&1
+    if [ "$takes" = no ]; then
+      assert_grep "ghost-mate relaunch --note-file" "$code/control.log" "a dead second mate is relaunched: $(ledger | cut -f5-8)"
+      assert_grep "had exited" "$mate/paged.log" "the relaunch pages the owner through the second mate's alert channel"
+    else
+      assert_absent "$takeover" "the takeover ran at the relaunch boundary"
+      assert_no_grep "relaunch" "$code/control.log" "a second mate that took its lock is not relaunched"
+      assert_equals 1 "$(ledger_rows agent-gone restart failed)" "the attempt is recorded as not launched: $(ledger | cut -f5-8)"
+      assert_grep "nothing launched" "$H/state/watchdog/actions.tsv" "the failed row says nothing launched"
+      assert_equals 0 "$(ledger_rows agent-gone page "done")" "no page for a relaunch that never ran: $(ledger | cut -f5-8)"
+    fi
+  done
+  # The primary captain's launch rechecks the same boundary.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  kill_holder_with_anchor
+  live=$(live_pid)
+  LOCK_PIDS="$LOCK_PIDS $live"
+  printf '%s\n' "$live" > "$takeover"
+  WD=$code/bin/fm-watchdog.sh run_wd 0 once >/dev/null 2>&1
+  assert_absent "$takeover" "the primary takeover ran at the launch boundary"
+  assert_equals "$live" "$(cat "$H/state/.lock")" "no replacement captain took the lock"
+  assert_grep "came back before the launch; nothing launched" "$H/state/watchdog/actions.tsv" "the primary attempt is recorded as not launched"
+  assert_equals 0 "$(ledger_rows agent-gone page "done")" "no page for a launch that never ran: $(ledger | cut -f5-8)"
+  pass "agent gone: a captain or second mate that takes its lock before the launch is not relaunched or paged"
+}
+
 test_dead_captain_restart_backs_off() {
   local spec n held go home
   # <restarts today> <seconds since the last restart: held> <...: restarts>
@@ -9918,6 +9979,7 @@ fi
 fm_test_run \
   test_dialog_detection \
   test_dead_captain_restarts_while_escalated_and_pages \
+  test_dead_second_mate_taken_over_before_relaunch_is_left_alone \
   test_dead_captain_restart_backs_off \
   test_spent_ladder_keeps_ringing_when_restart_does_not_run \
   test_escalation_clears_after_a_healthy_streak \
