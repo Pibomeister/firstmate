@@ -1,0 +1,31 @@
+S1 worker reached producer, no failure recorded -> parent records one failure
+  exit=0
+  backoff: failures=1 next=1797624321 
+  expected next≈1797624321
+S2 run again on same attempt -> not counted twice
+  exit=0
+  backoff: failures=1 next=1797624321 
+S3 stale expired backoff (failures=1, next=attempt start) -> second failure
+  exit=0
+  backoff: failures=2 next=1797624351 
+  expected failures=2 next≈1797624351
+S4 worker never reached producer -> nothing recorded
+  exit=0
+/tmp/tmp.VdOhcQWsjZ/s.sh: line 5: /tmp/tmp.VdOhcQWsjZ/s4/state/.home-summary-refresh.backoff: No such file or directory
+  backoff: <none>
+S5 ledger published during the attempt -> cleared record preserved
+  exit=0
+/tmp/tmp.VdOhcQWsjZ/s.sh: line 5: /tmp/tmp.VdOhcQWsjZ/s5/state/.home-summary-refresh.backoff: No such file or directory
+  backoff: <none>
+S6 a live newer attempt holds the publication lock -> left alone
+  exit=0
+/tmp/tmp.VdOhcQWsjZ/s.sh: line 5: /tmp/tmp.VdOhcQWsjZ/s6/state/.home-summary-refresh.backoff: No such file or directory
+  backoff: <none>
+S7 stage path outside this home's state -> ignored
+  exit=0
+/tmp/tmp.VdOhcQWsjZ/s.sh: line 5: /tmp/tmp.VdOhcQWsjZ/s7/state/.home-summary-refresh.backoff: No such file or directory
+  backoff: <none>
+S8 missing/invalid attempt age -> ignored
+  exit=0
+/tmp/tmp.VdOhcQWsjZ/s.sh: line 5: /tmp/tmp.VdOhcQWsjZ/s8/state/.home-summary-refresh.backoff: No such file or directory
+  backoff: <none>

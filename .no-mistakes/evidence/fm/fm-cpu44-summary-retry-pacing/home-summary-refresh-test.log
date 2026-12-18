@@ -1,3 +1,8 @@
+fm-test-queue: ticket 261, position 4: waiting behind 3 earlier ticket(s)
+fm-test-queue: ticket 261, position 3: waiting behind 2 earlier ticket(s)
+fm-test-queue: ticket 261, position 2: waiting behind 1 earlier ticket(s)
+fm-test-queue: ticket 261, position 1: all 2 slot(s) busy
+fm-test-queue: ticket 261 served
 ok - watcher-carried status append publishes the real home summary
 ok - large backlog snapshots and home-summary publication stay within exec limits
 ok - fleet snapshot transport does not require or mutate operational state
