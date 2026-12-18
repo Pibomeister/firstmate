@@ -1061,11 +1061,12 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 # fan-out limit as a pass. A new status line,
 # a metadata change, a relaunch, or a run that starts, changes step, parks, or
 # ends changes the key, so that task is observed again at once.
-# FM_SNAPSHOT_REUSE_SECS=0 turns reuse off. An endpoint probe that did not complete
-# (it failed, hit its bound, or printed no answer) or a current state of unknown, which is also what a read that hit its bound
-# reports, is never stored, a write is a same-directory temporary file renamed into
-# place, and any unreadable, mismatched, or future-dated entry is a miss that falls
-# back to the live read. Reused rows carry the observed_at of the pass that read
+# FM_SNAPSHOT_REUSE_SECS=0 turns reuse off. An endpoint probe that did not
+# complete (it failed, hit its bound, or printed no answer) or a current state of
+# unknown, which is also what a read that hit its bound reports, is never stored,
+# a write is a same-directory temporary file renamed into place, and any
+# unreadable, mismatched, or future-dated entry is a miss that falls back to the
+# live read. Reused rows carry the observed_at of the pass that read
 # them; inside the fresh window their freshness stays "fresh", and a row served
 # while its refresh runs is "stale". The windows are measured on the real clock
 # even when a caller pins FM_SNAPSHOT_NOW.
