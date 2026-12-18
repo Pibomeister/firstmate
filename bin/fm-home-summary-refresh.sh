@@ -422,6 +422,14 @@ if [ "$HOME_SUMMARY_MODE" = record-deadline ]; then
   record_now=$(fm_now 2>/dev/null) || exit 0
   case "$record_now" in ''|*[!0-9]*) exit 0 ;; esac
   fm_lock_try_acquire "$REFRESH_LOCK" || exit 0
+  # A publication since this attempt started (another caller's, while this
+  # parent was slow to reach here) cleared the record on purpose; restoring a
+  # failure would undo it. Compare on the real clock the attempt age counts.
+  if ledger_mtime=$(fm_path_mtime "$LEDGER") && real_now=$(date +%s) \
+    && [ "$ledger_mtime" -ge $((real_now - attempt_age)) ] 2>/dev/null; then
+    fm_lock_release "$REFRESH_LOCK" || true
+    exit 0
+  fi
   backoff_read
   # A failure recorded during this attempt is due at least BACKOFF_BASE after
   # the attempt started, so an earlier due (an expired backoff that let this
