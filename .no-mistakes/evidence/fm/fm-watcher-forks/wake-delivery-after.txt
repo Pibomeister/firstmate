@@ -1,0 +1,19 @@
+--- settle run output:
+--- watcher at cycle 3; appending benign working: line to t2
+RESULT benign: watcher still running at cycle 3 (absorbed)
+--- appending actionable blocked: line to t1
+RESULT actionable: watcher exited rc=0 with output:
+signal: /tmp/home.8KUY/state/t2.status /tmp/home.8KUY/state/t1.status
+--- wake drain:
+1797589567	3	signal	t2.status	signal: /tmp/home.8KUY/state/t2.status /tmp/home.8KUY/state/t1.status
+1797589567	2	signal	t1.status	signal: /tmp/home.8KUY/state/t2.status /tmp/home.8KUY/state/t1.status
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 3 --recovery-generation 2467.1797589567.bkydbD
+wake annotation: unread wake-EVENT since last drain, not current state: t2.status: working [at=1797589472]: fixture lane 2
+wake annotation: latest wake-EVENT observed at drain, not current state: t2.status: working [at=1797589535]: still compiling
+wake annotation: unread wake-EVENT since last drain, not current state: t1.status: working [at=1797589472]: fixture lane 1
+wake annotation: latest wake-EVENT observed at drain, not current state: t1.status: blocked [at=1797589566]: need the captain to pick a schema
+OPEN DECISIONS (still open, folded from the durable status logs - not just the latest line):
+t1 [key=default] blocked: need the captain to pick a schema
+OPEN DECISIONS: close one by answering it: bin/fm-send.sh <task> --resolve-key <key> '<answer>'
+OPEN DECISIONS: <key> is the [key=...] printed before the verb; a token inside a note is prose, not a key.
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.

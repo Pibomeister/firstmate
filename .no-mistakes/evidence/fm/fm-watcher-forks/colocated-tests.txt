@@ -1,0 +1,15 @@
+fm-busy-state rc=0 ok=36 not_ok=0 7s
+fm-busy-adapter-wiring rc=0 ok=25 not_ok=0 176s
+fm-classify-decision-key rc=0 ok=25 not_ok=0 6s
+fm-classify-corr-token rc=0 ok=16 not_ok=0 16s
+fm-composer-lib rc=0 ok=67 not_ok=0 74s
+fm-composer-ghost rc=0 ok=33 not_ok=0 4s
+fm-task-inbox rc=0 ok=71 not_ok=0 256s
+fm-task-inbox-receipts rc=0 ok=9 not_ok=0 16s
+fm-wake-queue rc=0 ok=83 not_ok=0 skip=0
+fm-wake-ledger rc=0 ok=20 not_ok=0 skip=0
+fm-watch-triage rc=124 ok=6 not_ok=0 skip=0
+fm-watch-inbox-meta rc=0 ok=1 not_ok=0 skip=0
+fm-watchdog rc=124 ok=23 not_ok=0 skip=0
+fm-watch-open-decisions rc=0 ok=46 not_ok=0 skip=0
+fm-watch-stale-backoff rc=0 ok=1 not_ok=0 skip=0
