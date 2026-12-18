@@ -7,13 +7,12 @@
 # complete test mode; the launchd plist runs live at 04:00 with absolute /bin
 # paths; and start launches and reuses only a tokened agent browser.
 #
-# No real process is ever read to pick a target, started, or signalled, and
-# every fixture pid is above any real pid (macOS stays below 100000, Linux
-# pid_max is at most 4194304), so even a script that wrongly reached the real
-# kill could not name a live process. The
-# process listing is a fake that prints a fixture table, the kill step is a
-# fake that records each signal and edits that table, and lsof, curl and the
-# Chrome executable are fakes too. HOME is a temp directory, so the user's
+# The script under test reads only a fake process listing that prints a
+# fixture table and signals only through a fake kill that records each signal
+# and edits that table; lsof, curl and the Chrome executable are fakes too, so
+# no real process is started or signalled. Every fixture pid is above any real
+# pid (macOS stays below 100000, Linux pid_max is at most 4194304), so even a
+# script that wrongly reached the real kill could not name a live process. HOME is a temp directory, so the user's
 # Chrome directory the guards protect is a fixture as well.
 # Optional arguments select test functions; no arguments run the full suite.
 set -u
