@@ -55,20 +55,19 @@
 # ticket's from the moment it took its ticket. stale counts tickets with no live
 # recorded wrapper, child, or leader group; the next run reclaims them.
 # After reading tickets, status tries to take the spool lock without waiting.
-# With the lock, it updates alarms and prints open alarms after the tickets.
-# Otherwise it still reports the summary and tickets but skips alarm updates
-# and output. Missing alarm lines therefore do not rule out an open alarm.
+# With the lock, it updates the open alarms. It does not print them.
+# Otherwise it still reports the summary and tickets and skips that update.
+# A missing alarm line therefore does not rule out an open alarm.
 #
 # A live served ticket older than 2700 seconds (45 minutes) is a long holder.
 # The first admission check or locked status check to detect it records:
 #   fm-test-queue: alarm long-holder ticket=<N> age=<seconds>
-# An admission check that is waiting because every slot is busy records one
-# saturation line when every configured slot is a live served ticket older
-# than 1800 seconds (30 minutes) and at least one ticket is waiting:
+# Any locked observation except alarm pruning records one saturation line
+# when every configured slot is a live served ticket older than 1800
+# seconds (30 minutes) and at least one ticket is waiting:
 #   fm-test-queue: alarm saturated slots=<N> waiting=<N>
-# Both lines go to $SPOOL/alarms, mode 600, and to stderr once.
-# Each open incident keeps one line. When status holds the lock, it prints
-# that line on stdout with the age or waiting count from the first alert.
+# Both lines go to $SPOOL/alarms, mode 600, and to stderr once when recorded.
+# Each open incident keeps one line. status does not reprint a recorded line.
 # A long-holder line is removed once that ticket is no longer
 # a live served ticket older than 2700 seconds. A saturated line is removed
 # once its condition is no longer true. These ages are fixed and are not
@@ -384,41 +383,87 @@ path_identity() {
   stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null
 }
 
-lock_acquire() {
-  local tries=0 pid start age m generation owner lock_pid=${1:-$$}
-  [ "${2:-}" != nowait ] || [ ! -d "$LOCK" ] || return 1
+# Remove only the unpublished candidate this process created.
+lock_drop_candidate() {
+  [ -z "$LOCK_CANDIDATE" ] || rm -rf "$LOCK_CANDIDATE"
+  LOCK_CANDIDATE=""
+}
+
+lock_fail() {  # <message>
+  lock_drop_candidate
+  die "$1"
+}
+
+# One generation-checked break when the published owner is dead, or when the
+# directory has no positive-pid owner and is older than 10 seconds.
+# Returns 0 when a break was attempted, 1 when the lock is absent or still live.
+lock_stale_once() {
+  local generation="" owner="" pid="" start="" m="" age=""
+  [ -d "$LOCK" ] || return 1
+  generation=$(path_identity "$LOCK") || generation=""
+  owner=$(cat "$LOCK/owner" 2>/dev/null) || owner=""
+  read -r pid start <<< "$owner" || true
+  if is_uint "$pid" && [ "$pid" -gt 0 ] 2>/dev/null; then
+    owner_alive "$pid" "$start" && return 1
+  else
+    m=$(path_mtime "$LOCK") || m=""
+    [ -n "$m" ] || return 1
+    age=$(( $(date +%s) - m ))
+    [ "$age" -gt 10 ] || return 1
+  fi
+  lock_break "$generation" "$owner"
+}
+
+lock_prepare() {  # <pid>
+  local lock_pid=$1
   LOCK_TOKEN="$lock_pid $(pid_start "$lock_pid")"
-  LOCK_CANDIDATE=$(mktemp -d "$SPOOL/.lock.XXXXXXXX") || die "cannot prepare $LOCK"
-  mkdir "$LOCK_CANDIDATE/lock" || die "cannot prepare $LOCK"
-  (umask 077; printf '%s\n' "$LOCK_TOKEN" > "$LOCK_CANDIDATE/lock/owner") || die "cannot prepare $LOCK/owner"
+  LOCK_CANDIDATE=$(mktemp -d "$SPOOL/.lock.XXXXXXXX") || lock_fail "cannot prepare $LOCK"
+  mkdir "$LOCK_CANDIDATE/lock" || lock_fail "cannot prepare $LOCK"
+  (umask 077; printf '%s\n' "$LOCK_TOKEN" > "$LOCK_CANDIDATE/lock/owner") || lock_fail "cannot prepare $LOCK/owner"
+}
+
+lock_publish() {
+  [ ! -d "$LOCK" ] || return 1
+  [ -n "$LOCK_CANDIDATE" ] || return 1
+  mv "$LOCK_CANDIDATE/lock" "$SPOOL/" 2>/dev/null || return 1
+  LOCK_GENERATION=$(path_identity "$LOCK") || lock_fail "cannot identify $LOCK"
+  HAVE_LOCK=1
+  rmdir "$LOCK_CANDIDATE" 2>/dev/null || rm -rf "$LOCK_CANDIDATE"
+  LOCK_CANDIDATE=""
+  return 0
+}
+
+lock_acquire() {
+  local tries=0 pid="" owner="" lock_pid=${1:-$$} mode=${2:-} recovered=0
+  # A live lock returns before a candidate exists. A dead one gets one break.
+  if [ "$mode" = nowait ] && [ -d "$LOCK" ]; then
+    if lock_stale_once; then
+      recovered=1
+    else
+      return 1
+    fi
+  fi
+  lock_prepare "$lock_pid"
   while :; do
-    if [ ! -d "$LOCK" ] && mv "$LOCK_CANDIDATE/lock" "$SPOOL/" 2>/dev/null; then
-      LOCK_GENERATION=$(path_identity "$LOCK") || die "cannot identify $LOCK"
-      HAVE_LOCK=1
-      rmdir "$LOCK_CANDIDATE"
-      LOCK_CANDIDATE=""
+    if lock_publish; then
       return 0
     fi
-    [ "${2:-}" != nowait ] || return 1
-    generation=$(path_identity "$LOCK") || generation=""
-    owner=$(cat "$LOCK/owner" 2>/dev/null) || owner=""
-    pid="" start=""
-    read -r pid start <<< "$owner"
-    if is_uint "$pid" && [ "$pid" -gt 0 ] 2>/dev/null; then
-      if ! owner_alive "$pid" "$start"; then
-        lock_break "$generation" "$owner"
-      fi
-    elif [ -d "$LOCK" ]; then
-      m=$(path_mtime "$LOCK") || m=""
-      if [ -n "$m" ]; then
-        age=$(( $(date +%s) - m ))
-        if [ "$age" -gt 10 ]; then
-          lock_break "$generation" "$owner"
+    if [ "$mode" = nowait ]; then
+      if [ "$recovered" = 0 ]; then
+        recovered=1
+        if lock_stale_once; then
+          continue
         fi
       fi
+      lock_drop_candidate
+      return 1
     fi
+    lock_stale_once || true
+    owner=$(cat "$LOCK/owner" 2>/dev/null) || owner=""
+    pid=""
+    read -r pid _ <<< "$owner" || true
     tries=$((tries + 1))
-    [ "$tries" -lt 600 ] || die "could not take $LOCK (held by pid ${pid:-unknown})"
+    [ "$tries" -lt 600 ] || lock_fail "could not take $LOCK (held by pid ${pid:-unknown})"
     sleep 0.05
   done
 }
@@ -881,7 +926,7 @@ alarm_sync_locked() {
   done < <(ticket_files)
   if [ "$serving" -eq "$SLOTS" ] && [ "$old" -eq "$serving" ] && [ "$waiting" -ge 1 ]; then
     saturated=1
-    [ "$mode" != slots ] || alarm_emit_locked "saturated" "fm-test-queue: alarm saturated slots=$SLOTS waiting=$waiting"
+    [ "$mode" = prune ] || alarm_emit_locked "saturated" "fm-test-queue: alarm saturated slots=$SLOTS waiting=$waiting"
   fi
   [ -f "$SPOOL/alarms" ] && [ -s "$SPOOL/alarms" ] || return 0
   while IFS= read -r line; do
@@ -964,9 +1009,9 @@ command_exec() {
 }
 
 # Leave the line from the admission loop, lock held, once the wait limit has
-# passed: the command never runs and run exits 125.
+# passed: the command never runs and run exits 125. Cleanup removes the ticket
+# before this same hold is released.
 leave_unserved() {  # <ticket number> <max wait>
-  lock_release
   echo "fm-test-queue: ticket $1 waited ${2}s (--max-wait-secs) without being served (position $POSITION: ${WAIT_REASON:-a slot had just freed}); leaving the line without running the command" >&2
   finish 125
 }
@@ -1095,7 +1140,7 @@ cmd_run() {
 
 # --- status -----------------------------------------------------------------
 cmd_status() {
-  local f now serving=0 waiting=0 stale=0 pos=0 load lines_s="" lines_w="" age alarm_text=""
+  local f now serving=0 waiting=0 stale=0 pos=0 load lines_s="" lines_w="" age
   [ $# -eq 0 ] || usage
   load_config
   now=$(date +%s)
@@ -1120,18 +1165,16 @@ cmd_status() {
         fi
       done < <(ticket_files)
     fi
-    alarm_text=$(
+    # Reconcile alarms under one nonblocking attempt. Stdout stays the summary
+    # and the tickets; a newly recorded line still goes to stderr.
+    (
       trap lock_cleanup EXIT
       lock_acquire "$$" nowait 2>/dev/null || exit 0
       alarm_sync_locked status
-      [ ! -s "$SPOOL/alarms" ] || cat "$SPOOL/alarms"
-    )
+    ) >/dev/null
   fi
   echo "test-queue: slots=$SLOTS load_ceiling=$LOAD_CEILING load1=$load serving=$serving waiting=$waiting stale=$stale spool=$SPOOL"
   printf '%s%s' "$lines_s" "$lines_w"
-  if [ -n "$alarm_text" ]; then
-    printf '%s\n' "$alarm_text"
-  fi
 }
 
 case "${1:-}" in
