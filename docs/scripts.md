@@ -169,6 +169,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-backlog-transition-lib.sh` | Pair task-record changes with their backlog transitions and replay interrupted closes |
 | `fm-quota-axi-lib.sh`    | Shared `quota-axi` compatibility floor and quota snapshot schema validation           |
 | `fm-quota-gate-lib.sh`   | Pre-dispatch quota check that refuses a merge-review seat or `ak council run` roster seat proven not set up or exhausted ([contract](configuration.md#merge-review-configmerge-review)) |
+| `fm-quota-floor-lib.sh`  | Launch quota floor that refuses a Claude or Codex spawn, relaunch, or secondmate launch on an account under 15% of its weekly or 5-hour window, and names the reroute ([contract](configuration.md#launch-quota-floor)) |
 | `fm-quota-choose.sh`     | Choose the first candidate with known positive quota from an ordered harness:model list |
 | `fm-quota-reroute.sh`    | Name a quota-reroute pick for a usage-limited worker and check Claude-specific tooling |
 | `fm-quota-guard.sh`      | Check supervisor pools from one TOON snapshot with bounded history, or run the watchdog's account-aware night-window checks |
