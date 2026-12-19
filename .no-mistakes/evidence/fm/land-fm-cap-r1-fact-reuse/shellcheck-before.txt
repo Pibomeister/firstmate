@@ -1,0 +1,7 @@
+
+In bin/fm-merge-review.sh line 3571:
+          target=$(readlink -- "$entry") || exit 1
+          ^----^ SC2030 (info): Modification of target is local (to subshell caused by pipeline).
+
+For more information:
+  https://www.shellcheck.net/wiki/SC2030 -- Modification of target is local (...
