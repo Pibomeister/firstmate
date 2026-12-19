@@ -521,6 +521,15 @@ wd_holder_still_dead() {
   ! fm_session_lock_recorded_owner_live "$1" >/dev/null 2>&1
 }
 
+# wd_holder_anchored <state-dir>: the lock records anchor_pid and anchor_start
+# for its pid and that process started then. Only such a holder is signaled; a
+# lock with no start time proves no identity for a running pid.
+wd_holder_anchored() {
+  local st=$1
+  [ -n "$(sed -n 's/^anchor_start=//p' "$st/.lock-session" 2>/dev/null)" ] || return 1
+  fm_session_lock_anchor_instance_matches "$st" 2>/dev/null
+}
+
 # wd_same_live_owner <state-dir>: the lock still names the owner wd_read_owner
 # observed (same pid and recorded session, and the same anchor instance or
 # daemon-endpoint binding when proven), and that owner is still live.
@@ -1879,7 +1888,12 @@ wd_restart_run() {  # <symptom>
   if [ -z "$O_LOCK_PID" ]; then wd_rec "$id" "$symptom" restart refused "no lock holder recorded"; return 0; fi
   if [ "$O_ALIVE" = 1 ]; then
     case "$O_INSTANCE" in
-      match) ;;
+      match)
+        if ! wd_holder_anchored "$O_HOME/state"; then
+          wd_rec "$id" "$symptom" restart refused "the lock records no start time for its live pid, so that process is not proven this home's session; nothing signaled"
+          return 0
+        fi
+        ;;
       daemon-endpoint)
         if [ "$O_BACKEND" != orca ] || [ -z "${O_LOCK_TERMINAL:-}" ] || [ "$O_TARGET" != "$O_LOCK_TERMINAL" ]; then
           wd_rec "$id" "$symptom" restart refused "daemon owner endpoint is not verified on orca"
@@ -1912,7 +1926,7 @@ wd_restart_run() {  # <symptom>
     else
       # The owner was proven earlier in this pass; prove it again right before
       # the signal, so a pid that exited and was reused is never signaled.
-      if ! wd_same_live_owner "$O_HOME/state"; then
+      if ! wd_same_live_owner "$O_HOME/state" || ! wd_holder_anchored "$O_HOME/state"; then
         wd_rec "$id" "$symptom" restart failed "lock owner changed before the stop; nothing signaled, nothing launched"
         return 0
       fi

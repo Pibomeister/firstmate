@@ -297,7 +297,7 @@ A restart of a live session needs every one of these:
 - `restart=on` and `mode=act`;
 - a running-turn verdict of no and a measured CPU rate below `cpu-busy-pct`, where an unknown reading of either one holds;
 - at least two independent kinds of signal, from rendered, filesystem, kernel, and records;
-- a live lock holder that matches its recorded instance;
+- a live lock holder that matches its recorded instance, with the lock recording that process's `anchor_pid` and `anchor_start`; a lock without a start time proves nothing about the running pid, so it is never signaled;
 - an endpoint that is not on `do-not-touch`;
 - fewer than `max-restarts` restarts for that home in the last day;
 - at least `restart-secs` since the last restart of that home, for any symptom; a sooner restart holds and is reported as a gap.

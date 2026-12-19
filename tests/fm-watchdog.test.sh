@@ -364,7 +364,9 @@ SH
   LOCKPID=$(cat "$H/lockpid")
   LOCK_PIDS="$LOCK_PIDS $LOCKPID"
   printf '%s\n' "$LOCKPID" > "$H/state/.lock"
-  printf '%s\n' "$SID" > "$H/state/.lock-session"
+  # As bin/fm-lock.sh writes it: the holder's pid and its process start time.
+  printf '%s\nanchor_pid=%s\nanchor_start=%s\n' "$SID" "$LOCKPID" \
+    "$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$LOCKPID")" > "$H/state/.lock-session"
   fm_touch_epoch "$((BASE - 1))" "$H/state/.lock" "$H/state/.lock-session"
   # Written by the lock owner itself, as when the owner's own watcher runs it.
   jq -n --arg t "$T" --arg s "$SID" --argjson e "$BASE" --argjson p "$LOCKPID" \
@@ -9775,6 +9777,35 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   pass "agent gone: a captain or second mate that takes its lock before the launch is not relaunched or paged"
 }
 
+# A live frozen holder is stopped only when its lock records that process's
+# own start time. A lock with no start time, as a legacy or hand-made lock,
+# proves nothing about whatever process now holds that pid.
+test_live_holder_without_start_time_is_never_signaled() {
+  local anchored
+  for anchored in yes no; do
+    make_home $'Captain session\n> ' "restart=on
+max-nudges=0
+restart-command=$TMP_ROOT/fake-captain.sh"
+    write_fake_captain
+    transcript 3000 "Working." "Testing." "Green."
+    owe_input 3000
+    [ "$anchored" = yes ] || printf '%s\n' "$SID" > "$H/state/.lock-session"
+    fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
+    run_wd 0 once >/dev/null 2>&1
+    run_wd 1000 once >/dev/null 2>&1
+    if [ "$anchored" = yes ]; then
+      assert_equals 1 "$(ledger_rows frozen restart pending)" "an anchored frozen holder is restarted: $(ledger | cut -f5-8)"
+      wait_pickup || fail "the anchored restart never proved pickup: $(ledger | cut -f5-8)"
+      LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+    else
+      kill -0 "$LOCKPID" 2>/dev/null || fail "a holder with no recorded start time was stopped"
+      assert_equals 0 "$(ledger_rows frozen restart pending)" "no restart starts: $(ledger | cut -f5-8)"
+      assert_grep "records no start time" "$H/state/watchdog/actions.tsv" "the refusal names the missing start time"
+    fi
+  done
+  pass "restart: a live holder is signaled only when its lock records that process's start time"
+}
+
 test_dead_captain_restart_backs_off() {
   local spec n held go home
   # <restarts today> <seconds since the last restart: held> <...: restarts>
@@ -9980,6 +10011,7 @@ fm_test_run \
   test_dialog_detection \
   test_dead_captain_restarts_while_escalated_and_pages \
   test_dead_second_mate_taken_over_before_relaunch_is_left_alone \
+  test_live_holder_without_start_time_is_never_signaled \
   test_dead_captain_restart_backs_off \
   test_spent_ladder_keeps_ringing_when_restart_does_not_run \
   test_escalation_clears_after_a_healthy_streak \
