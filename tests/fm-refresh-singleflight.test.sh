@@ -651,6 +651,47 @@ SH
   pass "a status change before an overlapping request forces its own fresh serialized observation"
 }
 
+# A typed steer that lands while a pass is collecting touches only the Codex
+# turn-start marker, and a doorbell adds only a steer record; a reader that
+# arrives after either, or under another captain pattern, must not be served
+# the pass that predates it.
+# shellcheck disable=SC2016  # each change command expands when overlapping_pass evals it
+test_snapshot_turn_start_during_collection_requires_a_fresh_pass() {
+  local fixture_home="$TMP_ROOT/turn-start-flight" mirror="$TMP_ROOT/turn-start-flight-code" first second
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'entry\n' >> "$FM_HOME/entries"
+sleep 1
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/codex.meta"
+  printf 'paused: fixture pause\n' > "$fixture_home/state/codex.status"
+  overlapping_pass() {  # <change-command> [env assignment]
+    : > "$fixture_home/entries"
+    FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=0 "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null &
+    first=$!
+    wait_for_entry "$fixture_home/entries"
+    eval "$1"
+    env ${2:+"$2"} FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=0 "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null &
+    second=$!
+    wait "$first" || fail "the pass before the change failed"
+    wait "$second" || fail "the pass after the change failed"
+    wc -l < "$fixture_home/entries" | tr -d ' '
+  }
+  [ "$(overlapping_pass ':')" = 1 ] || fail "an unchanged overlapping reader did not share the running pass"
+  [ "$(overlapping_pass ': > "$fixture_home/state/codex.turn-start"')" = 2 ] \
+    || fail "a reader after a typed steer shared the pass that predates it"
+  [ "$(overlapping_pass 'mkdir -p "$fixture_home/state/codex.inbox"; printf "steer\n" > "$fixture_home/state/codex.inbox/0001.msg"')" = 2 ] \
+    || fail "a reader after a doorbell steer shared the pass that predates it"
+  [ "$(overlapping_pass ':' 'FM_CAPTAIN_RE=^skipper')" = 2 ] \
+    || fail "a reader under another captain pattern shared the pass taken under the default"
+  pass "a steer or captain-pattern change before an overlapping request forces its own fresh observation"
+}
+
 test_snapshot_preserves_stage_descriptor_and_recovers_dead_owner() {
   local fixture_home="$TMP_ROOT/stages"
   make_flight_home "$fixture_home"
@@ -922,6 +963,7 @@ else
   test_snapshot_reuse_follows_turn_starts_and_classifier_vocabulary
   test_snapshot_modes_and_failures_remain_independent
   test_snapshot_change_during_collection_requires_a_fresh_pass
+  test_snapshot_turn_start_during_collection_requires_a_fresh_pass
   test_snapshot_preserves_stage_descriptor_and_recovers_dead_owner
   test_contribution_inventory_does_not_wait_for_worker_probes
   test_snapshot_detached_probe_cannot_hold_output_capture_open

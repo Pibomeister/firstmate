@@ -474,7 +474,7 @@ if [ -d "$STATE" ]; then
   # requests, even when they happen to use the same home and output mode.
   SNAPSHOT_FLIGHT_VIEW=$({
     printf '%s\n' "$SCRIPT_DIR" "$FM_ROOT" "$DATA" "$CONFIG" "$PROJECTS"
-    for snapshot_var in ${!FM_SNAPSHOT_@} ${!FM_CLASSIFY_@}; do
+    for snapshot_var in ${!FM_SNAPSHOT_@} ${!FM_CLASSIFY_@} ${!FM_CAPTAIN_RE@}; do
       case "$snapshot_var" in (FM_SNAPSHOT_STAGE_FD|FM_SNAPSHOT_STAGE_BASE|FM_SNAPSHOT_FLIGHT_WAIT) continue ;; esac
       printf '%s=%s\n' "$snapshot_var" "${!snapshot_var}"
     done
@@ -482,12 +482,19 @@ if [ -d "$STATE" ]; then
     # authoritative local inputs changed during collection needs a fresh pass;
     # it must not share the earlier pass merely because its mode is the same.
     perl -e '
-      for my $dir (@ARGV) {
+      my @dirs = @ARGV;
+      while (defined(my $dir = shift @dirs)) {
         opendir(my $dh, $dir) or next;
+        my $inbox = $dir =~ /\.inbox(?:\/handled)?\z/;
         for my $name (sort readdir($dh)) {
           next if $name eq "." || $name eq "..";
-          next if $dir eq $ARGV[0] && $name !~ /\.(?:meta|status|turn-ended)$/;
           my $path = "$dir/$name";
+          if ($dir eq $ARGV[0]) {
+            if ($name =~ /\.inbox\z/) { push @dirs, $path, "$path/handled" if -d $path && !-l $path; next; }
+            next if $name !~ /\.(?:meta|status|turn-ended|turn-start|busy-gen|busy-state)$/;
+          } elsif ($inbox) {
+            next unless $name =~ /\.msg\z/ || ($name eq ".ring-state" && $dir !~ /\/handled\z/);
+          }
           my @s = lstat($path);
           print "$path\0", join(":", @s[0,1,2,7,9,10]), "\n" if @s;
         }
