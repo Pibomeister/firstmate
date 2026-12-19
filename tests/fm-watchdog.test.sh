@@ -10027,6 +10027,16 @@ restart=off'
   assert_equals unconfirmed "$(captain_field alive)" "the stranger pid is unconfirmed"
   run_wd 7200 once >/dev/null 2>&1
   assert_present "$H/state/watchdog/escalated/$(home_key)" "an unproven owner never lifts the escalation"
+  # Nor is a live lock pid whose lock records no start time.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  printf '%s\n' "$SID" > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a lock with no start time never lifts the escalation"
   # A ready PR left unlanded is a stall, not health.
   make_home $'Captain session\n> ' 'interval-secs=3600'
   transcript 100 "Working."

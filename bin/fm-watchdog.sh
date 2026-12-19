@@ -3849,7 +3849,10 @@ wd_handle_subject() {
 # pass are kept in state/watchdog/escalated-healthy/<key>.
 wd_escalation_heal() {
   local f=$WD/escalated/$O_KEY mark=$WD/escalated-healthy/$O_KEY now since last
-  if [ ! -f "$f" ] || [ "$O_OWNER" != live ] || [ "$WD_SYMPTOM" != ok ] || [ "${WD_STALLED:-0}" = 1 ]; then rm -f "$mark"; return 0; fi
+  # Only a proven owner is healthy: a daemon-endpoint owner, or a lock that
+  # records its pid's start time; a running pid alone proves nothing.
+  if [ ! -f "$f" ] || [ "$O_OWNER" != live ] || [ "$WD_SYMPTOM" != ok ] || [ "${WD_STALLED:-0}" = 1 ] \
+     || { [ "${O_INSTANCE:-}" != daemon-endpoint ] && ! wd_holder_anchored "$O_HOME/state"; }; then rm -f "$mark"; return 0; fi
   now=$(wd_now)
   since=$(sed -n 1p "$mark" 2>/dev/null | tr -cd '0-9')
   last=$(sed -n 2p "$mark" 2>/dev/null | tr -cd '0-9')

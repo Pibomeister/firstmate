@@ -325,7 +325,7 @@ The restart stays pending until a pass finds a new live process in the second ma
 With no such proof within `pickup-secs`, the restart is marked failed and a self-heal issue is filed, the same as an unproven primary pickup.
 A captain quit on purpose leaves the same dead lock as a crash, so the watchdog restarts it. To stop a home from being restarted, list it in `do-not-touch`.
 Restarting `max-restarts` times in a day stops further restarts of a live session for that home, writes `state/watchdog/escalated/<home-basename>-<path-cksum>`, and files a self-heal issue; remove that file after review to re-enable restarts.
-The escalation also lifts itself, with an `escalation cleared` ledger row, once every pass for `escalation-clear-secs` has read the home ok: a live proven owner with an endpoint and no symptom. A pass that is not ok, a pass with an unhandled-input or ready-PR stall, a pass awaiting a restart pickup, or a stretch of more than three `interval-secs` with no pass restarts that streak.
+The escalation also lifts itself, with an `escalation cleared` ledger row, once every pass for `escalation-clear-secs` has read the home ok: a live proven owner with an endpoint and no symptom, where proven means a daemon-endpoint owner or a lock that records its pid's start time. A pass that is not ok, a pass with an unhandled-input or ready-PR stall, a pass awaiting a restart pickup, or a stretch of more than three `interval-secs` with no pass restarts that streak.
 
 ## The decision council
 
