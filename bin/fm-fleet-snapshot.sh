@@ -1203,19 +1203,33 @@ snapshot_reuse_revalidate() {
     rm -rf -- "$work"
     return 0
   fi
-  snapshot_reuse_refresh "$work" "${stale[@]}" </dev/null >/dev/null 2>&1 &
+  # Bash 3.2 does not run the EXIT trap of a function started with `&` when
+  # that function returns, so the worker would leak its lock and directory.
+  # This subshell exits after the function, which runs that trap.
+  (
+    snapshot_reuse_refresh "$work" "${stale[@]}"
+    exit 0
+  ) </dev/null >/dev/null 2>&1 &
 }
 
-# The detached worker body, always run as a background job: forced live reads in
-# its private directory, through the same window as a pass. Every entry keeps the
-# stamp of the pass that started the worker, so an observation never looks newer
-# than the batched reads it used.
+# The detached worker body. The caller starts it in the subshell above.
+# Forced live reads run in its private directory, through the same window as a
+# pass. Every entry keeps the stamp of the pass that started the worker, so an
+# observation never looks newer than the batched reads it used. A failed lock
+# claim removes the private directory before returning. After the reads finish,
+# the worker removes that directory and releases the lock. The EXIT trap repeats
+# that cleanup when the subshell exits. Bash 3.2 does not run an EXIT trap when
+# a function started with `&` returns, so the caller uses a subshell and these
+# returns clean up themselves.
 snapshot_reuse_refresh() {  # <private-dir> <id>...
   local id
   SNAPSHOT_TASK_DIR=$1
   shift
   trap 'rm -rf -- "$SNAPSHOT_TASK_DIR"; fm_lock_release "$SNAPSHOT_REUSE_LOCK"' EXIT
-  fm_lock_try_acquire "$SNAPSHOT_REUSE_LOCK" || return 0
+  if ! fm_lock_try_acquire "$SNAPSHOT_REUSE_LOCK"; then
+    rm -rf -- "$SNAPSHOT_TASK_DIR"
+    return 0
+  fi
   SNAPSHOT_REUSE_FORCE_LIVE=1
   SNAPSHOT_NM_BATCH_DIR=${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_TASK_DIR/batched}
   SNAPSHOT_TMUX_TAIL40_DIR=${SNAPSHOT_TMUX_TAIL40_DIR:+$SNAPSHOT_TASK_DIR/batched}
@@ -1228,6 +1242,8 @@ snapshot_reuse_refresh() {  # <private-dir> <id>...
     snapshot_window_add "$!"
   done
   snapshot_window_drain || true
+  rm -rf -- "$SNAPSHOT_TASK_DIR"
+  fm_lock_release "$SNAPSHOT_REUSE_LOCK"
 }
 
 # The cache holds one file per live task: entries of tasks whose metadata is gone
