@@ -7270,7 +7270,7 @@ with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$NM_HOME/stat
 # fails meanwhile without any new status line. The lookup rejects the expired
 # batch, so the task is read live and reports the failed run.
 test_fleet_snapshot_reuse_rejects_an_expired_run_batch() {
-  local d=$TMP_ROOT/snap-run-expired head_a head_b first later
+  local d=$TMP_ROOT/snap-run-expired head_a head_b first later again
   reset_fakes
   mkdir -p "$d/home/state" "$d/home/data" "$d/home/config" "$d/home/projects"
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$d/home/data/backlog.md"
@@ -7312,6 +7312,19 @@ SH
   later=$(run_expired_snapshot)
   [ -e "$d/slow-panes.done" ] || fail "the slow pane listing never ran between the batch and the lookup"
   assert_contains "$later" '"failed"' "a lookup after its run batch expired served the older verdict: $first -> $later"
+  # The live verdict must not be stored under the expired batch's key: that key
+  # names the parked run, so a later pass whose fresh batch repeats the parked
+  # run would match it and be served the failed verdict.
+  if [ -e "$d/home/state/.fleet-observation-cache/run-expired.obs" ] \
+    && grep -q '"failed"' "$d/home/state/.fleet-observation-cache/run-expired.obs"; then
+    fail "the live read through an expired run batch was stored under that batch's key"
+  fi
+  python3 -c 'import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db: db.execute("UPDATE runs SET status = '"'"'running'"'"' WHERE branch = '"'"'fm/ship-a'"'"'")' \
+    "$NM_HOME/state.sqlite" || fail "could not restore the parked run"
+  sleep 2
+  again=$(run_expired_snapshot)
+  assert_contains "$again" '"parked"' "a fresh batch for the parked run was served the verdict read through an expired batch: $later -> $again"
   pass "a lookup whose run batch expired reads the task live instead of matching an older verdict"
 }
 

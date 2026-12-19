@@ -337,8 +337,9 @@ Each local per-task current-state read is bounded by FM_SNAPSHOT_CREW_STATE_TIME
 (default 10 seconds); a read that hits the bound reports state unknown. Local task
 observations and task rows run concurrently, up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY
 (default: the online CPU count, and at least 2), and a finished task frees
-its slot at once. A local task whose metadata, status log, busy record,
-turn-ended marker, recorded turn starts (turn-start marker and steer records),
+its slot at once. A local task whose metadata, status log, busy record and
+generation (.busy-state, .busy-gen), turn-ended marker, recorded turn starts
+(turn-start marker, steer records, and the inbox doorbell's .ring-state),
 status classifier vocabulary, and FM_CREW_STATE_ settings are unchanged reuses
 its last completed observation for FM_SNAPSHOT_REUSE_SECS (default 30; 0 turns
 reuse off) and serves it while a detached refresh runs up to
@@ -484,8 +485,11 @@ if [ -d "$STATE" ]; then
     perl -e '
       my @dirs = @ARGV;
       while (defined(my $dir = shift @dirs)) {
-        opendir(my $dh, $dir) or next;
         my $inbox = $dir =~ /\.inbox(?:\/handled)?\z/;
+        # A symlinked inbox or handled directory holds no steer records, here
+        # and in the observation key (snapshot_observation_key).
+        next if $inbox && -l $dir;
+        opendir(my $dh, $dir) or next;
         for my $name (sort readdir($dh)) {
           next if $name eq "." || $name eq "..";
           my $path = "$dir/$name";
@@ -1113,8 +1117,10 @@ captain-re=${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT}"
 # git preload and confirms the pass's run batch for the task is one
 # fm-crew-state.sh's read would accept (fm_nm_snapshot_preload_eligible) for
 # that worktree, branch, database, and runs limit. <check-fresh>=1 also requires
-# the batch to be inside its capture TTL; the key itself stays the same either
-# way, so a live read whose batch expired mid-read can still be published.
+# the batch to be inside its capture TTL. The key skips that test, so the key
+# of a live read whose batch expired still matches its pre-read key; lookup and
+# publication each require the batch to be fresh (snapshot_observation_batch_fresh)
+# before they serve or store an observation under that key.
 snapshot_observation_ship_batch() {  # <captured-meta> <id> <check-fresh>
   local wt runs_limit
   case "$2" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
@@ -1169,6 +1175,9 @@ snapshot_observation_key() {  # <captured-meta> <id> <captured-status>
     $d->add("\0turn-start\0", @s ? join(":", @s[0, 1, 7, 9]) : "none");
     for my $dir ("$state/$id.inbox", "$state/$id.inbox/handled") {
       $d->add("\0steers\0$dir\0");
+      # As in the single-flight view, a symlinked inbox (and so its handled
+      # directory) or handled directory holds no steer records.
+      last if -l $dir;
       opendir(my $dh, $dir) or next;
       my @names = sort grep { /\.msg\z/ || ($_ eq ".ring-state" && $dir !~ m{/handled\z}) } readdir $dh;
       closedir $dh;
@@ -1478,9 +1487,16 @@ EOF_PROBE
     agent_alive=unknown
   fi
   printf 'endpoint_exists=%s\nagent_alive=%s\n' "$endpoint_exists" "$agent_alive" > "$endpoint_file" || current_rc=1
+  # The key of a ship task names its run batch, so a live read is stored under
+  # it only while that batch is still eligible and fresh: a batch that expired
+  # before the lookup, during the read, or before a detached refresh (which
+  # skips the lookup) no longer describes the run the live read saw, and storing
+  # that verdict under the batch's key would serve it to a later pass whose
+  # fresh batch repeats the older run. Such a read drops any stored entry.
   if [ -n "$current_pid" ] && { [ -n "$reuse_key" ] || [ -f "$SNAPSHOT_REUSE_DIR/$id.obs" ]; }; then
     [ -n "$observe_epoch" ] && [ "$current_rc" -eq 0 ] && snapshot_task_generation_is_current "$meta" "$id" \
-      && [ "$reuse_key" = "$(snapshot_observation_key "$meta" "$id" "$status_capture")" ] || observe_epoch=
+      && [ "$reuse_key" = "$(snapshot_observation_key "$meta" "$id" "$status_capture")" ] \
+      && snapshot_observation_batch_fresh "$meta" "$id" || observe_epoch=
     snapshot_reuse_store "$reuse_key" "$id" "$observe_epoch" "$observe_iso" "$current_file" "$endpoint_exists" "$agent_alive"
   fi
   return "$current_rc"
