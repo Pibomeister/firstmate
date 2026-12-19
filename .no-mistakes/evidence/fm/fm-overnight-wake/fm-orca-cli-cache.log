@@ -1,4 +1,4 @@
-1..36
+1..37
 ok - Orca cache locks keep a live owner regardless of age
 ok - Orca cache lock release preserves a replacement owner
 ok - Orca cache locks recover a provably dead owner
@@ -25,5 +25,15 @@ ok - fm_orca_cli: a symlinked cache directory is not used
 ok - fm_orca_cli: the cache key includes the arguments
 ok - fm_orca_cli: a failed read is not reused
 ok - fm_orca_cli: ok:false JSON is not reused
-not ok - terminal wait was cached or dropped the cached read (expected '2', got '3')
-exit=1
+ok - fm_orca_cli: terminal wait is not cached and does not drop cached reads
+ok - fm_orca_terminal_exists: two ids share one terminal list
+ok - fm_orca_terminal_exists: a complete list can report absence
+ok - fm_orca_terminal_exists: a truncated list is not absence
+ok - fm_orca_terminals_listed: one complete list answers many ids, and an untrusted one answers none
+ok - fm_orca_cli: a disabled cache does not call, store, or invalidate
+ok - fm_orca_cli: a timed call keeps the CLI body and the rest of its function, cache on or off
+ok - fm_orca_cli: FM_TEST_SEAM=1 leaves the cache off unless it is forced on
+ok - fm_orca_cli: one in-flight read serves a second caller
+ok - fm_backend_target_exists: Orca existence shares one terminal list
+ok - fm_backend_target_exists: a disabled cache keeps the one-line terminal read
+FM_TEST_COMPLETE
