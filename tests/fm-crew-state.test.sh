@@ -3725,6 +3725,15 @@ test_captured_open_decision_fold_is_reused() {
     run_crew_state "$d" feat-ovr3)
   assert_contains "$out" "state: working" "a fold override without its captured log must be ignored"
   assert_contains "$out" "live log line" "the live log is folded when no captured log is supplied"
+  printf 'needs-decision [key=fallback]: fold from captured log\n' > "$d/snapshot/feat-ovr3.status"
+  chmod 000 "$d/snapshot/feat-ovr3.open-decisions"
+  out=$(FM_CREW_STATE_META_OVERRIDE="$d/snapshot/feat-ovr3.meta" \
+    FM_CREW_STATE_STATUS_OVERRIDE="$d/snapshot/feat-ovr3.status" \
+    FM_CREW_STATE_OPEN_DECISIONS_OVERRIDE="$d/snapshot/feat-ovr3.open-decisions" \
+    run_crew_state "$d" feat-ovr3 2>&1)
+  chmod 600 "$d/snapshot/feat-ovr3.open-decisions"
+  assert_contains "$out" "state: parked" "an unreadable fold override must fall back to folding the captured log"
+  assert_contains "$out" "fold from captured log" "fallback must surface the captured log's open decision"
   pass "override guard: the captured open-decision fold is reused only beside its own captured log"
 }
 

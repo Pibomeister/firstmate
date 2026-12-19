@@ -1223,8 +1223,9 @@ status_open_decisions() {  # <status-file> [<kind>]
 # as <open-set-file>; it is read instead of folding again.
 status_current_line() {  # <status-file> <kind> [<open-set-file>]
   local open='' key verb note current=''
-  if [ -n "${3:-}" ] && [ -f "$3" ] && [ ! -L "$3" ]; then
-    open=$(<"$3")
+  if [ -n "${3:-}" ] && [ -f "$3" ] && [ -r "$3" ] && [ ! -L "$3" ] \
+     && { open=$(<"$3"); } 2>/dev/null; then
+    :
   else
     status_open_decisions_into open "$1" "$2"
   fi
@@ -1761,11 +1762,11 @@ _fm_status_read_span() {  # <status-file> <start-offset> <byte-length>
   ' "$f" "$start" "$length"
 }
 
-status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed|timed-all] [strict] [<immutable-capture-file>]
+status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed|timed-all] [strict] [<immutable-capture-file>] [<expected-ident>]
   local f=$1 captured_end=${2:-} cf='' offset ident open='' trusted_open='' cursor_data first rest offset_line ident_line
   local version='' size actual_size cur_ident resolve held chunk_file='' chunk_size line line_verb='' cursor_dirty=0
   local kind='' fold_version timed=${3:-} read_rc=0 folded='' folded_lines=0 event_offset
-  local capture_file=${5:-} read_source='' remove_chunk=0
+  local capture_file=${5:-} expected_ident=${6:-} capture_ok=0 span_source='' read_source='' remove_chunk=0
   case "$timed" in ''|timed|timed-all) ;; *) return 2 ;; esac
   # `strict` makes every read failure below return 3 instead of 0, for a caller
   # that must not read the already-trusted set (empty without a cursor) as the
@@ -1834,6 +1835,10 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
   _fm_status_read_ident_size "$f" || { printf '%s' "$trusted_open"; return "$read_rc"; }
   cur_ident=$_FM_STAT_IDENTITY actual_size=$_FM_STAT_SIZE
   [ -n "$cur_ident" ] || { printf '%s' "$trusted_open"; return "$read_rc"; }
+  if [ -n "$expected_ident" ] && [ "$cur_ident" != "$expected_ident" ]; then
+    [ "$read_rc" != 0 ] || printf '%s' "$trusted_open"
+    return "$read_rc"
+  fi
   actual_size=${actual_size//[[:space:]]/}
   case "$actual_size" in ''|*[!0-9]*) printf '%s' "$trusted_open"; return "$read_rc" ;; esac
   if [ -n "$captured_end" ]; then
@@ -1857,17 +1862,24 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
   [ "$read_rc" = 0 ] || [ "$offset" -le "$size" ] || return "$read_rc"
 
   if [ "$offset" -lt "$size" ]; then
-    # When folding from byte 0 with an immutable point-in-time capture of exact
-    # byte length $size (and no injected span reader), read the capture directly
-    # instead of spawning perl + wc + rm to copy it into a second temp file.
-    if [ "$offset" -eq 0 ] && [ -n "$captured_end" ] && [ -z "${FM_STATUS_SPAN_READER:-}" ] \
+    if [ -n "$captured_end" ] && [ -n "$expected_ident" ] \
+       && [ -z "${FM_STATUS_SPAN_READER:-}" ] && [ -z "${FM_STATUS_SIZE_READER:-}" ] \
        && [ -n "$capture_file" ] && [ -f "$capture_file" ] && [ -r "$capture_file" ] && [ ! -L "$capture_file" ]; then
+      capture_ok=1
+    fi
+    # When folding from byte 0 with an immutable point-in-time capture of exact
+    # byte length $size (and no injected span or size reader), read the capture
+    # directly instead of spawning perl + wc + rm to copy it into a second temp
+    # file.
+    if [ "$offset" -eq 0 ] && [ "$capture_ok" -eq 1 ]; then
       read_source=$capture_file
       chunk_size=$size
       remove_chunk=0
     else
+      span_source=$f
+      [ "$capture_ok" -eq 0 ] || span_source=$capture_file
       _fm_status_scratch_path_into chunk_file "$cf.read.$$"
-      _fm_status_read_span "$f" "$offset" "$((size - offset))" > "$chunk_file" 2>/dev/null \
+      _fm_status_read_span "$span_source" "$offset" "$((size - offset))" > "$chunk_file" 2>/dev/null \
         || { rm -f "$chunk_file"; printf '%s' "$trusted_open"; return "$read_rc"; }
       chunk_size=$(LC_ALL=C wc -c < "$chunk_file" 2>/dev/null) \
         || { rm -f "$chunk_file"; printf '%s' "$trusted_open"; return "$read_rc"; }

@@ -982,10 +982,10 @@ snapshot_capture_optional() {  # <source> <destination>
 # the capture; anything that cannot prove that (a capture ending mid-line, a
 # kind mismatch, a cursor past the capture, or any read failure) re-folds the
 # capture itself. No capture means no fold file, and consumers fold as before.
-snapshot_capture_open_decisions() {  # <status-log> <status-capture> <kind> <destination>
-  local log=$1 capture=$2 kind=$3 destination=$4 size='' log_kind='' want_kind=''
+snapshot_capture_open_decisions() {  # <status-log> <status-capture> <kind> <destination> [<pre-copy-ident>]
+  local log=$1 capture=$2 kind=$3 destination=$4 pre_ident=${5:-} size='' log_kind='' want_kind='' last_byte=''
   [ -f "$capture" ] || return 0
-  if [ -f "$log" ] && [ ! -L "$log" ]; then
+  if [ -n "$pre_ident" ] && [ -f "$log" ] && [ -r "$log" ] && [ ! -L "$log" ]; then
     _fm_status_kind_into log_kind "$log"
     _fm_status_kind_into want_kind "$log" "$kind"
     if [ "$log_kind" = "$want_kind" ]; then
@@ -994,8 +994,16 @@ snapshot_capture_open_decisions() {  # <status-log> <status-capture> <kind> <des
       elif _fm_status_stat_fields "$capture"; then
         size=$_FM_STAT_SIZE
       fi
-      if case "$size" in ''|*[!0-9]*) false ;; 0) true ;; *) [ -z "$(tail -c 1 -- "$capture")" ] ;; esac \
-         && status_open_decisions_incremental "$log" "$size" '' strict "$capture" > "$destination" 2>/dev/null; then
+      case "$size" in
+        ''|*[!0-9]*) size='' ;;
+        0) ;;
+        *)
+          { last_byte=$(LC_ALL=C tail -c 1 -- "$capture" 2>/dev/null && printf x); } 2>/dev/null
+          [ "$last_byte" = $'\nx' ] || size=''
+          ;;
+      esac
+      if [ -n "$size" ] \
+         && status_open_decisions_incremental "$log" "$size" '' strict "$capture" "$pre_ident" > "$destination" 2>/dev/null; then
         return 0
       fi
     fi
@@ -1045,7 +1053,7 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 
 prefetch_task_observations() {  # <meta> <id>
   local meta=$1 id=$2 remote_host='' current_file endpoint_file current_pid='' current_rc=0
-  local status_log status_capture open_capture report_path report_capture
+  local status_log status_capture status_ident='' open_capture report_path report_capture
   local kind='' backend='' target='' endpoint_exists=null agent_alive=not_checked generation_current=1
   fm_meta_get_into remote_host "$meta" remote_host
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
@@ -1058,10 +1066,13 @@ prefetch_task_observations() {  # <meta> <id>
 
   snapshot_task_generation_is_current "$meta" "$id" || generation_current=0
   if [ "$generation_current" = 1 ]; then
+    if [ -f "$status_log" ] && [ ! -L "$status_log" ]; then
+      _fm_open_decisions_file_ident_into status_ident "$status_log" || status_ident=''
+    fi
     snapshot_capture_optional "$status_log" "$status_capture" || current_rc=1
     fm_meta_get_into kind "$meta" kind
     [ -n "$kind" ] || kind=ship
-    snapshot_capture_open_decisions "$status_log" "$status_capture" "$kind" "$open_capture" || current_rc=1
+    snapshot_capture_open_decisions "$status_log" "$status_capture" "$kind" "$open_capture" "$status_ident" || current_rc=1
     snapshot_mark_optional_present "$report_path" "$report_capture" || current_rc=1
   fi
 
@@ -1430,8 +1441,10 @@ task_row_json() {  # <captured-meta>
   # never clear another concern's keyed decision. A parked/blocked state, or a
   # non-authoritative status-log/none read on a still-live task, keeps the fold's
   # open decision surfacing.
-  if [ -f "$SNAPSHOT_TASK_DIR/$id.open-decisions" ]; then
-    open_decisions_tsv=$(<"$SNAPSHOT_TASK_DIR/$id.open-decisions")
+  if [ -f "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] && [ -r "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+     && [ ! -L "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+     && { open_decisions_tsv=$(<"$SNAPSHOT_TASK_DIR/$id.open-decisions"); } 2>/dev/null; then
+    :
   else
     status_open_decisions_into open_decisions_tsv "$status_log" "$kind"
   fi
@@ -1581,8 +1594,10 @@ write_tasks_manifest() {  # <manifest-path>
       fi
       status_log="$SNAPSHOT_TASK_DIR/$id.status"
       status_event_json_into event_json "$status_log" "$STATE/$id.status"
-      if [ -f "$SNAPSHOT_TASK_DIR/$id.open-decisions" ]; then
-        open_decisions_tsv=$(<"$SNAPSHOT_TASK_DIR/$id.open-decisions")
+      if [ -f "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] && [ -r "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+         && [ ! -L "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+         && { open_decisions_tsv=$(<"$SNAPSHOT_TASK_DIR/$id.open-decisions"); } 2>/dev/null; then
+        :
       else
         status_open_decisions_into open_decisions_tsv "$status_log" "$kind"
       fi
