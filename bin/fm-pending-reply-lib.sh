@@ -646,6 +646,7 @@ fm_pending_reply_line_resolves() {  # <line> <corr_id>
   case "$line" in
     *pending-reply-missed*) return 1 ;;
   esac
+  _fm_status_is_unread_steer "$line" && return 1
   fm_pending_reply_text_has_corr "$line" "$corr"
 }
 

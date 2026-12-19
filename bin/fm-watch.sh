@@ -911,15 +911,24 @@ window_label() {
 # shellcheck source=bin/fm-watch-key-lib.sh
 . "$SCRIPT_DIR/fm-watch-key-lib.sh"
 
-inbox_steer_escalate_unavailable() {  # <window> <task> <record>
-  local w=$1 task=$2 rec=$3 reason
+inbox_steer_file_blocker() {
+  fm_task_inbox_file_blocker "$STATE" "$1" "$2" && return 0
+  triage_log "steer-inbox blocker could not be filed: $1 ${2##*/}"
+  return 1
+}
+
+inbox_steer_escalate_unavailable() {
+  local w=$1 task=$2 rec=$3 filed=$4 reason
   reason="stale: $w (unread firstmate instruction: $rec is unhandled and the worker's agent has exited or its endpoint is missing, so the doorbell was not typed; recover the worker)"
   if [ ! -d "${rec%/*}" ] || [ ! -f "$rec" ]; then
     fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
     return 0
   fi
+  if [ -z "$filed" ]; then
+    inbox_steer_file_blocker "$task" "$rec" && filed=yes
+  fi
   stale_wake_append "$w" "$reason" || exit 1
-  if ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
+  if [ "$filed" = yes ] && ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
     echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
     exit 1
   fi
@@ -1067,6 +1076,7 @@ inbox_steer_busy() {  # <window> <backend> <task> <tail40>
 # Runs for secondmates too: their pane-staleness exemption is about quiet panes
 # being healthy, while an unacknowledged instruction can still be a stuck steer.
 inbox_steer_check() {  # <window> <task>
+  local filed=''
   local w=$1 task=$2 action verb rec count tail40 reason='' ring_rc backend agent_state recover_rc=1 stuck_busy=0 age dismiss_rc=0
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
@@ -1079,6 +1089,7 @@ inbox_steer_check() {  # <window> <task>
     [ "$(fm_meta_get "$STATE/$task.meta" harness)" = droid ]; then
     return 0
   fi
+  fm_task_inbox_close_acked_blockers "$STATE" "$task" || true
   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
   verb=${action%% *}
   [ "$verb" != quiet ] || return 0
@@ -1091,6 +1102,7 @@ inbox_steer_check() {  # <window> <task>
     escalate)
       count=${rec##* }
       rec=${rec% *}
+      if inbox_steer_file_blocker "$task" "$rec"; then filed=yes; else filed=no; fi
       ;;
     escalate-age)
       age=${rec##* }
@@ -1100,6 +1112,7 @@ inbox_steer_check() {  # <window> <task>
         return 0
       fi
       reason="stale: $w (unread firstmate instruction: $rec is unhandled after ${age}s; reported without another interrupt)"
+      inbox_steer_file_blocker "$task" "$rec" || true
       stale_wake_append "$w" "$reason" || exit 1
       if ! fm_task_inbox_record_age_escalated "$STATE" "$task" "$rec"; then
         echo "error: stale wake was queued for $task but its inbox age-escalation marker could not be written" >&2
@@ -1116,7 +1129,7 @@ inbox_steer_check() {  # <window> <task>
       if [ "$verb" = retry ]; then
         fm_task_inbox_clear_retry "$STATE" "$task" "$rec" || true
       else
-        inbox_steer_escalate_unavailable "$w" "$task" "$rec"
+        inbox_steer_escalate_unavailable "$w" "$task" "$rec" "$filed"
       fi
       return 0
       ;;
@@ -1151,7 +1164,7 @@ inbox_steer_check() {  # <window> <task>
       FM_COMPOSER_HARNESS=$(window_harness "$w") \
         fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || ring_rc=$?
       if [ "$ring_rc" -eq 3 ]; then
-        inbox_steer_escalate_unavailable "$w" "$task" "$rec"
+        inbox_steer_escalate_unavailable "$w" "$task" "$rec" "$filed"
         return 0
       fi
       if ! fm_task_inbox_record_ring "$STATE" "$task" "$rec"; then
@@ -1179,6 +1192,9 @@ inbox_steer_check() {  # <window> <task>
       triage_log "steer-inbox retry ring: $task ${rec##*/} result=$ring_rc"
       ;;
     escalate)
+      if [ -z "$filed" ]; then
+        inbox_steer_file_blocker "$task" "$rec" && filed=yes
+      fi
       if [ -z "$reason" ]; then
         recover_rc=0
         inbox_steer_recover "$w" "$task" "$rec" || recover_rc=$?
@@ -1204,7 +1220,7 @@ inbox_steer_check() {  # <window> <task>
         return 0
       fi
       stale_wake_append "$w" "$reason" || exit 1
-      if ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
+      if [ "$filed" = yes ] && ! fm_task_inbox_record_escalated "$STATE" "$task" "$rec"; then
         echo "error: stale wake was queued for $task but its inbox escalation marker could not be written" >&2
         exit 1
       fi
@@ -1622,15 +1638,12 @@ droid_secondmate_enrolled_home() { # <task>
 
 # The ring checks for an enrolled Droid home, shared by the lock-free pre-check
 # and the locked re-check. Sets target, row, marker and proof in the caller.
-droid_secondmate_ring_ready() { # <task> <home>
-  local task=$1 home=$2 meta="$STATE/$1.meta" epoch seq generation busy_gen incarnation expected_process
-  fm_backend_validate_task_endpoint "$meta" "$task" || return 1
-  [ "$FM_BACKEND_VALIDATED_BACKEND" = orca ] || return 1
-  target=$FM_BACKEND_VALIDATED_TARGET
+droid_secondmate_ring_ready() { # <task> <home> <oldest-record-name>
+  local task=$1 home=$2 meta="$STATE/$1.meta" epoch seq generation busy_gen incarnation expected_process kind key record
   [ "$(droid_secondmate_enrolled_home "$task")" = "$home" ] || return 1
   row=$(secondmate_oldest_queue_row "$home/state/.wake-queue")
   [ -n "$row" ] || return 1
-  IFS=$'\t' read -r epoch seq _ <<< "$row"
+  IFS=$'\t' read -r epoch seq kind key _ <<< "$row"
   generation=$(fm_backend_meta_exact_value "$meta" spawn_gen) || return 1
   busy_gen=$(fm_backend_meta_exact_value "$meta" busy_gen) || return 1
   # A later qualified launch must publish these only after binding its hooks.
@@ -1640,7 +1653,20 @@ droid_secondmate_ring_ready() { # <task> <home>
   marker="$STATE/.droid-wake-ring-$task"
   [ ! -L "$marker" ] && { [ ! -e "$marker" ] || [ -f "$marker" ]; } || return 1
   proof="$generation $busy_gen $epoch-$seq"
-  [ "$(cat "$marker" 2>/dev/null)" != "$proof" ] || return 1
+  if [ "$(cat "$marker" 2>/dev/null)" = "$proof" ]; then
+    record="$STATE/$task.inbox/$3"
+    if [ "$kind" = check ] && [ "$key" = "parent-mail:$3" ] &&
+      [ -f "$record" ] && [ ! -L "$record" ] &&
+      [ "$(fm_path_age "$marker")" -ge "$(fm_task_inbox_grace_secs)" ] &&
+      [ "$(sed -n '1p' "$record")" = schema=fm-task-inbox.v1 ] &&
+      ! fm_task_inbox_is_fire_and_forget "$record"; then
+      inbox_steer_file_blocker "$task" "$record" || true
+    fi
+    return 1
+  fi
+  fm_backend_validate_task_endpoint "$meta" "$task" || return 1
+  [ "$FM_BACKEND_VALIDATED_BACKEND" = orca ] || return 1
+  target=$FM_BACKEND_VALIDATED_TARGET
   droid_secondmate_delivery_ready "$task" "$target" "$home" "$incarnation" "$expected_process" "$busy_gen"
 }
 
@@ -1662,15 +1688,17 @@ droid_secondmate_wake_tick() ( # <task> <watcher-pid>
   home=$(droid_secondmate_enrolled_home "$task") || return 0
   inbox="$STATE/$task.inbox"
   droid_secondmate_child_watch_ensure "$home"
-  rec=$(fm_task_inbox_records_in "$inbox" | sed -n '1p')
+  fm_task_inbox_close_acked_blockers "$STATE" "$task" || true
+  rec=$(fm_task_inbox_records_in "$inbox")
+  rec=${rec%%$'\n'*}
   [ -z "$rec" ] || droid_secondmate_parent_ingress "$home/state" "$inbox/$rec" || return 1
-  droid_secondmate_ring_ready "$task" "$home" || return 0
+  droid_secondmate_ring_ready "$task" "$home" "$rec" || return 0
   fm_lock_try_acquire "$control" || return 0
   meta_lock=
   trap '[ -z "$meta_lock" ] || fm_lock_release "$meta_lock"; fm_lock_release "$control"' EXIT
   meta_lock=$(fm_meta_lock_path "$meta") || return 1
   fm_lock_try_acquire "$meta_lock" || return 0
-  droid_secondmate_ring_ready "$task" "$home" || return 0
+  droid_secondmate_ring_ready "$task" "$home" "$rec" || return 0
   [ "$(cat "$STATE/.watch.lock/pid" 2>/dev/null)" = "$delivery_owner_pid" ] &&
     fm_watcher_lock_matches_pid "$STATE" "$WATCH_PATH" "$delivery_owner_pid" "$FM_HOME" || return 0
   [ "$(secondmate_oldest_queue_row "$home/state/.wake-queue")" = "$row" ] || return 0
@@ -2623,7 +2651,7 @@ crew_auto_relaunch() {  # <window> <task> <idle-age> <dead|missing> <spawn-gen>
   wt=$(fm_meta_get "$meta" worktree 2>/dev/null || true)
   [ -n "$wt" ] && [ -d "$wt" ] || return 1
   statusf="$STATE/$task.status"
-  last=$(last_status_line "$statusf")
+  last=$(_fm_latest_status_event "$statusf" worker)
   ! status_is_terminal_verb "$last" || return 1
   if status_is_captain_held "$(status_declared_wait_line "$statusf")" || task_captain_call_open "$task"; then
     CREW_RELAUNCH_NOTE="; automatic relaunch skipped because the worker's decision is held for the captain"

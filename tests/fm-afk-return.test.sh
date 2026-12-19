@@ -411,7 +411,9 @@ test_return_brief_composes_from_record_store_and_held_set() {
   printf 'window=synthetic:fm-other\nbackend=tmux\nkind=ship\n' > "$dir/home/state/other.meta"
   printf 'blocked [key=dep]: needs the upstream dependency\nneeds-decision [key=pick]: choose the target\n' > "$dir/home/state/other.status"
   printf 'window=synthetic:fm-dead\nbackend=tmux\nkind=scout\n' > "$dir/home/state/dead.meta"
-  printf 'failed: the reproduction never compiled\n' > "$dir/home/state/dead.status"
+  printf '%s\n' 'blocked [key=unread-steer-001]: unread steer 001.msg: check release' \
+    'failed: the reproduction never compiled' \
+    'resolved [key=unread-steer-001]: unread steer 001.msg acknowledged' > "$dir/home/state/dead.status"
   outcome_in "$dir" append --task fix-windows --verdict captain \
     --summary 'blocked on a token only the captain holds; held for return' --wake 'signal: fix-windows.status' >/dev/null \
     || fail "could not seed the captain outcome row"

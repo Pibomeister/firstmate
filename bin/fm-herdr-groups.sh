@@ -215,7 +215,7 @@ resolve_state() {
   STATE_LABEL=running
   STATE_RANK=3
   load_status_libs || return 0
-  line=$(status_current_line "$STATE/$1.status" "$2" 2>/dev/null) || line=
+  line=$(status_current_line "$STATE/$1.status" "$2" worker 2>/dev/null) || line=
   verb=$(status_line_verb "$line" 2>/dev/null) || verb=
   case "$verb" in
     needs-decision|"${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}")

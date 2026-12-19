@@ -201,7 +201,7 @@ plan_mark() {
   P_KIND=
   P_MSG=
   load_status_libs || return 0
-  line=$(status_current_line "$STATE/$1.status" "$2" 2>/dev/null) || line=
+  line=$(status_current_line "$STATE/$1.status" "$2" worker 2>/dev/null) || line=
   verb=$(status_line_verb "$line" 2>/dev/null) || verb=
   note=$(status_line_note "$line" 2>/dev/null) || note=
   note=$(printf '%s' "$note" | tr '\t\r\n' '   ')

@@ -646,8 +646,8 @@ sw_check_target() {  # <target> <dry-run>
     # The verb comes from the raw line: redaction may withhold a declaration
     # whose prose looks credential-like, and its verb still counts.
     # shellcheck source=bin/fm-classify-lib.sh
-    command -v last_status_line >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-classify-lib.sh"
-    line=$(last_status_line "$STATE/$target.status")
+    command -v _fm_latest_status_event >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-classify-lib.sh"
+    line=$(_fm_latest_status_event "$STATE/$target.status" worker)
     status_line_verb "$line" verb
     case "$verb" in
       done|failed|blocked|needs-decision|paused)

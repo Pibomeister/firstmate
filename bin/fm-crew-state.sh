@@ -194,7 +194,8 @@
 #      reading that row could not be bound to, so a single line never labels one
 #      run's outcome with another run's identity, and never asserts a second,
 #      earlier run the unbindable row does not prove.
-#   3. Reconcile the status log through fm-classify-lib.sh's status_current_line:
+#   3. Reconcile the status log through fm-classify-lib.sh's status_current_line
+#      in worker mode:
 #      open decisions survive unrelated events and continuation prose cannot
 #      hide a declaration. Ship/scout terminal declarations supersede stale log
 #      decisions. If it says needs-decision/blocked but
@@ -415,13 +416,13 @@ map_log_state() {  # <line>
   esac
 }
 
-LOG_LINE=$(status_current_line "$LOG" "$KIND")
+LOG_LINE=$(status_current_line "$LOG" "$KIND" worker)
 # Load relief (bin/fm-load-relief.sh) appends its own paused and resolved
 # [key=load-relief] lines without the worker's lock, so one can land just
 # after the worker's done or failed. Such a trailing bookkeeping line never
 # replaces the terminal outcome before it.
 if [ "$(_fm_decision_key "$LOG_LINE" '' 2>/dev/null)" = load-relief ]; then
-  _own_line=$(last_status_line_without_key "$LOG" load-relief)
+  _own_line=$(last_status_line_without_key "$LOG" load-relief worker)
   case "$(status_line_verb "$_own_line")" in done|failed) LOG_LINE=$_own_line ;; esac
 fi
 LOG_VERB=$(status_line_verb "$LOG_LINE")
@@ -1568,7 +1569,7 @@ if [ "$HAVE_RUN" = 1 ]; then
   # without touching the shared daemon.
   case "$LOG_VERB" in
     needs-decision|blocked)
-      LOG_LATEST=$(last_status_line "$LOG")
+      LOG_LATEST=$(_fm_latest_status_event "$LOG" worker)
       if [ "$LOG_VERB" = blocked ] \
         && [ "$(status_line_verb "$LOG_LATEST")" = blocked ] \
         && log_reports_daemon_socket_down "$LOG_LATEST"; then

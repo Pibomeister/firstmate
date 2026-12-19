@@ -33,7 +33,7 @@
 #                              one per line, so later polls suppress another
 #                              escalation for them and move to the next record
 #   <task>.inbox/.age-escalated  names of secondmate records already reported
-#                              at the age ceiling; they stay on the ladder
+#                              by age; they remain eligible for recovery
 #   <task>.inbox/.retry-ring   name of a fire-and-forget record still owed its
 #                              one retry ring (fm_task_inbox_mark_retry)
 #   <task>.inbox/.recover-state  automatic secondmate recovery budget:
@@ -80,7 +80,11 @@
 # FM_TASK_INBOX_GRACE_SECS is due one delivery attempt per grace period; an
 # attempt may ring or be skipped to protect another draft in a proven pending
 # composer; an unsubmitted copy of this doorbell is retried. After
-# FM_TASK_INBOX_RING_MAX attempts without an acknowledgement it escalates. The
+# FM_TASK_INBOX_RING_MAX attempts and another grace period without an
+# acknowledgement it escalates and files one keyed blocker
+# (`blocked [key=unread-steer-<seq>]: unread steer <base>: <text>`) in
+# `<state>/<task>.status` carrying the unread steer text; that blocker closes
+# automatically once the worker moves the record into `handled/`. The
 # caller owns the busy and recovery-grade endpoint checks: due actions deferred
 # by the caller's delivery guard consume a separate durable consecutive-poll budget,
 # FM_TASK_INBOX_BUSY_MAX. At that bound the same escalation path surfaces a
@@ -90,10 +94,9 @@
 # dead or missing endpoint skips delivery and the ladder and escalates directly.
 # A secondmate's oldest unescalated record at or past
 # FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS (default 300) is due `escalate-age`
-# once, before grace and before the ring ladder, so the watcher surfaces it
+# once, after the ring budget and its grace period, so the watcher surfaces it
 # without another interrupt. That report is recorded in .age-escalated, not
-# .escalated, so the record then continues on the ring ladder and automatic
-# recovery. Younger records and other kinds stay on the ladder.
+# .escalated, so the record remains eligible for automatic recovery.
 # Fire-and-forget retries stay outside that ceiling.
 # This library owns the schedule, durable budgets, and escalation marker.
 #
@@ -103,9 +106,9 @@
 # FM_TASK_INBOX_RECOVER_MAX (2) times for the same ladder record of the same
 # worker generation, and never before that record is
 # FM_TASK_INBOX_RECOVER_AFTER seconds old (the charter's 5-minute
-# acknowledgement allowance, bin/fm-brief.sh). Each recovery is persisted
-# before it runs and restarts the ladder, so the acknowledgement stays the
-# only progress proof and a crash can never repeat a slot. The first slot
+# acknowledgement allowance, bin/fm-brief.sh). Persisting each slot before
+# recovery prevents a crash from repeating it. Recovery renews grace without
+# resetting the re-ring count. Only acknowledgement proves progress. The first slot
 # rings without interrupting when the parent channel already proves an answer
 # to that exact record (fm_task_inbox_record_answered). With both slots spent,
 # the ordinary single escalation follows. Records are never moved, edited or
@@ -139,7 +142,7 @@
 #
 # Tunables (env):
 #   FM_TASK_INBOX_GRACE_SECS   default 90; delivery-attempt grace and spacing
-#   FM_TASK_INBOX_RING_MAX     default 3; delivery attempts before escalation
+#   FM_TASK_INBOX_RING_MAX     default 1; re-ring delivery attempts before escalation
 #   FM_TASK_INBOX_BUSY_MAX     default 2; consecutive busy-deferred due polls before escalation
 #   FM_TASK_INBOX_RECOVER_AFTER  default 300; record age before automatic recovery
 #   FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS  default 300; unread secondmate instruction age before a stale wake with no further interrupt
@@ -155,7 +158,7 @@ _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 FM_TASK_INBOX_SCHEMA='fm-task-inbox.v1'
 FM_TASK_INBOX_GRACE_DEFAULT=90
-FM_TASK_INBOX_RING_MAX_DEFAULT=3
+FM_TASK_INBOX_RING_MAX_DEFAULT=1
 FM_TASK_INBOX_BUSY_MAX_DEFAULT=2
 FM_TASK_INBOX_LOCK_WAIT_DEFAULT=5
 FM_TASK_INBOX_RECOVER_AFTER_DEFAULT=300
@@ -336,7 +339,11 @@ _fm_task_inbox_receipt_advance() {  # <inbox-dir> <msg> <log> <stage> <offset>
     status_line_verb "$line" verb
     case "$verb" in
       working) kind=progress ;;
-      done|failed|blocked|needs-decision|paused) kind=result ;;
+      blocked)
+        kind=result
+        _fm_status_is_unread_steer "$line" && kind=''
+        ;;
+      done|failed|needs-decision|paused) kind=result ;;
       *) kind='' ;;
     esac
     if [ -n "$kind" ] && [ "$_FM_TI_STAGE" = picked_up ]; then
@@ -1007,12 +1014,12 @@ fm_task_inbox_clear_retry() {  # <state-dir> <task-id> <record-path>
 #                             or every waiting record already escalated)
 #   ring <record-path>        one doorbell re-ring is due
 #   escalate <record-path> <count>   attempt budget spent; surface as stale
-#   escalate-age <record-path> <seconds>  secondmate age ceiling; report once, ladder continues
+#   escalate-age <record-path> <seconds>  report secondmate age once before recovery
 #   retry <record-path>       a fire-and-forget record's one retry ring is due
 # An empty inbox also resets the ladder bookkeeping so the next message starts
 # a fresh ladder.
 fm_task_inbox_due_action() {  # <state-dir> <task-id>
-  local dir oldest base now grace max ladder rec_base count last age bound
+  local dir oldest base now grace max ladder rec_base count last age
   dir=$(fm_task_inbox_dir "$1" "$2")
   if ! oldest=$(fm_task_inbox_oldest_unhandled "$1" "$2"); then
     rm -f "$dir/.ring-state" "$dir/.escalated" "$dir/.age-escalated" "$dir/.busy-state" "$dir/.recover-state" 2>/dev/null || true
@@ -1038,17 +1045,9 @@ fm_task_inbox_due_action() {  # <state-dir> <task-id>
     return 0
   fi
   base=${oldest##*/}
-  if [ "$(fm_meta_get "$1/$2.meta" kind)" = secondmate ] \
-    && ! grep -Fqx -- "$base" "$dir/.age-escalated" 2>/dev/null; then
-    age=$(fm_path_age "$oldest")
-    bound=$(fm_task_inbox_secondmate_escalate_secs)
-    if [ "$age" -ge "$bound" ]; then
-      printf 'escalate-age %s %s' "$oldest" "$age"
-      return 0
-    fi
-  fi
   grace=$(fm_task_inbox_grace_secs)
-  if [ "$(fm_path_age "$oldest")" -lt "$grace" ]; then
+  age=$(fm_path_age "$oldest")
+  if [ "$age" -lt "$grace" ]; then
     printf 'quiet'
     return 0
   fi
@@ -1064,14 +1063,20 @@ EOF
   fi
   case "$count" in ''|*[!0-9]*) count=0 ;; esac
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
-  max=$(fm_task_inbox_ring_max)
-  if [ "$count" -ge "$max" ]; then
-    printf 'escalate %s %s' "$oldest" "$count"
+  now=$(date +%s)
+  if [ "$last" -gt 0 ] && [ "$((now - last))" -lt "$grace" ]; then
+    printf 'quiet'
     return 0
   fi
-  now=$(date +%s)
-  if [ "$((now - last))" -lt "$grace" ]; then
-    printf 'quiet'
+  max=$(fm_task_inbox_ring_max)
+  if [ "$count" -ge "$max" ]; then
+    if [ "$(fm_meta_get "$1/$2.meta" kind)" = secondmate ] \
+      && [ "$age" -ge "$(fm_task_inbox_secondmate_escalate_secs)" ] \
+      && ! grep -Fqx -- "$base" "$dir/.age-escalated" 2>/dev/null; then
+      printf 'escalate-age %s %s' "$oldest" "$age"
+      return 0
+    fi
+    printf 'escalate %s %s' "$oldest" "$count"
     return 0
   fi
   printf 'ring %s' "$oldest"
@@ -1084,8 +1089,8 @@ EOF
 # A concurrently removed inbox is a successful no-op; otherwise failure means
 # the caller must surface the unwritable ladder while the record remains
 # unhandled.
-fm_task_inbox_record_ring() {  # <state-dir> <task-id> <record-path>
-  local dir base ladder rec_base count last
+fm_task_inbox_record_ring() {  # <state-dir> <task-id> <record-path> [increment]
+  local dir base ladder rec_base count last increment=${4:-1}
   dir=$(fm_task_inbox_dir "$1" "$2")
   base=${3##*/}
   count=0
@@ -1096,7 +1101,7 @@ EOF
   [ "$rec_base" = "$base" ] || count=0
   case "$count" in ''|*[!0-9]*) count=0 ;; esac
   [ -d "$dir" ] || return 0
-  if ! { printf '%s\t%s\t%s\n' "$base" "$((count + 1))" "$(date +%s)" > "$dir/.ring-state"; } 2>/dev/null; then
+  if ! { printf '%s\t%s\t%s\n' "$base" "$((count + increment))" "$(date +%s)" > "$dir/.ring-state"; } 2>/dev/null; then
     [ -d "$dir" ] || return 0
     return 1
   fi
@@ -1124,7 +1129,7 @@ fm_task_inbox_recover_spent() {  # <state-dir> <task-id> <record-path> <spawn-ge
 }
 
 # Claim the next automatic recovery slot for <record-path>, the ladder's record:
-# persist it, restart that record's ladder and busy budget, and print the slot
+# persist it, renew grace and the busy budget, and print the slot
 # number (1 or 2). A different record or a different worker generation starts
 # a fresh budget. Returns 1 when both slots are spent and 2 when the budget or
 # ladder cannot be written; neither claims a slot.
@@ -1136,8 +1141,8 @@ fm_task_inbox_recover_next() {  # <state-dir> <task-id> <record-path> <spawn-gen
   count=$(_fm_task_inbox_recover_count "$1" "$2" "$3" "$gen")
   [ "$count" -lt "$FM_TASK_INBOX_RECOVER_MAX" ] || return 1
   now=$(date +%s)
-  # The slot is written last, so a failed restart never leaves it claimed.
-  { printf '%s\t0\t%s\n' "$base" "$now" > "$dir/.ring-state"; } 2>/dev/null || return 2
+  # Write the slot last so a failed grace or busy reset leaves it unclaimed.
+  fm_task_inbox_record_ring "$1" "$2" "$3" 0 || return 2
   rm -f "$dir/.busy-state" 2>/dev/null || return 2
   { printf '%s\t%s\t%s\t%s\n' "$base" "$((count + 1))" "$now" "$gen" > "$dir/.recover-state"; } 2>/dev/null || return 2
   printf '%s' "$((count + 1))"
@@ -1153,6 +1158,7 @@ fm_task_inbox_record_answered() {  # <state-dir> <task-id> <record-path>
   [ -n "$corr" ] || return 1
   enq=$(( $(date +%s) - $(fm_path_age "$3") ))
   awk -v c="corr=$corr" -v e="$enq" '
+    /^blocked([[:space:]]+\[at=[0-9]+\])?:?[[:space:]]+\[key=unread-steer-[0-9]+\]/ { next }
     $0 ~ (c "([^A-Za-z0-9]|$)") && match($0, /\[at=[0-9]+\]/) {
       if (substr($0, RSTART + 4, RLENGTH - 5) + 0 >= e) found = 1
     }
@@ -1184,4 +1190,111 @@ fm_task_inbox_record_age_escalated() {  # <state-dir> <task-id> <record-path>
     [ -d "$dir" ] || return 0
     return 1
   fi
+}
+
+# Decision key for an unread steering-inbox record's blocker: unread-steer-<seq>.
+fm_task_inbox_blocker_key() {  # <record-path-or-basename>
+  local base=${1##*/}
+  fm_task_inbox_seq_of "$base" >/dev/null || return 1
+  printf 'unread-steer-%s' "${base%.msg}"
+}
+
+# Single-line printable unread steer text for a blocker, stripped of any
+# trailing standing-holds block when steer text precedes it.
+fm_task_inbox_blocker_text() {  # <record-path>
+  local body stripped text
+  if ! body=$(fm_task_inbox_body "$1" 2>/dev/null && printf .); then
+    printf '%s' '(unread steer text unavailable)'
+    return 0
+  fi
+  body=${body%.}
+  case "$body" in
+    *$'\n\n'"$FM_TASK_INBOX_HOLDS_HEAD"*)
+      stripped=${body%$'\n\n'"$FM_TASK_INBOX_HOLDS_HEAD"*}
+      [ -z "${stripped//[[:space:]]/}" ] || body=$stripped
+      ;;
+  esac
+  text=$(printf '%s' "$body" \
+    | LC_ALL=C tr '\n\r\t' '   ' \
+    | LC_ALL=C tr -d '\000-\037\177' \
+    | LC_ALL=C sed 's/  */ /g; s/^ //; s/ $//')
+  [ -n "$text" ] || text='(empty steer)'
+  printf '%s' "$text"
+}
+
+# File one keyed blocker in <state-dir>/<task-id>.status carrying the unread
+# steer's text. Idempotent per record: an already-filed record or a record
+# concurrently acknowledged into handled/ is a no-op.
+fm_task_inbox_file_blocker() {  # <state-dir> <task-id> <record-path>
+  local state=$1 task=$2 rec=$3 dir base key statusf lock open_set text line append_rc=0
+  [ -f "$rec" ] || return 0
+  base=${rec##*/}
+  key=$(fm_task_inbox_blocker_key "$base") || return 1
+  dir=$(fm_task_inbox_dir "$state" "$task")
+  [ -d "$dir" ] || return 0
+  statusf="$state/$task.status"
+  [ ! -L "$statusf" ] || return 1
+  lock="$dir/.seq.lock"
+  fm_task_inbox_lock_acquire "$lock" || return 1
+  if [ ! -f "$rec" ]; then
+    fm_lock_release "$lock"
+    return 0
+  fi
+  if ! _fm_wake_require_classify; then
+    fm_lock_release "$lock"
+    return 1
+  fi
+  if [ ! -e "$statusf" ] && [ ! -L "$statusf" ] && [ ! -e "$(_fm_open_decisions_cursor_path "$statusf")" ]; then
+    if ! { : >> "$statusf"; } 2>/dev/null; then
+      fm_lock_release "$lock"
+      return 1
+    fi
+  fi
+  if { [ -f "$statusf" ] && [ -s "$statusf" ] && ! tail -c 1 "$statusf" | grep -qx ''; } ||
+     ! open_set=$(status_open_decisions_incremental "$statusf" '' '' strict); then
+    fm_lock_release "$lock"
+    return 1
+  fi
+  if _fm_open_set_has "$open_set" "$key"; then
+    fm_lock_release "$lock"
+    return 0
+  fi
+  text=$(fm_task_inbox_blocker_text "$rec")
+  line="blocked [key=$key]: unread steer $base: $text"
+  fm_wake_status_append_self_announced "$state" "$statusf" "$line" || append_rc=$?
+  fm_lock_release "$lock"
+  [ "$append_rc" -ne 2 ]
+}
+
+# Close every open unread-steer blocker whose record the worker has moved into
+# handled/.
+fm_task_inbox_close_acked_blockers() {  # <state-dir> <task-id>
+  local state=$1 task=$2 dir lock statusf open_set base key append_rc rc=0
+  dir=$(fm_task_inbox_dir "$state" "$task")
+  [ -d "$dir/handled" ] || return 0
+  statusf="$state/$task.status"
+  [ -f "$statusf" ] && [ -r "$statusf" ] && [ ! -L "$statusf" ] || return 1
+  grep -Eq '\[key=unread-steer-[0-9]+\]' "$statusf" || return 0
+  lock="$dir/.seq.lock"
+  fm_task_inbox_lock_acquire "$lock" || return 1
+  if ! _fm_wake_require_classify; then
+    fm_lock_release "$lock"
+    return 1
+  fi
+  if { [ -s "$statusf" ] && ! tail -c 1 "$statusf" | grep -qx ''; } ||
+     ! open_set=$(status_open_decisions_incremental "$statusf" '' '' strict); then
+    fm_lock_release "$lock"
+    return 1
+  fi
+  while IFS=$'\t' read -r key _; do
+    _fm_is_unread_steer_key "$key" || continue
+    base="${key#unread-steer-}.msg"
+    [ ! -f "$dir/$base" ] && [ -f "$dir/handled/$base" ] || continue
+    append_rc=0
+    fm_wake_status_append_self_announced "$state" "$statusf" \
+      "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT} [key=$key]: unread steer $base acknowledged" || append_rc=$?
+    [ "$append_rc" -ne 2 ] || rc=1
+  done <<< "$open_set"
+  fm_lock_release "$lock"
+  return "$rc"
 }

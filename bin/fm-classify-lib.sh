@@ -162,14 +162,40 @@ FM_CLASSIFY_EVENT_WINDOW_LINES=200
 # This is an event read; status_current_line below reconciles open decisions.
 last_status_line() {  # <status-file> [<previous-event-var>]
   local f=$1 scan=''
-  [ -f "$f" ] && [ -r "$f" ] || return 0
-  if [ "$#" -gt 1 ]; then
-    scan=$(_fm_status_event_scan < "$f") || :
-  elif ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_event_scan); then
-    scan=$(_fm_status_event_scan < "$f") || :
+  if [ "$#" -eq 1 ]; then
+    _fm_latest_status_event "$f"
+    return
   fi
-  [ "$#" -lt 2 ] || printf -v "$2" '%s' "${scan%%$'\n'*}"
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  scan=$(_fm_status_event_scan "${3:-}" < "$f") || :
+  printf -v "$2" '%s' "${scan%%$'\n'*}"
   printf '%s\n' "${scan##*$'\n'}"
+}
+
+_fm_latest_status_event() {
+  local f=$1 scan=''
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  if ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_event_scan "${2:-}"); then
+    scan=$(_fm_status_event_scan "${2:-}" < "$f") || :
+  fi
+  printf '%s\n' "${scan##*$'\n'}"
+}
+
+_fm_is_unread_steer_key() {
+  case "$1" in
+    unread-steer-|unread-steer-*[!0-9]*) return 1 ;;
+    unread-steer-*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+_fm_status_is_unread_steer() {
+  local verb key
+  case "$1" in *'[key=unread-steer-'*) ;; *) return 1 ;; esac
+  status_line_verb "$1" verb
+  case "$verb" in blocked|"${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}") ;; *) return 1 ;; esac
+  _fm_decision_key_into key "$1" || return 1
+  _fm_is_unread_steer_key "$key"
 }
 
 # The last status event whose decision key is not <key>, read over the same
@@ -180,8 +206,8 @@ last_status_line() {  # <status-file> [<previous-event-var>]
 last_status_line_without_key() {  # <status-file> <key>
   local f=$1 key=$2 scan=''
   [ -f "$f" ] && [ -r "$f" ] || return 0
-  if ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_drop_key "$key" | _fm_status_event_scan); then
-    scan=$(_fm_status_drop_key "$key" < "$f" | _fm_status_event_scan) || :
+  if ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_drop_key "$key" | _fm_status_event_scan "${3:-}"); then
+    scan=$(_fm_status_drop_key "$key" < "$f" | _fm_status_event_scan "${3:-}") || :
   fi
   printf '%s\n' "${scan##*$'\n'}"
 }
@@ -276,6 +302,7 @@ _fm_status_event_scan() {
   local line last='' prev='' fallback='' legacy_re
   legacy_re="^[[:space:]]*(${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT})"
   while IFS= read -r line || [ -n "$line" ]; do
+    if [ "${1:-}" = worker ] && _fm_status_is_unread_steer "$line"; then continue; fi
     case "$line" in *[![:space:]]*) fallback=$line ;; *) continue ;; esac
     _fm_status_line_is_event "$line" "$legacy_re" && { prev=$last; last=$line; }
   done
@@ -405,12 +432,12 @@ status_is_paused_or_captain_held() {  # <status-line>
 # including the stated default key a keyless decision shares - does not end the
 # pause. Only a resolved line for the pause's own phase key (the keyed
 # activity fold's key, where a keyless line is its own phase) retracts it, as
-# does any other later event. A captain-held line counts only while it is the
-# latest event. Bounded like last_status_line: only a tail window made wholly of
-# resolved events widens the read to the whole file.
+# does any other later worker event. A captain-held line counts only while it
+# is the latest worker event. Both scans skip unread-steer events and widen
+# the read when the tail lacks the worker event needed to decide the wait.
 status_declared_wait_line() {  # <status-file>
   local f=$1 last verb resolve legacy_re
-  last=$(last_status_line "$f")
+  last=$(_fm_latest_status_event "$f" worker)
   if status_is_paused_or_captain_held "$last"; then
     printf '%s\n' "$last"
     return 0
@@ -440,6 +467,7 @@ _fm_status_declared_wait_scan() {  # <resolve-verb> <legacy-captain-re>
     line=${lines[i]}
     case "$line" in *[![:space:]]*) ;; *) continue ;; esac
     _fm_status_line_is_event "$line" "$legacy_re" || continue
+    _fm_status_is_unread_steer "$line" && continue
     status_line_verb "$line" verb
     case "$verb" in
       "$resolve") ;;
@@ -674,7 +702,9 @@ status_event_recorded() {  # <status-file> <new-status-line>
 # statement of the status-fold contract that fixes this - a needs-decision/blocked
 # line OPENS a keyed decision, and an explicit resolution or a verified
 # captain-held backlog transfer referencing that key CLOSES it.
-# Ship/scout terminal declarations supersede stale log decisions; a secondmate's
+# Ship/scout terminal declarations supersede stale worker decisions. The inbox
+# reserves unread-steer-<digits> across terminal events until the matching
+# acknowledgement from bin/fm-task-inbox-lib.sh. A secondmate's
 # terminal event may describe other work and cannot close an unrelated decision.
 # Who WRITES the closing line is owned elsewhere: the answering firstmate closes
 # at answer time through fm-send's --resolve-key (bin/fm-send.sh header), and a
@@ -955,7 +985,16 @@ FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT='pending-reply- claim-refuted-'
 
 # 0 when <key> is not reserved, or is reserved and <note> speaks its vocabulary.
 _fm_decision_key_transition_allowed() {  # <key> <note>
-  local key=$1 note=$2 prefix
+  local key=$1 note=$2 prefix seq
+  if _fm_is_unread_steer_key "$key"; then
+    seq=${key#unread-steer-}
+    case "${3:-}" in
+      blocked) [[ "$note" = "unread steer $seq.msg: "?* ]] ;;
+      "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}") [ "$note" = "unread steer $seq.msg acknowledged" ] ;;
+      *) return 1 ;;
+    esac
+    return
+  fi
   for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
     case "$key" in
       "$prefix"*)
@@ -1024,7 +1063,14 @@ _fm_decision_fold_line_into() {  # <out-var> <open-set> <status-line> <resolve-v
   case "$__fm_fl_unstamped" in
     *:*)
       case "$__fm_fl_verb:$__fm_fl_kind" in
-        done:ship|done:scout|failed:ship|failed:scout) printf -v "$1" '%s' ''; return 0 ;;
+        done:ship|done:scout|failed:ship|failed:scout)
+          local __fm_fl_retained='' __fm_fl_row
+          while IFS= read -r __fm_fl_row; do
+            _fm_is_unread_steer_key "${__fm_fl_row%%$'\t'*}" && __fm_fl_retained+="$__fm_fl_row"$'\n'
+          done <<< "$__fm_fl_open"
+          _fm_fold_line_result "$1" "$__fm_fl_retained"
+          return 0
+          ;;
       esac
       ;;
   esac
@@ -1035,7 +1081,7 @@ _fm_decision_fold_line_into() {  # <out-var> <open-set> <status-line> <resolve-v
   _fm_decision_key_into __fm_fl_key "$__fm_fl_line" \
     || { _fm_fold_line_result "$1" "$__fm_fl_open"; return 0; }
   status_line_note "$__fm_fl_line" __fm_fl_note
-  _fm_decision_key_transition_allowed "$__fm_fl_key" "$__fm_fl_note" \
+  _fm_decision_key_transition_allowed "$__fm_fl_key" "$__fm_fl_note" "$__fm_fl_verb" \
     || { _fm_fold_line_result "$1" "$__fm_fl_open"; return 0; }
   case "$__fm_fl_verb" in
     needs-decision|blocked)
@@ -1146,20 +1192,23 @@ status_open_decisions() {  # <status-file> [<kind>]
 }
 
 # Resolve the log's current declaration at one boundary for crew-state consumers.
-# Any decision the fold still holds open wins over unrelated events, and the
+# In worker mode, ignore unread-steer blockers and acknowledgements so delivery
+# bookkeeping cannot mask a worker declaration.
+# Any remaining open decision wins over unrelated events, and the
 # fold's most recently opened record supplies it; a standing declared wait, then
 # the latest recognized event, stands when nothing is open.
 # Actual run/pane evidence is still reconciled by fm-crew-state.sh.
-status_current_line() {  # <status-file> <kind>
+status_current_line() {  # <status-file> <kind> [worker]
   local open='' key verb note current=''
   status_open_decisions_into open "$1" "$2"
   while IFS=$'\t' read -r key verb note; do
+    if [ "${3:-}" = worker ] && _fm_is_unread_steer_key "$key"; then continue; fi
     case "$verb" in ?*) current="$verb [key=$key]: $note" ;; esac
   done <<EOF
 $open
 EOF
   [ -n "$current" ] || current=$(status_declared_wait_line "$1")
-  [ -n "$current" ] || current=$(last_status_line "$1")
+  [ -n "$current" ] || current=$(_fm_latest_status_event "$1" "${3:-}")
   printf '%s\n' "$current"
 }
 
@@ -1190,14 +1239,14 @@ fm_task_record_is_finished() {  # <meta-file>
     [ -f "$status" ] && [ ! -L "$status" ] || return 1
     rest=$(mktemp "${TMPDIR:-/tmp}/fm-finished.XXXXXX") || return 1
     tail -n +"$((10#$promoted + 1))" "$status" > "$rest" 2>/dev/null
-    line=$(status_current_line "$rest" ship)
+    line=$(status_current_line "$rest" ship worker)
     rm -f "$rest"
     verb=$(status_line_verb "$line")
     case "$verb" in done|failed) rc=0 ;; *) rc=1 ;; esac
     return "$rc"
   fi
   if [ -f "$status" ] && [ ! -L "$status" ]; then
-    line=$(status_current_line "$status" "")
+    line=$(status_current_line "$status" "" worker)
     verb=$(status_line_verb "$line")
     case "$verb" in
       done|failed) return 0 ;;
@@ -1214,7 +1263,9 @@ fm_task_record_is_finished() {  # <meta-file>
 # pending-reply escalation or a refuted-claim blocker), a
 # `remote-reply-continuity-` key is the parent's own blocker about a broken
 # remote reply mirror
-# (bin/fm-procevent-remote-reply.sh), and a `captain-hold-` key relays a child
+# (bin/fm-procevent-remote-reply.sh), an `unread-steer-<digits>` key is the supervisor's
+# blocker for an unacknowledged steering-inbox record (bin/fm-task-inbox-lib.sh),
+# a `captain-hold-` key relays a child
 # decision a secondmate escalated to the captain (bin/fm-captain-hold.sh) while
 # it keeps working, and a `human-step-` key is a human-only step the task
 # reports while it keeps working (bin/fm-brief.sh rule 11), so the task is
@@ -1231,6 +1282,7 @@ _fm_open_decisions_without() {  # <status-file> <prefix>...
   local f=$1 line prefix
   shift
   status_open_decisions "$f" | while IFS= read -r line || [ -n "$line" ]; do
+    _fm_is_unread_steer_key "${line%%$'\t'*}" && continue
     for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT} "$@"; do
       case "$line" in "$prefix"*) continue 2 ;; esac
     done
@@ -1271,7 +1323,7 @@ EOF
 # 0, printing `blocked` or `needs-decision`, when the task's newest status event
 # is a line of that verb that the worker wrote and that is still open: its key
 # must still hold that verb in status_open_decisions after excluding reserved
-# namespaces, remote-reply-continuity-, and captain-hold-. Unlike
+# namespaces, remote-reply-continuity-, unread-steer-<digits>, and captain-hold-. Unlike
 # status_own_open_decisions, this includes a worker's `human-step-` key, so an
 # idle worker whose last line reports one is bounded like any blocker.
 # Only the newest event is read, so any later line ends it - a
@@ -1281,7 +1333,7 @@ EOF
 # worker's own next line, or its next busy turn, end the wait.
 status_worker_open_wait_verb() {  # <status-file>
   local f=$1 last verb key own
-  last=$(last_status_line "$f")
+  last=${2-$(_fm_latest_status_event "$f" worker)}
   [ -n "$last" ] || return 1
   status_line_verb "$last" verb
   case "$verb" in blocked|needs-decision) ;; *) return 1 ;; esac
@@ -1299,11 +1351,20 @@ status_worker_open_wait_verb() {  # <status-file>
 # that handled/ layout), which is an answer that arrived without a closing
 # resolved line.
 status_worker_wait_verb() {  # <status-file>
-  local f=$1 verb rec
-  verb=$(status_worker_open_wait_verb "$f") || return 1
+  local f=$1 verb rec last at mtime newest=''
+  last=$(_fm_latest_status_event "$f" worker)
+  verb=$(status_worker_open_wait_verb "$f" "$last") || return 1
   for rec in "${f%.status}.inbox/handled"/*.msg; do
-    [ "$rec" -nt "$f" ] && return 1
+    [ -f "$rec" ] || continue
+    if [ -z "$newest" ] || [ "$rec" -nt "$newest" ]; then newest=$rec; fi
   done
+  if [ -n "$newest" ]; then
+    if status_line_at_epoch "$last" at && mtime=$(_fm_status_file_mtime "$newest"); then
+      [ "$mtime" -gt "$at" ] && return 1
+    elif [ "$newest" -nt "$f" ]; then
+      return 1
+    fi
+  fi
   printf '%s' "$verb"
 }
 
@@ -1542,7 +1603,7 @@ _fm_open_decisions_cursor_path() {  # <status-file>
 # Version 4 was already spent on the bracketed-tag parser change above, and a
 # cursor persisted under that reading predates this one, so it must still be
 # discarded and rebuilt from byte 0 under the new reading.
-FM_OPEN_DECISIONS_FOLD_VERSION=10
+FM_OPEN_DECISIONS_FOLD_VERSION=12
 
 # Portable device:inode identity for the rotation/recreation check below.
 _fm_open_decisions_file_ident() {  # <file> -> strongest available identity
@@ -3035,10 +3096,14 @@ status_line_is_unread_surface() {  # <status-line>
   esac
   key=$(_fm_decision_key "$line") || return 1
   note=$(status_line_note "$line")
+  if _fm_is_unread_steer_key "$key"; then
+    _fm_decision_key_transition_allowed "$key" "$note" "$verb"
+    return
+  fi
   for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
     case "$key" in
       "$prefix"*)
-        _fm_decision_key_transition_allowed "$key" "$note"
+        _fm_decision_key_transition_allowed "$key" "$note" "$verb"
         return
         ;;
     esac
@@ -3510,13 +3575,13 @@ _fm_status_open_decision_origins() {  # <status-file> [<kind>]
           esac
         fi
         ;;
-      "$resolve"|"$held")
-        _fm_open_set_has "$after" "$key" || origins=$(_fm_decision_origin_drop "$origins" "$key")
-        ;;
     esac
     open=$after
   done < "$f"
-  printf '%s' "$origins"
+  while IFS=$'\t' read -r key number; do
+    _fm_open_set_has "$open" "$key" || continue
+    printf '%s\t%s\n' "$key" "$number"
+  done <<< "$origins"
 }
 
 status_span_first_actionable_record() {  # <status-file> <start-offset> [record-var] [needs-decision-var] [ignored-blocked-key]
@@ -3572,7 +3637,7 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
         }
         [ "$verb" = blocked ] && [ -n "$ignored_blocked_key" ] \
           && [ "$key" = "$ignored_blocked_key" ] && continue
-        _fm_decision_key_transition_allowed "$key" "$(status_line_note "$line")" || {
+        _fm_decision_key_transition_allowed "$key" "$(status_line_note "$line")" "$verb" || {
           [ -n "$events" ] && events="${events} ; "
           events="${events}reconciliation-required: ${line}"
           [ "$verb" = needs-decision ] && _fm_span_needs_decision=1
@@ -3960,6 +4025,6 @@ signal_crew_provably_working() {  # <file> ...
 # while the away-mode daemon applies its persistence recheck.
 stale_is_terminal() {  # <window> <state>
   local win=$1 state=$2 last
-  last=$(last_status_line "$state/$(window_to_task "$win" "$state").status")
+  last=$(_fm_latest_status_event "$state/$(window_to_task "$win" "$state").status" worker)
   [ -n "$last" ] && status_is_captain_relevant "$last"
 }

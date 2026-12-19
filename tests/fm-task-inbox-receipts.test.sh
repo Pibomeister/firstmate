@@ -310,6 +310,46 @@ test_catchup_does_not_replay_a_written_pickup() {
   pass "receipts: a pickup already in receipts.jsonl is not written again"
 }
 
+test_unread_steer_blocker_does_not_close_receipt_as_blocked() {
+  local dir state rec name
+  dir="$TMP_ROOT/unread-blocker-receipt"
+  state="$dir/state"
+  mkdir -p "$state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "rebase onto main")
+  name=${rec##*/}
+  inbox_lib "$state" fm_task_inbox_file_blocker "$state" t1 "$rec" \
+    || fail "filing unread-steer blocker failed"
+  mv "$rec" "$state/t1.inbox/handled/"
+  inbox_lib "$state" fm_task_inbox_close_acked_blockers "$state" t1 \
+    || fail "closing acknowledged unread-steer blocker failed"
+  printf 'working [at=1790000200]: rebasing now\ndone [at=1790000250]: rebased cleanly\n' >> "$state/t1.status"
+  receipts_sync "$state" || fail "receipt sync after unread-steer blocker failed"
+  assert_equals "$(printf '%s\n' \
+    "[\"$name\",\"accepted\",null,null,null,null]" \
+    "[\"$name\",\"picked_up\",null,null,null,null]" \
+    "[\"$name\",\"started\",\"working\",null,\" rebasing now\",1790000200]" \
+    "[\"$name\",\"result\",\"done\",\"done\",\" rebased cleanly\",1790000250]")" \
+    "$(receipt_rows "$state")" "receipts must ignore firstmate's unread-steer blocker line"
+  pass "receipts: an unread-steer blocker never falsely closes a steer receipt as blocked"
+}
+
+test_named_steer_key_reports_a_worker_result() {
+  local state="$TMP_ROOT/named-key/state" rec corr=1234567890abcdef line
+  mkdir -p "$state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "corr=$corr check release")
+  fm_touch_epoch 1700000100 "$rec"
+  line="blocked [key=unread-steer-recovery] [at=$(date +%s)]: corr=$corr waiting for operator"
+  printf '%s\n' "$line" > "$state/t1.status"
+  inbox_lib "$state" fm_task_inbox_record_answered "$state" t1 "$rec" || fail "worker reply ignored during recovery"
+  bash -c '. "$1/bin/fm-pending-reply-lib.sh" && fm_pending_reply_line_resolves "$2" "$3"' _ "$ROOT" "$line" "$corr" ||
+    fail "worker reply ignored by pending request"
+  mv "$rec" "$state/t1.inbox/handled/"
+  receipts_sync "$state" || fail "worker receipt sync failed"
+  assert_equals blocked "$(jq -r 'select(.receipt == "result") | .outcome' "$state/t1.inbox/receipts.jsonl")" "worker blocker lost from receipt"
+  pass "a named worker blocker counts as a correlated reply and a result"
+}
+
+test_named_steer_key_reports_a_worker_result
 test_receipts_follow_a_message_to_its_outcome
 test_delivery_attempts_record_their_result_and_input_line
 test_strict_draft_guard_never_submits_an_unproven_input_line
@@ -319,3 +359,4 @@ test_watcher_poll_writes_live_status
 test_watcher_poll_writes_pickup_and_result_receipts
 test_receipt_catchup_is_bounded_and_releases_the_inbox_lock
 test_catchup_does_not_replay_a_written_pickup
+test_unread_steer_blocker_does_not_close_receipt_as_blocked
