@@ -9,10 +9,14 @@
 # classifier contract, and includes both the existing generated timestamp and
 # generated_epoch for freshness arithmetic.
 #
-# Publication is atomic: the producer writes and validates a unique mode-0600
+# Publication is atomic: the producer writes and validates a fresh mode-0600
 # temporary file on the state directory's filesystem, then renames it over the
 # ledger. After a failed, interrupted, or killed refresh, the ledger path holds
 # either the prior complete document or the new complete document, never torn output.
+# That file and the producer's diagnostic file have one fixed name each per home
+# (state/.home-summary.json.tmp and state/.home-summary-error.tmp), recreated
+# under the refresh lock by every attempt, so an attempt KILLed before its own
+# cleanup leaves at most that pair behind and never one more per attempt.
 # A home-local refresh lock serializes concurrent triggers so an older in-flight
 # summary cannot overwrite one computed after a later status change. The shared
 # timeout owner gives acquisition and publication FM_HOME_SUMMARY_TIMEOUT
@@ -45,7 +49,10 @@
 # A refresh that fails while holding the publication lock records backoff
 # before releasing it, delaying the next --best-effort attempt: the
 # delay doubles after each consecutive failure, from 30 seconds up to
-# 1800 seconds. Eligibility is rechecked under that lock, and a publication
+# 1800 seconds. A worker KILLed at the deadline after it took that lock, before
+# it could record the failure, has it recorded by its parent under the same
+# lock, so a refresh that hit its deadline never restarts at the next trigger.
+# Eligibility is rechecked under that lock, and a publication
 # clears the record. An attempt skipped for a busy lock or active backoff
 # leaves the record unchanged.
 # The record is state/.home-summary-refresh.backoff (failures and the next
@@ -63,7 +70,7 @@
 # another collection still holds it (producer exit 75), the attempt is skipped
 # without a logged failure or backoff: the ledger keeps its last good summary,
 # and the command exits zero, or 75 with FM_HOME_SUMMARY_IF_IDLE=1 so the
-# watcher retries at its next poll. Explicit synchronous callers
+# watcher retries (bin/fm-watch.sh paces consecutive retries). Explicit synchronous callers
 # keep the publication-lock wait and failure contract above.
 set -u
 
@@ -75,6 +82,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 LEDGER="$STATE/home-summary.json"
+LEDGER_TMP="$STATE/.home-summary.json.tmp"
+PRODUCER_ERR_TMP="$STATE/.home-summary-error.tmp"
 BACKOFF_FILE="$STATE/.home-summary-refresh.backoff"
 BACKOFF_BASE=30
 BACKOFF_MAX=1800
@@ -113,6 +122,7 @@ case "${1:-}" in
     ;;
   --_log-failure) HOME_SUMMARY_MODE=log-failure ;;
   --_stage-note) HOME_SUMMARY_MODE=stage-note ;;
+  --_record-deadline) HOME_SUMMARY_MODE='record-deadline' ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -178,7 +188,7 @@ if [ "$HOME_SUMMARY_MODE" = worker ] && backoff_active; then
   exit 0
 fi
 
-if [ "$HOME_SUMMARY_MODE" = worker ]; then
+if [ "$HOME_SUMMARY_MODE" = worker ] || [ "$HOME_SUMMARY_MODE" = record-deadline ]; then
   # shellcheck source=bin/fm-wake-lib.sh
   # shellcheck disable=SC1091
   . "$SCRIPT_DIR/fm-wake-lib.sh"
@@ -250,20 +260,31 @@ home_summary_fail() {
   return 1
 }
 
+# Create the publication and producer-diagnostic temporaries afresh as empty
+# mode-0600 files. They have one fixed name each per home and are created only
+# under the publication lock, so the pair a KILLed attempt leaves behind is
+# replaced by the next attempt instead of accumulating. Removing first gives
+# each attempt new inodes, so output still arriving from a stopped attempt's
+# producer lands in the unlinked files, and the exclusive create refuses
+# anything that reappeared at either path meanwhile. One removal and one
+# subshell cover both files, the same two processes the two mktemp calls cost.
+home_summary_temps_create() {
+  rm -f -- "$LEDGER_TMP" "$PRODUCER_ERR_TMP" 2>/dev/null || return 1
+  (umask 077; set -C; : > "$LEDGER_TMP" && : > "$PRODUCER_ERR_TMP") 2>/dev/null
+}
+
 home_summary_refresh_once() {
   local producer_rc producer_error validation_rc remaining flight_wait
   if ! mkdir -p "$STATE" 2>/dev/null; then
     home_summary_fail "state directory is unavailable: $STATE"
     return 1
   fi
-  HOME_SUMMARY_TMP=$(umask 077; mktemp "$STATE/.home-summary.json.XXXXXX") || {
-    home_summary_fail "could not create an atomic publication file in $STATE"
+  home_summary_temps_create || {
+    home_summary_fail "could not create the atomic publication and producer diagnostic files in $STATE"
     return 1
   }
-  HOME_SUMMARY_ERR_TMP=$(umask 077; mktemp "$STATE/.home-summary-error.XXXXXX") || {
-    home_summary_fail "could not create a producer diagnostic file in $STATE"
-    return 1
-  }
+  HOME_SUMMARY_TMP=$LEDGER_TMP
+  HOME_SUMMARY_ERR_TMP=$PRODUCER_ERR_TMP
 
   home_summary_stage producer
   remaining=$((HOME_SUMMARY_TIMEOUT - SECONDS))
@@ -405,6 +426,43 @@ if [ "$HOME_SUMMARY_MODE" = stage-note ]; then
   exit 0
 fi
 
+# A worker KILLed at the deadline before its own cleanup (its stop outlasted
+# the timer's grace, as on a heavily loaded host) never recorded its failure,
+# so the next trigger would start a full attempt at once. Run by the parent
+# under its own short limit after a deadline: when the worker's stage file
+# shows it reached the producer, it held the publication lock, and when the
+# backoff record still predates the attempt (FM_HOME_SUMMARY_ATTEMPT_AGE
+# seconds ago), the failure was not recorded. Record it under that lock,
+# which the dead worker no longer holds; a live holder is a newer attempt and
+# is left alone.
+if [ "$HOME_SUMMARY_MODE" = record-deadline ]; then
+  attempt_age=${FM_HOME_SUMMARY_ATTEMPT_AGE:-}
+  case "$attempt_age" in ''|*[!0-9]*) exit 0 ;; esac
+  home_summary_stage_path_ok "${2:-}" || exit 0
+  grep -q "^producer"$'\t' "$2" 2>/dev/null || exit 0
+  record_now=$(fm_now 2>/dev/null) || exit 0
+  case "$record_now" in ''|*[!0-9]*) exit 0 ;; esac
+  fm_lock_try_acquire "$REFRESH_LOCK" || exit 0
+  # A publication since this attempt started (another caller's, while this
+  # parent was slow to reach here) cleared the record on purpose; restoring a
+  # failure would undo it. Compare on the real clock the attempt age counts.
+  if ledger_mtime=$(fm_path_mtime "$LEDGER") && real_now=$(date +%s) \
+    && [ "$ledger_mtime" -ge $((real_now - attempt_age)) ] 2>/dev/null; then
+    fm_lock_release "$REFRESH_LOCK" || true
+    exit 0
+  fi
+  backoff_read
+  # A failure recorded during this attempt is due at least BACKOFF_BASE after
+  # the attempt started, so an earlier due (an expired backoff that let this
+  # attempt start, even in that same second) means nothing was recorded. One
+  # second of slack covers the parent starting just before the worker.
+  if [ "$BACKOFF_NEXT" -lt $((record_now - attempt_age + BACKOFF_BASE - 1)) ]; then
+    backoff_record_failure "$record_now"
+  fi
+  fm_lock_release "$REFRESH_LOCK" || true
+  exit 0
+fi
+
 # Remove a stage file without letting a stalled filesystem hold the caller.
 home_summary_stage_remove() {  # <path>
   [ -n "$1" ] || return 0
@@ -513,6 +571,10 @@ if [ "$HOME_SUMMARY_MODE" = parent ]; then
   else
     stage_note=" (stage unreadable)"
   fi
+  if fm_timed_out "$refresh_rc"; then
+    fm_run_timed 2 env FM_HOME_SUMMARY_ATTEMPT_AGE="$SECONDS" \
+      "$SCRIPT_DIR/fm-home-summary-refresh.sh" --_record-deadline "$stage_file" >/dev/null 2>&1 || true
+  fi
   home_summary_stage_remove "$stage_file"
   stage_file=
   if [ "$BEST_EFFORT" -eq 1 ] && [ "$HOME_SUMMARY_IF_IDLE" -eq 1 ] && [ "$refresh_rc" -eq 75 ]; then
@@ -586,6 +648,11 @@ else
 fi
 [ "$refresh_rc" -ne 124 ] || exit 124
 if [ "$refresh_rc" -eq 75 ]; then
+  # The temporaries have fixed names, so remove them while this worker still
+  # holds the lock: once it is released they may already be the next holder's.
+  rm -f -- "$LEDGER_TMP" "$PRODUCER_ERR_TMP" 2>/dev/null || true
+  HOME_SUMMARY_TMP=
+  HOME_SUMMARY_ERR_TMP=
   fm_lock_release "$REFRESH_LOCK" || true
   HOME_SUMMARY_LOCK_HELD=0
   [ "$HOME_SUMMARY_IF_IDLE" -eq 0 ] || exit 75
