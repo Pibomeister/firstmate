@@ -1080,9 +1080,11 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 # FM_CREW_STATE_ settings except the shared daemon answer. Ship tasks also
 # require the actual branch and HEAD and a successful run batch that
 # fm_nm_snapshot_load_worktree would accept for that worktree, branch, database,
-# and runs limit; a lookup further requires that batch to be inside its capture
-# TTL, so a task reaching lookup after its batch expired reads live rather than
-# matching an older verdict. Missing or mismatched
+# and runs limit; a lookup and a store each further require that batch to be
+# inside its capture TTL, so a task reaching lookup after its batch expired
+# reads live rather than matching an older verdict, and a live read whose batch
+# expired before it is stored drops the entry instead of storing its verdict
+# under the expired batch's key. Missing or mismatched
 # inputs force a live read. The run key ignores parked duration and free-form
 # activity text but retains the quiet/active distinction. A later pass whose key
 # matches reuses it while it is at most FM_SNAPSHOT_REUSE_SECS old (default 30),
