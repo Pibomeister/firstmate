@@ -116,7 +116,7 @@
 #       bin/fm-handoff-lib.sh owns the claim format.
 #   fm_wd_codex_dialog <screen>
 #       Prints the rows of a recorded Codex CLI 0.151.0 command-approval or
-#       hook-review dialog, from its heading through its lowercase footer, when
+#       hook-review dialog, from its heading through its footer (in any case), when
 #       the screen ends in one, else nothing (exit 1). fm_wd_pane_dialog does not
 #       read it; bin/fm-permission-prompt.sh and fm_wd_human_step do.
 #   fm_wd_human_step <screen>
@@ -756,7 +756,7 @@ FM_WD_HS_AUTH_ERROR_RE='^[^a-z]*(not logged in|invalid api key|oauth token (has 
 
 # A recorded Codex CLI 0.151.0 dialog, which fm_wd_pane_dialog does not read:
 # its command-approval question or hook-review heading, a numbered cursor row
-# (`›` or `>`) below it, and its whole lowercase footer as the last row.
+# (`›` or `>`) below it, and its whole footer, matched in any case, as the last row.
 fm_wd_codex_dialog() {  # <screen>
   local rows
   rows=$(printf '%s\n' "${1-}" | fm_wd_strip_ansi | LC_ALL=C awk '
@@ -787,7 +787,7 @@ fm_wd_human_step() {  # <screen>
   [ "$(fm_wd_pane_dialog "$1")" != permission ] || return 1
   ! fm_wd_codex_dialog "$1" >/dev/null || return 1
   # Codex CLI 0.172.0's sign-in menu as it opens: the cursor on its first
-  # option, a `Sign in` row, and its lowercase footer as the last row. Its
+  # option, a `Sign in` row, and its footer, in any case, as the last row. Its
   # `Device Code` option would otherwise read as a verification code. A cursor
   # moved to another option hides the menu from this reader, and the permission
   # classifier stops it as a sign-in hard stop instead.
