@@ -70,11 +70,9 @@
 #                   script paths, which use the bounded automatic scheduler.
 #   --per-script-timeout-secs N
 #                   terminate a script that runs longer than N seconds and
-#                   record it as exit 124 (0 disables, the
-#                   default outside --changed and runs started by
-#                   bin/fm-test-queue.sh). Runs started by bin/fm-test-queue.sh
-#                   default to 900s per script
-#                   unless an explicit --per-script-timeout-secs is passed.
+#                   record it as exit 124. Outside --changed, queued runs
+#                   default to 900s and direct runs have no per-script limit.
+#                   Pass 0 to disable this limit outside --changed.
 #                   --max-wall-ms is checked after the run and so cannot catch
 #                   a hang on its own. With a bound set, external interruption
 #                   cleanup is outside this runner's guarantee; the configured
@@ -106,8 +104,8 @@
 # per-script bound, only a script on the explicit changed_long_script_runtimes
 # allowlist, each entry a recorded successful runtime above 300s, gets the
 # suite bound as its own; the scheduling weight tables never set a bound, and
-# an explicit --per-script-timeout-secs applies to every script alike.
-# Reaching either bound is a bounded failure, not proof of a hang.
+# a positive --per-script-timeout-secs applies to every script alike.
+# Reaching either bound does not prove a hang.
 #
 # Per-script machine-parseable markers (stdout):
 #   FM_TEST_BEGIN <iso8601> <script> family=<family> expected_gate_skip=<class>
@@ -118,8 +116,11 @@
 #   FM_TEST_SUMMARY_FAMILY family=<name> count=<n> duration_ms=<n> failed=<n> [timed_out=<n>]
 #   FM_TEST_SLOWEST rank=<k> script=<path> duration_ms=<n>
 #   FM_TEST_BUDGET max_wall_ms=<n> duration_ms=<n>   (only with --max-wall-ms)
-# Queued runs count scripts stopped by a time limit under timed_out.
-# Direct runs count them under failed. Both return a non-zero status.
+# Queued runs use timed_out instead of failed for scripts a deadline stops
+# or prevents from starting. A script's own exit 124 still counts as failed.
+# The same fields appear in queued JSON results. Aggregate summaries include
+# timed_out when any input reports it. Direct runs omit the field and count
+# timeouts under failed. Both kinds of run exit non-zero on timeout.
 #
 # Placement refusal:
 #   A task worker is assigned an isolated worktree, and that placement is
@@ -144,11 +145,9 @@
 #   Inside a served ticket the run uses at most 2 concurrent inner scripts:
 #   a larger automatic or explicit --jobs is lowered to 2 after the --jobs
 #   admission checks above have passed, and the timing artifact records the
-#   lowered count. A served run defaults to 900s per script unless the
-#   caller passed an explicit --per-script-timeout-secs (including 0 to
-#   disable). A runner started by one of this runner's own scripts
+#   lowered count. A runner started by one of this runner's own scripts
 #   (FM_TEST_RUN_INNER, exported to every script it runs) leaves admission,
-#   that cap, and that default timeout to the outer run.
+#   that cap, and the queued timeout policy above to the outer run.
 #   The served command names its interpreter as plain `bash`, so a run the
 #   queue offloads to another host finds that host's own Bash; the Bash 5
 #   re-exec above then applies there. A run given --json is never offloaded:
@@ -3449,9 +3448,9 @@ run_script_group() {  # <id> <command...>
   return "$rc"
 }
 
-# The scripts whose recorded successful runtime exceeds the --changed default
-# per-script bound of 300s, one "<path> <ms>" per line. These alone get the
-# suite bound as their own under that default (header "--changed is always
+# The scripts whose recorded successful runtime exceeds the direct --changed
+# default of 300s, one "<path> <ms>" per line. These alone get the suite
+# bound under either per-script default (header "--changed is always
 # bounded"). Each runtime is a slowest successful sample taken under the
 # measurement provenance docs/fm-test-portable-shards.md records (Ubuntu CI
 # timing artifacts, or a provisional local measurement that doc names). A

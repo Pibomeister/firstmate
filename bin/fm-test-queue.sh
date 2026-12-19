@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fm-test-queue.sh - a machine-wide first-in, first-out line for heavy test runs.
+# fm-test-queue.sh - a machine-wide queue for heavy test runs.
 #
 # Many workers share one machine. Without a line, each heavy test run polls the
 # load average on its own, several start at the same moment, the load spikes
@@ -50,7 +50,7 @@
 # that is still live under the lifetime rules below) runs at once without a second
 # ticket, so a wrapped suite that wraps its own children cannot wait on itself.
 # bin/fm-test-run.sh enters this line on its own for broad selections; its
-# header owns which selections queue and their inner-script cap per slot.
+# header owns selection, per-slot concurrency and script time limits.
 #
 # status prints the line. The first line is machine-readable, space-separated
 # key=value pairs in this fixed order:
@@ -59,7 +59,8 @@
 # (one physical line), then one line per live ticket, served tickets first:
 #   serving ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
 #   waiting position=<N> ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
-# A served ticket's age counts from the moment it was served, a waiting
+# Waiting positions follow ticket numbers even when fair share changes who
+# runs next. A served ticket's age counts from the moment it was served, a waiting
 # ticket's from the moment it took its ticket. stale counts tickets with no live
 # recorded wrapper, child, or leader group; the next run reclaims them.
 # After reading tickets, status tries to take the spool lock without waiting.
@@ -94,7 +95,7 @@
 # per-process slots, ceiling, and config-path overrides are not supported.
 # Defaults: slots=2, load_ceiling=16.
 # Optional remote_hosts is a comma-separated list of SSH aliases (for example
-# m3,hetzner). offload_threshold defaults to 8. Above that load, the head ticket
+# m3,hetzner). offload_threshold defaults to 8. Above that load, the next eligible ticket
 # with a free slot first tries those hosts in order, with noninteractive SSH.
 # offload_projects is a comma-separated list of project names, matched against
 # the last path segment of the caller checkout's origin URL without .git; it
@@ -107,7 +108,8 @@
 # queue scripts, which travel beside the snapshot rather than inside it, so a
 # failure before the suite starts never becomes a test result. Local fallback
 # follows the admission rules above.
-# Remote runs use the remote user's queue and its local load/slot policy;
+# Remote runs keep the caller's project identity for fair share and use
+# the remote user's queue and its local load/slot policy.
 # FM_TEST_QUEUE_REMOTE_DISABLE=1 prevents recursive offloading there.
 # The transport snapshots the current Git checkout (shallow HEAD, tracked and
 # nonignored untracked files, including edits and deletions) into a private
@@ -210,7 +212,8 @@
 #   - no record file: nothing is established about any run.
 # Coverage is read from the rows and the counter, with no heartbeat row:
 #   - A ticket has at most two rows: one admit or one leave, and one done after
-#     an admit. admit rows are in ticket order; done and leave rows are not.
+#     an admit. Fair share can put admit rows out of ticket order.
+#     Match rows by ticket number regardless of event order.
 #   - next holds the number the next ticket takes. Every number below it, and
 #     above the earliest recorded one, has an admit or a leave, or that ticket
 #     is unaccounted.
@@ -220,8 +223,8 @@
 #   - A row that cannot be appended is skipped without changing the run or its
 #     status, so a recorder failure shows as a missing row. A record that is
 #     not a regular file takes no row.
-#   - A repeated admit or leave number, an admit number below an earlier admit,
-#     or a recorded number at or above next (read the record first, then next)
+#   - A repeated admit or leave number or a recorded number at or above next
+#     (read the record first, then next)
 #     means the counter restarted; coverage across it is unknown. next is
 #     rewritten in place, so a reader can find it empty for a moment: read it
 #     again before using it.
