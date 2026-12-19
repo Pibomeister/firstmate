@@ -33,11 +33,11 @@ Readers must ignore unknown keys.
 
 | `event` | `severity` | When |
 | --- | --- | --- |
-| `nudge` | `info` | Typed (or would type, in dry-run) the fixed prompt |
+| `nudge` | `info` | Sent the fixed prompt or pressed Enter for [pending prompt recovery](captain-nudge.md#pending-prompt-recovery) (intended action only in dry-run) |
 | `skip_not_idle` | `info` | Idle below `idle_min` |
 | `skip_no_open_work` | `info` | No proven open PRs or queue items |
 | `skip_cooldown` | `info` | Per-captain cooldown still running |
-| `skipped_input_not_empty` | `info` | Composer or Orca `draft` holds text |
+| `skipped_input_not_empty` | `info` | The tool left pending input in the composer or Orca `draft` untouched |
 | `blocker` | `medium` | Modal/picker/permission visible, composer unknown, pane send failed (including a captain lock that moved between read and send), or composer unproven |
 | `captain_unknown` | `medium` | An Orca captain's `fm_home` lock is not held by a live endpoint; nothing read or typed |
 | `skip_pane_missing` | `medium` | Configured terminal or pane not found |

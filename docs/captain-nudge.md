@@ -5,7 +5,7 @@ It runs under launchd on macOS or a systemd user timer (cron fallback) on Linux,
 
 This is not the assistant watchdog.
 [`watchdog.md`](watchdog.md) owns the per-home watchdog that can nudge, settle dialogs, or restart a session and may call a cheap model for a judgment a script cannot make.
-This tool never calls a model, never restarts a captain, and never types anything except its fixed prompts.
+This tool never calls a model, never restarts a captain, and only types the [fixed prompts](captain-nudge-spec.md#fixed-prompts).
 
 The JSONL object and the `NUDGE v1` beacon line are owned by [`captain-nudge-spec.md`](captain-nudge-spec.md).
 The config file schema is owned by [`configuration.md`](configuration.md#captain-self-nudge-configfirstmatecaptain-nudgejson).
@@ -16,7 +16,7 @@ The script header owns commands, flags, files, and the send/guard mechanics.
 For Orca, the terminal inventory must be complete before the tool evaluates the gates below.
 The [event specification](captain-nudge-spec.md#events) names the visible refusal, covered by [`tests/fm-enumeration-completeness.test.sh`](../tests/fm-enumeration-completeness.test.sh).
 
-For each configured captain on this host, one pass fires the first wake only when every gate holds:
+For each configured captain on this host, a normal pass fires the first wake (typing a fresh prompt and pressing Enter) only when every gate holds:
 
 1. Idle at least `idle_min` minutes (default 15), from the newer of Orca `lastOutputAt` and `state/heartbeat.json` `generated_epoch`, or a lane stalled at least `lane_stall_min` minutes (default 20).
 2. Open work is proven: GitHub open PRs via read-only `gh pr list` for configured repos, and/or a local queue file, and/or an allowlisted `gh` read command, and/or a stalled lane.
@@ -25,11 +25,20 @@ For each configured captain on this host, one pass fires the first wake only whe
 5. The per-captain cooldown (default 30 minutes) has elapsed; the second wake ignores it (see the stall ladder below).
 6. The captain is not in the no-progress stop: after two consecutive nudges whose output, heartbeat, and commit fingerprint did not move, the tool emits `nudge_no_progress` at high severity and stops until progress resumes.
 
-If a modal is visible it logs `blocker` and types nothing.
-If the input line is not empty it logs `skipped_input_not_empty` and types nothing - except when the pending line is exactly one of this tool's own fixed prompts left unsent by an earlier pass, including the single-line continue or escalate prompt that carries the lane table suffix; then it logs a `nudge` and submits that text with Enter only, never typing over anyone else's text.
-Unknown or unproven composer state is a `blocker`: the tool never overwrites or clears typed text.
+The tool never overwrites or clears typed text.
+See the [event specification](captain-nudge-spec.md#events) for refusals.
 
 The typed payloads, each followed by Enter, are the fixed prompts that [`captain-nudge-spec.md`](captain-nudge-spec.md#fixed-prompts) lists.
+
+### Pending prompt recovery
+
+Before checking idle time, open work, cooldown or progress, the tool can press Enter without retyping a previous nudge.
+This requires a recorded prior nudge, no visible dialog, and one unambiguous prompt in the current composer.
+The pending text must match one of this tool's exact fixed prompts, including a continue or escalate prompt carrying the lane-table suffix, with no other input.
+When `draft` is empty, a prompt soft-wrapped across up to eight two-space-indented continuation rows is also accepted.
+On Orca, the tool reads the screen and `draft` together and accepts the whole prompt in either the visible input or `draft` only when the other is empty.
+It leaves split, duplicated, nested or edited prompts untouched, even when joining the pieces would reproduce the prompt.
+A recognized Codex status footer can appear below the prompt.
 
 ## Who it types to
 
@@ -55,7 +64,8 @@ The council row types nothing, so it never retires a rung the ladder has not typ
 
 The ack is the captain's own progress after a wake: new output, a new heartbeat, or a new commit.
 The next pass records it as `stall_acked` and resets the ladder.
-A prompt this tool types is not an ack: after each send it rereads the pane once a second until two readings match (at most 10 readings), and only a settled view that differs from the pre-send view acknowledges the send; a settle with no reading at all, or one that still shows the pre-send view (the echo has not rendered), leaves the send unacknowledged with an empty fingerprint, so the next pass can never mistake this tool's own echo for the captain's progress. The stall age keeps counting from the start of the stall.
+A prompt this tool types is not an ack: after each send it rereads the pane once a second until two readings match (at most 10 readings), and only a settled view that differs from the pre-send view acknowledges the send; a settle with no reading at all, or one that still shows the pre-send view (the echo has not rendered), leaves the send unacknowledged with an empty fingerprint, so the next pass can never mistake this tool's own echo for the captain's progress.
+The stall age keeps counting from the start of the stall.
 A `0` for `escalate_min`, `council_min`, or `lane_stall_min` turns that step off.
 
 ## Stall ledger
@@ -113,7 +123,8 @@ bin/fm-captain-nudge.sh status --config ~/.config/firstmate/captain-nudge.json
 `once` is one pass.
 `run` is the KeepAlive loop.
 `guard` restarts that loop when `loop.heartbeat` is older than `guard_stale_secs` (default 660).
-`test-nudge` skips idle, open-work, cooldown, ladder, and merge-ready gates for one captain so you can prove the send path; it still refuses a modal or a non-empty input line, and it still sends only the continue prompt.
+`test-nudge` skips idle, open-work, cooldown, ladder, and merge-ready gates for one captain so you can prove the send path.
+It retains the modal and input checks, including [pending prompt recovery](#pending-prompt-recovery), and sends only the continue prompt.
 `decide` reads one observation JSON object on stdin and prints the decision; tests use this.
 
 ## Config paths to fill on each host

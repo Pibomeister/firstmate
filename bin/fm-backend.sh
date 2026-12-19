@@ -1051,7 +1051,16 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
 }
 
 fm_backend_meta_for_window() {  # <target> <state-dir>
-  local target=$1 state=$2 meta line window terminal thread
+  local __fbmw_meta=''
+  fm_backend_meta_for_window_into __fbmw_meta "$@" || return 1
+  printf '%s' "$__fbmw_meta"
+}
+
+# fm_backend_meta_for_window_into <out-var> <target> <state-dir>: the same
+# metadata path assigned to <out-var> (empty and status 1 when none matches).
+fm_backend_meta_for_window_into() {  # <out-var> <target> <state-dir>
+  local __fbmw_out=$1 target=$2 state=$3 meta line window terminal thread
+  printf -v "$__fbmw_out" '%s' ''
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
     window=''
@@ -1068,7 +1077,7 @@ fm_backend_meta_for_window() {  # <target> <state-dir>
     fi
     [ -n "$terminal" ] || terminal=$thread
     { [ -n "$window" ] && [ "$window" = "$target" ]; } || { [ -n "$terminal" ] && [ "$terminal" = "$target" ]; } || continue
-    printf '%s' "$meta"
+    printf -v "$__fbmw_out" '%s' "$meta"
     return 0
   done
   return 1
@@ -1436,6 +1445,30 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
   esac
   fm_composer_dialog_sink_release
   return "$rc"
+}
+
+fm_backend_primary_harness() {
+  local state=$1 backend=$2 target=$3 record=$1/.lock-session pid verdict
+  [ "$backend" = herdr ] || return 1
+  [ -f "$record" ] && [ ! -L "$record" ] && [ -f "$state/.lock" ] && [ ! -L "$state/.lock" ] || return 1
+  [ "$(fm_meta_get "$record" backend)" = "$backend" ] && [ "$(fm_meta_get "$record" terminal)" = "$target" ] || return 1
+  [ -n "$(fm_meta_get "$record" anchor_start)" ] || return 1
+  pid=$(fm_meta_get "$record" anchor_pid)
+  fm_backend_source herdr || return 1
+  fm_session_lock_anchor_instance_matches "$state" || return 1
+  verdict=$("$FM_BACKEND_LIB_DIR/fm-harness.sh" process "$pid" 2>/dev/null) || return 1
+  printf '%s' "${verdict##* }"
+}
+
+fm_backend_muse_admission_recover() {
+  local identity
+  [ "$1" = herdr ] || return 1
+  fm_backend_source herdr || return 2
+  identity=$(fm_backend_herdr_composer_identity "$2") || identity=''
+  case "${identity%%$'\t'*}" in
+    muse|'') fm_backend_herdr_muse_admission_recover "$2" "$3" "${4:-}" ;;
+    *) return 2 ;;
+  esac
 }
 
 # fm_backend_kill: remove the task's session endpoint. An already-gone target

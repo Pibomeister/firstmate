@@ -207,19 +207,15 @@ orca_pick_terminal() {  # <captain-json> -> handle\\tlastOutputAt\\tdraft; 2 = e
   '
 }
 
-orca_read_screen() {  # <handle>
+orca_observe_terminal() {  # <handle>
   local out
   out=$(fm_run_timed 20 orca terminal read --terminal "$1" --limit 80 --json 2>/dev/null) || return 1
-  printf '%s' "$out" | jq -r '
+  OBS_SCREEN=$(printf '%s' "$out" | jq -r '
     .result.terminal.tail // .result.tail // .result.text // .result.output // empty
-    | if type=="array" then join("\n") else . end
-  ' 2>/dev/null
-}
-
-orca_draft() {  # <handle>
-  local out
-  out=$(fm_run_timed 20 orca terminal read --terminal "$1" --limit 5 --json 2>/dev/null) || { printf '\n'; return 0; }
-  printf '%s' "$out" | jq -r '(.result.terminal.draft // .result.draft // "") | tostring' 2>/dev/null
+    | (if type=="array" then join("\n") else . end) + "."
+  ' 2>/dev/null) || return 1
+  OBS_SCREEN=${OBS_SCREEN%.}
+  OBS_DRAFT=$(printf '%s' "$out" | jq -c '(.result.terminal.draft // .result.draft // "") | select(. != "")')
 }
 
 herdr_read_screen() {  # <pane> [session]
@@ -387,7 +383,7 @@ send_enter_only() {  # <backend> <target> [session]
       fi
       ;;
     orca)
-      fm_orca_cli_mutation fm_run_timed 20 orca terminal send --terminal "$target" --text "" --enter --json >/dev/null
+      fm_orca_cli_mutation fm_run_timed 20 orca terminal send --terminal "$target" --enter --json >/dev/null
       ;;
     fixture)
       [ -n "${FM_NUDGE_SEND_LOG:-}" ] || die "fixture send needs FM_NUDGE_SEND_LOG"
@@ -399,43 +395,57 @@ send_enter_only() {  # <backend> <target> [session]
 
 # True when the composer's pending text is exactly one prompt this tool could
 # have typed (fm_nudge_send_allowed_text owns that grammar), so pressing Enter
-# cannot submit anybody else's text. The pending text is the native draft when
-# the backend reports one; otherwise it is the last marker row of the screen
-# joined with the indented rows that wrap it, up to the first blank or
-# unindented row. Any extra or missing text refuses.
-pending_is_fixed_prompt() {  # <screen> [draft]
-  local draft=${2-} line marker pending='' state=none rows=0
-  if [ -n "$draft" ] && [ "$draft" != null ]; then
-    while [ "${draft%$'\n'}" != "$draft" ]; do draft=${draft%$'\n'}; done
-    fm_nudge_send_allowed_text "$draft"
-    return
+# cannot submit anybody else's text. On Orca, screen and draft are read
+# together and accepted only when the entire prompt sits in one while the other
+# is empty. A prompt wrapped across up to 8 two-space-indented continuation
+# rows (such as a lane-table wake) is accepted when draft is empty and only
+# blank lines or a recognized Codex footer follow.
+pending_is_fixed_prompt() {  # <screen> [draft-json]
+  local plain line glyph visible='' row=-1 draft_json=${2:-'""'} draft='' cont_rows=0
+  ensure_classifiers
+  plain=$(printf '%s.' "$1" | fm_composer_strip_ansi) || return 1
+  plain=${plain%.}
+  _fm_composer_scan_screen "$plain" '' 1 || return 1
+  _fm_composer_select_cursorless "$plain" "$plain" 0 || return 1
+  [ "$FM_COMPOSER_SELECTED_KIND" = bare ] || return 1
+  cont_rows=$((FM_COMPOSER_SELECTED_LAST - FM_COMPOSER_SELECTED_FIRST))
+  [ "$cont_rows" -ge 0 ] && [ "$cont_rows" -le 8 ] || return 1
+  if [ "$cont_rows" -gt 0 ] && [ -n "${2:-}" ]; then
+    return 1
   fi
   while IFS= read -r line; do
-    line=${line%"${line##*[![:space:]]}"}
-    for marker in "› " "❯ " "> "; do
-      if [ "${line#"$marker"}" != "$line" ]; then
-        pending=${line#"$marker"}
-        pending=${pending#"${pending%%[![:space:]]*}"}
-        state=open
-        rows=0
-        continue 2
-      fi
-    done
-    [ "$state" = open ] || continue
-    case "$line" in
-      [[:space:]]*[![:space:]]*)
-        rows=$((rows + 1))
-        if [ "$rows" -gt 8 ]; then
-          state=overflow
-        else
-          pending="$pending ${line#"${line%%[![:space:]]*}"}"
-        fi
-        ;;
-      *) state=closed ;;
-    esac
-  done <<< "$1"
-  case "$state" in open|closed) ;; *) return 1 ;; esac
-  [ -n "$pending" ] && fm_nudge_send_allowed_text "$pending"
+    row=$((row + 1))
+    if [ "$row" -lt "$FM_COMPOSER_SELECTED_FIRST" ]; then
+      if fm_composer_leading_agent_glyph_var glyph "$line"; then return 1; fi
+    elif [ "$row" -eq "$FM_COMPOSER_SELECTED_FIRST" ]; then
+      fm_composer_leading_agent_glyph_var glyph "$line" || return 1
+      [[ $line = "$glyph"* ]] || return 1
+      visible=${line#"$glyph"}
+      visible=${visible# }
+    elif [ "$row" -le "$FM_COMPOSER_SELECTED_LAST" ]; then
+      [[ $line = "  "[![:space:]]* ]] || return 1
+      if fm_composer_leading_agent_glyph_var glyph "${line#  }"; then return 1; fi
+      visible="$visible ${line#  }"
+    elif [[ $line = *[![:space:]]* ]]; then
+      _fm_composer_codex_footer_run "$plain" "$row" || return 1
+      break
+    else
+      [ -z "${2:-}" ] || return 1
+    fi
+  done <<< "$plain"
+  if [ -n "${2:-}" ]; then
+    draft=$(jq -er 'strings + "."' <<< "$draft_json" 2>/dev/null) || return 1
+    draft=${draft%.}
+  fi
+  if [ -n "$visible" ] && [ -n "$draft" ]; then
+    return 1
+  elif [ -n "$visible" ]; then
+    fm_nudge_send_allowed_text "$visible"
+  elif [ -n "$draft" ]; then
+    fm_nudge_send_allowed_text "$draft"
+  else
+    return 1
+  fi
 }
 
 # Env prefix that points a home-scoped helper at <home>, not at whatever home
@@ -543,10 +553,11 @@ observe_fixture() {  # <captain-json> [after-send-read-index] -> observation fie
       '.fixture += ((.fixture.after_send // []) as $r | if ($r | length) == 0 then {} else $r[[$i, ($r | length) - 1] | min] end)')
     fm_nudge_json_bool "$cap" '.fixture.read_failed' && return 1
   fi
-  OBS_SCREEN=$(fm_nudge_json_get "$cap" '.fixture.screen // ""' '') || true
+  OBS_SCREEN=$(fm_nudge_json_get "$cap" '(.fixture.screen // "") + "."' '') || true
+  OBS_SCREEN=${OBS_SCREEN%.}
   OBS_LAST_AT=$(fm_nudge_json_get "$cap" '.fixture.last_activity_epoch // ""' '') || true
   OBS_TARGET=$(fm_nudge_json_get "$cap" '.id' 'fixture') || true
-  OBS_DRAFT=$(fm_nudge_json_get "$cap" '.fixture.draft // ""' '') || true
+  OBS_DRAFT=$(fm_nudge_json_get "$cap" '(.fixture.draft // "") | select(. != "") | @json' '') || true
   OBS_DIALOG=$(fm_nudge_json_get "$cap" '.fixture.dialog // empty' '') || true
   OBS_COMPOSER=$(fm_nudge_json_get "$cap" '.fixture.composer // empty' '') || true
   OBS_HB=$(fm_nudge_json_get "$cap" '.fixture.heartbeat_epoch // ""' '') || true
@@ -579,8 +590,7 @@ observe_live() {  # <captain-json> [force]; 2 = enumeration incomplete (OBS_INCO
       OBS_TARGET=$handle
       last=$(printf '%s' "$row" | awk -F'\t' '{print $3}')
       OBS_LAST_AT=$(iso_to_epoch "$last" 2>/dev/null || true)
-      OBS_SCREEN=$(orca_read_screen "$handle") || OBS_SCREEN=''
-      OBS_DRAFT=$(orca_draft "$handle") || OBS_DRAFT=''
+      orca_observe_terminal "$handle" || OBS_SCREEN=''
       ;;
     herdr)
       pane=$(herdr_resolve_pane "$cap") || pane=''
@@ -778,7 +788,7 @@ process_captain() {  # <captain-json> [force]
     dialog=${row%%$'\t'*}
     composer=${row#*$'\t'}
   fi
-  if [ -n "${OBS_DRAFT:-}" ] && [ "$OBS_DRAFT" != null ]; then
+  if [ -n "${OBS_DRAFT:-}" ]; then
     composer=pending
   fi
   [ -n "$composer" ] || composer=unknown
