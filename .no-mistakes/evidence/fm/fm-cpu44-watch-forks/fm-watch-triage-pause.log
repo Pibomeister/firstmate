@@ -7,8 +7,3 @@ ok - own-work waits keep one first alert, then bounded rechecks without wedges; 
 ok - dead paused and captain-held replacements each start their own first inspection, without inheriting the old throttle
 ok - a parked live worker surfaces once, absorbs pane churn for the whole re-surface window, then re-surfaces when it elapses
 ok - a live paused worker stays absorbed until its declared time, then rechecks
-ok - work under an open captain call surfaces once, absorbs pane churn, then re-surfaces when the window elapses
-ok - a stale window with no open captain call keeps alarming on every new hash
-wait_for_exit: owned pid 3826524 exceeded 100 polls; sending TERM
-3826524 3039542 S    bash {run-worktree}/bin/fm-watch.sh
-not ok - the watcher did not exit when its durable queue could not be written
