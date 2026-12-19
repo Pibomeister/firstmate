@@ -9736,7 +9736,7 @@ restart-command=$TMP_ROOT/fake-captain.sh"
 # dead holder. A patched copy of the code root moves the lock to a live
 # session right after the handoff is written, the boundary before the relaunch.
 test_dead_second_mate_taken_over_before_relaunch_is_left_alone() {
-  local parent mate code=$TMP_ROOT/takeover-code takeover=$TMP_ROOT/takeover.pid live
+  local parent mate code=$TMP_ROOT/takeover-code takeover=$TMP_ROOT/takeover.pid stoplate=$TMP_ROOT/stoplate.pid live
   rm -rf "$code"
   mkdir -p "$code"
   cp -R "$ROOT/bin" "$code/bin"
@@ -9746,10 +9746,15 @@ printf '%s\n' "\$*" >> "$code/control.log"
 exit 0
 SH
   chmod +x "$code/bin/fm-control.sh"
-  awk -v f="$takeover" '{ print } /handoff=\$\(wd_write_handoff "\$symptom"\)/ {
-    print "  [ ! -f \"" f "\" ] || { cat \"" f "\" > \"$O_HOME/state/.lock\"; rm -f \"" f "\"; }" }' \
+  # Two seams: right after the handoff is written, and right after a live
+  # restart is recorded, past its up-front checks and before the stop.
+  awk -v f="$takeover" -v g="$stoplate" '{ print } /handoff=\$\(wd_write_handoff "\$symptom"\)/ {
+    print "  [ ! -f \"" f "\" ] || { cat \"" f "\" > \"$O_HOME/state/.lock\"; rm -f \"" f "\"; }" }
+    /restart pending "token=/ {
+    print "  [ ! -f \"" g "\" ] || { cat \"" g "\" > \"$O_HOME/state/.lock\"; rm -f \"" g "\"; }" }' \
     "$ROOT/bin/fm-watchdog.sh" > "$code/bin/fm-watchdog.sh"
   grep -q "$takeover" "$code/bin/fm-watchdog.sh" || fail "the takeover seam was not inserted"
+  grep -q "$stoplate" "$code/bin/fm-watchdog.sh" || fail "the stop seam was not inserted"
   local takes
   for takes in no yes; do
     : > "$code/control.log"
@@ -9790,7 +9795,24 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   assert_equals "$live" "$(cat "$H/state/.lock")" "no replacement captain took the lock"
   assert_grep "came back before the launch; nothing launched" "$H/state/watchdog/actions.tsv" "the primary attempt is recorded as not launched"
   assert_equals 0 "$(ledger_rows agent-gone page "done")" "no page for a launch that never ran: $(ledger | cut -f5-8)"
-  pass "agent gone: a captain or second mate that takes its lock before the launch is not relaunched or paged"
+  # A live frozen holder proven earlier in the pass hands its lock to another
+  # session right before the stop: the old pid is never signaled.
+  make_home $'Captain session\n> ' "restart=on
+max-nudges=0
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  owe_input 3000
+  WD=$code/bin/fm-watchdog.sh run_wd 0 once >/dev/null 2>&1
+  live=$(live_pid)
+  LOCK_PIDS="$LOCK_PIDS $live"
+  printf '%s\n' "$live" > "$stoplate"
+  WD=$code/bin/fm-watchdog.sh run_wd 1000 once >/dev/null 2>&1
+  assert_absent "$stoplate" "the live takeover ran after the restart was recorded"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "the old holder was signaled after its lock moved"
+  assert_equals "$live" "$(cat "$H/state/.lock")" "no replacement took the moved lock"
+  assert_grep "lock owner changed before the stop; nothing signaled, nothing launched" "$H/state/watchdog/actions.tsv" "the stop records that nothing was signaled: $(ledger | cut -f4-8)"
+  pass "agent gone: a captain or second mate that takes its lock before the launch is not relaunched or paged, and a live holder whose lock moves before the stop is never signaled"
 }
 
 # A live frozen holder is stopped only when its lock records that process's
