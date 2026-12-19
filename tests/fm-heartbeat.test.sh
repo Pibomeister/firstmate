@@ -26,6 +26,9 @@ trap cleanup EXIT
 unset FM_HEARTBEAT_BIN TMUX TMUX_PANE HERDR_ENV HERDR_PANE_ID HERDR_SESSION REX_SESSION REX_BLOCK TERM_PROGRAM \
   FM_SUPERVISOR_TARGET FM_SUPERVISOR_BACKEND FM_BACKEND
 unset FM_HEARTBEAT_CYCLE_SECS
+# These cases change a fake worker's answers between back-to-back publishes and
+# assert the published fields, so every publish must observe its tasks again.
+export FM_SNAPSHOT_REUSE_SECS=0
 export PATH="$FAKEBIN:$PATH"
 export CLAUDE_CONFIG_DIR="$TMP_ROOT/claude"
 
@@ -2320,7 +2323,7 @@ PY
     NM_HOME="$2" FM_NM_PRELOADED_DIR="$3" FM_NM_PRELOADED_KEY=k FM_NM_SNAPSHOT_TTL=60 \
       fm_nm_snapshot_load_worktree "$4" fm/hb-task 5 0 "$5" || exit 7
     [ "$NM_SNAPSHOT_SELECTED_ID" = "STALE_ID" ] && [ -z "$NM_SNAPSHOT_RUNS_LIST" ] || exit 8
-  ' _ "$ROOT" "$nm" "$predir" "$wt_a" "$home/state/.nm-status-snapshot.json" "$now_ts" \
+  ' _ "$ROOT" "$nm" "$predir" "$wt_a" "$home/state" "$now_ts" \
     || fail "fm_nm_snapshot_load_worktree .meta mismatch, TTL expiry, TTL=0 bypass, or runs_limit=0 contract failed"
 
   # Security boundaries: section-delimiter injection in pr_url, unconfined/symlinked/oversized ci.log,

@@ -1076,6 +1076,16 @@ fm_nm_runs_newest_for_branch() {  # <branch> <runs-list-output>
 # Active steps are marked quiet after <NM_HOME>/config.yaml's
 # step_quiet_warning (the CLI default 10m when absent); an unparseable or
 # non-positive value falls back to the CLI.
+# The snapshot holds only one no-mistakes database's own rows plus that
+# database's path, which every home of the same account reading the same
+# daemon shares, so it lives in fm_host_cache_dir_into's per-user directory,
+# partitioned by account (uid) and daemon (the resolved state database path);
+# every such home then shares one capture per FM_NM_SNAPSHOT_TTL. When that
+# directory is off or unusable, or no one database covers the read, the per-home
+# state/.nm-status-snapshot.json is used as before. This cache serves
+# observation only: a path that kills, tears down, cleans up, or relaunches
+# reads the database or the CLI fresh (FM_CREW_STATE_NO_SNAPSHOT=1 or no
+# snapshot file).
 FM_NM_SNAPSHOT_SCHEMA_VERSION=3
 FM_NM_SQLITE_USER_VERSION=0
 FM_NM_SNAPSHOT_TTL=${FM_NM_SNAPSHOT_TTL:-5}
@@ -1088,12 +1098,54 @@ case "$_FM_NM_RUN_LIB_DIR" in
 esac
 unset _FM_NM_RUN_LIB_DIR
 
-fm_nm_status_snapshot_path() {  # [state_dir]
-  if [ -n "${1:-}" ]; then
+# Set <out-var> to the per-user, machine-wide cache directory every Firstmate home
+# on this host shares, creating it owner-only (mode 700) on first use; an
+# existing directory costs no process. It is
+# ${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/host-cache. Fails when
+# FM_HOST_CACHE=off or the directory is unusable (not a directory, a symlink,
+# or not owned by this user), so the caller falls back to its per-home copy. Only
+# inputs that are the same for every home belong there, never anything private to
+# one home, and each writer renames a complete file into place.
+fm_host_cache_dir_into() {  # <out-var>
+  local dir base=${XDG_STATE_HOME:-}
+  [ "${FM_HOST_CACHE:-}" != off ] || return 1
+  case "$base" in /*) ;; *) base=${HOME:+$HOME/.local/state} ;; esac
+  case "$base" in /*) ;; *) return 1 ;; esac
+  dir=$base/firstmate/host-cache
+  if [ ! -d "$dir" ]; then
+    (umask 077; mkdir -p -- "$dir") 2>/dev/null || return 1
+  fi
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 1
+  printf -v "$1" '%s' "$dir"
+}
+
+# The host-wide partition name is this account's uid plus the database path with
+# "%" and "/" escaped, so two databases never share a file; a path too long for
+# one file name uses its checksum, and the reader still rejects a snapshot that
+# records another database.
+fm_nm_status_snapshot_path() {  # [state_dir] [db_path]
+  local host_cache='' scope
+  if [ -n "${2:-}" ] && fm_host_cache_dir_into host_cache; then
+    scope=${2//[%]/%25}
+    scope=${scope//\//%2F}
+    [ "${#scope}" -le 180 ] || scope=sum-$(printf '%s' "$2" | cksum | tr -s ' ' '-')
+    printf '%s/nm-status-snapshot.%s.%s.json\n' "$host_cache" "$UID" "$scope"
+  elif [ -n "${1:-}" ]; then
     printf '%s/.nm-status-snapshot.json\n' "$1"
   elif [ -n "${STATE:-}" ]; then
     printf '%s/.nm-status-snapshot.json\n' "$STATE"
   fi
+}
+
+# The one state database every worktree of this home reads, or nothing when the
+# home resolver or a relative NM_HOME can name a different one per worktree.
+fm_nm_home_state_db() {
+  case "${NM_HOME:-}" in
+    /*) ;;
+    '') [ ! -f "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/nm-home-resolver" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  fm_nm_state_db /
 }
 
 fm_nm_snapshot_ttl_positive() {
@@ -1110,27 +1162,37 @@ fm_nm_snapshot_ttl_positive() {
 # Preload a batch of worktree/branch snapshots in one python3 invocation.
 # Reads TSV lines `<key>\t<wt>\t<branch>\t<db_path>\t<runs_limit>` from stdin.
 fm_nm_snapshot_preload_batch() {  # <timeout_secs> <state_dir> <out_dir>
-  local timeout_secs=${1:-10} state_dir=$2 out_dir=$3 snap_file
+  local timeout_secs=${1:-10} state_dir=$2 out_dir=$3 snap_file batch _key _wt _branch db _limit one_db=''
   [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] || return 0
   fm_nm_snapshot_ttl_positive || return 0
   [ -r "$FM_NM_SNAPSHOT_PY" ] || return 0
   case "$timeout_secs" in ''|*[!0-9]*) timeout_secs=10 ;; esac
-  snap_file=$(fm_nm_status_snapshot_path "$state_dir")
+  batch=$(cat)
+  # One batch writes one snapshot file, so it uses the host-wide partition only
+  # when every line reads the same database.
+  while IFS=$'\t' read -r _key _wt _branch db _limit; do
+    [ -n "$one_db" ] || one_db=$db
+    [ "$db" = "$one_db" ] || { one_db=''; break; }
+  done <<< "$batch"
+  snap_file=$(fm_nm_status_snapshot_path "$state_dir" "$one_db")
   fm_nm_bounded "${state_dir:-.}" "$timeout_secs" python3 "$FM_NM_SNAPSHOT_PY" batch \
     "$snap_file" "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" "$FM_NM_SNAPSHOT_TTL" \
-    "$out_dir" >/dev/null 2>&1 || true
+    "$out_dir" <<< "$batch" >/dev/null 2>&1 || true
 }
 
 # Populate NM_SNAPSHOT_STATUS_OUT, NM_SNAPSHOT_OVERVIEW_OUT,
 # NM_SNAPSHOT_SELECTED_ID, NM_SNAPSHOT_SELECTED_OUT, NM_SNAPSHOT_RUNS_LIST,
 # and NM_SNAPSHOT_CI_LOG for worktree $1 and branch $2 from the read-only
 # SQLite status snapshot. Passing runs_limit=0 skips reading NM_SNAPSHOT_RUNS_LIST.
+# state_dir is the home's state directory, for the per-home copy of the snapshot
+# cache; without it, or with FM_CREW_STATE_NO_SNAPSHOT=1, the database is read
+# with no cache.
 # Returns 0 when the snapshot is valid and matched the worktree's repository,
 # or 1 on any schema-guard or read failure so the caller falls back to the
 # no-mistakes CLI.
 # shellcheck disable=SC2034 # Out-parameters read by callers (fm-crew-state.sh, fm-heartbeat.sh).
-fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_limit> [snapshot_file]
-  local wt=$1 branch=$2 timeout_secs=${3:-10} runs_limit=${4:-50} snapshot_file=${5:-}
+fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_limit> [state_dir]
+  local wt=$1 branch=$2 timeout_secs=${3:-10} runs_limit=${4:-50} state_dir=${5:-} snapshot_file=''
   local db_path out line section=""
   NM_SNAPSHOT_STATUS_OUT=""
   NM_SNAPSHOT_OVERVIEW_OUT=""
@@ -1201,6 +1263,9 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
   fi
   [ -r "$FM_NM_SNAPSHOT_PY" ] || return 1
   [ -f "$db_path" ] && [ -r "$db_path" ] || return 1
+  if [ -n "$state_dir" ] && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ]; then
+    snapshot_file=$(fm_nm_status_snapshot_path "$state_dir" "$db_path")
+  fi
   out=$(fm_nm_bounded "$wt" "$timeout_secs" python3 "$FM_NM_SNAPSHOT_PY" load \
     "$wt" "$branch" "$runs_limit" "$snapshot_file" "$db_path" \
     "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" "$FM_NM_SNAPSHOT_TTL" </dev/null 2>/dev/null) || return 1

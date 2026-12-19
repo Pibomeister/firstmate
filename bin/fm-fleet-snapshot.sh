@@ -6,10 +6,14 @@
 # The command does not acquire the session lock, drain wakes, arm watchers,
 # mutate backlog state, or write reports. Its default ledger collector may
 # atomically refresh parent-side cached copies of remote home summaries under
-# state/secondmate-summary-cache; those cached copies and the home-local
-# observation lock/results below are its only fleet-state writes.
+# state/secondmate-summary-cache; those cached copies, the home-local
+# observation lock/results, and the per-task observation cache below are its
+# only fleet-state writes.
 # Concurrent equivalent readers share the complete observation produced while
-# they waited. Independent later calls always collect again. Worker-observing
+# they waited. Independent later calls compose a new snapshot, reusing each
+# task's recent current-state and endpoint observation while that task's
+# metadata, status log, turn-ended marker, and no-mistakes run are unchanged (see "Per-task
+# observation reuse" below; FM_SNAPSHOT_REUSE_SECS=0 turns it off). Worker-observing
 # modes share one per-home collector lock, so heartbeat and summary readers
 # cannot multiply per-task probes. Contribution-only inventory uses a separate
 # flight and never waits for worker probes. Missing state stays observational,
@@ -188,7 +192,6 @@ esac
 # hang or explode the parent snapshot.
 FM_SNAPSHOT_SECONDMATES=${FM_SNAPSHOT_SECONDMATES:-20}
 FM_SNAPSHOT_CREW_STATE_TIMEOUT=${FM_SNAPSHOT_CREW_STATE_TIMEOUT:-10}
-FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=${FM_SNAPSHOT_LOCAL_READ_CONCURRENCY:-16}
 FM_SNAPSHOT_BUDGET=${FM_SNAPSHOT_BUDGET:-5}
 FM_SNAPSHOT_CACHE_DIR=${FM_SNAPSHOT_CACHE_DIR:-$STATE/secondmate-summary-cache}
 FM_SNAPSHOT_SECONDMATE_MAX_BYTES=${FM_SNAPSHOT_SECONDMATE_MAX_BYTES:-262144}
@@ -222,7 +225,21 @@ case "$FM_SNAPSHOT_SECONDMATES" in
     ;;
 esac
 validate_positive_bound FM_SNAPSHOT_CREW_STATE_TIMEOUT "$FM_SNAPSHOT_CREW_STATE_TIMEOUT"
-validate_positive_bound FM_SNAPSHOT_LOCAL_READ_CONCURRENCY "$FM_SNAPSHOT_LOCAL_READ_CONCURRENCY"
+[ -z "${FM_SNAPSHOT_LOCAL_READ_CONCURRENCY:-}" ] \
+  || validate_positive_bound FM_SNAPSHOT_LOCAL_READ_CONCURRENCY "$FM_SNAPSHOT_LOCAL_READ_CONCURRENCY"
+# Per-task observation reuse windows (see prefetch_task_observations): 0 turns
+# reuse off, and the stale bound never sits below the fresh window.
+FM_SNAPSHOT_REUSE_SECS=${FM_SNAPSHOT_REUSE_SECS:-30}
+FM_SNAPSHOT_REUSE_MAX_SECS=${FM_SNAPSHOT_REUSE_MAX_SECS:-120}
+case "$FM_SNAPSHOT_REUSE_SECS$FM_SNAPSHOT_REUSE_MAX_SECS" in
+  *[!0-9]*)
+    echo "fm-fleet-snapshot: FM_SNAPSHOT_REUSE_SECS and FM_SNAPSHOT_REUSE_MAX_SECS must be non-negative integers" >&2
+    exit 2
+    ;;
+esac
+FM_SNAPSHOT_REUSE_SECS=$((10#$FM_SNAPSHOT_REUSE_SECS))
+FM_SNAPSHOT_REUSE_MAX_SECS=$((10#$FM_SNAPSHOT_REUSE_MAX_SECS))
+[ "$FM_SNAPSHOT_REUSE_MAX_SECS" -ge "$FM_SNAPSHOT_REUSE_SECS" ] || FM_SNAPSHOT_REUSE_MAX_SECS=$FM_SNAPSHOT_REUSE_SECS
 validate_positive_bound FM_SNAPSHOT_BUDGET "$FM_SNAPSHOT_BUDGET"
 validate_positive_bound FM_SNAPSHOT_SECONDMATE_MAX_BYTES "$FM_SNAPSHOT_SECONDMATE_MAX_BYTES"
 validate_positive_bound FM_SNAPSHOT_SECONDMATE_CHILDREN "$FM_SNAPSHOT_SECONDMATE_CHILDREN"
@@ -255,6 +272,23 @@ esac
 # shellcheck source=bin/fm-classify-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-load-lib.sh
+. "$SCRIPT_DIR/fm-load-lib.sh"
+
+# Local read fan-out. An explicit FM_SNAPSHOT_LOCAL_READ_CONCURRENCY wins.
+# Otherwise the default is the online CPU count (fm_load_cpus), never below 2,
+# and 16 when that count is unreadable. Load average deliberately plays no part:
+# a busy host still gets all its observations, only each pass, and the home's one
+# detached refresh worker, never runs more of them at once than this. The
+# resolved value lives outside
+# the FM_SNAPSHOT_ namespace so it never splits the shared-observation view of
+# overlapping readers.
+if [ -n "${FM_SNAPSHOT_LOCAL_READ_CONCURRENCY:-}" ]; then
+  SNAPSHOT_READ_CONCURRENCY=$FM_SNAPSHOT_LOCAL_READ_CONCURRENCY
+else
+  SNAPSHOT_READ_CONCURRENCY=$(fm_load_cpus 2>/dev/null) || SNAPSHOT_READ_CONCURRENCY=16
+  [ "$SNAPSHOT_READ_CONCURRENCY" -ge 2 ] || SNAPSHOT_READ_CONCURRENCY=2
+fi
 # shellcheck source=bin/fm-merge-authority-lib.sh
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-nm-run-lib.sh
@@ -297,7 +331,12 @@ that home.
 Each local per-task current-state read is bounded by FM_SNAPSHOT_CREW_STATE_TIMEOUT
 (default 10 seconds); a read that hits the bound reports state unknown. Local task
 observations and task rows run concurrently, up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY
-(default 16), and a finished task frees its slot at once. FM_SNAPSHOT_STAGE_FD, when set,
+(default: the online CPU count, and at least 2), and a finished task frees
+its slot at once. A task whose metadata, status log, turn-ended marker, and
+no-mistakes run are unchanged reuses its last completed observation for FM_SNAPSHOT_REUSE_SECS
+(default 30; 0 turns reuse off) and serves it while a detached refresh runs up
+to FM_SNAPSHOT_REUSE_MAX_SECS (default 120); such rows keep the observed_at of
+the pass that read them, and a row served past the fresh window is "stale". FM_SNAPSHOT_STAGE_FD, when set,
 names an open append descriptor that receives one stage-name and seconds-since-start
 line per stage boundary.
 Remote secondmate endpoint liveness is not probed by this command.
@@ -1006,10 +1045,211 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
   printf 'endpoint_exists=%s\nagent_alive=%s\n' "$exists" "$alive"
 }
 
+# Per-task observation reuse. A task's current-state read and endpoint probe
+# are the expensive part of a pass, and every caller in a home - the heartbeat
+# ledger, the home-summary refresh, secondmate reconcile, fleet view, bearings -
+# used to repeat them for every task on every call. A completed local
+# observation is kept in the home-private state/.fleet-observation-cache/<id>.obs,
+# keyed by the code root, the captured metadata, the captured status log, the
+# task's turn-ended marker, the no-mistakes run reading this pass batched for the
+# task, and the crew-state settings (apart from a lent no-mistakes daemon
+# answer). Elapsed times and free-form activity text stay out of the run part; a
+# run no batch covers is bounded by the windows alone. A later pass whose key
+# matches reuses it while it is at most FM_SNAPSHOT_REUSE_SECS old (default 30),
+# and up to FM_SNAPSHOT_REUSE_MAX_SECS (default 120) serves it while the home's
+# one detached worker refreshes every stale entry of the pass, under the same read
+# fan-out limit as a pass. A new status line,
+# a metadata change, a relaunch, or a run that starts, changes step, parks, or
+# ends changes the key, so that task is observed again at once.
+# FM_SNAPSHOT_REUSE_SECS=0 turns reuse off. An endpoint probe that did not
+# complete (it failed, hit its bound, or printed no answer) or a current state of
+# unknown, which is also what a read that hit its bound reports, is never stored,
+# a write is a same-directory temporary file renamed into place, and any
+# unreadable, mismatched, or future-dated entry is a miss that falls back to the
+# live read. Reused rows carry the observed_at of the pass that read
+# them; inside the fresh window their freshness stays "fresh", and a row served
+# while its refresh runs is "stale". The windows are measured on the real clock
+# even when a caller pins FM_SNAPSHOT_NOW.
+SNAPSHOT_REUSE_DIR="$STATE/.fleet-observation-cache"
+SNAPSHOT_REUSE_LOCK="$SNAPSHOT_REUSE_DIR/.revalidate.lock"
+# Reuse windows run on the real clock even when a caller pins FM_SNAPSHOT_NOW.
+if [ -n "${FM_SNAPSHOT_NOW:-}${FM_SNAPSHOT_NOW_EPOCH:-}" ]; then
+  SNAPSHOT_REUSE_CLOCK=$(date +%s)
+else
+  SNAPSHOT_REUSE_CLOCK=$SNAPSHOT_EPOCH
+fi
+
+snapshot_observation_key() {  # <captured-meta> <id> <captured-status>
+  perl -MDigest::MD5 -e '
+    my ($root, $id, $meta, $status, $turn, $runs) = @ARGV;
+    my $d = Digest::MD5->new;
+    $d->add("v1\0$root\0$id\0");
+    for my $f ($meta, $status) {
+      if (open(my $h, "<", $f)) { binmode $h; $d->addfile($h); $d->add("\0present\0"); }
+      else { $d->add("\0absent\0"); }
+    }
+    my @s = lstat($turn);
+    $d->add(@s ? join(":", @s[0, 1, 7, 9]) : "no-turn-marker");
+    for my $part ($runs eq "" ? () : qw(status selected select ci_log)) {
+      open(my $h, "<", "$runs.$part") or next;
+      binmode $h;
+      $d->add("\0run-$part\0");
+      my $active = 0;
+      while (my $line = <$h>) {
+        $active = 0 if $line !~ /^ /;
+        $line =~ s/parked \d+s/parked/ if $line =~ /^awaiting_agent:/;
+        $line = "$1 " . ($2 =~ /quiet/ ? "quiet" : "active") . "\n" if $active && $line =~ /^(  [^,]*,[^,]*),(.*)/;
+        $active = 1 if $line =~ /^active_steps\[/;
+        $d->add($line);
+      }
+    }
+    # The daemon answer a heartbeat pass probed once and lends its reads is a
+    # shared probe result, not a different reading, so it stays out of the key.
+    $d->add(join("\0", map { "$_=$ENV{$_}" } sort
+      grep { /^FM_CREW_STATE_/ && $_ ne "FM_CREW_STATE_NM_DAEMON_OVERRIDE" } keys %ENV));
+    print $d->hexdigest;
+  ' "$SCRIPT_DIR" "$2" "$1" "$3" "$STATE/$2.turn-ended" \
+    "${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_NM_BATCH_DIR/$2}" 2>/dev/null
+}
+
+# Sets reuse_verdict (fresh|stale|miss), and on a hit writes <current-file> and
+# sets endpoint_exists, agent_alive, and reuse_observed in the caller.
+snapshot_reuse_lookup() {  # <key> <id> <current-file>
+  local key=$1 id=$2 current_file=$3 entry schema epoch iso entry_key exists alive age
+  reuse_verdict=miss
+  entry="$SNAPSHOT_REUSE_DIR/$id.obs"
+  [ -f "$entry" ] && [ ! -L "$entry" ] || return 0
+  {
+    IFS=$'\t' read -r schema epoch iso entry_key || return 0
+    IFS=$'\t' read -r exists alive || return 0
+    cat > "$current_file.reuse" || return 0
+  } < "$entry"
+  [ "$schema" = fm-fleet-observation.v1 ] && [ "$entry_key" = "$key" ] && [ -s "$current_file.reuse" ] \
+    || { rm -f -- "$current_file.reuse"; return 0; }
+  case "$epoch" in ''|*[!0-9]*) rm -f -- "$current_file.reuse"; return 0 ;; esac
+  case "$exists" in true|false|null) ;; *) rm -f -- "$current_file.reuse"; return 0 ;; esac
+  case "$alive" in ''|*[!a-z_]*) rm -f -- "$current_file.reuse"; return 0 ;; esac
+  age=$((SNAPSHOT_REUSE_CLOCK - 10#$epoch))
+  if [ "$age" -lt -5 ] || [ "$age" -gt "$FM_SNAPSHOT_REUSE_MAX_SECS" ]; then
+    rm -f -- "$current_file.reuse"
+    return 0
+  fi
+  mv -f -- "$current_file.reuse" "$current_file" || return 0
+  endpoint_exists=$exists
+  agent_alive=$alive
+  reuse_observed=$iso
+  if [ "$age" -le "$FM_SNAPSHOT_REUSE_SECS" ]; then
+    reuse_verdict=fresh
+  else
+    reuse_verdict=stale
+  fi
+}
+
+# A live read replaces the task's entry. One that cannot be kept removes it, so
+# no later pass serves an older observation this read contradicts.
+snapshot_reuse_store() {  # <key> <id> <epoch> <iso> <current-file> <endpoint-exists> <agent-alive>
+  snapshot_reuse_write "$@" || rm -f -- "$SNAPSHOT_REUSE_DIR/$2.obs"
+}
+
+snapshot_reuse_write() {  # <key> <id> <epoch> <iso> <current-file> <endpoint-exists> <agent-alive>
+  local tmp
+  [ -n "$3" ] || return 1
+  case "$(< "$5")" in
+    '{"state":"unknown",'*) return 1 ;;
+    '{"state":'*'}') ;;
+    *) return 1 ;;
+  esac
+  (umask 077; mkdir -p -- "$SNAPSHOT_REUSE_DIR") 2>/dev/null || return 1
+  [ -d "$SNAPSHOT_REUSE_DIR" ] && [ ! -L "$SNAPSHOT_REUSE_DIR" ] || return 1
+  tmp=$(umask 077; mktemp "$SNAPSHOT_REUSE_DIR/.obs.XXXXXX" 2>/dev/null) || return 1
+  if { printf 'fm-fleet-observation.v1\t%s\t%s\t%s\n%s\t%s\n' "$3" "$4" "$1" "$6" "$7"; cat -- "$5"; } > "$tmp" 2>/dev/null \
+    && mv -f -- "$tmp" "$SNAPSHOT_REUSE_DIR/$2.obs" 2>/dev/null; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+# Refresh every entry this pass served stale, for the next pass, in one detached
+# worker per home: while one runs, later passes start none. Its streams are
+# detached so no caller waits on it. The worker outlives this pass, so it gets
+# private copies of the metadata and of the reads this pass already batched for
+# those tasks.
+snapshot_reuse_revalidate() {
+  local index=0 id freshness work file holder=''
+  local -a stale=() metas=() batched=()
+  while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
+    file=${SNAPSHOT_TASK_METAS[index]}
+    index=$((index + 1))
+    snapshot_meta_id_into id "$file"
+    [ -f "$SNAPSHOT_TASK_DIR/$id.observed" ] || continue
+    IFS=$'\t' read -r _ freshness < "$SNAPSHOT_TASK_DIR/$id.observed" || continue
+    [ "$freshness" = stale ] || continue
+    stale[${#stale[@]}]=$id
+    metas[${#metas[@]}]=$file
+    for file in "${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_NM_BATCH_DIR/$id}".* \
+      "${SNAPSHOT_TMUX_TAIL40_DIR:+$SNAPSHOT_TMUX_TAIL40_DIR/$id}".tail40*; do
+      case "$file" in /*) [ ! -f "$file" ] || batched[${#batched[@]}]=$file ;; esac
+    done
+  done
+  [ "${#stale[@]}" -gt 0 ] || return 0
+  [ ! -f "$SNAPSHOT_REUSE_LOCK/pid" ] || IFS= read -r holder < "$SNAPSHOT_REUSE_LOCK/pid" || true
+  ! fm_lock_holder_alive "$SNAPSHOT_REUSE_LOCK" "$holder" || return 0
+  work=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-fleet-revalidate.XXXXXX") || return 0
+  if ! (umask 077; mkdir "$work/batched") || ! cp -- "${metas[@]}" "$work/" \
+    || { [ "${#batched[@]}" -gt 0 ] && ! cp -- "${batched[@]}" "$work/batched/"; } \
+    || { [ -n "$SNAPSHOT_TMUX_PANES_FILE" ] && ! cp -- "$SNAPSHOT_TMUX_PANES_FILE" "$work/tmux-panes.list"; } \
+    || { [ -n "$SNAPSHOT_GIT_PRELOAD_FILE" ] && ! cp -- "$SNAPSHOT_GIT_PRELOAD_FILE" "$work/git-heads.tsv"; }; then
+    rm -rf -- "$work"
+    return 0
+  fi
+  snapshot_reuse_refresh "$work" "${stale[@]}" </dev/null >/dev/null 2>&1 &
+}
+
+# The detached worker body, always run as a background job: forced live reads in
+# its private directory, through the same window as a pass. Every entry keeps the
+# stamp of the pass that started the worker, so an observation never looks newer
+# than the batched reads it used.
+snapshot_reuse_refresh() {  # <private-dir> <id>...
+  local id
+  SNAPSHOT_TASK_DIR=$1
+  shift
+  trap 'rm -rf -- "$SNAPSHOT_TASK_DIR"; fm_lock_release "$SNAPSHOT_REUSE_LOCK"' EXIT
+  fm_lock_try_acquire "$SNAPSHOT_REUSE_LOCK" || return 0
+  SNAPSHOT_REUSE_FORCE_LIVE=1
+  SNAPSHOT_NM_BATCH_DIR=${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_TASK_DIR/batched}
+  SNAPSHOT_TMUX_TAIL40_DIR=${SNAPSHOT_TMUX_TAIL40_DIR:+$SNAPSHOT_TASK_DIR/batched}
+  SNAPSHOT_TMUX_PANES_FILE=${SNAPSHOT_TMUX_PANES_FILE:+$SNAPSHOT_TASK_DIR/tmux-panes.list}
+  SNAPSHOT_GIT_PRELOAD_FILE=${SNAPSHOT_GIT_PRELOAD_FILE:+$SNAPSHOT_TASK_DIR/git-heads.tsv}
+  snapshot_window_reset
+  for id in "$@"; do
+    snapshot_window_reap "$SNAPSHOT_READ_CONCURRENCY"
+    prefetch_task_observations "$SNAPSHOT_TASK_DIR/$id.meta" "$id" &
+    snapshot_window_add "$!"
+  done
+  snapshot_window_drain || true
+}
+
+# The cache holds one file per live task: entries of tasks whose metadata is gone
+# are removed, as is a temporary file older than this pass, which only a killed
+# writer leaves behind.
+snapshot_reuse_prune() {
+  local entry id
+  [ -d "$SNAPSHOT_REUSE_DIR" ] && [ ! -L "$SNAPSHOT_REUSE_DIR" ] || return 0
+  for entry in "$SNAPSHOT_REUSE_DIR"/*.obs "$SNAPSHOT_REUSE_DIR"/.obs.*; do
+    id=${entry##*/}
+    case "$id" in
+      .obs.*) [ ! "$entry" -ot "$SNAPSHOT_TASK_DIR" ] || rm -f -- "$entry" ;;
+      *) [ ! -f "$entry" ] || [ -e "$STATE/${id%.obs}.meta" ] || rm -f -- "$entry" ;;
+    esac
+  done
+}
+
 prefetch_task_observations() {  # <meta> <id>
   local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
   local status_log status_capture report_path report_capture
   local kind backend target endpoint_exists=null agent_alive=not_checked generation_current=1
+  local reuse_key='' reuse_verdict=miss reuse_observed='' observe_epoch='' observe_iso=''
   fm_meta_get_into remote_host "$meta" remote_host
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
   endpoint_file="$SNAPSHOT_TASK_DIR/$id.endpoint"
@@ -1029,6 +1269,21 @@ prefetch_task_observations() {  # <meta> <id>
       > "$current_file" || current_rc=1
     agent_alive=unknown
   elif [ "$generation_current" = 1 ]; then
+    if [ "$FM_SNAPSHOT_REUSE_SECS" -gt 0 ]; then
+      reuse_key=$(snapshot_observation_key "$meta" "$id" "$status_capture") || reuse_key=
+      [ -z "$reuse_key" ] || [ -n "${SNAPSHOT_REUSE_FORCE_LIVE:-}" ] \
+        || snapshot_reuse_lookup "$reuse_key" "$id" "$current_file"
+    fi
+  fi
+  if [ "$reuse_verdict" != miss ]; then
+    printf '%s\t%s\n' "$reuse_observed" "$reuse_verdict" > "$SNAPSHOT_TASK_DIR/$id.observed" || current_rc=1
+  elif [ -n "$remote_host" ]; then
+    :
+  elif [ "$generation_current" = 1 ]; then
+    if [ -n "$reuse_key" ]; then
+      observe_epoch=$SNAPSHOT_REUSE_CLOCK
+      observe_iso=$SNAPSHOT_NOW
+    fi
     crew_state_json "$id" "$meta" "$status_capture" > "$current_file" &
     current_pid=$!
     fm_meta_get_into kind "$meta" kind
@@ -1048,6 +1303,7 @@ prefetch_task_observations() {  # <meta> <id>
         local probe_out='' probe_rc=0 probe_line
         probe_out=$(fm_run_timed_fn "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
           snapshot_endpoint_probe "$backend" "$target" "$id" "$kind" 2>/dev/null) || probe_rc=$?
+        [ "$probe_rc" -eq 0 ] || observe_epoch=
         if fm_timed_out "$probe_rc"; then
           endpoint_exists=null
           [ "$kind" != secondmate ] || agent_alive=unknown
@@ -1060,6 +1316,11 @@ prefetch_task_observations() {  # <meta> <id>
           done <<EOF_PROBE
 $probe_out
 EOF_PROBE
+          # A probe that ended cleanly without an answer did not complete.
+          if [ "$endpoint_exists" = null ]; then
+            observe_epoch=
+            [ "$kind" != secondmate ] || agent_alive=unknown
+          fi
         fi
       fi
     fi
@@ -1080,6 +1341,10 @@ EOF_PROBE
     agent_alive=unknown
   fi
   printf 'endpoint_exists=%s\nagent_alive=%s\n' "$endpoint_exists" "$agent_alive" > "$endpoint_file" || current_rc=1
+  if [ "$reuse_verdict" = miss ] && [ -n "$reuse_key" ]; then
+    [ "$current_rc" -eq 0 ] && snapshot_task_generation_is_current "$meta" "$id" || observe_epoch=
+    snapshot_reuse_store "$reuse_key" "$id" "$observe_epoch" "$observe_iso" "$current_file" "$endpoint_exists" "$agent_alive"
+  fi
   return "$current_rc"
 }
 
@@ -1296,7 +1561,7 @@ prefetch_task_current_states() {
   while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
     meta=${SNAPSHOT_TASK_METAS[index]}
     snapshot_meta_id_into id "$meta"
-    snapshot_window_reap "$FM_SNAPSHOT_LOCAL_READ_CONCURRENCY"
+    snapshot_window_reap "$SNAPSHOT_READ_CONCURRENCY"
     prefetch_task_observations "$meta" "$id" &
     snapshot_window_add "$!"
     index=$((index + 1))
@@ -1306,6 +1571,8 @@ prefetch_task_current_states() {
     snapshot_task_cleanup
     return 1
   fi
+  snapshot_reuse_prune
+  snapshot_reuse_revalidate
 }
 
 # One task row, composed from the captured observations. It never touches
@@ -1316,6 +1583,7 @@ task_row_json() {  # <captured-meta>
   local pr pr_source event_json current_json endpoint_exists agent_alive
   local current_state current_source report_present=false pr_from_status pr_head
   local open_decisions_tsv meta_present=false report_file_present=false worktree_present=false home_present=false
+  local observed_at freshness
 
   snapshot_meta_id_into id "$meta"
   original_meta="$STATE/$id.meta"
@@ -1410,6 +1678,11 @@ task_row_json() {  # <captured-meta>
     return 1
   }
   [ -f "$report_path" ] && report_present=true
+  observed_at=$SNAPSHOT_NOW
+  freshness=fresh
+  if [ -f "$SNAPSHOT_TASK_DIR/$id.observed" ]; then
+    IFS=$'\t' read -r observed_at freshness < "$SNAPSHOT_TASK_DIR/$id.observed" || return 1
+  fi
   # Path objects keep path_present_json's {path,present} shape; the row's one
   # jq call builds them, and the open-decision rows and their flags, instead
   # of one jq process each.
@@ -1442,7 +1715,8 @@ task_row_json() {  # <captured-meta>
     --arg pr_source "$pr_source" \
     --arg pr_head "$pr_head" \
     --arg agent_alive "$agent_alive" \
-    --arg observed_at "$SNAPSHOT_NOW" \
+    --arg observed_at "$observed_at" \
+    --arg freshness "$freshness" \
     --argjson current_state "$current_json" \
     --arg meta_file "$original_meta" \
     --argjson meta_present "$meta_present" \
@@ -1477,12 +1751,12 @@ task_row_json() {  # <captured-meta>
         report:{path:$report_file,present:$report_file_present}
       },
       secondmate_projects:($projects | if . == "" then [] else split(",") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(. != "")) end),
-      current_state:($current_state + {observed_at:$observed_at,freshness:"fresh"}),
+      current_state:($current_state + {observed_at:$observed_at,freshness:$freshness}),
       endpoint:{target:($target | if . == "" then null else . end),exists:$endpoint_exists,agent_alive:$agent_alive,
         status:(if $endpoint_exists == false then "absent"
                 elif $agent_alive == "alive" or $agent_alive == "dead" then $agent_alive
                 else "unknown" end),
-        observed_at:$observed_at,freshness:"fresh"},
+        observed_at:$observed_at,freshness:$freshness},
       pr:{url:($pr | if . == "" then null else . end),source:$pr_source,head:($pr_head | if . == "" then null else . end)},
       hints:{
         pending_decision:any($open_decisions[]; .verb == "needs-decision"),
@@ -1582,7 +1856,7 @@ task_json_lines() {
     index=$((index + 1))
     snapshot_meta_id_into id "$meta"
     row_files[${#row_files[@]}]="$SNAPSHOT_TASK_DIR/rows/$id.json"
-    snapshot_window_reap "$FM_SNAPSHOT_LOCAL_READ_CONCURRENCY"
+    snapshot_window_reap "$SNAPSHOT_READ_CONCURRENCY"
     task_row_json "$meta" > "$SNAPSHOT_TASK_DIR/rows/$id.json" &
     snapshot_window_add "$!"
   done
@@ -2714,7 +2988,7 @@ if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; 
     case "$_pre_pane_t" in ''|*[!0-9]*|0) _pre_pane_t=3 ;; esac
     [ "$_pre_pane_t" -le "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" ] || _pre_pane_t=$FM_SNAPSHOT_CREW_STATE_TIMEOUT
     _wt_json='' _wt_sep=''
-    _nm_lines_json='' _nm_sep=''
+    _nm_lines_json='' _nm_sep='' _nm_db=''
     _tmux_tgts_json='' _tmux_sep=''
     _need_pre_tmux=0
     _init_rem='' _init_wt='' _init_id='' _init_kind='' _init_br='' _init_be='' _init_tgt='' _js_tmp='' _js_tmp2=''
@@ -2745,6 +3019,10 @@ if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; 
                       if [ -f "$_init_db" ] && [ -r "$_init_db" ]; then
                         snapshot_json_str_into _js_tmp "${_init_id}	${_init_wt}	${_init_br}	${_init_db}	${_pre_runs_limit}"
                         _nm_lines_json="${_nm_lines_json}${_nm_sep}${_js_tmp}"
+                        # One batch, one snapshot file: several databases in one
+                        # batch keep the per-home file (an empty database path).
+                        [ -n "$_nm_sep" ] || _nm_db=$_init_db
+                        [ "$_nm_db" = "$_init_db" ] || _nm_db=''
                         _nm_sep=','
                       fi
                       ;;
@@ -2776,7 +3054,7 @@ if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; 
     _nm_block='null'
     if [ -n "$_nm_lines_json" ]; then
       snapshot_json_str_into _js_nm_sc "$FM_NM_SNAPSHOT_PY"
-      snapshot_json_str_into _js_nm_sf "$(fm_nm_status_snapshot_path "$STATE")"
+      snapshot_json_str_into _js_nm_sf "$(fm_nm_status_snapshot_path "$STATE" "$_nm_db")"
       snapshot_json_str_into _js_nm_od "$_pre_nm_dir"
       _nm_block="{\"script\":${_js_nm_sc},\"snapshot_file\":${_js_nm_sf},\"schema_ver\":${FM_NM_SNAPSHOT_SCHEMA_VERSION},\"user_ver\":${FM_NM_SQLITE_USER_VERSION},\"ttl\":\"${FM_NM_SNAPSHOT_TTL}\",\"out_dir\":${_js_nm_od},\"lines\":[${_nm_lines_json}]}"
     fi
