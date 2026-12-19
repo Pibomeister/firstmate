@@ -66,4 +66,4 @@ ok - the Grok weekly-limit choice is named only in its recorded structure and ne
 ok - the Codex 0.172.0 startup pickers and a yes/no last row are named only in their recorded structure
 ok - composer: a composer taller than the capture window never reads empty, and the same empty shapes still do
 ok - both dialog forms give the recorded verdict on 38 recorded, rejected, and styled screens
-exit=0
+EXIT 0

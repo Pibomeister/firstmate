@@ -1,0 +1,8 @@
+1..29
+ok - all four required captain-hold tests fail when tasks-axi is unavailable
+ok - a not-provably-working non-terminal stale is surfaced immediately (never left to wait out the timer)
+ok - a live declared pause surfaces on first sight, then re-surfaces as a recheck past the threshold, never wedge-escalated
+ok - a dead paused pane escalates at once, a dead captain-held pane keeps the bounded cadence, and a live decision gate still surfaces once
+ok - own-work waits keep one first alert, then bounded rechecks without wedges; undeclared idle still alarms
+ok - dead paused and captain-held replacements each start their own first inspection, without inheriting the old throttle
+Terminated                 sleep 0.1

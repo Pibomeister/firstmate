@@ -24,4 +24,4 @@ ok - a recorded line stays recorded across a later resolve
 ok - claim-refuted keys open and close only through their reserved vocabulary
 ok - a human-step key is not the task's own open decision, and still bounds the worker's idle wait
 ok - the assigning latest-event and declared-wait reads match the printing reads across the read window
-exit=0
+EXIT 0
