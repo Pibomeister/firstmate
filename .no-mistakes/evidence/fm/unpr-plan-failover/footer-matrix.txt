@@ -1,0 +1,18 @@
+## fm_wd_pane_dialog footer matrix (base expectation in brackets)
+2.1.353 lowercase 'enter to confirm · esc to exit' [question] -> question
+ rc=0
+2.1.353 bare 'esc to cancel' [question]                 -> question
+ rc=0
+capitalized 'Enter to choose · Esc to cancel' [question] -> question
+ rc=0
+'Press Enter to continue · Esc to cancel' [question]   -> question
+ rc=0
+classic 'Enter to confirm · Esc to cancel' [question]  -> question
+ rc=0
+ADV auto-wait '· esc to cancel' [none]                 ->  rc=1
+ADV lowercase busy 'press esc to cancel' [none]         ->  rc=1
+ADV mid-row 'esc to exit' prose [none]                  ->  rc=1
+## same screens at base commit
+base: 2.1.353 lowercase                                 ->  rc=1
+base: capitalized Enter to choose                       -> question
+ rc=0

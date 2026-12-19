@@ -22,13 +22,13 @@ ok - fm-claude-trust.sh: follows a store symlink to this user's own file and lea
 ok - fm-claude-trust.sh: refuses an unparseable store and leaves it untouched
 ok - fm-claude-trust.sh: a missing node is refused rather than degraded
 ok - fm-claude-trust.sh: a scope refusal stays fail-closed without node
-tests/fm-claude-trust.test.sh: line 635: /tmp/fm-trustspawn+3014c1c4a06ab745ad742cbbee22ac33782adabaddd9b16c635a6021cb0f0de0/agent-exit.s1796791854.6415.2292.sh: No such file or directory
+tests/fm-claude-trust.test.sh: line 635: /tmp/fm-trustspawn+061758994df76354c76cad82eed20082bd2d4ac83bc77cd552bc092915b2c967/agent-exit.s1797706820.568214.16173.sh: No such file or directory
 ok - fm-spawn.sh: a claude spawn pre-trusts its worktree and launches with a readable brief doorbell
 ok - fm-spawn.sh: a trust-refused claude spawn leaves no task state behind
-tests/fm-claude-trust.test.sh: line 635: /tmp/fm-nomistakes-n1+b4d57c4abe36b7f168856bd385220e8b7fe8bdb7cabdeca3c03998926766cc8b/agent-exit.s1796791892.48854.25261.sh: No such file or directory
+tests/fm-claude-trust.test.sh: line 635: /tmp/fm-nomistakes-n1+cbcbecc38d230def970e7242075467b5f98fbc44f4dda8c4ec302d7084a2d93f/agent-exit.s1797706825.583053.3792.sh: No such file or directory
 ok - fm-spawn.sh: a claude secondmate spawn pre-trusts a standalone-clone home
-tests/fm-claude-trust.test.sh: line 635: /tmp/fm-holdspawn+10bf6684a81b57576591740d330a9bdd650c7e672c720e23e06a867204688d9d/agent-exit.s1796791914.72099.17467.sh: No such file or directory
-tests/fm-claude-trust.test.sh: line 635: /tmp/fm-holds-n1+193027db28b4e1e88d5f90271f23edacad572fe8638c05db9e7754390ad9572b/agent-exit.s1796791931.5557.6797.sh: No such file or directory
+tests/fm-claude-trust.test.sh: line 635: /tmp/fm-holdspawn+5475ca80a7fd7e60f4266e8381eda717f4f7ed029ae83e72647b0a430c01b5c4/agent-exit.s1797706829.589158.31643.sh: No such file or directory
+tests/fm-claude-trust.test.sh: line 635: /tmp/fm-holds-n1+88551205aaab7b56306ebdb28d49867e95cd41a973a07dad3ea6ea33a721c1e2/agent-exit.s1797706832.595331.22660.sh: No such file or directory
 ok - fm-spawn.sh: a worker or secondmate launch carries the standing holds, and the charter stays unchanged
 ok - fm-spawn.sh: a claude secondmate spawn pre-trusts a leased worktree home
 ok - fm-claude-trust.sh: home-level trust is refused for everything but a home seeded for this secondmate
@@ -36,3 +36,4 @@ ok - fm-claude-trust.sh: worktree mode still refuses a secondmate home
 ok - fm-spawn.sh: a claude secondmate spawn refuses when home trust cannot be recorded
 ok - fm-claude-trust.sh: --channel-home trusts only this home or this code root, and leaves a trusted entry untouched
 ok - fm-spawn.sh: a claude spawn pre-trusts the home and code root that hold its --add-dir directories
+rc=0

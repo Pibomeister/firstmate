@@ -1,0 +1,9 @@
+## fm-permission-prompt.sh classify --harness claude
+2.1.353 add-directory, ordinary paths                        -> hold	add-directory
+|0 (rc=)
+ADV 2.1.353 add-directory, credential word in granted dir    -> hardstop	credential
+|0 (rc=)
+ADV 2.1.353 add-directory, release word in repo path         -> hardstop	release
+|0 (rc=)
+ADV 2.1.353 add-directory, cursor moved to Yes               -> hold	add-directory
+|0 (rc=)

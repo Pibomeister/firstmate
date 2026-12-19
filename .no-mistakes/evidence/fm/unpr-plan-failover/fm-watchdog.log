@@ -1,0 +1,4 @@
+1..267
+ok - dialogs need their structure, and each kind is told apart
+ok - agent gone: a dead captain restarts and pages despite escalation or max-restarts, and never escalates
+ok - agent gone: a captain or second mate that takes its lock before the launch is not relaunched or paged, and a live holder whose lock moves before the stop is never signaled
