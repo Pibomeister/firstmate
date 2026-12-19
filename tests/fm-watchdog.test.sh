@@ -520,6 +520,8 @@ test_dialog_detection() {
   assert_equals question "$(lib fm_wd_pane_dialog $' Adding a new directory:\n\n /lab/home/state/operational-inbox\n\n Learn more\n\n ❯ No, start without it\n   Yes, add it\n\n enter to confirm · esc to exit')" "Claude 2.1.353 add-directory picker with lowercase footer is a question dialog"
   assert_equals permission "$(lib fm_wd_pane_dialog $'Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel · tab to amend')" "lowercase esc to cancel tool footer is a permission dialog"
   assert_equals question "$(lib fm_wd_pane_dialog $'Which option?\n ❯ 1. A\n   2. B\n\n esc to exit')" "lowercase esc to exit footer is a question dialog"
+  assert_equals question "$(lib fm_wd_pane_dialog $'Which?\n ❯ 1. A\n   2. B\n\nEnter to choose · Esc to cancel')" "a capitalized Esc to cancel after another phrase is still a picker footer"
+  assert_equals question "$(lib fm_wd_pane_dialog $'Which?\n ❯ 1. A\n   2. B\n\nPress Enter to continue · Esc to cancel')" "a capitalized Enter to continue after Press is still a picker footer"
   assert_equals "" "$(lib fm_wd_pane_dialog $'❯ earlier prompt\n\nesc to cancel                                Gemini 3.8 Flash · low')" "Antigravity busy footer with esc to cancel is not a picker dialog"
   assert_equals "" "$(lib fm_wd_pane_dialog $'❯ earlier prompt\n  Continuing automatically at 4pm · esc to cancel')" "auto-wait footer with esc to cancel is not a picker dialog"
   assert_equals "" "$(lib fm_wd_pane_dialog $'Would you like to run the following command?\n\n  $ npm test\n\n› 1. Yes, proceed (y)\n  2. No\n\n  Press enter to confirm or esc to cancel')" "Codex 0.151.0 command approval stays outside fm_wd_pane_dialog"
@@ -8682,6 +8684,7 @@ test_human_step_detection() {
   assert_equals sign-in "$(lib fm_wd_human_step $'Earlier: Do you want to proceed?\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n Enter to confirm · Esc to cancel')" "permission wording in conversation does not mask a sign-in picker"
   assert_equals sign-in "$(lib fm_wd_human_step $'Earlier: Do you want to proceed?\n\nSign in to continue:\n\n ❯ 1. Open the browser\n   2. Paste a token\n\n Enter to confirm · Esc to cancel')" "permission wording in conversation does not mask a numbered sign-in picker"
   assert_equals "" "$(lib fm_wd_human_step $'I set up 2FA on the account earlier.\n\nLearn more\n\n ❯ No, start without it\n   Yes, add it\n\n enter to confirm · esc to exit')" "conversation above a lowercase-footer unnumbered picker is not a step"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Working.\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n Enter to choose · Esc to cancel')" "a sign-in picker with a capitalized Esc to cancel after another phrase is still a step"
   assert_equals sign-in "$(lib fm_wd_human_step $'Working.\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n enter to confirm · esc to exit')" "a lowercase-footer sign-in picker is still a step"
   pass "human-only step: sign-in, OTP, code, captcha, and approval prompts are detected, and conversation, dialogs, and status lines about them are not"
 }

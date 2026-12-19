@@ -635,6 +635,7 @@ fm_wd_feedback_dialog_key() {  # <screen> [<harness>]
   printf '%s\n' "${spec#*$'\t'}"
 }
 
+FM_WD_PICKER_FOOTER_CASED_RE='(Enter to (confirm|select|submit|continue)|Esc to (cancel|exit|go back)|↑/↓ to (navigate|select)|Tab:next answer)'
 FM_WD_PICKER_FOOTER_RE='((^[ \t]*|·[ \t]*)enter to (confirm|select|submit|continue)|(^[ \t]*|·[ \t]*)esc to (exit|go back)|^[ \t]*esc to cancel([ \t]*·[ \t]*(tab|ctrl|enter|↑).*)?[ \t]*$|↑/↓ to (navigate|select)|tab:next answer)'
 
 # The screen rows of a picker from the top of the paragraph that holds its
@@ -690,10 +691,10 @@ fm_wd_pane_dialog() {  # <screen> [<harness>]
   # A picker: its last non-blank row is the recorded footer and a selected
   # row sits above it. Claude Code 2.1.316's folder-trust picker has no
   # numbers, so a cursor glyph before any text counts; a bare `>` needs a number.
-  printf '%s\n' "$tail" | awk -v footer="$FM_WD_PICKER_FOOTER_RE" '
+  printf '%s\n' "$tail" | awk -v cased="$FM_WD_PICKER_FOOTER_CASED_RE" -v footer="$FM_WD_PICKER_FOOTER_RE" '
     /(❯|›)[ \t]*[^ \t]/ || />[ \t]*[0-9]+[.)][ \t]/ { selected = 1 }
     NF { last = $0 }
-    END { exit !(selected && tolower(last) ~ footer) }
+    END { exit !(selected && (last ~ cased || tolower(last) ~ footer)) }
   ' || return 1
   if _fm_wd_picker_rows "$1" | LC_ALL=C grep -Eiq "do you want to (proceed|make this edit|create|allow|run|overwrite|delete)|allow (this|once|always)|yes, and don.t ask again|background work is running|trust (this|the files)"; then
     printf 'permission\n'
@@ -814,7 +815,7 @@ fm_wd_human_step() {  # <screen>
       esac
       printf '%s' "$row" | LC_ALL=C grep -Eq "$re" && { printf '%s\n' "$kind"; return 0; }
     done
-  done < <(printf '%s\n' "$1" | fm_wd_strip_ansi | awk -v glyph="$FM_WD_PROMPT_RE" -v footer="$FM_WD_PICKER_FOOTER_RE" '
+  done < <(printf '%s\n' "$1" | fm_wd_strip_ansi | awk -v glyph="$FM_WD_PROMPT_RE" -v cased="$FM_WD_PICKER_FOOTER_CASED_RE" -v footer="$FM_WD_PICKER_FOOTER_RE" '
     function blank(r) { gsub(/[ \t│┃|─━╭╮╰╯┌┐└┘-]/, "", r); return r == "" }
     { row[NR] = $0 }
     END {
@@ -825,7 +826,7 @@ fm_wd_human_step() {  # <screen>
       # A picker cursor, as fm_wd_pane_dialog reads it: a cursor glyph before
       # any text, or a bare `>` before a number. An unnumbered picker has no
       # `1.` row, so its cursor row stands for its options.
-      if (tolower(row[last]) ~ footer) for (i = last; i >= floor; i--) if (row[i] ~ /(❯|›)[ \t]*[^ \t]/ || row[i] ~ />[ \t]*[0-9]+[.)][ \t]/) { opt = i; break }
+      if (row[last] ~ cased || tolower(row[last]) ~ footer) for (i = last; i >= floor; i--) if (row[i] ~ /(❯|›)[ \t]*[^ \t]/ || row[i] ~ />[ \t]*[0-9]+[.)][ \t]/) { opt = i; break }
       if (opt) {
         if (row[opt] ~ /(❯|›|>)[ \t]*[0-9]+[.)][ \t]/) for (i = opt; i >= floor; i--) if (row[i] ~ /^[^0-9A-Za-z]*1[.)][ \t]/) { opt = i; break }
         i = opt - 1
