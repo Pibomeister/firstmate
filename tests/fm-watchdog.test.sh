@@ -9864,6 +9864,19 @@ restart-command=$TMP_ROOT/fake-captain.sh"
     assert_equals 1 "$(ledger_rows agent-gone restart pending)" "$spec: the restart runs once the backoff passed: $(ledger | cut -f5-8)"
     wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
   done
+  # Only restarts in the last day count: two from yesterday leave the first step's 60s.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 300 "Working." "Testing." "Green."
+  prior_restart 95000
+  prior_restart 90000
+  prior_restart 100
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "restarts older than a day do not lengthen the backoff: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+
   # A live restart whose stop failed launched nothing, so it is no restart either.
   make_home $'Captain session\n> ' "restart=on
 restart-command=$TMP_ROOT/fake-captain.sh"
@@ -9965,6 +9978,17 @@ test_escalation_clears_after_a_healthy_streak() {
   run_wd 7200 once >/dev/null 2>&1
   assert_absent "$H/state/watchdog/escalated/$(home_key)" "two healthy hours lift the escalation: $(cat "$H/data/watchdog/status.md")"
   assert_equals 1 "$(ledger_rows restart-loop escalation cleared)" "the lift is recorded: $(ledger | cut -f5-8)"
+
+  # escalation-clear-secs sets the streak length.
+  make_home $'Captain session\n> ' 'interval-secs=3600
+escalation-clear-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 1800 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "half the configured streak is not enough"
+  run_wd 3600 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "the configured hour lifts the escalation: $(cat "$H/data/watchdog/status.md")"
 
   # An unhealthy pass restarts the streak.
   make_home $'Captain session\n> ' 'interval-secs=3600'
