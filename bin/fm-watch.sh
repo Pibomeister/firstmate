@@ -936,7 +936,9 @@ window_is_busy() {  # <window> <tail40>
 # printing forms are thin wrappers kept for every other caller.
 
 # watch_meta_values_into <out-var> <meta> <key>: what
-# `grep '^<key>=' <meta> | cut -d= -f2-` prints, as one newline-joined value.
+# `$(grep '^<key>=' <meta> | cut -d= -f2-)` captures, as one newline-joined
+# value with trailing newlines stripped, so a repeated key whose last values
+# are empty still reads as empty and takes the caller's default.
 watch_meta_values_into() {  # <out-var> <meta> <key>
   local __wmv_line __wmv_values='' __wmv_n=0
   {
@@ -951,6 +953,7 @@ watch_meta_values_into() {  # <out-var> <meta> <key>
       __wmv_line=
     done
   } 2>/dev/null < "$2"
+  while [[ $__wmv_values == *$'\n' ]]; do __wmv_values=${__wmv_values%$'\n'}; done
   printf -v "$1" '%s' "$__wmv_values"
 }
 
