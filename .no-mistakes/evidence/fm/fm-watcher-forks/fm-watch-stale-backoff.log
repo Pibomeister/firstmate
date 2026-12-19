@@ -1,0 +1,4 @@
+1..1
+ok - a provably-working stale pane is silent through 299s of backoff and queued as stale at 300s
+FM_TEST_COMPLETE
+exit=0

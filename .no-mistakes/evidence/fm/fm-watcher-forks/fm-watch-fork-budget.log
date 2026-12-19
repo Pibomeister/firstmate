@@ -1,0 +1,4 @@
+1..1
+ok - an idle poll over 4 lanes created 221 processes, inside the budget of 395
+FM_TEST_COMPLETE
+exit=0
