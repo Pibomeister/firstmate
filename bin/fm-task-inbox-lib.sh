@@ -1118,12 +1118,12 @@ EOF
 # the caller must surface the unwritable ladder while the record remains
 # unhandled.
 fm_task_inbox_record_ring() {  # <state-dir> <task-id> <record-path>
-  local dir base ladder rec_base count last
+  local dir base ladder rec_base count
   dir=$(fm_task_inbox_dir "$1" "$2")
   base=${3##*/}
   count=0
   ladder=$(cat "$dir/.ring-state" 2>/dev/null || true)
-  IFS=$(printf '\t') read -r rec_base count last <<EOF
+  IFS=$(printf '\t') read -r rec_base count _ <<EOF
 $ladder
 EOF
   [ "$rec_base" = "$base" ] || count=0
@@ -1140,10 +1140,10 @@ FM_TASK_INBOX_RECOVER_MAX=2
 # Recovery slots already claimed for <record-path> in worker generation
 # <spawn-gen>; a different record or generation has claimed none.
 _fm_task_inbox_recover_count() {  # <state-dir> <task-id> <record-path> <spawn-gen>
-  local gen=$4 state rec_base count last rec_gen
+  local gen=$4 state rec_base count rec_gen
   case "$gen" in *[!A-Za-z0-9._:-]*) gen=invalid ;; esac
   state=$(cat "$(fm_task_inbox_dir "$1" "$2")/.recover-state" 2>/dev/null || true)
-  IFS=$(printf '\t') read -r rec_base count last rec_gen <<EOF
+  IFS=$(printf '\t') read -r rec_base count _ rec_gen <<EOF
 $state
 EOF
   { [ "$rec_base" = "${3##*/}" ] && [ "$rec_gen" = "$gen" ]; } || count=0
