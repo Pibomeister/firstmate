@@ -558,7 +558,7 @@ probe_quota() {
   cmd+=(--provider "$provider" --json)
   [ "$provider" != claude ] || cmd+=(--allow-claude-inference)
   if [ "$provider" = claude ] && [ -n "$a" ]; then
-    fm_run_timed "$CALL_TIMEOUT" env -u QUOTA_AXI_SNAPSHOT CLAUDE_CONFIG_DIR="$(claude_root "$a")" "${cmd[@]}" --profile-only > "$snap" 2>/dev/null </dev/null || true
+    fm_failover_claude_store_read "$(claude_root "$a")" "$snap" "$CALL_TIMEOUT" --allow-claude-inference
   else
     fm_run_timed "$CALL_TIMEOUT" "${cmd[@]}" > "$snap" 2>/dev/null </dev/null || true
   fi
@@ -814,6 +814,7 @@ launch_result() {
 }
 
 # --- worker --------------------------------------------------------------------
+
 cmd_worker() {
   local meta kind wt from_h from_m from_a run_a pin backend from gen published_gen published_h reason ledger max attempts statusf last branch note row h m a label quota out rc detail rto left why
   valid_target "$TARGET" && [ "$TARGET" != captain ] || die "invalid task id: $TARGET"
@@ -918,6 +919,8 @@ Re-read your charter, reconcile the work already under way in your home, and con
     published_gen=$(fm_meta_get "$meta" spawn_gen)
     published_h=$(fm_meta_get "$meta" harness)
     if [ "$rc" -eq 0 ] || { [ -n "$published_gen" ] && [ "$published_gen" != "$gen" ] && [ "$published_h" = "$h" ]; }; then
+      # The record now names the new runtime, so a session that ended at
+      # launch ends the walk: the next failover starts from that record.
       launch_settle "$TARGET" "$h"
       if [ "$LAUNCH" = gone ]; then
         ledger_add "$ledger" failed "$ledger_from" "$label" launch_gone

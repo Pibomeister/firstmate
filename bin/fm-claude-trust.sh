@@ -11,12 +11,15 @@
 # Usage: fm-claude-trust.sh <worktree> <project>
 #        fm-claude-trust.sh --secondmate-home <home> <id>
 #        fm-claude-trust.sh --lab-home <home>
+#        fm-claude-trust.sh --channel-home <home>
 #   <worktree>  the isolated task worktree this spawn launches into
 #   <project>   the primary checkout that worktree belongs to
 #   <home>      the seeded secondmate home this spawn launches into
 #   <id>        the secondmate id that home must already be marked for
 #   --lab-home  the disposable lab home bin/fm-live-lab.sh launches a lab
 #               primary in
+#   --channel-home  the firstmate home, or the code root, that owns the
+#               directories a claude launch is granted with --add-dir
 # Prints one line naming what it registered; refuses loudly on anything else.
 #
 # WHY THIS EXISTS. Claude Code gates a folder it has never seen behind an
@@ -158,12 +161,28 @@
 # trust-only for the same reason as a secondmate home, and bin/fm-live-lab.sh
 # removes the entry again when it tears the lab down.
 #
+# CHANNEL-HOME MODE. A claude launch is granted its task-channel directories
+# with --add-dir (bin/fm-spawn.sh claude_add_dirs_flag), and they live in the
+# firstmate home and its code root, not in the launch directory. Claude Code
+# 2.1.332 stops a session on "Adding a new directory ... This session hasn't
+# worked here before" (cursor on "No, exit") once per --add-dir whose
+# repository its selected account's store has never trusted, which is what a
+# failover onto another signed-in account meets. The prompt names the
+# repository, so the registration is the repository's top level. The caller's
+# word about the path counts for nothing: the argument must be the top level
+# of a git checkout AND be either the code root that holds this script or the
+# directory FM_HOME names. Anything else is refused. It is trust-only, like the
+# other home modes, and an entry that already trusts the path is left exactly
+# as it is, with no store write at all. A linked-worktree home is registered
+# under its own top level. tests/fm-claude-channel-trust-live-e2e.test.sh
+# checks both home shapes against the installed Claude Code.
+#
 # Only the launching user's own store is written. In worktree mode: the
 # projects entries for the worktree path and the resolved canonical project
 # path in ${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json, which must be a regular
 # file this uid owns; every unrelated key and project entry is preserved, and
-# both entries land in one atomic replacement. In secondmate-home and lab-home
-# mode: the single projects entry for the registered home path, same store,
+# both entries land in one atomic replacement. In secondmate-home, lab-home and
+# channel-home mode: the single projects entry for the registered home path, same store,
 # same atomic replacement. fm-spawn.sh forwards CLAUDE_CONFIG_DIR onto the
 # claude launch verbatim rather than resolving it, and the pane starts in the
 # registered directory, so only an absolute value names the same store on both sides; a
@@ -191,6 +210,7 @@ usage() {
   echo "usage: fm-claude-trust.sh <worktree> <project>" >&2
   echo "       fm-claude-trust.sh --secondmate-home <home> <id>" >&2
   echo "       fm-claude-trust.sh --lab-home <home>" >&2
+  echo "       fm-claude-trust.sh --channel-home <home>" >&2
   exit 2
 }
 
@@ -213,6 +233,14 @@ case "${1:-}" in
     SUB_ID=
     PROJ_ARG=
     SCOPE_NOUN="lab home"
+    ;;
+  --channel-home)
+    [ "$#" -eq 2 ] || usage
+    MODE=channel-home
+    TARGET_ARG=$2
+    SUB_ID=
+    PROJ_ARG=
+    SCOPE_NOUN="firstmate home"
     ;;
   '' | -h | --help)
     usage
@@ -347,6 +375,18 @@ elif [ "$MODE" = lab-home ]; then
   LAB_COMMON=$(common_dir_of "$TARGET_REAL") || true
   [ -n "$LAB_GIT_DIR" ] && [ "$LAB_GIT_DIR" = "$LAB_COMMON" ] \
     || refuse "'$TARGET_REAL' is a linked worktree, not the primary checkout a lab primary launches in"
+elif [ "$MODE" = channel-home ]; then
+  CH_TOP=$(git -C "$TARGET_REAL" rev-parse --show-toplevel 2>/dev/null) || true
+  [ -n "$CH_TOP" ] && [ "$(real_dir "$CH_TOP")" = "$TARGET_REAL" ] \
+    || refuse "'$TARGET_REAL' is not the top level of a git checkout"
+  CH_CODE_ROOT=$(real_dir "$(dirname "${BASH_SOURCE[0]}")/..") || true
+  CH_FM_HOME=
+  if [ -n "${FM_HOME:-}" ]; then
+    CH_FM_HOME=$(real_dir "$FM_HOME") || true
+  fi
+  if [ "$TARGET_REAL" != "${CH_CODE_ROOT:-}" ] && [ "$TARGET_REAL" != "${CH_FM_HOME:-}" ]; then
+    refuse "'$TARGET_REAL' is neither the firstmate home FM_HOME names nor the code root that holds this script"
+  fi
 else
   # The seed evidence, in the order that names the most useful reason first: the
   # marker decides whether this is a secondmate home at all, the id decides
@@ -526,6 +566,9 @@ const attempt = () => {
     throw new Error(`${store} has a non-object "projects" value`);
   }
   let keys;
+  // An entry that already trusts the home is the human's own; leave the store
+  // untouched rather than re-serialise it on every launch.
+  if (mode === "channel-home" && flagsLanded(projects, target, [trustFlag])) return "recorded";
   if (mode === "worktree") {
     if (declinedExternalImports(projects, project)) {
       throw new Error(

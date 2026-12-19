@@ -550,7 +550,10 @@ SH
 # that leg's assertion depends on. The poll ceiling only bounds a hang.
 #
 #   progress <task> <body>     progress marker body is exactly <body>
-#   tick                        one stall cycle finished
+#   tick                        one stall cycle finished: state/.watcher-cycle
+#                              advanced, or the watcher exited on a wake. The
+#                              beacon is no clock here, because every stage
+#                              entry touches it inside one poll.
 #   cleared                     paused queue observation cleared its progress marker
 #   defer <task> <row-key> [hold]
 #                              a cycle at least the stall threshold, or [hold]
@@ -607,7 +610,7 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
   local beat="$dir/state/.last-watcher-beat" sent="$dir/sent"
   local pid i=0 limit=600 met=0
   local marker='' want='' progress='' progress_start='' row_key='' bound=0
-  local body key observed_at=0 first=0 mark=0 mtime
+  local body key observed_at=0 mark=0 mtime cycle cycle_start
   case "$mode" in
     alert|reject|tick)
       ;;
@@ -643,6 +646,10 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
       ;;
   esac
   [ -z "$progress" ] || progress_start=$(cat "$progress" 2>/dev/null || true)
+  cycle_start=$(cat "$dir/state/.watcher-cycle" 2>/dev/null || true)
+  case "$cycle_start" in
+    ''|*[!0-9]*) cycle_start=0 ;;
+  esac
   rm -f "$beat"
   # These legs pin wake-loop stall behavior only. A large cadence alone does
   # not suppress the first endpoint tick when its marker is absent; seed it so
@@ -680,14 +687,11 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
     met=0
     case "$mode" in
       tick)
-        if [ -e "$beat" ]; then
-          mtime=$(stall_watch_beat_epoch "$beat")
-          if [ "$first" -eq 0 ]; then
-            first=$mtime
-          elif [ "$mtime" -gt "$first" ]; then
-            met=1
-          fi
-        fi
+        cycle=$(cat "$dir/state/.watcher-cycle" 2>/dev/null || true)
+        case "$cycle" in
+          ''|*[!0-9]*) cycle=0 ;;
+        esac
+        [ "$cycle" -le "$cycle_start" ] || met=1
         if [ "$met" -eq 0 ] && ! is_live_non_zombie "$pid" && stall_watch_has_wake "$out"; then
           met=1
         fi
@@ -756,7 +760,6 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
       rm -f "$beat"
       FM_SECONDMATE_LIVENESS_SECS=99999999 "$WATCH" >>"$out" 2>>"$err" &
       pid=$!
-      first=0
       mark=0
     fi
     sleep 0.1

@@ -331,6 +331,7 @@ fm_quota_provider_for_harness() {
 
 # Decode the default TOON envelope on stdin, preserving attention and exhaustion
 # for supervisor checks as well as the schema-5/6 provider join for dispatch.
+# The modelPools table (quota-axi 0.1.69 and later) is validated and skipped.
 fm_quota_toon_to_json() {
   jq -Rse '
     def valid_preamble:
@@ -429,7 +430,33 @@ fm_quota_toon_to_json() {
       map(decoded_row | keyed_row($k) + {
         scope: .[1 + $k], kind: .[2 + $k], detail: .[3 + $k], remedy: .[4 + $k]
       });
-    (split("\n") | map(select(length > 0))) as $lines |
+    # quota-axi 0.1.69 added a modelPools table to the default TOON. Nothing
+    # here consumes it, so one well-formed block is removed before the strict
+    # envelope parse, whatever columns it declares: each row must hold exactly
+    # one cell per declared column. A malformed or repeated block fails the
+    # whole snapshot.
+    def without_model_pools:
+      . as $all |
+      [range(0; length) | select($all[.] | test("^modelPools[\\[:]"))] as $at |
+      if ($at | length) == 0 then .
+      elif ($at | length) > 1 then error("invalid modelPools section")
+      else
+        $at[0] as $i |
+        ($all[$i] |
+          if . == "modelPools[0]:" or . == "modelPools: []" then {count: 0, cells: 0}
+          else
+            (capture("^modelPools\\[(?<count>0|[1-9][0-9]*)\\]\\{(?<cols>[A-Za-z][A-Za-z0-9_]*(,[A-Za-z][A-Za-z0-9_]*)*)\\}:$")
+              // error("invalid modelPools section")) |
+            {count: (.count | tonumber), cells: (.cols | split(",") | length)}
+          end) as $pools |
+        ($all[($i + 1):($i + 1 + $pools.count)]) as $rows |
+        if ($rows | length) == $pools.count and
+           all($rows[]; startswith("  ") and ((decoded_row | length) == $pools.cells)) then
+          $all[:$i] + $all[($i + 1 + $pools.count):]
+        else error("invalid modelPools section")
+        end
+      end;
+    (split("\n") | map(select(length > 0)) | without_model_pools) as $lines |
     ($lines | map(. == "quota[0]:" or . == "quota: []") | index(true)) as $zero_index |
     if $zero_index != null then
       ($lines[:$zero_index]) as $head |

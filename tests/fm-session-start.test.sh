@@ -273,7 +273,7 @@ case "$*" in
     ;;
   *"ppid="*)
     [ -n "${FM_FAKE_HARNESS_PID:-}" ] || exit 1
-    /bin/ps -o ppid= -p "$pid"
+    exec /bin/ps -o ppid= -p "$pid"
     ;;
 esac
 exit 1
@@ -3100,6 +3100,10 @@ $rec
 EOF
   make_fake_toolchain "$fakebin"
   make_fake_ps_claude "$fakebin"
+  # A loose default-branch ref lets bootstrap's primary-checkout branch check
+  # read it from disk without calling git; packed refs send that check to git,
+  # which is the call the hanging fake below holds open.
+  git -C "$root" pack-refs --all --prune
   make_hanging_tool "$fakebin" git
 
   mechanism=$(FM_TIMEOUT_MECHANISM_OVERRIDE=bash bash -c '. "$1"; fm_timeout_mechanism' \
@@ -4400,23 +4404,13 @@ PY
 
   # 11. Failed baseline file read while both snapshots succeed with drifted resources:
   # preserves baseline byte-for-byte so the drift still alarms once baseline read recovers.
-  local real_cat failcat_bin
-  real_cat=$(command -v cat || true)
-  if [ -n "$real_cat" ]; then
-    failcat_bin="$TMP_ROOT/shared-preserve-failcat-bin"
-    mkdir -p "$failcat_bin"
-    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
-    baseline_before=$(cat "$home/state/.session-start-shared-baseline")
-    cat > "$failcat_bin/cat" <<SH
-#!/usr/bin/env bash
-for arg in "\$@"; do
-  if [ "\$arg" = "$home/state/.session-start-shared-baseline" ]; then
-    exit 1
-  fi
-done
-exec "$real_cat" "\$@"
-SH
-    chmod +x "$failcat_bin/cat"
+  # Removing read permission makes the read fail (when running non-root).
+  local baseline_file
+  baseline_file="$home/state/.session-start-shared-baseline"
+  out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  baseline_before=$(cat "$baseline_file")
+  chmod 000 "$baseline_file"
+  if [ ! -r "$baseline_file" ]; then
     git config --file "$git_home/.gitconfig" user.email drift-during-baseline-read-failure@example.invalid
     python3 - "$db" <<'PY'
 import sqlite3, sys
@@ -4425,8 +4419,9 @@ conn.execute("ALTER TABLE runs ADD COLUMN during_baseline_read_failure TEXT")
 conn.commit()
 conn.close()
 PY
-    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$failcat_bin:$fakebin:$BASE_PATH")
-    [ "$(cat "$home/state/.session-start-shared-baseline")" = "$baseline_before" ] \
+    out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+    chmod 600 "$baseline_file"
+    [ "$(cat "$baseline_file")" = "$baseline_before" ] \
       || fail "failed baseline read replaced .session-start-shared-baseline and swallowed drift"
     out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
     assert_contains "$out" "SHARED_STATE: global git config changed since the last session start ($git_home/.gitconfig)" \
@@ -4436,6 +4431,8 @@ PY
     git config --file "$git_home/.gitconfig" user.email valid@example.invalid
     cp "$db_backup" "$db"
     out=$(run_isolated_shared_session_start "$git_home" "$nm_home" "$home" "$root" "$fakebin:$BASE_PATH")
+  else
+    chmod 600 "$baseline_file"
   fi
 
   # 12. Malformed multi-line baselines (empty 5th line + non-empty 6th line, and extra trailing

@@ -127,7 +127,9 @@
 #       the paragraph just above the options counts; an unnumbered picker's
 #       cursor row is its option row. A tool permission dialog
 #       (fm_wd_pane_dialog `permission`) and a Codex command-approval or
-#       hook-review dialog (fm_wd_codex_dialog) never count. A composer rule or
+#       hook-review dialog (fm_wd_codex_dialog) never count. Codex's sign-in
+#       menu with its cursor on the first option is `sign-in`; with the cursor
+#       moved, bin/fm-permission-prompt.sh owns it. A composer rule or
 #       `? for shortcuts` footer below the prompt excludes every later row,
 #       including multiline drafts with empty rows. Without a prompt in the
 #       window, that same boundary excludes the whole window. Otherwise only
@@ -233,6 +235,13 @@ FM_WD_TIMER_BASH_RE='(^|[^a-z])(sleep|fm-watch|fm-wake|wake|timer|until)([^a-z]|
 # detector for these phrases.
 FM_WD_USAGE_LIMIT_RE='^[^a-z]*(you( have|.{1,3}ve)? (hit your ([a-z0-9-]+ ){0,2}limit|reached your ([a-z0-9-]+ ){0,5}usage limit)|([a-z0-9-]+ )?(usage|rate)[- ]?limit (hit|reached|reset)|(you( are|.{1,3}re) )?out of credits|waiting on a rate[- ]limit)'
 FM_WD_MODEL_SWITCH_RE='^[^a-z]*(switch (to )?((a|another) )?model|switch to another account)'
+# An option row only a limit picker offers. Claude Code 2.1.323 states the
+# limit in the transcript above its picker, so the picker's own rows carry no
+# limit sentence and its option rows are the evidence. Either of the rows
+# `Stop and wait for limit to reset` and
+# `Wait here, then continue automatically at <time>` carries the verdict by
+# itself; neither is a row a spend prompt has.
+FM_WD_LIMIT_OPTION_RE='^[^a-z]*(stop and wait for limit to reset[^a-z]*$|wait here, then continue automatically at [^ ])'
 FM_WD_QUOTA_STATUS_RE='quota (floor|exhausted|is exhausted|at 0|limit|wall)|(hit|reached|at) (the |a |its )?quota|rate.?limited|rate limit (hit|reached)|usage limit (hit|reached)|out of (credits|quota)|credits (are )?(exhausted|at 0|empty)'
 # Rows that open by reporting a provider refusal the agent cannot work through:
 # an HTTP 429 or rate-limit error, or a billing, credit, past-due, subscription,
@@ -680,7 +689,8 @@ fm_wd_pane_dialog() {  # <screen> [<harness>]
   ' || return 1
   if _fm_wd_picker_rows "$1" | LC_ALL=C grep -Eiq "do you want to (proceed|make this edit|create|allow|run|overwrite|delete)|allow (this|once|always)|yes, and don.t ask again|background work is running|trust (this|the files)"; then
     printf 'permission\n'
-  elif _fm_wd_dialog_rows "$1" own | LC_ALL=C grep -Eiq "$FM_WD_USAGE_LIMIT_RE"; then
+  elif _fm_wd_dialog_rows "$1" own | LC_ALL=C grep -Eiq "$FM_WD_USAGE_LIMIT_RE" \
+      || _fm_wd_dialog_rows "$1" options | LC_ALL=C grep -Eiq "$FM_WD_LIMIT_OPTION_RE"; then
     printf 'usage-limit\n'
   elif _fm_wd_dialog_rows "$1" own | LC_ALL=C grep -Eiq "$FM_WD_MODEL_SWITCH_RE"; then
     printf 'model-switch\n'
@@ -767,6 +777,21 @@ fm_wd_human_step() {  # <screen>
   # approval dialog is one too, though fm_wd_pane_dialog does not read it.
   [ "$(fm_wd_pane_dialog "$1")" != permission ] || return 1
   ! fm_wd_codex_dialog "$1" >/dev/null || return 1
+  # Codex CLI 0.172.0's sign-in menu as it opens: the cursor on its first
+  # option, a `Sign in` row, and its lowercase footer as the last row. Its
+  # `Device Code` option would otherwise read as a verification code. A cursor
+  # moved to another option hides the menu from this reader, and the permission
+  # classifier stops it as a sign-in hard stop instead.
+  if printf '%s\n' "$1" | fm_wd_strip_ansi | LC_ALL=C awk '
+    NF { r[++n] = $0 }
+    END {
+      if (r[n] !~ /^[ \t]*Press enter to continue[ \t]*$/) exit 1
+      for (i = n - 1; i > 0 && i >= n - 13; i--) if (r[i] ~ /^[ \t]*(›|>)[ \t]*1\.[ \t]+Sign in /) exit 0
+      exit 1
+    }'; then
+    printf 'sign-in\n'
+    return 0
+  fi
   while IFS=$'\t' read -r tag row; do
     row=$(fm_wd_lower "$row")
     printf '%s' "$row" | LC_ALL=C grep -Eq "$FM_WD_HS_AUTH_ERROR_RE" && { printf 'sign-in\n'; return 0; }
