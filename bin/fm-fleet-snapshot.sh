@@ -978,10 +978,12 @@ snapshot_capture_optional() {  # <source> <destination>
 # the live log through the persisted cursor owned by
 # status_open_decisions_incremental, bounded strictly to the captured byte
 # count, so an unchanged log costs no re-fold and a grown one folds only its
-# new lines. The live log is append-only, so its first captured-size bytes are
-# the capture; anything that cannot prove that (a capture ending mid-line, a
-# kind mismatch, a cursor past the capture, or any read failure) re-folds the
-# capture itself. No capture means no fold file, and consumers fold as before.
+# new lines. The live log is append-only, so when its identity still matches the
+# pre-copy identity, its first captured-size bytes are the capture; anything
+# that cannot prove that (a missing or changed file identity, a capture ending
+# mid-line, a kind mismatch, a cursor past the capture, or any read failure)
+# re-folds the capture itself. No capture means no fold file, and consumers fold
+# as before.
 snapshot_capture_open_decisions() {  # <status-log> <status-capture> <kind> <destination> [<pre-copy-ident>]
   local log=$1 capture=$2 kind=$3 destination=$4 pre_ident=${5:-} size='' log_kind='' want_kind='' last_byte=''
   [ -f "$capture" ] || return 0

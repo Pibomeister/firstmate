@@ -35,9 +35,10 @@
 # and first sighting of a stale hash, never on every wake, so the per-wake triage
 # stays cheap. status_open_decisions_incremental (see "incremental (cursor-backed)
 # open-decisions fold" below) also writes: it persists a per-status-file byte
-# cursor and folded open-set as a side effect, so a per-drain fleet-wide scan
-# stays bounded by new appends instead of re-reading each task's whole lifetime
-# log every time. status_home_appends_record writes the per-task home-owned
+# cursor and folded open-set as a side effect, so per-drain fleet-wide scans
+# and fleet snapshots stay bounded by new appends instead of re-reading each
+# task's whole lifetime log every time. status_home_appends_record writes the
+# per-task home-owned
 # append ledger (see "home-owned status-append ledger" below) so the wake scan
 # can treat this home's own bookkeeping bytes as already owned.
 # crew_worktree_written_since reads the task's meta file and walks a bounded slice
@@ -1552,8 +1553,10 @@ EOF
 # Optional timed views use separate cursors: `.timed` with version suffix
 # `:timed3`, or `.timed-all` with `:timed-all3` to age keyless events and retain opening identities.
 # status_open_decisions_incremental owns their row format.
-# A long fold also saves a cursor at a whole-line boundary every 64 lines, so a
-# caller stopped at a deadline resumes from its last checkpoint.
+# Under a caller-set _FM_OPEN_DECISIONS_DEADLINE, a long fold also saves a
+# cursor at a whole-line boundary every 64 lines, so a caller stopped at a
+# deadline resumes from its last checkpoint; without a deadline, it writes the
+# cursor once at the end.
 # FM_OPEN_DECISIONS_FOLD_VERSION must be bumped whenever
 # _fm_decision_fold_line semantics change, so persisted state from an older
 # interpretation is discarded and rebuilt from byte 0; the kind suffix does the
@@ -1581,17 +1584,25 @@ EOF
 # as the fourth argument instead: any read failure then returns 3, and a cursor
 # already past <captured-end-offset> also returns 3, so a success is the fold of
 # exactly the first <captured-end-offset> bytes.
+# Passing an <expected-ident> (sixth argument) refuses to read or persist the
+# cursor when the live file's current identity differs (returning 3 under
+# `strict`, or the trusted set otherwise). When <captured-end-offset>,
+# <expected-ident>, and a regular readable <immutable-capture-file> (fifth
+# argument) are supplied with no FM_STATUS_SPAN_READER or FM_STATUS_SIZE_READER
+# override, the fold reads directly from that capture instead of copying bytes
+# from the live log.
 #
 # Not a pure status-file read: this writes/rewrites the sibling cursor file as a
 # side effect (state/.<task>.open-decisions-cursor), the library's second
 # documented exception to the pure-read rule after crew_absorb_class. The write
 # is atomic (temp file + rename), so a crash between calls leaves either the
 # prior cursor or the new one, never a partial one. bin/fm-wake-drain.sh calls
-# this only after releasing the wake-queue lock, so a hypothetical race between
-# two overlapping drains can at worst redo a little folding work twice - never
-# drop an open decision - because a losing writer's offset can only ever be
-# equal to or behind an already-recorded byte position, and the next call
-# re-derives from whatever offset actually landed on disk.
+# this only after releasing the wake-queue lock, and bin/fm-fleet-snapshot.sh
+# calls it in strict mode, so a hypothetical race between overlapping callers
+# can at worst redo a little folding work twice - never drop an open decision -
+# because a losing writer's offset can only ever be equal to or behind an
+# already-recorded byte position, and the next call re-derives from whatever
+# offset actually landed on disk.
 _fm_open_decisions_cursor_path() {  # <status-file>
   local path=''
   _fm_open_decisions_cursor_path_into path "$1"
