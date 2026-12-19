@@ -224,7 +224,12 @@ fm_backend_zellij_cli() {  # <session> <action-subcommand-and-args...>
 # this first and fails rather than guessing.
 fm_backend_zellij_session_exists() {  # <session>
   local sessions
-  sessions=$(zellij list-sessions --short --no-formatting 2>/dev/null) || return 2
+  if ! sessions=$(zellij list-sessions --short --no-formatting 2>&1); then
+    case $sessions in
+      *"No active zellij sessions found"*) return 1 ;;
+    esac
+    return 2
+  fi
   grep -qxF -- "$1" <<< "$sessions"
 }
 
