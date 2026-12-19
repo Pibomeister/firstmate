@@ -1,0 +1,3 @@
+1..1
+not ok - the owner process has no identity
+exit=1
