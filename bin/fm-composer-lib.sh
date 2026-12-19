@@ -2881,6 +2881,12 @@ EOF
   printf '%s\n' "$joined" | LC_ALL=C awk '{$1=$1; printf "%s", $0}'
 }
 
+# 0 when <text> holds the literal <needle>.
+_fm_composer_text_has() {  # <text> <needle>
+  case "$1" in *"$2"*) return 0 ;; esac
+  return 1
+}
+
 # fm_composer_blocking_dialog: name a screen whose next Enter would answer it.
 # Prints the name and returns 0 only for the recorded structure of a known dialog:
 # the heading on its own line, then its choice rows, with the recorded footer
@@ -2894,41 +2900,61 @@ EOF
 # Recorded 2026-10-05 on Claude Code 2.1.289: /exit while a background shell
 # is still running opens this picker, and its selected row is Exit and stop tasks.
 fm_composer_blocking_dialog() {  # <screen> -> dialog name
-  local screen=${1-}
-  [ -n "$screen" ] || return 1
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
+  local __fcbd_name=''
+  fm_composer_blocking_dialog_into __fcbd_name "${1-}" || return 1
+  printf '%s' "$__fcbd_name"
+}
+
+# fm_composer_blocking_dialog_into <out-var> <screen>: the same verdict, with the
+# name assigned to <out-var> (empty on a miss) instead of printed, so a caller
+# that reads every pane each poll needs no command substitution. Each recorded
+# structure below needs literal text that the ANSI-stripped screen must hold, so
+# a screen holding none of it skips that structure's parse; the parse itself is
+# unchanged.
+fm_composer_blocking_dialog_into() {  # <out-var> <screen>
+  local __fcbd_out=$1 __fcbd_screen=${2-} __fcbd_plain __fcbd_esc=$'\033'
+  printf -v "$__fcbd_out" '%s' ''
+  [ -n "$__fcbd_screen" ] || return 1
+  case "$__fcbd_screen" in
+    *"$__fcbd_esc"*) __fcbd_plain=$(printf '%s\n' "$__fcbd_screen" | fm_composer_strip_ansi) ;;
+    *) __fcbd_plain=$__fcbd_screen ;;
+  esac
+  if _fm_composer_text_has "$__fcbd_plain" 'Background work is running' \
+    && printf '%s\n' "$__fcbd_screen" | fm_composer_strip_ansi | LC_ALL=C awk '
     /^[ \t]*Background work is running[ \t\r]*$/ { heading = 1 }
     heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { selected = 1 }
     /[^ \t\r]/ { last = $0 }
     END { exit !(selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/) }
   '; then
-    printf '%s' 'Claude background-task exit picker'
+    printf -v "$__fcbd_out" '%s' 'Claude background-task exit picker'
     return 0
   fi
   # Recorded 2026-10-19 on Grok 4.7 over Herdr: a prompt sent at 0% weekly
   # quota opens this left-barred choice, whose first row is Buy more credits.
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
+  if _fm_composer_text_has "$__fcbd_plain" 'You hit your weekly limit.' \
+    && printf '%s\n' "$__fcbd_screen" | fm_composer_strip_ansi | LC_ALL=C awk '
     /^[ \t]*┃[ \t]+You hit your weekly limit\.[ \t\r]*$/ { heading = 1 }
     heading && /^[ \t]*┃[ \t]+1 \(○\) Buy more credits([ \t]|$)/ { selected = 1 }
     selected && /^[ \t]*┃[ \t]+2 \(○\) Try Again([ \t]|$)/ { retry = 1 }
     /[^ \t\r]/ { last = $0 }
     END { exit !(retry && last ~ /^[ \t]*Tab:next answer[ \t]+│[ \t]+Esc:scrollback[ \t]+│[ \t]+Shift\+x:dismiss([ \t]+│[ \t]+Ctrl\+e:expand thinking)?[ \t\r]*$/) }
   '; then
-    printf '%s' 'Grok weekly-limit choice'
+    printf -v "$__fcbd_out" '%s' 'Grok weekly-limit choice'
     return 0
   fi
   # Recorded 2026-11-25 on Codex CLI 0.172.0 with an empty Codex home: the
   # first-run picker, whose Enter starts a ChatGPT sign-in. Its heading
   # wording has changed between releases, so the first option and the footer
   # are the proof; the cursor may sit on any numbered row.
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
+  if _fm_composer_text_has "$__fcbd_plain" 'Sign in with ChatGPT' \
+    && printf '%s\n' "$__fcbd_screen" | fm_composer_strip_ansi | LC_ALL=C awk '
     /^[ \t]*((>|›)[ \t]+)?1\. Sign in with ChatGPT[ \t\r]*$/ { first = 1; more = 0; cursor = 0 }
     first && /^[ \t]*((>|›)[ \t]+)?[2-9]\. [^ \t]/ { more = 1 }
     first && /^[ \t]*(>|›)[ \t]+[1-9]\. / { cursor++ }
     /[^ \t\r]/ { last = $0 }
     END { exit !(first && more && cursor == 1 && last ~ /^[ \t]*Press [Ee]nter to continue[ \t\r]*$/) }
   '; then
-    printf '%s' 'Codex sign-in picker'
+    printf -v "$__fcbd_out" '%s' 'Codex sign-in picker'
     return 0
   fi
   # Recorded 2026-11-25 on Codex CLI 0.172.0: a session launched with a
@@ -2936,7 +2962,8 @@ fm_composer_blocking_dialog() {  # <screen> -> dialog name
   # --disable hooks, opens this picker. It has no footer, so its third option
   # is the last row. Enter answers it, and its second option restarts a server
   # that other Codex clients share.
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
+  if _fm_composer_text_has "$__fcbd_plain" 'Background server has incompatible feature settings' \
+    && printf '%s\n' "$__fcbd_screen" | fm_composer_strip_ansi | LC_ALL=C awk '
     /^[ \t]*Background server has incompatible feature settings[ \t\r]*$/ { heading = 1; step = 0; cursor = 0 }
     heading && step == 0 && /^[ \t]*((>|›)[ \t]+)?1\. Run without daemon this time[ \t\r]*$/ { step = 1 }
     heading && step == 1 && /^[ \t]*((>|›)[ \t]+)?2\. Restart with these settings( \(recommended\))?[ \t\r]*$/ { step = 2 }
@@ -2945,11 +2972,13 @@ fm_composer_blocking_dialog() {  # <screen> -> dialog name
     /[^ \t\r]/ { last = $0 }
     END { exit !(step == 3 && cursor == 1 && last ~ /^[ \t]*((>|›)[ \t]+)?3\. Cancel[ \t\r]*$/) }
   '; then
-    printf '%s' 'Codex background-server settings picker'
+    printf -v "$__fcbd_out" '%s' 'Codex background-server settings picker'
     return 0
   fi
-  if fm_composer_yes_no_prompt "$screen"; then
-    printf '%s' 'yes-no confirmation prompt'
+  # The yes/no row, lowercased, holds `y/n`, `s/n` (yes/no), or `for yes`.
+  case "$__fcbd_plain" in *[yYsS]/[nN]*|*[Ff][Oo][Rr]' '[Yy][Ee][Ss]*) ;; *) return 1 ;; esac
+  if fm_composer_yes_no_prompt "$__fcbd_screen"; then
+    printf -v "$__fcbd_out" '%s' 'yes-no confirmation prompt'
     return 0
   fi
   return 1
