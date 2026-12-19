@@ -27,6 +27,24 @@
 # gone, when the forge confirms the recorded PR merged at the recorded head.
 # This path closes the endpoint and retires records without removing a
 # worktree or branch. A present worktree still passes the ordinary checks.
+# Progress record: once every non-destructive check has passed, teardown
+# writes state/<id>.teardown-progress (spawn_gen, worktree, backend,
+# orca_worktree_id, and mode plain, force, or release), then appends one
+# `phase=<name> at=<epoch>` line as each phase completes: begun,
+# processes-reaped, worktree-removed, parent-reported, records-exported,
+# status-retired, cleanup-verified. It is removed with the task record. The
+# same resume path also runs under plain teardown, with no forge check, when
+# that record shows a plain or forced teardown of this same spawn_gen, copy,
+# and Orca selector recorded worktree-removed, and the path and selector are
+# confirmed gone. Without such a record a missing Orca worktree still refuses.
+# Spinning teardown (#501): on macOS /bin/bash 3.2 a teardown has been seen
+# at ~99% CPU with no children, stuck inside one word expansion
+# (expand_word_internal -> realloc) while receiving signals continuously, so
+# its TERM trap never runs. Before killing one, capture it: `sample <pid> 3`,
+# `ps -o pid,ppid,pgid,sess,stat,command -g <pgid>`, `lsof -p <pid>`, the
+# phase lines of its progress record, and whether the command that launched
+# it had a timeout and whether that fired. INT ends it; a plain rerun then
+# resumes from the progress record where the rule above allows.
 # A backlog close that fails after physical cleanup preserves its pending
 # record for the next session start to replay. The transition is skipped on a
 # config/backlog-backend=manual home and in a markdown home that keeps no
@@ -2053,6 +2071,62 @@ orca_resume_merged_ship() {
   fm_backend_orca_worktree_confirmed_gone "$ORCA_WORKTREE_ID" "$WT" || return 1
   read_merged_pr "$PR_URL" "$PROJ" || return 1
   [ "$resolved_url" = "$PR_URL" ] && [ "$head" = "$recorded_head" ]
+}
+
+# The durable progress record (see the header). Each header field names the
+# incarnation and copy this teardown acts on, and each phase line is appended
+# as that phase completes. A write failure warns and cleanup continues: the
+# record only enables a later resume and never gates this run.
+TEARDOWN_PROGRESS="$STATE/$ID.teardown-progress"
+TEARDOWN_PROGRESS_RESUME=0
+
+teardown_progress_begin() {  # <mode>
+  local tmp
+  { tmp=$(mktemp "$TEARDOWN_PROGRESS.XXXXXX") \
+      && printf 'spawn_gen=%s\nworktree=%s\nbackend=%s\norca_worktree_id=%s\nmode=%s\n' \
+        "$(fm_meta_get "$META" spawn_gen)" "$WT" "$BACKEND" "$ORCA_WORKTREE_ID" "$1" > "$tmp" \
+      && mv -f -- "$tmp" "$TEARDOWN_PROGRESS"; } 2>/dev/null || {
+    [ -z "${tmp:-}" ] || rm -f -- "$tmp"
+    echo "warning: could not start $ID's teardown progress record; an interrupted cleanup will need --force to resume" >&2
+    return 0
+  }
+  teardown_progress_mark begun
+}
+
+teardown_progress_mark() {  # <phase>
+  [ -f "$TEARDOWN_PROGRESS" ] && [ ! -L "$TEARDOWN_PROGRESS" ] || return 0
+  printf 'phase=%s at=%s\n' "$1" "$(date +%s)" >> "$TEARDOWN_PROGRESS" 2>/dev/null \
+    || echo "warning: could not record teardown phase $1 for $ID" >&2
+}
+
+# 0 only when the record was written by a plain or forced teardown of this
+# exact incarnation, copy, and Orca selector, and that teardown recorded its
+# own worktree removal. A missing, unreadable, or ambiguous record is no proof.
+teardown_progress_shows_worktree_removed() {
+  local line key gen='' wt='' backend='' orca_id='' mode='' removed=0 seen=' '
+  [ -f "$TEARDOWN_PROGRESS" ] && [ ! -L "$TEARDOWN_PROGRESS" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      phase=worktree-removed\ *) removed=1; continue ;;
+      phase=*) continue ;;
+      *=*) key=${line%%=*} ;;
+      *) return 1 ;;
+    esac
+    case "$seen" in *" $key "*) return 1 ;; esac
+    seen="$seen$key "
+    case "$key" in
+      spawn_gen) gen=${line#*=} ;;
+      worktree) wt=${line#*=} ;;
+      backend) backend=${line#*=} ;;
+      orca_worktree_id) orca_id=${line#*=} ;;
+      mode) mode=${line#*=} ;;
+      *) return 1 ;;
+    esac
+  done < "$TEARDOWN_PROGRESS"
+  [ "$removed" = 1 ] && [ -n "$gen" ] && [ -n "$wt" ] || return 1
+  case "$mode" in plain|force) ;; *) return 1 ;; esac
+  [ "$gen" = "$(fm_meta_get "$META" spawn_gen)" ] && [ "$wt" = "$WT" ] \
+    && [ "$backend" = "$BACKEND" ] && [ "$orca_id" = "$ORCA_WORKTREE_ID" ]
 }
 
 # Is the branch's content already present in the up-to-date default branch? Fetches
@@ -4557,6 +4631,11 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] 
   if inspectable_git_worktree "$WT"; then
     require_orca_worktree_path_match "$ORCA_WORKTREE_ID" "$WT" || exit 1
     ORCA_PATH_MATCH_VERIFIED=1
+  elif teardown_progress_shows_worktree_removed \
+     && fm_backend_orca_worktree_confirmed_gone "$ORCA_WORKTREE_ID" "$WT"; then
+    ORCA_CLEANUP_RESUME=1
+    TEARDOWN_PROGRESS_RESUME=1
+    echo "teardown: resuming cleanup for $ID after its own interrupted teardown removed the Orca worktree at $WT"
   elif orca_resume_merged_ship; then
     ORCA_CLEANUP_RESUME=1
     echo "teardown: resuming cleanup for $ID after Orca worktree removal and confirmed merge of $PR_URL"
@@ -4581,6 +4660,17 @@ if [ "$ORCA_CLEANUP_RESUME" = 0 ] && teardown_owns_worktree && [ -d "$WT" ] && [
       exit 1
     fi
   fi
+fi
+
+# Every check that can refuse without changing anything has passed.
+if [ "$TEARDOWN_PROGRESS_RESUME" = 1 ]; then
+  teardown_progress_mark resumed
+elif [ "$RELEASE" = 1 ]; then
+  teardown_progress_begin release
+elif [ "$FORCE" = --force ]; then
+  teardown_progress_begin force
+else
+  teardown_progress_begin plain
 fi
 
 # A Herdr close may reposition shared workspace order, so the whole
@@ -4721,6 +4811,7 @@ elif [ "$KIND" != secondmate ] && teardown_owns_worktree && [ "$ORCA_CLEANUP_RES
 elif [ "$KIND" != secondmate ]; then
   reap_task_worktree_processes tasktmp "$TASK_TMP"
 fi
+teardown_progress_mark processes-reaped
 
 if [ "$KIND" != secondmate ] && teardown_owns_worktree && [ "$ORCA_CLEANUP_RESUME" = 0 ]; then
   teardown_guard_task_runtime "$STATE" "$ID" || exit 1
@@ -4906,6 +4997,7 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   if orca_remove_error=$(fm_backend_remove_worktree "$BACKEND" "$ORCA_WORKTREE_ID" "$WT" \
       ${orca_remove_args[@]+"${orca_remove_args[@]}"} 2>&1); then
     [ -z "$orca_remove_error" ] || printf '%s\n' "$orca_remove_error" >&2
+    teardown_progress_mark worktree-removed
   else
     orca_remove_error=${orca_remove_error//$'\n'/; }
     echo "REFUSED: Orca worktree removal failed for task $ID at ${WT:-<missing>}: ${orca_remove_error:-unknown Orca error}; preserving metadata." >&2
@@ -4960,6 +5052,7 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
     # Drop the claim only when the slot is back in the pool.
     fm_treehouse_slot_owner_release "$WT" "$ID"
   fi
+  teardown_progress_mark worktree-removed
 fi
 
 if [ "$BACKEND" = rex ] && [ "$KIND" = secondmate ] && [ "$TEARDOWN_WINDOWLESS" != 1 ]; then
@@ -4982,8 +5075,10 @@ if [ "$KIND" != secondmate ]; then
     echo "error: $ID's final outcome has not reached the parent channel; retaining every durable task record so a rerun can retry the delivery" >&2
     exit 1
   fi
+  teardown_progress_mark parent-reported
 fi
 teardown_export_records "$STATE" "$ID" || exit 1
+teardown_progress_mark records-exported
 # Keep a copy of the records removed below for later measurement; best effort.
 FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-task-records.sh" keep "$ID" \
   || echo "warning: could not keep $ID's task records; cleanup continues" >&2
@@ -5074,6 +5169,7 @@ if fm_board_dispatch_record_on; then
   fi
 fi
 teardown_retire_status "$STATE" "$ID" "$T" || exit 1
+teardown_progress_mark status-retired
 if [ "$KIND" != secondmate ]; then
   "$SCRIPT_DIR/fm-task-budget.sh" fold-away "$STATE/lane-budget" "$STATE/$ID.meta" || exit 1
 fi
@@ -5155,6 +5251,7 @@ if [ "$BACKLOG_CLOSED" = 1 ]; then
       echo "error: could not record verified cleanup for $ID ($FM_BACKLOG_TRANSITION_ERROR); retaining its task record and pending close for teardown retry" >&2
       exit 1
     }
+  teardown_progress_mark cleanup-verified
   if ! fm_backlog_atomic_transition "$BACKLOG_TRANSITION" "$STATE/$ID.meta" "$BACKLOG_CLOSE_MARKER" \
       "$DATA" "$ID" "$STATE" "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}"; then
     if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
@@ -5187,6 +5284,8 @@ else
     exit 1
   fi
 fi
+# The task record is gone, so nothing is left to resume.
+rm -f -- "$TEARDOWN_PROGRESS" 2>/dev/null || true
 if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
   teardown_release_slot_locks_and_settle
 else
