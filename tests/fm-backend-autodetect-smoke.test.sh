@@ -165,10 +165,16 @@ pass "real herdr: auto-detected spawn records backend=herdr and herdr_session/wo
 
 # --- confirm the trivial launch command actually ran in the herdr pane ------
 
-sleep 1
-CAPTURED=$("$HERDR_LAB_HELPER" run "$HERDR_LAB_SESSION" pane read "$PANE" --source recent --lines 200) || \
-  fail "capture failed on the auto-detected herdr pane"
-CAPTURED=$(printf '%s\n' "$CAPTURED" | tail -n 30)
+CAPTURED=""
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  CAPTURED=$("$HERDR_LAB_HELPER" run "$HERDR_LAB_SESSION" pane read "$PANE" --source recent --lines 200) || \
+    fail "capture failed on the auto-detected herdr pane"
+  CAPTURED=$(printf '%s\n' "$CAPTURED" | tail -n 30)
+  case "$CAPTURED" in
+    *autodetect-smoke-ok*) break ;;
+  esac
+  sleep 0.5
+done
 case "$CAPTURED" in
   *autodetect-smoke-ok*) : ;;
   *) fail "the raw launch command did not run in the auto-detected herdr pane"$'\n'"$CAPTURED" ;;
