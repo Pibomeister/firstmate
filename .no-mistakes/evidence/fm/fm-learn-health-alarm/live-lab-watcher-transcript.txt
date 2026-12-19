@@ -1,0 +1,34 @@
+lab=/tmp/fm-lab.1ljkDA
+=== 1. alert raised (3 failures, lock-timeout) ===
+check: ak learn is failing: 3 consecutive failed ticks since 2026-12-18T09:00:00.000Z (last reason: lock-timeout); last ok: 2026-12-18T08:00:00.000Z
+[watcher rc=0]
+[wake queue:]
+1797654571	1	check	ak-learn-health	check: ak learn is failing: 3 consecutive failed ticks since 2026-12-18T09:00:00.000Z (last reason: lock-timeout); last ok: 2026-12-18T08:00:00.000Z
+[marker:] alert:2026-12-18T09:00:00.000Z
+=== 2. same run, one more failure: expect no new wake ===
+[watcher rc=0]
+[wake queue:]
+[marker:] alert:2026-12-18T09:00:00.000Z
+=== 3. torn record: expect silent, marker kept ===
+[watcher rc=0]
+[wake queue:]
+[marker:] alert:2026-12-18T09:00:00.000Z
+=== 4. recovery: expect silent, marker removed ===
+[watcher rc=0]
+[wake queue:]
+[marker:] 
+=== 5. new failing run: expect a new wake ===
+check: ak learn is failing: 2 consecutive failed ticks since 2026-12-18T11:00:00.000Z (last reason: no-source); last ok: 2026-12-18T08:00:00.000Z
+[watcher rc=0]
+[wake queue:]
+1797654577	2	check	ak-learn-health	check: ak learn is failing: 2 consecutive failed ticks since 2026-12-18T11:00:00.000Z (last reason: no-source); last ok: 2026-12-18T08:00:00.000Z
+[marker:] alert:2026-12-18T11:00:00.000Z
+=== 6. secondmate home with alert: expect silent ===
+[watcher rc=0]
+[wake queue:]
+[marker:] 
+=== 7. FM_AK_LEARN_DIR set-but-empty disables it ===
+[watcher rc=0]
+[wake queue:]
+[marker:] 
+lab removed

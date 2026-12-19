@@ -1,0 +1,1 @@
+episode=[alert:2026-12-18T09:00:00Z] reason=[ak learn is failing: 5 consecutive failed ticks since 2026-12-18T09:00:00Z (last reason: tick-error); last ok: 2026-12-18T08:00:00Z]

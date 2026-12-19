@@ -1,0 +1,7 @@
+ok - an ak learn alert wakes once per failing run and clears on recovery
+ok - a healthy tick or a failure below the alert threshold is silent
+ok - a home without ak learn is silent
+ok - an unusable record between two reads of one alert does not repeat it
+ok - a secondmate home leaves the alarm to its primary
+ok - the heartbeat's fleet scan still runs after an alarm
+# all fm-watch-ak-learn tests passed
