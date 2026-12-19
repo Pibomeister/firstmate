@@ -339,6 +339,19 @@ wd_release_earlier_tests_sessions() {
 # make_home <screen-text> [extra-config]: builds a disposable home whose captain
 # pane shows <screen-text> and then echoes everything typed into typed.log.
 # Sets H (home), T (pane target), LOCKPID, SID.
+# anchor_lock: the lock's sidecar names the current lock pid and its process
+# start time, as bin/fm-lock.sh records them when a session takes the lock.
+anchor_lock() {
+  local pid side=$H/state/.lock-session
+  pid=$(head -n 1 "$H/state/.lock")
+  { head -n 1 "$side"; sed -n '2,$p' "$side" | grep -v '^anchor_\(pid\|start\)='
+    printf 'anchor_pid=%s\nanchor_start=%s\n' "$pid" \
+      "$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$pid")"
+  } > "$side.new"
+  mv "$side.new" "$side"
+  touch -r "$H/state/.lock" "$side"
+}
+
 make_home() {
   local screen=$1 extra=${2:-} sess
   wd_release_earlier_tests_sessions
@@ -3122,6 +3135,7 @@ relock_same_session() {
   ( sleep "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
   LOCK_PIDS="$LOCK_PIDS $(cat "$H/lockpid")"
   cat "$H/lockpid" > "$H/state/.lock"
+  anchor_lock
 }
 
 test_captain_record_follows_the_lock_owner() {
@@ -4602,6 +4616,7 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   local sess="wd$CASE_N"
   "$REAL_TMUX" -f /dev/null -L "$SOCKET" list-panes -t "=$sess" -F '#{pane_pid}' | head -n 1 > "$H/state/.lock"
   LOCKPID=$(cat "$H/state/.lock")
+  anchor_lock
   owner_heartbeat
   fm_touch_epoch "$((BASE - 1))" "$H/state/.lock" "$H/state/.lock-session"
   transcript 3000 "Working." "Testing." "Green."
@@ -8779,6 +8794,7 @@ hv_revive_lock() {
   LOCKPID=$(cat "$H/lockpid")
   LOCK_PIDS="$LOCK_PIDS $LOCKPID"
   printf '%s\n' "$LOCKPID" > "$H/state/.lock"
+  anchor_lock
   jq -n --arg t "$T" --arg s "$SID" --argjson e "$BASE" --argjson p "$LOCKPID" \
     '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
     > "$H/state/heartbeat.json"
@@ -9903,7 +9919,8 @@ restart-command=/bin/false'
   ( trap '' TERM; exec sleep "$WD_FIXTURE_SLEEP" ) > /dev/null 2>&1 &
   LOCKPID=$!
   printf '%s\n' "$LOCKPID" > "$H/state/.lock"
-  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock"
+  anchor_lock
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock" "$H/state/.lock-session"
   owner_heartbeat
   transcript 3000 "Working." "Testing." "Green."
   owe_input 3000
