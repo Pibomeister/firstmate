@@ -199,7 +199,10 @@ fm_backend_tmux_recorded_server() {
     return 0
   else
     case "$out" in
-      *"no server running on "* | *"error connecting to "*" (No such file or directory)" | *"error connecting to "*" (Connection refused)") ;;
+      # Any of tmux's no-server answers, in whatever wording, proves the
+      # socket has no server; the retirement proof (bin/fm-control-lib.sh)
+      # relies on accepting each of them.
+      *"no server running"* | *"No such file or directory"* | *"Connection refused"*) ;;
       *) printf 'unproven\tthe tmux server on %s could not be read: %s' "$sock" "$out"; return 0 ;;
     esac
     if [ "$recorded_alive" -eq 1 ]; then

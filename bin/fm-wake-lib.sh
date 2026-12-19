@@ -2093,60 +2093,76 @@ fm_task_set_lock_path() {  # <state-dir>
   printf '%s/.task-set.lock\n' "$state"
 }
 
+# fm_spawn_lock_task_set <state-dir> <task-id>: take <state-dir>'s task-set
+# lock for a spawn of <task-id>, or exit 1 with the refusal. The hold is kept in
+# SPAWN_TASK_SET_LOCK and SPAWN_TASK_SET_LOCK_HELD for fm_spawn_release_task_set.
 fm_spawn_lock_task_set() {
-  SPAWN_TASK_SET_LOCK=$(fm_task_set_lock_path "$STATE") || {
-    echo "error: could not resolve the task-set lock for $STATE" >&2
+  local state=$1 id=$2
+  SPAWN_TASK_SET_LOCK=$(fm_task_set_lock_path "$state") || {
+    echo "error: could not resolve the task-set lock for $state" >&2
     exit 1
   }
   if ! fm_lock_try_acquire "$SPAWN_TASK_SET_LOCK"; then
     case "$(fm_lock_role "$SPAWN_TASK_SET_LOCK" 2>/dev/null || true)" in
       task-spawn)
-        echo "error: this home's task set is locked by another spawn; refusing to create task $ID rather than racing it" >&2
+        echo "error: this home's task set is locked by another spawn; refusing to create task $id rather than racing it" >&2
         ;;
       forced-teardown)
-        echo "error: this home's task set is locked by a forced teardown; refusing to create task $ID rather than racing it" >&2
+        echo "error: this home's task set is locked by a forced teardown; refusing to create task $id rather than racing it" >&2
         ;;
       *)
-        echo "error: this home's task set is locked by another operation; refusing to create task $ID rather than racing it" >&2
+        echo "error: this home's task set is locked by another operation; refusing to create task $id rather than racing it" >&2
         ;;
     esac
     exit 1
   fi
   if ! fm_lock_set_role "$SPAWN_TASK_SET_LOCK" task-spawn; then
     fm_lock_release "$SPAWN_TASK_SET_LOCK" || true
-    echo "error: could not record task-set lock holder for spawn of $ID" >&2
+    echo "error: could not record task-set lock holder for spawn of $id" >&2
     exit 1
   fi
   SPAWN_TASK_SET_LOCK_HELD=1
 }
+
+# fm_spawn_release_task_set: drop a hold fm_spawn_lock_task_set took, if any;
+# returns the release status.
+fm_spawn_release_task_set() {
+  [ "${SPAWN_TASK_SET_LOCK_HELD:-0}" = 1 ] || return 0
+  SPAWN_TASK_SET_LOCK_HELD=0
+  fm_lock_release "$SPAWN_TASK_SET_LOCK"
+}
+
+# fm_spawn_check_away_cap <state-dir> <task-id> <kind> <relaunch 0|1> [priority]:
+# exit 1 when the away-posture spend cap leaves no room for <task-id>; a
+# relaunch reads its recorded priority and takes the task-set lock first.
 fm_spawn_check_away_cap() {
-  local cap counted relaunch=$1 priority=${2:-}
-  [ "$KIND" != secondmate ] || return 0
-  [ -f "$STATE/.afk-contract" ] || return 0
+  local state=$1 id=$2 kind=$3 relaunch=$4 priority=${5:-} cap counted
+  [ "$kind" != secondmate ] || return 0
+  [ -f "$state/.afk-contract" ] || return 0
   if [ "$relaunch" -eq 1 ]; then
-    priority=$(fm_backend_meta_exact_value "$STATE/$ID.meta" priority) || priority=
+    priority=$(fm_backend_meta_exact_value "$state/$id.meta" priority) || priority=
   fi
   case "$priority" in [0-4]) return 0 ;; esac
-  FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" validate >/dev/null 2>&1 || return 0
-  [ "$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = away ] || return 0
-  cap=$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" field spend_max_concurrent_workers 2>/dev/null || true)
+  FM_STATE_OVERRIDE="$state" "$FM_WAKE_LIB_DIR/fm-afk-contract.sh" validate >/dev/null 2>&1 || return 0
+  [ "$(FM_STATE_OVERRIDE="$state" "$FM_WAKE_LIB_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = away ] || return 0
+  cap=$(FM_STATE_OVERRIDE="$state" "$FM_WAKE_LIB_DIR/fm-afk-contract.sh" field spend_max_concurrent_workers 2>/dev/null || true)
   case "$cap" in
   '' | *[!0-9]* | 0) return 0 ;;
   esac
   if [ "$relaunch" -eq 1 ]; then
-    fm_spawn_lock_task_set
-    counted=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers --replacing "$ID" 2>/dev/null) || counted=
+    fm_spawn_lock_task_set "$state" "$id"
+    counted=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$state" "$FM_WAKE_LIB_DIR/fm-afk-contract.sh" live-workers --replacing "$id" 2>/dev/null) || counted=
   else
-    counted=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers 2>/dev/null) || counted=
+    counted=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$state" "$FM_WAKE_LIB_DIR/fm-afk-contract.sh" live-workers 2>/dev/null) || counted=
   fi
   case "$counted" in
   '' | *[!0-9]*)
-    echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and this home's live ordinary task count could not be read; task $ID stays queued (spend cap: bin/fm-afk-contract.sh)" >&2
+    echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and this home's live ordinary task count could not be read; task $id stays queued (spend cap: bin/fm-afk-contract.sh)" >&2
     exit 1
     ;;
   esac
   if [ "$counted" -ge "$cap" ]; then
-    echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and $counted ordinary task(s) are live in this home; task $ID stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)" >&2
+    echo "error: spawn refused - the away-posture record caps concurrent workers at $cap and $counted ordinary task(s) are live in this home; task $id stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)" >&2
     exit 1
   fi
 }

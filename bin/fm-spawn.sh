@@ -1959,20 +1959,14 @@ spawn_remote_secondmate() {
     [ -z "$remote_recorded_traceparent" ] || echo "traceparent=$remote_recorded_traceparent"
   } >"$tmp"
   if ! fm_backlog_atomic_transition publish "$tmp" "$meta" "task record" "$STATE"; then
-    if [ "$SPAWN_TASK_SET_LOCK_HELD" = 1 ]; then
-      SPAWN_TASK_SET_LOCK_HELD=0
-      fm_lock_release "$SPAWN_TASK_SET_LOCK" || true
-    fi
+    fm_spawn_release_task_set || true
     fm_lock_release "$remote_lock" || true
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
     echo "error: remote secondmate $id launched, but its task record could not be published ($FM_BACKLOG_TRANSITION_ERROR)" >&2
     return 1
   fi
-  if [ "$SPAWN_TASK_SET_LOCK_HELD" = 1 ]; then
-    SPAWN_TASK_SET_LOCK_HELD=0
-    fm_lock_release "$SPAWN_TASK_SET_LOCK"
-  fi
+  fm_spawn_release_task_set
   fm_lock_release "$remote_lock" || true
   fm_lock_release "$registry_lock" || true
   fm_lock_release "$SPAWN_TASK_LOCK" || true
@@ -2461,10 +2455,7 @@ spawn_abort_cleanup() {
     SPAWN_LANE_ADMISSION_LOCK_HELD=0
     fm_lock_release "$SPAWN_LANE_ADMISSION_LOCK" || true
   fi
-  if [ "$SPAWN_TASK_SET_LOCK_HELD" = 1 ]; then
-    SPAWN_TASK_SET_LOCK_HELD=0
-    fm_lock_release "$SPAWN_TASK_SET_LOCK" || true
-  fi
+  fm_spawn_release_task_set || true
   if [ "$SPAWN_CONTROL_LOCK_HELD" = 1 ]; then
     SPAWN_CONTROL_LOCK_HELD=0
     fm_lock_release "$SPAWN_CONTROL_LOCK" || true
@@ -2713,7 +2704,7 @@ fi
 . "$SCRIPT_DIR/fm-lease-lib.sh"
 if [ "$RELAUNCH" -ne 1 ]; then
   fm_lease_forbid_branch "new-task spawn (fm-spawn)" --away-relocated
-  fm_spawn_check_away_cap "$RELAUNCH" "$PRIORITY"
+  fm_spawn_check_away_cap "$STATE" "$ID" "$KIND" "$RELAUNCH" "$PRIORITY"
 fi
 spawn_require_relocated_queued_work() {
   local actor
@@ -2769,8 +2760,8 @@ if [ "$RELAUNCH" -eq 0 ]; then
   #
   # Refusing rather than waiting is the fail-closed direction: the home may be
   # moments from removal, so there is nothing worth waiting for.
-  fm_spawn_lock_task_set
-  fm_spawn_check_away_cap "$RELAUNCH" "$PRIORITY"
+  fm_spawn_lock_task_set "$STATE" "$ID"
+  fm_spawn_check_away_cap "$STATE" "$ID" "$KIND" "$RELAUNCH" "$PRIORITY"
   spawn_require_relocated_queued_work
   # A fresh second-mate spawn replaces or creates that mate's endpoint, so it
   # is a lifecycle action on the mate and holds the mate's lifecycle lock (the
@@ -3141,7 +3132,7 @@ FACTS
      [ -z "${FM_CONTROL_RELAUNCH_TX:-}" ] ||
      [ "$(fm_meta_get "$RELAUNCH_META" control_relaunch_tx)" != "$FM_CONTROL_RELAUNCH_TX" ] ||
      [ "$(cat "$(fm_task_set_lock_path "$STATE")/pid" 2>/dev/null)" != "$PPID" ]; then
-    fm_spawn_check_away_cap "$RELAUNCH"
+    fm_spawn_check_away_cap "$STATE" "$ID" "$KIND" "$RELAUNCH"
   fi
   MODE=$(fm_meta_get "$RELAUNCH_META" mode)
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)
@@ -9508,13 +9499,10 @@ if [ "$SPAWN_LANE_ADMISSION_LOCK_HELD" = 1 ]; then
   SPAWN_LANE_ADMISSION_LOCK_HELD=0
   fm_lock_release "$SPAWN_LANE_ADMISSION_LOCK" || true
 fi
-if [ "$SPAWN_TASK_SET_LOCK_HELD" = 1 ]; then
-  # The record is published, so this task is now part of the set a teardown
-  # enumerates and locks per task. The set lock is only needed across that
-  # publication.
-  SPAWN_TASK_SET_LOCK_HELD=0
-  fm_lock_release "$SPAWN_TASK_SET_LOCK"
-fi
+# The record is published, so this task is now part of the set a teardown
+# enumerates and locks per task. The set lock is only needed across that
+# publication.
+fm_spawn_release_task_set
 if [ "$KIND" != secondmate ]; then
   if [ "$RELAUNCH" -eq 0 ] && [ -f "$STATE/delegated/$ID.record" ] && [ ! -L "$STATE/delegated/$ID.record" ]; then
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-delegated.sh" retire --task "$ID" >/dev/null || exit 1
