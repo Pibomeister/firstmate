@@ -937,8 +937,9 @@ window_is_busy() {  # <window> <tail40>
 
 # watch_meta_values_into <out-var> <meta> <key>: what
 # `$(grep '^<key>=' <meta> | cut -d= -f2-)` captures, as one newline-joined
-# value with trailing newlines stripped, so a repeated key whose last values
-# are empty still reads as empty and takes the caller's default.
+# value with trailing newlines stripped as the substitution strips them, so a
+# repeated key whose values are all empty reads as empty and takes the caller's
+# default.
 watch_meta_values_into() {  # <out-var> <meta> <key>
   local __wmv_line __wmv_values='' __wmv_n=0
   {
