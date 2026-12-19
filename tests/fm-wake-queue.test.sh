@@ -426,6 +426,28 @@ test_drain_preserves_identical_p0_reopenings() {
   pass "drain presents identical P0 reopenings separately and acknowledges both"
 }
 
+# Stamp <state>/.last-heartbeat at the watcher's own clock so a stall leg's
+# watcher never finds a heartbeat due. The stall fixtures fake only
+# `date +%s`. The watcher's builtin clock (fm_epoch_seconds_to) reads that fake
+# date on a bash without printf %(%s)T, such as macOS /bin/bash 3.2, and the
+# real clock elsewhere. A secondmate meta counts as open work, which caps the
+# heartbeat at 885 seconds, and a heartbeat mtime ahead of the watcher's clock
+# reads as due, so on such a bash the real-time stamp the watcher writes at
+# startup queued a heartbeat on every poll. Call it with the leg's PATH and
+# FM_FAKE_NOW_FILE, so the clock read is the one the watcher will make.
+seed_stall_watch_heartbeat() {  # <state-dir>
+  local now stamp
+  now=$(bash -c '. "$1" >/dev/null 2>&1 || exit 1; fm_epoch_seconds_to t; printf "%s" "$t"' \
+    _ "$ROOT/bin/fm-wake-lib.sh") || fail "could not read the watcher clock for the heartbeat seed"
+  case "$now" in ''|*[!0-9]*) fail "the watcher clock for the heartbeat seed is not an epoch: $now" ;; esac
+  if stamp=$(date -r "$now" +%Y%m%d%H%M.%S 2>/dev/null); then
+    :
+  else
+    stamp=$(date -d "@$now" +%Y%m%d%H%M.%S) || fail "could not format the heartbeat seed time"
+  fi
+  touch -t "$stamp" "$1/.last-heartbeat" || fail "could not seed the leg heartbeat stamp"
+}
+
 # Run one watcher leg of the foreign-stall case at fake time <now>. Each leg
 # waits on what the watcher observably did, never on a wall-clock budget: a
 # loaded machine can take seconds to reach the first poll, and a leg cut off
@@ -439,6 +461,7 @@ foreign_stall_watch_leg() {  # <dir> <leg> <now> [observation]
   marker="$dir/state/.secondmate-wake-progress-mate"
   stall="$dir/state/.secondmate-wake-stall-mate"
   printf '%s\n' "$now" > "$dir/now"
+  PATH="$dir/fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" seed_stall_watch_heartbeat "$dir/state"
   PATH="$dir/fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$dir/state" FM_FAKE_TMUX_WINDOW='firstmate:fm-mate' \
     FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_LIVENESS_SECS=99999999 \
@@ -647,7 +670,9 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
   # These legs pin wake-loop stall behavior only. A large cadence alone does
   # not suppress the first endpoint tick when its marker is absent; seed it so
   # every watcher launch and restart leaves the fixture endpoints untouched.
+  # The heartbeat stamp is seeded at the watcher's clock for the same reason.
   touch "$dir/state/.secondmate-liveness-tick"
+  seed_stall_watch_heartbeat "$dir/state"
   FM_SECONDMATE_LIVENESS_SECS=99999999 "$WATCH" >"$out" 2>"$err" &
   pid=$!
   case "$mode" in
@@ -1160,6 +1185,7 @@ SH
 
   printf '1002\n' > "$dir/now"
   touch "$state/.secondmate-liveness-tick"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" seed_stall_watch_heartbeat "$state"
   PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
     FM_FAKE_TMUX_CAPTURE="$fifo" FM_FAKE_CAPTURE_COUNT="$dir/captures" \
