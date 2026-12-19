@@ -1,0 +1,7 @@
+(default: the online CPU count, and at least 2), and a finished task frees
+its slot at once. A local task whose metadata, status log, busy record and
+generation (.busy-state, .busy-gen), turn-ended marker, recorded turn starts
+(turn-start marker, steer records, and the inbox doorbell's .ring-state),
+status classifier vocabulary, and FM_CREW_STATE_ settings are unchanged reuses
+its last completed observation for FM_SNAPSHOT_REUSE_SECS (default 30; 0 turns
+reuse off) and serves it while a detached refresh runs up to

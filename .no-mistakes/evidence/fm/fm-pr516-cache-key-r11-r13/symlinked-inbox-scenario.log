@@ -1,0 +1,6 @@
+pass 1 (no inbox) -> live reads so far: 1
+pass 2 (unchanged) -> live reads so far: 1
+pass 3 (inbox is a symlink to an empty dir) -> live reads so far: 2
+pass 4 (records added behind the symlinked inbox) -> live reads so far: 2
+pass 5 (real inbox dir created) -> live reads so far: 3
+pass 6 (real steer record added) -> live reads so far: 4

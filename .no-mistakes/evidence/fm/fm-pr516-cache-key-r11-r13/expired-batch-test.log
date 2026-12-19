@@ -1,0 +1,7 @@
+1..1
+ok - a lookup whose run batch expired reads the task live instead of matching an older verdict
+FM_TEST_COMPLETE
+
+real	0m8.947s
+user	0m1.466s
+sys	0m0.818s
