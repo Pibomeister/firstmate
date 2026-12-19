@@ -956,7 +956,7 @@ restart-command=/bin/true'
   assert_equals 0 "$(ledger_rows pasted-input key pending)" "a plain draft on the restart path gets no Enter: $(ledger | cut -f5-8)"
   assert_equals 1 "$(ledger_rows frozen restart pending)" "a plain draft still reaches the restart: $(ledger | cut -f5-8)"
   # The frozen restart's handoff; the dead holder it left gets restarts of its own.
-  handoff=$(ls "$H/data/watchdog/handoffs/"*.md | head -n 1)
+  handoff=$(find "$H/data/watchdog/handoffs" -maxdepth 1 -name '*.md' | LC_ALL=C sort | head -n 1)
   assert_grep "GAP: an unsent draft could not be read" "$handoff" "the handoff names the unproven draft"
 
   make_home $'> finish the summary\n  7% until auto-compact' 'restart=on
@@ -7639,11 +7639,13 @@ test_supervisor_failover_starts_for_a_primary_on_the_limit_picker() {
 # runs: a real descendant of this code root's watchdog pass. The home it asks
 # about has a real, harness-named lock owner, as a live primary does.
 test_supervisor_failover_handoff_authority_needs_the_watchdog_and_the_observed_owner() {
-  local owner start
+  local owner start standin
+  standin=$(fm_agent_standin "$TMP_ROOT/standin-bin") \
+    || { pass "SKIP: supervisor failover handoff authority (no agent stand-in survives here)"; return 0; }
   failover_home "$AUTOWAIT_SCREEN" 'supervisor-failover=on'
   transcript 100 "Working."
   mkdir -p "$H/auth/state" "$H/harness"
-  ln -s "$(command -v sleep)" "$H/harness/claude"
+  ln -s "$standin" "$H/harness/claude"
   "$H/harness/claude" "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 &
   owner=$!
   LOCK_PIDS="$LOCK_PIDS $owner"
