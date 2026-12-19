@@ -1,0 +1,14 @@
+6:observational caches: the parent-side remote-summary cache under
+7:FM_SNAPSHOT_CACHE_DIR, the home-local shared-observation lock and results that
+8:overlapping equivalent readers share, the per-task observation cache under
+9:state/.fleet-observation-cache, and the no-mistakes run status cache
+14:without worker observations or cross-home collection.
+32:FM_SNAPSHOT_CACHE_DIR used when the live read fails, is invalid, or consumes the
+33:budget. Every ledger and cached copy must declare the current hold-classifier
+35:home with neither a valid current ledger nor a valid current cached copy is
+40:observations and task rows run concurrently, up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY
+44:status classifier vocabulary, and FM_CREW_STATE_ settings are unchanged reuses
+45:its last completed observation for FM_SNAPSHOT_REUSE_SECS (default 30; 0 turns
+46:reuse off) and serves it while a detached refresh runs up to
+47:FM_SNAPSHOT_REUSE_MAX_SECS (default 120). A ship task reuses only when its
+50:an unchanged run; otherwise it reads live. Reused rows keep the observed_at of

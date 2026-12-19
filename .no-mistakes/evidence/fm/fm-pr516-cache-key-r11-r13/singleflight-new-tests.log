@@ -1,0 +1,5 @@
+ok - recorded turn starts and the classifier vocabulary each invalidate a stored reading
+ok - a steer or captain-pattern change before an overlapping request forces its own fresh observation
+ok - a status change before an overlapping request forces its own fresh serialized observation
+ok - a second output mode reuses the first mode's task observations, except an incomplete or unknown read
+rc=0

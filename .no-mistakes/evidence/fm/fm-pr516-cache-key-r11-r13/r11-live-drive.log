@@ -1,0 +1,10 @@
+== after (6f490958)
+pass 1:                     ["paused","2026-12-19T16:10:17Z"]
+pass 2 (unchanged):         ["paused","2026-12-19T16:10:17Z"]
+pass 3 (after .turn-start): ["paused","2026-12-19T16:10:23Z"]
+pass 4 (after steer .msg):  ["paused","2026-12-19T16:10:25Z"]
+== before (094a3ff9)
+pass 1:                     ["paused","2026-12-19T16:10:26Z"]
+pass 2 (unchanged):         ["paused","2026-12-19T16:10:26Z"]
+pass 3 (after .turn-start): ["paused","2026-12-19T16:10:26Z"]
+pass 4 (after steer .msg):  ["paused","2026-12-19T16:10:26Z"]

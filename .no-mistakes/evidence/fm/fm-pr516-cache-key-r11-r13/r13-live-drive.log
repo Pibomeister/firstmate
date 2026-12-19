@@ -1,0 +1,12 @@
+== after (6f490958)
+crew-state default: state: unknown · source: none · no current-state source available
+crew-state holding: state: paused · source: status-log · waiting on captain
+snapshot verb=holding:  ["paused","2026-12-19T16:09:51Z"]
+snapshot default verb:  ["unknown","2026-12-19T16:09:54Z"]
+snapshot verb=holding:  ["paused","2026-12-19T16:09:57Z"]
+== before (094a3ff9)
+crew-state default: state: unknown · source: none · no current-state source available
+crew-state holding: state: paused · source: status-log · waiting on captain
+snapshot verb=holding:  ["paused","2026-12-19T16:09:58Z"]
+snapshot default verb:  ["paused","2026-12-19T16:09:58Z"]
+snapshot verb=holding:  ["paused","2026-12-19T16:09:58Z"]
