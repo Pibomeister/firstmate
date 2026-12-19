@@ -64,6 +64,10 @@ export FM_HEARTBEAT_BIN=true
 # is not a directory reads as absent. A case that verifies a level sets its own.
 export FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
 
+# Keep the watcher's heartbeat off the developer's real ak learn health record.
+# tests/fm-watch-ak-learn.test.sh names its own fixture directory.
+export FM_AK_LEARN_DIR=
+
 # Clear the task-worker marker bin/fm-spawn.sh exports into ship and scout
 # panes. This suite builds git-init fixture repositories whose primary checkout
 # it runs a copied bin/fm-test-run.sh in, and that runner refuses the primary

@@ -459,7 +459,7 @@ family_for_basename_var() {
     fm-watch-triage.test.sh|fm-watch-triage-pause.test.sh|fm-watch-triage-wedge-defer.test.sh|fm-watch-triage-fork.test.sh|fm-task-inbox.test.sh|fm-watch-inbox-recovery.test.sh|\
     fm-watcher-lock.test.sh|fm-inactive-reconcile.test.sh|fm-pr-behind.test.sh|fm-watch-wedge-cap.test.sh|\
     fm-watch-wedge-cap-unconfigured-parity.test.sh|fm-supervision-bounds.test.sh|fm-watcher-replacement.test.sh|\
-    fm-watch-dispatch-record.test.sh)
+    fm-watch-dispatch-record.test.sh|fm-watch-ak-learn.test.sh)
       REPLY_FAMILY=watcher-wake-lock
       ;;
     fm-afk-inject-herdr-e2e.test.sh|fm-afk-launch.test.sh|fm-backend-autodetect-smoke.test.sh|\
@@ -1304,6 +1304,7 @@ tests/fm-bug-bot-handoff.test.sh 15000
 tests/fm-delegated.test.sh 160000
 tests/fm-dispatch-record.test.sh 44781
 tests/fm-watch-dispatch-record.test.sh 41145
+tests/fm-watch-ak-learn.test.sh 20000
 tests/fm-orca-board.test.sh 5000
 tests/fm-enumeration-completeness.test.sh 5000
 tests/fm-failover-live-e2e.test.sh 5000
