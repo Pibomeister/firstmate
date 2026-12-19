@@ -203,8 +203,272 @@ test_blank_identity_value_refuses() {
   pass 'a review file with a blank or space-only required value refuses the merge'
 }
 
+check_cross_host() {  # <home> <target> <head> <pr-body> <commit-sha> <commit-name> <commit-email> [commit-msg] [meta]
+  FM_HOME="$1" bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    if fm_review_file_check_cross_host "$2" "$3" "$4" "$5" "$6" "$7" "${8-}" "${9-}"; then
+      printf "ok %s\n" "$FM_REVIEW_FILE_PROOF"
+    else
+      printf "refused %s\n" "$FM_REVIEW_FILE_REFUSAL"
+      exit 1
+    fi' _ "$ROOT" "$2" "$3" "$4" "$5" "$6" "$7" "${8-}" "${9-}"
+}
+
+make_author_block() {  # <head> <tool> <model> <seat> <commit-name> <commit-email> [host] [task-id]
+  bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    fm_author_record_format "$2" "$3" "$4" "$5" "$6" "$7" "${8-}" "${9-}"' \
+    _ "$ROOT" "$1" "$2" "$3" "$4" "$5" "$6" "${7-}" "${8-}"
+}
+
+expect_cross_host_refused() {  # <label> <pattern> <check_cross_host args...>
+  local label=$1 pattern=$2 out rc=0
+  shift 2
+  out=$(check_cross_host "$@") || rc=$?
+  expect_code 1 "$rc" "$label: cross-host check should refuse ($out)"
+  assert_contains "$out" "$pattern" "$label: refusal did not match expected reason"
+}
+
+expect_cross_host_ok() {  # <label> <check_cross_host args...>
+  local label=$1 out rc=0
+  shift
+  out=$(check_cross_host "$@") || rc=$?
+  expect_code 0 "$rc" "$label: cross-host check should pass ($out)"
+}
+
+test_cross_host_three_way_proof_passes_without_local_meta() {
+  local home="$TMP_ROOT/cross-host-ok" block body crlf_body
+  mkdir -p "$home/data"
+  block=$(make_author_block "$HEAD_A" agy gemini-neon-high agy:default \
+    "Eduardo Picazo" "edy7picazo@gmail.com" beelink fm-author-record-1218) \
+    || fail 'cross-host-ok: fm_author_record_format failed'
+  body=$'## Summary\nCross-host PR.\n\n'"$block"
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Eduardo Picazo" "commit_author_email=EDY7PICAZO@GMAIL.COM" >/dev/null
+  expect_cross_host_ok cross-host-ok "$home" "$URL" "$HEAD_A" "$body" \
+    "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com" "feat: cross-host change"
+  # CRLF PR bodies (as GitHub API returns) also verify cleanly.
+  crlf_body=$(printf '%s\n' "$body" | sed 's/$/\r/')
+  expect_cross_host_ok cross-host-crlf "$home" "$URL" "$HEAD_A" "$crlf_body" \
+    "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+  # APPROVE-WITH-NONBLOCKING also passes.
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    verdict=APPROVE-WITH-NONBLOCKING \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+  expect_cross_host_ok cross-host-nonblocking "$home" "$URL" "$HEAD_A" "$body" \
+    "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+  pass 'cross-host three-way verification passes without a local task record'
+}
+
+test_cross_host_never_trusts_pr_body_alone() {
+  local home="$TMP_ROOT/cross-host-body-only" block body
+  mkdir -p "$home/data"
+  block=$(make_author_block "$HEAD_A" agy gemini-neon-high agy:default \
+    "Eduardo Picazo" "edy7picazo@gmail.com")
+  body=$'PR description\n\n'"$block"
+  # No saved review file: PR body alone must refuse.
+  expect_cross_host_refused no-review-file 'no exact-head non-author review file exists' \
+    "$home" "$URL" "$HEAD_A" "$body" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+  # Saved review file missing commit_author_name/commit_author_email must refuse.
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default >/dev/null
+  expect_cross_host_refused review-missing-commit-name 'names no commit_author_name' \
+    "$home" "$URL" "$HEAD_A" "$body" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Eduardo Picazo" >/dev/null
+  expect_cross_host_refused review-missing-commit-email 'names no commit_author_email' \
+    "$home" "$URL" "$HEAD_A" "$body" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+  pass 'cross-host verification never trusts the PR body alone without a commit-bound review file'
+}
+
+test_cross_host_rejects_spoofed_pr_body_and_commit_mismatches() {
+  local home="$TMP_ROOT/cross-host-spoof" block body spoof_block spoof_body dup_body unclosed_body
+  mkdir -p "$home/data"
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+
+  # Missing PR author block refuses.
+  expect_cross_host_refused missing-block 'contains no fm-author-record-v1 block' \
+    "$home" "$URL" "$HEAD_A" "Just prose, no author block." \
+    "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+
+  # Multiple fm-author-record-v1 blocks (injection attack) refuse.
+  block=$(make_author_block "$HEAD_A" agy gemini-neon-high agy:default \
+    "Eduardo Picazo" "edy7picazo@gmail.com")
+  spoof_block=$(make_author_block "$HEAD_A" claude claude-opus claude:default \
+    "Eduardo Picazo" "edy7picazo@gmail.com")
+  dup_body="$block"$'\n\n'"$spoof_block"
+  expect_cross_host_refused duplicate-block 'contains multiple fm-author-record-v1 blocks' \
+    "$home" "$URL" "$HEAD_A" "$dup_body" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+
+  # Unclosed block refuses.
+  unclosed_body=$'<!-- fm-author-record-v1\nformat=fm-author-record-v1\nhead='"$HEAD_A"
+  expect_cross_host_refused unclosed-block 'unclosed fm-author-record-v1 block' \
+    "$home" "$URL" "$HEAD_A" "$unclosed_body" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+
+  # PR body binds stale/other head.
+  spoof_block=$(make_author_block "$HEAD_B" agy gemini-neon-high agy:default \
+    "Eduardo Picazo" "edy7picazo@gmail.com")
+  expect_cross_host_refused stale-pr-head "binds head \"$HEAD_B\", not the merge's expected head $HEAD_A" \
+    "$home" "$URL" "$HEAD_A" "$spoof_block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+
+  # Live commit SHA disagrees with merge head.
+  expect_cross_host_refused wrong-commit-sha "is for \"$HEAD_B\", not the merge's expected head $HEAD_A" \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_B" "Eduardo Picazo" "edy7picazo@gmail.com"
+
+  # PR body commit author disagrees with live commit author.
+  spoof_block=$(make_author_block "$HEAD_A" agy gemini-neon-high agy:default \
+    "Other Person" "other@example.invalid")
+  expect_cross_host_refused commit-author-mismatch 'but commit '"$HEAD_A"' is authored by "Eduardo Picazo <edy7picazo@gmail.com>"' \
+    "$home" "$URL" "$HEAD_A" "$spoof_block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+
+  # PR body author_tool/model/seat disagrees with saved review file.
+  spoof_block=$(make_author_block "$HEAD_A" claude claude-opus claude:default \
+    "Eduardo Picazo" "edy7picazo@gmail.com")
+  expect_cross_host_refused body-vs-review-tool 'but the cross-host PR author record names claude' \
+    "$home" "$URL" "$HEAD_A" "$spoof_block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+
+  # Saved review file commit author disagrees with live commit author.
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Wrong Author" "commit_author_email=wrong@example.invalid" >/dev/null
+  expect_cross_host_refused review-commit-mismatch 'names commit author "Wrong Author <wrong@example.invalid>"' \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+
+  # PR body author_seat prefix mismatching author_tool refuses.
+  spoof_body=$'<!-- fm-author-record-v1\nformat=fm-author-record-v1\nhead='"$HEAD_A"$'\nauthor_tool=agy\nauthor_model=gemini-neon-high\nauthor_seat=codex:default\ncommit_author_name=Eduardo Picazo\ncommit_author_email=edy7picazo@gmail.com\n-->'
+  expect_cross_host_refused seat-tool-mismatch 'does not match author_tool "agy"' \
+    "$home" "$URL" "$HEAD_A" "$spoof_body" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+
+  # Self-review where reviewer model/seat matches PR author record refuses.
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=agy model=gemini-neon-high seat=agy:other \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+  expect_cross_host_refused self-review-model "is the author's model" \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+
+  # Unnamed author_model in PR body forces reviewer on another tool.
+  spoof_block=$(make_author_block "$HEAD_A" agy default agy:default \
+    "Eduardo Picazo" "edy7picazo@gmail.com")
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=agy model=gemini-other seat=agy:other \
+    author_tool=agy author_model=default author_seat=agy:default \
+    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+  expect_cross_host_refused unnamed-author-same-tool 'a reviewer on another tool than the author' \
+    "$home" "$URL" "$HEAD_A" "$spoof_block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com"
+
+  pass 'spoofed PR bodies, head mismatches, commit-author mismatches, and self-reviews refuse'
+}
+
+test_cross_host_rejects_commit_ai_identity_and_trailer_contradictions() {
+  local home="$TMP_ROOT/cross-host-commit-contradict" block msg
+  mkdir -p "$home/data"
+  block=$(make_author_block "$HEAD_A" codex gpt-5.4 codex:default \
+    "Claude" "noreply@anthropic.com")
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=claude model=claude-opus seat=claude:default \
+    author_tool=codex author_model=gpt-5.4 author_seat=codex:default \
+    "commit_author_name=Claude" "commit_author_email=noreply@anthropic.com" >/dev/null
+  # Live commit author is Claude <noreply@anthropic.com>, contradicting claimed author_tool=codex.
+  expect_cross_host_refused ai-commit-author 'identifies tool "claude", contradicting' \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Claude" "noreply@anthropic.com"
+
+  # Human commit author with contradicting AI Co-Authored-By trailer refuses.
+  block=$(make_author_block "$HEAD_A" codex gpt-5.4 codex:default \
+    "Eduardo Picazo" "edy7picazo@gmail.com")
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=claude model=claude-opus seat=claude:default \
+    author_tool=codex author_model=gpt-5.4 author_seat=codex:default \
+    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+  msg=$'feat: something\n\nCo-Authored-By: Claude <noreply@anthropic.com>'
+  expect_cross_host_refused ai-coauthor-trailer 'co-author trailer identifies tool "claude", contradicting' \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com" "$msg"
+
+  # Explicit FM-Author-* commit trailers contradicting PR body refuse.
+  msg=$'feat: something\n\nFM-Author-Tool: claude\nFM-Author-Model: claude-opus\nFM-Author-Seat: claude:default'
+  expect_cross_host_refused fm-trailer-tool 'FM-Author-Tool names "claude", contradicting' \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com" "$msg"
+
+  msg=$'feat: something\n\nFM-Author-Tool: codex\nFM-Author-Model: gpt-4o\nFM-Author-Seat: codex:default'
+  expect_cross_host_refused fm-trailer-model 'FM-Author-Model names "gpt-4o", contradicting' \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com" "$msg"
+
+  msg=$'feat: something\n\nFM-Author-Tool: codex\nFM-Author-Model: gpt-5.4\nFM-Author-Seat: codex:work'
+  expect_cross_host_refused fm-trailer-seat 'FM-Author-Seat names "codex:work", contradicting' \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com" "$msg"
+
+  msg=$'feat: something\n\nFM-Author-Tool: codex\nFM-Author-Tool: claude'
+  expect_cross_host_refused fm-trailer-dup 'names FM-Author-Tool twice' \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com" "$msg"
+
+  # Matching FM-Author-* trailers pass.
+  msg=$'feat: something\n\nFM-Author-Tool: codex\nFM-Author-Model: gpt-5.4\nFM-Author-Seat: codex:default'
+  expect_cross_host_ok fm-trailer-match "$home" "$URL" "$HEAD_A" "$block" \
+    "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com" "$msg"
+
+  pass 'commit author AI identities and FM-Author-* trailers catch PR body spoofing'
+}
+
+test_cross_host_cannot_override_local_meta_and_upsert_is_idempotent() {
+  local home="$TMP_ROOT/cross-host-local-meta" block body_file updated block2
+  mkdir -p "$home/state" "$home/data"
+  fm_write_meta "$home/state/task-r.meta" kind=ship harness=claude model=claude-opus
+  block=$(make_author_block "$HEAD_A" agy gemini-neon-high agy:default \
+    "Eduardo Picazo" "edy7picazo@gmail.com")
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+  # Local meta names claude; PR body claims agy -> must refuse.
+  expect_cross_host_refused local-meta-mismatch 'but the local task record names claude' \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com" "" "$home/state/task-r.meta"
+
+  # Local tracking meta without harness= defers to cross-host proof cleanly.
+  fm_write_meta "$home/state/task-track.meta" kind=ship mode=no-mistakes
+  expect_cross_host_ok tracking-meta-no-harness \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Eduardo Picazo" "edy7picazo@gmail.com" "" "$home/state/task-track.meta"
+
+  # fm_author_record_upsert_body appends once and replaces cleanly in place.
+  body_file="$home/body.md"
+  printf '## Intent\nKeep this prose.\n' > "$body_file"
+  updated=$(bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    fm_author_record_upsert_body "$2" "$3"' _ "$ROOT" "$body_file" "$block") \
+    || fail 'upsert-append failed'
+  printf '%s\n' "$updated" > "$body_file"
+  assert_grep 'Keep this prose.' "$body_file" 'upsert dropped existing PR prose'
+  assert_grep "head=$HEAD_A" "$body_file" 'upsert did not append author record'
+  block2=$(make_author_block "$HEAD_B" agy gemini-neon-high agy:default \
+    "Eduardo Picazo" "edy7picazo@gmail.com")
+  updated=$(bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    fm_author_record_upsert_body "$2" "$3"' _ "$ROOT" "$body_file" "$block2") \
+    || fail 'upsert-replace failed'
+  printf '%s\n' "$updated" > "$body_file"
+  assert_grep 'Keep this prose.' "$body_file" 'upsert replace dropped prose'
+  assert_grep "head=$HEAD_B" "$body_file" 'upsert did not update head'
+  assert_no_grep "head=$HEAD_A" "$body_file" 'upsert left stale head behind'
+  pass 'cross-host proof never overrides a local task author and body upsert is idempotent'
+}
+
 fm_test_run test_approving_non_author_file_passes test_missing_file_refuses \
   test_other_head_refuses test_same_model_or_seat_refuses \
   test_author_fields_must_match_the_task_record test_block_and_malformed_files_refuse \
   test_local_target_uses_its_own_path test_unnamed_author_model_needs_another_tool \
-  test_malformed_reviewer_seat_refuses test_blank_identity_value_refuses
+  test_malformed_reviewer_seat_refuses test_blank_identity_value_refuses \
+  test_cross_host_three_way_proof_passes_without_local_meta \
+  test_cross_host_never_trusts_pr_body_alone \
+  test_cross_host_rejects_spoofed_pr_body_and_commit_mismatches \
+  test_cross_host_rejects_commit_ai_identity_and_trailer_contradictions \
+  test_cross_host_cannot_override_local_meta_and_upsert_is_idempotent

@@ -21,6 +21,7 @@ Tell the captain the PR's full `https://...` URL copied from the worker's ready 
 A captain instruction to merge is explicit authority; `yolo` is the only standing routine merge authority.
 Authority alone never merges: `bin/fm-pr-merge.sh`, `bin/fm-merge-local.sh`, and `bin/fm-self-land.sh` each refuse a head with no exact-head non-author review saved first, and [`bin/fm-review-file-lib.sh`](../../../bin/fm-review-file-lib.sh) owns that rule and its review file, the only proof of that review.
 Before any merge, a reviewer whose model and seat differ from the author's saves that review file for the exact head; it names the reviewer's tool and model, the author, the exact head SHA, and the verdict, and the library header owns its path and keys.
+For a pull or merge request authored on another host, record its `fm-author-record-v1` provenance block with `bin/fm-pr-author.sh`, verify it against the live head commit, and merge with `bin/fm-pr-merge.sh --cross-host <PR url>` once the exact-head cross-host review file is saved; the PR body alone is never trusted.
 Until that file exists, every merge of that head is refused.
 When `bin/fm-merge-review.sh covers <PR url>` exits 0, this home requires the two-model merge review for that repository ([`docs/configuration.md`](../../../docs/configuration.md) "Merge review").
 Never run that review, a test, a build, or a verification step in the supervisor session, and never read the full reviews into it.
