@@ -910,7 +910,6 @@ def _build_tasks_list(manifest: dict) -> list:
     state_dir = manifest["state"]
     data_dir = manifest["data"]
     task_dir = manifest["task_dir"]
-    observed_at = manifest["observed_at"]
     tasks = []
 
     for item in manifest["tasks"]:
@@ -999,9 +998,14 @@ def _build_tasks_list(manifest: dict) -> list:
                 "return_channel_note": None,
             }
 
+        observed_at, freshness = manifest["observed_at"], "fresh"
+        observation = os.path.join(task_dir, f"{tid}.observed")
+        if os.path.isfile(observation):
+            with open(observation, encoding="utf-8") as stamp:
+                observed_at, freshness = stamp.readline().rstrip("\n").split("\t")
         cs_out = dict(current_state)
         cs_out["observed_at"] = observed_at
-        cs_out["freshness"] = "fresh"
+        cs_out["freshness"] = freshness
 
         row = {
             "id": tid,
@@ -1029,7 +1033,7 @@ def _build_tasks_list(manifest: dict) -> list:
                 "agent_alive": agent_alive,
                 "status": ep_status,
                 "observed_at": observed_at,
-                "freshness": "fresh",
+                "freshness": freshness,
             },
             "pr": {
                 "url": pr if pr else None,

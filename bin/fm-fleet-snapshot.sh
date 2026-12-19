@@ -171,6 +171,7 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 BACKLOG="$DATA/backlog.md"
 SNAPSHOT_NOW=${FM_SNAPSHOT_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+SNAPSHOT_REUSE_CLOCK=$(date +%s)
 if [ -n "${FM_SNAPSHOT_NOW_EPOCH:-}" ]; then
   SNAPSHOT_EPOCH=$FM_SNAPSHOT_NOW_EPOCH
 else
@@ -1072,18 +1073,19 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 # even when a caller pins FM_SNAPSHOT_NOW.
 SNAPSHOT_REUSE_DIR="$STATE/.fleet-observation-cache"
 SNAPSHOT_REUSE_LOCK="$SNAPSHOT_REUSE_DIR/.revalidate.lock"
-# Reuse windows run on the real clock even when a caller pins FM_SNAPSHOT_NOW.
-if [ -n "${FM_SNAPSHOT_NOW:-}${FM_SNAPSHOT_NOW_EPOCH:-}" ]; then
-  SNAPSHOT_REUSE_CLOCK=$(date +%s)
-else
-  SNAPSHOT_REUSE_CLOCK=$SNAPSHOT_EPOCH
-fi
 
 snapshot_observation_key() {  # <captured-meta> <id> <captured-status>
+  local wt kind branch='' head=''
+  fm_meta_get_into kind "$1" kind
+  if [ "${kind:-ship}" = ship ]; then
+    fm_meta_get_into wt "$1" worktree
+    FM_GIT_PRELOAD_FILE=$SNAPSHOT_GIT_PRELOAD_FILE fm_nm_worktree_git_preloaded_into "$wt" branch head || return 1
+    [ -n "$branch" ] && [ -n "$head" ] || return 1
+  fi
   perl -MDigest::MD5 -e '
-    my ($root, $id, $meta, $status, $turn, $runs) = @ARGV;
+    my ($root, $id, $meta, $status, $turn, $runs, $branch, $head) = @ARGV;
     my $d = Digest::MD5->new;
-    $d->add("v1\0$root\0$id\0");
+    $d->add("v2\0$root\0$id\0$branch\0$head\0");
     for my $f ($meta, $status) {
       if (open(my $h, "<", $f)) { binmode $h; $d->addfile($h); $d->add("\0present\0"); }
       else { $d->add("\0absent\0"); }
@@ -1109,30 +1111,34 @@ snapshot_observation_key() {  # <captured-meta> <id> <captured-status>
       grep { /^FM_CREW_STATE_/ && $_ ne "FM_CREW_STATE_NM_DAEMON_OVERRIDE" } keys %ENV));
     print $d->hexdigest;
   ' "$SCRIPT_DIR" "$2" "$1" "$3" "$STATE/$2.turn-ended" \
-    "${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_NM_BATCH_DIR/$2}" 2>/dev/null
+    "${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_NM_BATCH_DIR/$2}" "$branch" "$head" 2>/dev/null
 }
 
 # Sets reuse_verdict (fresh|stale|miss), and on a hit writes <current-file> and
 # sets endpoint_exists, agent_alive, and reuse_observed in the caller.
 snapshot_reuse_lookup() {  # <key> <id> <current-file>
-  local key=$1 id=$2 current_file=$3 entry schema epoch iso entry_key exists alive age
+  local key=$1 id=$2 current_file=$3 entry schema epoch iso entry_key exists alive age now token
   reuse_verdict=miss
   entry="$SNAPSHOT_REUSE_DIR/$id.obs"
   [ -f "$entry" ] && [ ! -L "$entry" ] || return 0
   {
-    IFS=$'\t' read -r schema epoch iso entry_key || return 0
+    IFS=$'\t' read -r schema epoch iso entry_key token || return 0
     IFS=$'\t' read -r exists alive || return 0
     cat > "$current_file.reuse" || return 0
   } < "$entry"
-  [ "$schema" = fm-fleet-observation.v1 ] && [ "$entry_key" = "$key" ] && [ -s "$current_file.reuse" ] \
+  [ "$schema" = fm-fleet-observation.v2 ] && [ -n "$token" ] && [ "$entry_key" = "$key" ] && [ -s "$current_file.reuse" ] \
     || { rm -f -- "$current_file.reuse"; return 0; }
   case "$epoch" in ''|*[!0-9]*) rm -f -- "$current_file.reuse"; return 0 ;; esac
   case "$exists" in true|false|null) ;; *) rm -f -- "$current_file.reuse"; return 0 ;; esac
   case "$alive" in ''|*[!a-z_]*) rm -f -- "$current_file.reuse"; return 0 ;; esac
-  age=$((SNAPSHOT_REUSE_CLOCK - 10#$epoch))
-  if [ "$age" -lt -5 ] || [ "$age" -gt "$FM_SNAPSHOT_REUSE_MAX_SECS" ]; then
+  now=$(date +%s) || return 0
+  age=$((now - 10#$epoch))
+  if [ "$age" -lt 0 ] || [ "$age" -gt "$FM_SNAPSHOT_REUSE_MAX_SECS" ]; then
     rm -f -- "$current_file.reuse"
     return 0
+  fi
+  if [ "$age" -gt "$FM_SNAPSHOT_REUSE_SECS" ]; then
+    printf '%s\t%s\n' "$key" "$token" > "$SNAPSHOT_TASK_DIR/$id.selected" || return 0
   fi
   mv -f -- "$current_file.reuse" "$current_file" || return 0
   endpoint_exists=$exists
@@ -1148,11 +1154,38 @@ snapshot_reuse_lookup() {  # <key> <id> <current-file>
 # A live read replaces the task's entry. One that cannot be kept removes it, so
 # no later pass serves an older observation this read contradicts.
 snapshot_reuse_store() {  # <key> <id> <epoch> <iso> <current-file> <endpoint-exists> <agent-alive>
-  snapshot_reuse_write "$@" || rm -f -- "$SNAPSHOT_REUSE_DIR/$2.obs"
+  local tmp='' selected=''
+  if [ -n "${SNAPSHOT_REUSE_FORCE_LIVE:-}" ]; then
+    selected="$SNAPSHOT_TASK_DIR/$2.selected"
+  fi
+  snapshot_reuse_stage "$@" || tmp=''
+  snapshot_reuse_publish "$2" "$tmp" "$selected" "$1"
 }
 
-snapshot_reuse_write() {  # <key> <id> <epoch> <iso> <current-file> <endpoint-exists> <agent-alive>
-  local tmp
+snapshot_reuse_publish() {
+  local tmp=${2:-}
+  [ -d "$SNAPSHOT_REUSE_DIR" ] && [ ! -L "$SNAPSHOT_REUSE_DIR" ] || return 0
+  perl -MFcntl=:flock -e '
+    my ($dir, $id, $tmp, $selected, $key) = @ARGV;
+    open my $lock, "<", $dir or exit 1;
+    flock $lock, LOCK_EX or exit 1;
+    my $entry = "$dir/$id.obs";
+    if ($selected ne "") {
+      open my $s, "<", $selected or exit 1;
+      my $expected = <$s>;
+      exit 1 unless defined $expected && index($expected, "$key\t") == 0;
+      exit 1 unless -f $entry && ! -l $entry;
+      open my $h, "<", $entry or exit 1;
+      my $header = <$h>;
+      exit 1 unless defined $header && (split /\t/, $header, 4)[3] eq $expected;
+    }
+    exit 0 if $tmp ne "" && rename $tmp, $entry;
+    unlink $entry;
+    exit 1 if $tmp ne "";
+  ' "$SNAPSHOT_REUSE_DIR" "$1" "$tmp" "${3:-}" "${4:-}" || { [ -z "$tmp" ] || rm -f -- "$tmp"; }
+}
+
+snapshot_reuse_stage() {  # <key> <id> <epoch> <iso> <current-file> <endpoint-exists> <agent-alive>
   [ -n "$3" ] || return 1
   case "$(< "$5")" in
     '{"state":"unknown",'*) return 1 ;;
@@ -1162,8 +1195,7 @@ snapshot_reuse_write() {  # <key> <id> <epoch> <iso> <current-file> <endpoint-ex
   (umask 077; mkdir -p -- "$SNAPSHOT_REUSE_DIR") 2>/dev/null || return 1
   [ -d "$SNAPSHOT_REUSE_DIR" ] && [ ! -L "$SNAPSHOT_REUSE_DIR" ] || return 1
   tmp=$(umask 077; mktemp "$SNAPSHOT_REUSE_DIR/.obs.XXXXXX" 2>/dev/null) || return 1
-  if { printf 'fm-fleet-observation.v1\t%s\t%s\t%s\n%s\t%s\n' "$3" "$4" "$1" "$6" "$7"; cat -- "$5"; } > "$tmp" 2>/dev/null \
-    && mv -f -- "$tmp" "$SNAPSHOT_REUSE_DIR/$2.obs" 2>/dev/null; then
+  if { printf 'fm-fleet-observation.v2\t%s\t%s\t%s\t%s\n%s\t%s\n' "$3" "$4" "$1" "${tmp##*/}" "$6" "$7" && cat -- "$5"; } > "$tmp" 2>/dev/null; then
     return 0
   fi
   rm -f -- "$tmp"
@@ -1187,6 +1219,10 @@ snapshot_reuse_revalidate() {
     [ "$freshness" = stale ] || continue
     stale[${#stale[@]}]=$id
     metas[${#metas[@]}]=$file
+    metas[${#metas[@]}]="$SNAPSHOT_TASK_DIR/$id.selected"
+    if [ -f "$SNAPSHOT_TASK_DIR/$id.status" ]; then
+      metas[${#metas[@]}]="$SNAPSHOT_TASK_DIR/$id.status"
+    fi
     for file in "${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_NM_BATCH_DIR/$id}".* \
       "${SNAPSHOT_TMUX_TAIL40_DIR:+$SNAPSHOT_TMUX_TAIL40_DIR/$id}".tail40*; do
       case "$file" in /*) [ ! -f "$file" ] || batched[${#batched[@]}]=$file ;; esac
@@ -1196,7 +1232,7 @@ snapshot_reuse_revalidate() {
   [ ! -f "$SNAPSHOT_REUSE_LOCK/pid" ] || IFS= read -r holder < "$SNAPSHOT_REUSE_LOCK/pid" || true
   ! fm_lock_holder_alive "$SNAPSHOT_REUSE_LOCK" "$holder" || return 0
   work=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-fleet-revalidate.XXXXXX") || return 0
-  if ! (umask 077; mkdir "$work/batched") || ! cp -- "${metas[@]}" "$work/" \
+  if ! (umask 077; mkdir "$work/batched") || ! cp -p -- "${metas[@]}" "$work/" \
     || { [ "${#batched[@]}" -gt 0 ] && ! cp -- "${batched[@]}" "$work/batched/"; } \
     || { [ -n "$SNAPSHOT_TMUX_PANES_FILE" ] && ! cp -- "$SNAPSHOT_TMUX_PANES_FILE" "$work/tmux-panes.list"; } \
     || { [ -n "$SNAPSHOT_GIT_PRELOAD_FILE" ] && ! cp -- "$SNAPSHOT_GIT_PRELOAD_FILE" "$work/git-heads.tsv"; }; then
@@ -1256,7 +1292,7 @@ snapshot_reuse_prune() {
     id=${entry##*/}
     case "$id" in
       .obs.*) [ ! "$entry" -ot "$SNAPSHOT_TASK_DIR" ] || rm -f -- "$entry" ;;
-      *) [ ! -f "$entry" ] || [ -e "$STATE/${id%.obs}.meta" ] || rm -f -- "$entry" ;;
+      *) [ ! -f "$entry" ] || [ -e "$STATE/${id%.obs}.meta" ] || snapshot_reuse_publish "${id%.obs}" ;;
     esac
   done
 }
@@ -1275,7 +1311,7 @@ prefetch_task_observations() {  # <meta> <id>
   report_capture="$SNAPSHOT_TASK_DIR/$id.report"
 
   snapshot_task_generation_is_current "$meta" "$id" || generation_current=0
-  if [ "$generation_current" = 1 ]; then
+  if [ "$generation_current" = 1 ] && [ -z "${SNAPSHOT_REUSE_FORCE_LIVE:-}" ]; then
     snapshot_capture_optional "$status_log" "$status_capture" || current_rc=1
     snapshot_mark_optional_present "$report_path" "$report_capture" || current_rc=1
   fi
@@ -1357,7 +1393,7 @@ EOF_PROBE
     agent_alive=unknown
   fi
   printf 'endpoint_exists=%s\nagent_alive=%s\n' "$endpoint_exists" "$agent_alive" > "$endpoint_file" || current_rc=1
-  if [ "$reuse_verdict" = miss ] && [ -n "$reuse_key" ]; then
+  if [ -n "$current_pid" ] && { [ -n "$reuse_key" ] || [ -f "$SNAPSHOT_REUSE_DIR/$id.obs" ]; }; then
     [ "$current_rc" -eq 0 ] && snapshot_task_generation_is_current "$meta" "$id" || observe_epoch=
     snapshot_reuse_store "$reuse_key" "$id" "$observe_epoch" "$observe_iso" "$current_file" "$endpoint_exists" "$agent_alive"
   fi

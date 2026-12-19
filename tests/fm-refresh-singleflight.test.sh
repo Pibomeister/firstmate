@@ -316,6 +316,51 @@ SH
   pass "an endpoint probe that exits cleanly with no answer is reported unknown and never reused"
 }
 
+test_snapshot_refresh_respects_newer_observations() {
+  local fixture_home="$TMP_ROOT/refresh-race" mirror="$TMP_ROOT/refresh-race-code" id i=0
+  local cache="$fixture_home/state/.fleet-observation-cache"
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_HOME/entries"
+if [ "${SLOW_REFRESH:-}" = 1 ]; then
+  echo started > "$FM_HOME/$1.started"
+  while [ ! -e "$FM_HOME/release" ]; do sleep 0.05; done
+  if [ "$1" = failed ]; then
+    printf 'state: unknown · source: backend · gone\n'
+    exit 0
+  fi
+fi
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  for id in failed succeeded; do
+    printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/$id.meta"
+  done
+  FM_HOME="$fixture_home" "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "initial snapshot failed"
+  sleep 2
+  SLOW_REFRESH=1 FM_HOME="$fixture_home" FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=2 FM_SNAPSHOT_REUSE_SECS=1 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "stale snapshot failed"
+  for id in failed succeeded; do
+    wait_for_entry "$fixture_home/$id.started"
+    printf 'paused: newer evidence\n' > "$fixture_home/state/$id.status"
+  done
+  FM_HOME="$fixture_home" "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "newer snapshot failed"
+  : > "$fixture_home/release"
+  while { [ -e "$cache/.revalidate.lock" ] || [ -L "$cache/.revalidate.lock" ]; } && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+  [ ! -e "$cache/.revalidate.lock" ] && [ ! -L "$cache/.revalidate.lock" ] || fail "refresh did not finish"
+  : > "$fixture_home/entries"
+  FM_HOME="$fixture_home" "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "follow-up snapshot failed"
+  [ ! -s "$fixture_home/entries" ] || fail "an older refresh displaced newer observations for $(cat "$fixture_home/entries")"
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=0 "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "live bypass failed"
+  : > "$fixture_home/entries"
+  FM_HOME="$fixture_home" "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "post-bypass snapshot failed"
+  [ "$(sort "$fixture_home/entries" | tr '\n' ' ')" = "failed succeeded " ] || fail "a bypass left earlier evidence reusable"
+  pass "neither successful nor failed refreshes displace newer observations"
+}
+
 # Past the fresh window and inside the hard bound, an unchanged task's
 # observation is served at once (labelled stale) while one detached refresh
 # replaces it; past the hard bound it is observed again inline.
@@ -798,6 +843,7 @@ else
   test_snapshot_entrypoint_shares_only_overlapping_results
   test_snapshot_modes_reuse_task_observations
   test_snapshot_empty_endpoint_probe_is_not_reused
+  test_snapshot_refresh_respects_newer_observations
   test_snapshot_stale_observation_is_served_while_revalidating
   test_snapshot_read_fanout_follows_host_load
   test_snapshot_modes_and_failures_remain_independent

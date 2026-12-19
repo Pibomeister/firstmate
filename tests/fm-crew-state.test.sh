@@ -7250,6 +7250,10 @@ with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$NM_HOME/stat
   sleep 2
   ended=$(run_reuse_snapshot)
   assert_contains "$ended" '"failed"' "a run that ended without a status line was still reported from the older observation"
+  git -C "$d/wt" commit -q --allow-empty -m "advance past failed run" || fail "could not advance ship HEAD"
+  case "$(run_reuse_snapshot)" in
+    *'"failed"'*|'') fail "the failed run survived a change of HEAD" ;;
+  esac
   pass "a fleet snapshot reuses an observation only while the task's no-mistakes run is unchanged"
 }
 
