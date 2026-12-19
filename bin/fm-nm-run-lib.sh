@@ -1180,6 +1180,35 @@ fm_nm_snapshot_preload_batch() {  # <timeout_secs> <state_dir> <out_dir>
     "$out_dir" <<< "$batch" >/dev/null 2>&1 || true
 }
 
+# 0 when the preloaded batch entry <pre-base> (fm_nm_snapshot_preload_batch's
+# <out_dir>/<key>) may answer a read of <worktree> and <branch> that needs
+# <runs_limit> runs from <db_path>: every section is a regular file, and its meta
+# names the same worktree, branch, and database, holds at least runs_limit runs
+# (0 needs none), and was captured at most FM_NM_SNAPSHOT_TTL seconds ago (and at
+# most 60 seconds ahead). [check_fresh]=0 skips only that capture-time test, for
+# a caller that keys on the batch rather than reading it.
+# fm_nm_snapshot_load_worktree and fm-fleet-snapshot.sh's observation reuse share it.
+fm_nm_snapshot_preload_eligible() {  # <pre-base> <worktree> <branch> <runs_limit> <db_path> [check_fresh]
+  local pre_base=$1 wt=$2 branch=$3 runs_limit=$4 db_path=$5 check_fresh=${6:-1} part
+  local pre_wt='' pre_branch='' pre_db='' pre_limit='' pre_at='' pre_now pre_ttl pre_age
+  case "$runs_limit" in ''|*[!0-9]*) return 1 ;; esac
+  for part in ok meta status overview selected_id selected runs_list ci_log; do
+    [ -f "$pre_base.$part" ] && [ ! -L "$pre_base.$part" ] || return 1
+  done
+  IFS=$'\t' read -r pre_wt pre_branch pre_db pre_limit pre_at < "$pre_base.meta" || true
+  case "$pre_limit" in ''|*[!0-9]*) pre_limit=-1 ;; esac
+  [ "$pre_wt" = "$wt" ] && [ "$pre_branch" = "$branch" ] && [ "$pre_db" = "$db_path" ] || return 1
+  [ "$runs_limit" -eq 0 ] || [ "$pre_limit" -ge "$runs_limit" ] || return 1
+  [ "$check_fresh" != 0 ] || return 0
+  case "$pre_at" in ''|*[!0-9]*) return 1 ;; esac
+  pre_now=${EPOCHSECONDS:-$(date +%s)}
+  pre_ttl=${FM_NM_SNAPSHOT_TTL:-5}
+  pre_ttl=${pre_ttl%%.*}
+  case "$pre_ttl" in ''|*[!0-9]*) pre_ttl=0 ;; esac
+  pre_age=$(( pre_now - 10#$pre_at ))
+  [ "$pre_age" -ge -60 ] && [ "$pre_age" -le "$pre_ttl" ]
+}
+
 # Populate NM_SNAPSHOT_STATUS_OUT, NM_SNAPSHOT_OVERVIEW_OUT,
 # NM_SNAPSHOT_SELECTED_ID, NM_SNAPSHOT_SELECTED_OUT, NM_SNAPSHOT_RUNS_LIST,
 # and NM_SNAPSHOT_CI_LOG for worktree $1 and branch $2 from the read-only
@@ -1212,51 +1241,26 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
     case "$FM_NM_PRELOADED_KEY" in
       '' | *[!A-Za-z0-9_-]*) ;;
       *)
-        local pre_base="$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY"
-        if [ -f "$pre_base.ok" ] && [ ! -L "$pre_base.ok" ] \
-          && [ -f "$pre_base.meta" ] && [ ! -L "$pre_base.meta" ] \
-          && [ -f "$pre_base.status" ] && [ ! -L "$pre_base.status" ] \
-          && [ -f "$pre_base.overview" ] && [ ! -L "$pre_base.overview" ] \
-          && [ -f "$pre_base.selected_id" ] && [ ! -L "$pre_base.selected_id" ] \
-          && [ -f "$pre_base.selected" ] && [ ! -L "$pre_base.selected" ] \
-          && [ -f "$pre_base.runs_list" ] && [ ! -L "$pre_base.runs_list" ] \
-          && [ -f "$pre_base.ci_log" ] && [ ! -L "$pre_base.ci_log" ]; then
-          local pre_wt='' pre_branch='' pre_db='' pre_limit='' pre_at='' pre_fresh=1 pre_now pre_ttl pre_age
-          IFS=$'\t' read -r pre_wt pre_branch pre_db pre_limit pre_at < "$pre_base.meta" || true
-          case "$pre_limit" in ''|*[!0-9]*) pre_limit=-1 ;; esac
-          case "$pre_at" in
-            ''|*[!0-9]*) pre_fresh=0 ;;
-            *)
-              pre_now=${EPOCHSECONDS:-$(date +%s)}
-              pre_ttl=${FM_NM_SNAPSHOT_TTL:-5}
-              pre_ttl=${pre_ttl%%.*}
-              case "$pre_ttl" in ''|*[!0-9]*) pre_ttl=0 ;; esac
-              pre_age=$(( pre_now - 10#$pre_at ))
-              if [ "$pre_age" -lt -60 ] || [ "$pre_age" -gt "$pre_ttl" ]; then
-                pre_fresh=0
-              fi
-              ;;
-          esac
-          if [ "$pre_fresh" -eq 1 ] && [ "$pre_wt" = "$wt" ] && [ "$pre_branch" = "$branch" ] && [ "$pre_db" = "$db_path" ] \
-            && { [ "$runs_limit" -eq 0 ] || [ "$pre_limit" -ge "$runs_limit" ]; }; then
-            NM_SNAPSHOT_STATUS_OUT=$(< "$pre_base.status")
-            NM_SNAPSHOT_OVERVIEW_OUT=$(< "$pre_base.overview")
-            NM_SNAPSHOT_SELECTED_ID=$(< "$pre_base.selected_id")
-            NM_SNAPSHOT_SELECTED_OUT=$(< "$pre_base.selected")
-            if [ -f "$pre_base.select" ] && [ ! -L "$pre_base.select" ]; then
-              NM_SNAPSHOT_SELECT_OUT=$(< "$pre_base.select")
-              NM_SNAPSHOT_SELECT_BRANCH=$branch
-            fi
-            if [ "$runs_limit" -eq 0 ]; then
-              NM_SNAPSHOT_RUNS_LIST=""
-            elif [ "$pre_limit" -eq "$runs_limit" ]; then
-              NM_SNAPSHOT_RUNS_LIST=$(< "$pre_base.runs_list")
-            else
-              NM_SNAPSHOT_RUNS_LIST=$(head -n "$runs_limit" "$pre_base.runs_list")
-            fi
-            NM_SNAPSHOT_CI_LOG=$(< "$pre_base.ci_log")
-            return 0
+        local pre_base="$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY" pre_limit=''
+        if fm_nm_snapshot_preload_eligible "$pre_base" "$wt" "$branch" "$runs_limit" "$db_path" 1; then
+          IFS=$'\t' read -r _ _ _ pre_limit _ < "$pre_base.meta" || true
+          NM_SNAPSHOT_STATUS_OUT=$(< "$pre_base.status")
+          NM_SNAPSHOT_OVERVIEW_OUT=$(< "$pre_base.overview")
+          NM_SNAPSHOT_SELECTED_ID=$(< "$pre_base.selected_id")
+          NM_SNAPSHOT_SELECTED_OUT=$(< "$pre_base.selected")
+          if [ -f "$pre_base.select" ] && [ ! -L "$pre_base.select" ]; then
+            NM_SNAPSHOT_SELECT_OUT=$(< "$pre_base.select")
+            NM_SNAPSHOT_SELECT_BRANCH=$branch
           fi
+          if [ "$runs_limit" -eq 0 ]; then
+            NM_SNAPSHOT_RUNS_LIST=""
+          elif [ "$pre_limit" -eq "$runs_limit" ]; then
+            NM_SNAPSHOT_RUNS_LIST=$(< "$pre_base.runs_list")
+          else
+            NM_SNAPSHOT_RUNS_LIST=$(head -n "$runs_limit" "$pre_base.runs_list")
+          fi
+          NM_SNAPSHOT_CI_LOG=$(< "$pre_base.ci_log")
+          return 0
         fi
         ;;
     esac

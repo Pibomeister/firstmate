@@ -518,6 +518,64 @@ SH
   pass "snapshot read fan-out follows the host's CPU count, never its load, with an explicit override that also bounds the stale refresh"
 }
 
+# A Codex worker's verdict (fm_busy_codex_native_turn_state) turns on recorded
+# turn starts that never touch its status log, busy record, or turn-ended
+# marker: a typed steer touches only the turn-start marker, and a doorbell adds a
+# steer record. Each must invalidate a stored reading, and so must a change of
+# the status classifier vocabulary, since a "paused" reading taken under one
+# declared-wait verb is wrong for a reader configured with another.
+test_snapshot_reuse_follows_turn_starts_and_classifier_vocabulary() {
+  local fixture_home="$TMP_ROOT/turn-start-reuse" mirror="$TMP_ROOT/turn-start-reuse-code"
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_HOME/entries"
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/codex.meta"
+  printf 'paused: fixture pause\n' > "$fixture_home/state/codex.status"
+  : > "$fixture_home/state/codex.turn-ended"
+  touch -t 202001010000 "$fixture_home/state/codex.turn-ended"
+  turn_start_pass() {
+    FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=600 FM_SNAPSHOT_REUSE_MAX_SECS=600 \
+      "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "turn-start snapshot failed"
+    wc -l < "$fixture_home/entries" | tr -d ' '
+  }
+  : > "$fixture_home/entries"
+  [ "$(turn_start_pass)" = 1 ] || fail "the first pass did not read the task"
+  [ "$(turn_start_pass)" = 1 ] || fail "an unchanged task was read again"
+  # A typed steer: only the turn-start marker appears.
+  : > "$fixture_home/state/codex.turn-start"
+  touch -t 202001010100 "$fixture_home/state/codex.turn-start"
+  [ "$(turn_start_pass)" = 2 ] || fail "a new turn-start marker served the cached paused reading"
+  [ "$(turn_start_pass)" = 2 ] || fail "an unchanged turn-start marker was read again"
+  # A later typed steer touches the same marker again.
+  touch -t 202001010200 "$fixture_home/state/codex.turn-start"
+  [ "$(turn_start_pass)" = 3 ] || fail "a touched turn-start marker served the cached paused reading"
+  # A doorbell steer record and its ladder state.
+  mkdir -p "$fixture_home/state/codex.inbox/handled"
+  printf 'steer\n' > "$fixture_home/state/codex.inbox/0001.msg"
+  [ "$(turn_start_pass)" = 4 ] || fail "a pending steer record served the cached paused reading"
+  : > "$fixture_home/state/codex.inbox/.ring-state"
+  [ "$(turn_start_pass)" = 5 ] || fail "doorbell ladder state served the cached paused reading"
+  mv "$fixture_home/state/codex.inbox/0001.msg" "$fixture_home/state/codex.inbox/handled/0001.msg"
+  [ "$(turn_start_pass)" = 6 ] || fail "a handled steer record served the cached paused reading"
+  [ "$(turn_start_pass)" = 6 ] || fail "unchanged steer records were read again"
+  # Another declared-wait verb, then the default again: each misses.
+  FM_CLASSIFY_PAUSED_VERB=holding FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=600 FM_SNAPSHOT_REUSE_MAX_SECS=600 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "custom-verb snapshot failed"
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 7 ] || fail "a reading taken under the default paused verb was served under another"
+  [ "$(turn_start_pass)" = 8 ] || fail "a reading taken under a custom paused verb was served under the default"
+  # The default spelled out is the same vocabulary as the default left unset.
+  FM_CLASSIFY_PAUSED_VERB=paused FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=600 FM_SNAPSHOT_REUSE_MAX_SECS=600 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "explicit-default snapshot failed"
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 8 ] || fail "the explicit default paused verb missed the unset default's reading"
+  pass "recorded turn starts and the classifier vocabulary each invalidate a stored reading"
+}
+
 test_snapshot_modes_and_failures_remain_independent() {
   local fixture_home="$TMP_ROOT/modes" mirror="$TMP_ROOT/mode-code" first second first_rc=0 second_rc=0
   make_flight_home "$fixture_home"
@@ -861,6 +919,7 @@ else
   test_snapshot_refresh_respects_newer_observations
   test_snapshot_stale_observation_is_served_while_revalidating
   test_snapshot_read_fanout_follows_host_load
+  test_snapshot_reuse_follows_turn_starts_and_classifier_vocabulary
   test_snapshot_modes_and_failures_remain_independent
   test_snapshot_change_during_collection_requires_a_fresh_pass
   test_snapshot_preserves_stage_descriptor_and_recovers_dead_owner
