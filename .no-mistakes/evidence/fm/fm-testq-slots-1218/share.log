@@ -1,0 +1,53 @@
+a1 https://github.com/Org-A/Api.git
+test-queue: slots=3 load_ceiling=16 load1=1 serving=1 waiting=0 stale=0 spool={run-worktree}/.validate-slots/share
+serving ticket=1 pid=60034 age=1s task=- label=a1
+
+a2 git@github.com:org-a/API
+test-queue: slots=3 load_ceiling=16 load1=1 serving=2 waiting=0 stale=0 spool={run-worktree}/.validate-slots/share
+serving ticket=1 pid=60034 age=2s task=- label=a1
+serving ticket=2 pid=60876 age=0s task=- label=a2
+
+a3 ssh://git@GITHUB.com:22/ORG-A/api.git/
+test-queue: slots=3 load_ceiling=16 load1=30 serving=2 waiting=1 stale=0 spool={run-worktree}/.validate-slots/share
+serving ticket=1 pid=60034 age=3s task=- label=a1
+serving ticket=2 pid=60876 age=1s task=- label=a2
+waiting position=1 ticket=3 pid=61872 age=0s task=- label=a3
+
+b https://github.com/org-b/api.git
+fm-test-queue: ticket 3, position 1: load 30 is not below 16
+fm-test-queue: ticket 4, position 2: load 30 is not below 16
+test-queue: slots=3 load_ceiling=16 load1=30 serving=2 waiting=2 stale=0 spool={run-worktree}/.validate-slots/share
+serving ticket=1 pid=60034 age=5s task=- label=a1
+serving ticket=2 pid=60876 age=3s task=- label=a2
+waiting position=1 ticket=3 pid=61872 age=2s task=- label=a3
+waiting position=2 ticket=4 pid=62615 age=1s task=- label=b
+
+fm-test-queue: ticket 3, position 1: fair share: this project holds 2 of 3 slot(s) while another project waits
+fm-test-queue: ticket 4 served
+test-queue: slots=3 load_ceiling=16 load1=1 serving=3 waiting=1 stale=0 spool={run-worktree}/.validate-slots/share
+serving ticket=1 pid=60034 age=10s task=- label=a1
+serving ticket=2 pid=60876 age=8s task=- label=a2
+serving ticket=4 pid=62615 age=0s task=- label=b
+waiting position=1 ticket=3 pid=61872 age=7s task=- label=a3
+
+fm-test-queue: ticket 3 served
+test-queue: slots=3 load_ceiling=16 load1=1 serving=3 waiting=0 stale=0 spool={run-worktree}/.validate-slots/share
+serving ticket=1 pid=60034 age=15s task=- label=a1
+serving ticket=2 pid=60876 age=13s task=- label=a2
+serving ticket=3 pid=61872 age=1s task=- label=a3
+
+a1 exit 0
+a2 exit 0
+a3 exit 0
+b exit 0
+test-queue: slots=3 load_ceiling=16 load1=1 serving=0 waiting=0 stale=0 spool={run-worktree}/.validate-slots/share
+
+1797634045	admit	1	local	1	-	-	-	a1
+1797634047	admit	2	local	1	-	-	-	a2
+1797634055	admit	4	local	1	-	-	-	b
+1797634056	done	4	local	1	0	-	-	b
+1797634059	admit	3	local	1	-	-	-	a3
+1797634060	done	2	local	1	0	-	-	a2
+1797634060	done	3	local	1	0	-	-	a3
+1797634061	done	1	local	1	0	-	-	a1
+

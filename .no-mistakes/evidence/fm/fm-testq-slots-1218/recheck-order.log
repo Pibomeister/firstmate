@@ -1,0 +1,41 @@
+started one
+started two
+started other
+fm-test-queue: ticket 4, position 1: all 3 slot(s) busy
+fm-test-queue: ticket 5, position 2: waiting behind 1 earlier ticket(s)
+test-queue: slots=3 load_ceiling=10 load1=1 serving=3 waiting=2 stale=0 spool={run-worktree}/.slotcheck/share
+serving ticket=1 pid=1671 age=5s task=- label=one
+serving ticket=2 pid=3144 age=4s task=- label=two
+serving ticket=3 pid=4846 age=3s task=- label=other
+waiting position=1 ticket=4 pid=6261 age=2s task=- label=three
+waiting position=2 ticket=5 pid=7488 age=1s task=- label=beta
+
+test-queue: slots=3 load_ceiling=10 load1=30 serving=2 waiting=2 stale=0 spool={run-worktree}/.slotcheck/share
+serving ticket=1 pid=1671 age=9s task=- label=one
+serving ticket=2 pid=3144 age=8s task=- label=two
+waiting position=1 ticket=4 pid=6261 age=6s task=- label=three
+waiting position=2 ticket=5 pid=7488 age=5s task=- label=beta
+
+fm-test-queue: ticket 4, position 1: fair share: this project holds 2 of 3 slot(s) while another project waits
+fm-test-queue: ticket 5 served
+started beta
+test-queue: slots=3 load_ceiling=10 load1=1 serving=3 waiting=1 stale=0 spool={run-worktree}/.slotcheck/share
+serving ticket=1 pid=1671 age=11s task=- label=one
+serving ticket=2 pid=3144 age=10s task=- label=two
+serving ticket=5 pid=7488 age=1s task=- label=beta
+waiting position=1 ticket=4 pid=6261 age=8s task=- label=three
+
+fm-test-queue: ticket 4 served
+started three
+test-queue: slots=3 load_ceiling=10 load1=1 serving=3 waiting=0 stale=0 spool={run-worktree}/.slotcheck/share
+serving ticket=1 pid=1671 age=15s task=- label=one
+serving ticket=2 pid=3144 age=14s task=- label=two
+serving ticket=4 pid=6261 age=1s task=- label=three
+
+one 0
+two 0
+other 0
+three 0
+beta 0
+test-queue: slots=3 load_ceiling=10 load1=1 serving=0 waiting=0 stale=0 spool={run-worktree}/.slotcheck/share
+

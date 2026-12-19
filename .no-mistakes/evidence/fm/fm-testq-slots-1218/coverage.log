@@ -1,0 +1,4 @@
+{run-worktree}/.validate-slots/base
+FM_TEST_COVERAGE ok total=481 parallel=26 parallel_max_ms=1418942 parallel_imbalance_ms=589 parallel_unhinted=0 serial=438 serial_shards=29 serial_unhinted=4 serial_max_ms=756212 serial_budget_ms=780000 serial_oversized=0 herdr=17
+{run-worktree}
+FM_TEST_COVERAGE ok total=481 parallel=26 parallel_max_ms=1418942 parallel_imbalance_ms=589 parallel_unhinted=0 serial=438 serial_shards=29 serial_unhinted=4 serial_max_ms=756212 serial_budget_ms=780000 serial_oversized=0 herdr=17

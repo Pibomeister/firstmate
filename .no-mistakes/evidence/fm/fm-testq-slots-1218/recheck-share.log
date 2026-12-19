@@ -1,0 +1,24 @@
+started one
+fm-test-queue: ticket 2, position 1: load 24.97 is not below 10
+fm-test-queue: ticket 2, position 1: load 24.57 is not below 10
+fm-test-queue: ticket 2, position 1: load 23.48 is not below 10
+fm-test-queue: ticket 2, position 1: load 22.40 is not below 10
+fm-test-queue: ticket 2, position 1: load 25.01 is not below 10
+fm-test-queue: ticket 2, position 1: load 24.21 is not below 10
+one 0
+fm-test-queue: ticket 2 served
+started two
+two 0
+test-queue: slots=3 load_ceiling=10 load1=23.15 serving=0 waiting=0 stale=0 spool={run-worktree}/.slotcheck/share
+
+Traceback (most recent call last):
+  File "{run-worktree}/.slotcheck/share.py", line 34, in <module>
+    launch('two','git@github.com:group-x/APP')
+  File "{run-worktree}/.slotcheck/share.py", line 28, in launch
+    waitfor(lambda:('label='+n in status()) if wait else started(n))
+  File "{run-worktree}/.slotcheck/share.py", line 21, in waitfor
+    raise Exception(status())
+Exception: test-queue: slots=3 load_ceiling=10 load1=24.21 serving=1 waiting=1 stale=0 spool={run-worktree}/.slotcheck/share
+serving ticket=1 pid=57569 age=30s task=- label=one
+waiting position=1 ticket=2 pid=58664 age=30s task=- label=two
+

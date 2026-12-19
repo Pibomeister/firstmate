@@ -1,0 +1,64 @@
+{
+  "families": [
+    {
+      "count": 4,
+      "duration_ms": 2810,
+      "failed": 2,
+      "name": "pure-contract-unit",
+      "timed_out": 1
+    }
+  ],
+  "finished_at": "2026-12-19T00:09:26Z",
+  "run_id": "fm-test-run-1797638963318-60555",
+  "scripts": [
+    {
+      "duration_ms": 170,
+      "exit": 0,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "path": "tests/fm-brief.test.sh",
+      "timed_out": false
+    },
+    {
+      "duration_ms": 113,
+      "exit": 1,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "path": "tests/fm-kimi-harness.test.sh",
+      "timed_out": false
+    },
+    {
+      "duration_ms": 251,
+      "exit": 124,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "path": "tests/fm-lint.test.sh",
+      "timed_out": false
+    },
+    {
+      "duration_ms": 2276,
+      "exit": 124,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "path": "tests/fm-muse-harness.test.sh",
+      "timed_out": true
+    }
+  ],
+  "selection": "scripts;jobs=1",
+  "started_at": "2026-12-19T00:09:23Z",
+  "summary": {
+    "duration_ms": 3120,
+    "failed": 2,
+    "skipped_gate": 0,
+    "timed_out": 1,
+    "total": 4
+  }
+}

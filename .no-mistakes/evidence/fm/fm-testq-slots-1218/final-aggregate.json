@@ -1,0 +1,90 @@
+{
+  "kind": "aggregate",
+  "lanes": [
+    {
+      "finished_at": "2026-12-19T00:09:36Z",
+      "path": "~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/final-only.json",
+      "run_id": "fm-test-run-1797638974028-72248",
+      "selection": "scripts;jobs=1",
+      "started_at": "2026-12-19T00:09:34Z",
+      "summary": {
+        "duration_ms": 2433,
+        "failed": 0,
+        "skipped_gate": 0,
+        "timed_out": 1,
+        "total": 1
+      }
+    },
+    {
+      "finished_at": "2026-12-19T00:09:39Z",
+      "path": "~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/final-direct.json",
+      "run_id": "fm-test-run-1797638976982-75715",
+      "selection": "scripts;jobs=1",
+      "started_at": "2026-12-19T00:09:36Z",
+      "summary": {
+        "duration_ms": 2486,
+        "failed": 1,
+        "skipped_gate": 0,
+        "total": 1
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "duration_ms": 2365,
+      "exit": 124,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "lane_run_id": "fm-test-run-1797638974028-72248",
+      "lane_selection": "scripts;jobs=1",
+      "path": "tests/fm-muse-harness.test.sh",
+      "timed_out": true
+    },
+    {
+      "duration_ms": 2281,
+      "exit": 124,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "lane_run_id": "fm-test-run-1797638976982-75715",
+      "lane_selection": "scripts;jobs=1",
+      "path": "tests/fm-muse-harness.test.sh"
+    }
+  ],
+  "slowest": [
+    {
+      "duration_ms": 2365,
+      "exit": 124,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "lane_run_id": "fm-test-run-1797638974028-72248",
+      "lane_selection": "scripts;jobs=1",
+      "path": "tests/fm-muse-harness.test.sh",
+      "timed_out": true
+    },
+    {
+      "duration_ms": 2281,
+      "exit": 124,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "lane_run_id": "fm-test-run-1797638976982-75715",
+      "lane_selection": "scripts;jobs=1",
+      "path": "tests/fm-muse-harness.test.sh"
+    }
+  ],
+  "summary": {
+    "critical_path_duration_ms": 2486,
+    "failed": 1,
+    "lanes": 2,
+    "skipped_gate": 0,
+    "timed_out": 1,
+    "total": 2
+  }
+}

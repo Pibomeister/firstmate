@@ -1,0 +1,34 @@
+{
+  "families": [
+    {
+      "count": 1,
+      "duration_ms": 2243,
+      "failed": 0,
+      "name": "pure-contract-unit",
+      "timed_out": 1
+    }
+  ],
+  "finished_at": "2026-12-18T23:41:54Z",
+  "run_id": "fm-test-run-1797637312419-14279",
+  "scripts": [
+    {
+      "duration_ms": 2243,
+      "exit": 124,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "path": "tests/fm-muse-harness.test.sh",
+      "timed_out": true
+    }
+  ],
+  "selection": "scripts;jobs=1",
+  "started_at": "2026-12-18T23:41:52Z",
+  "summary": {
+    "duration_ms": 2330,
+    "failed": 0,
+    "skipped_gate": 0,
+    "timed_out": 1,
+    "total": 1
+  }
+}

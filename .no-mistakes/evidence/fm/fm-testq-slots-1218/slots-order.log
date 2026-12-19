@@ -1,0 +1,26 @@
+fm-test-queue: ticket 14, position 1: all 3 slot(s) busy
+fm-test-queue: ticket 15, position 2: waiting behind 1 earlier ticket(s)
+fm-test-queue: ticket 15 served
+fm-test-queue: ticket 14 served
+test-queue: slots=3 load_ceiling=999 load1=0 serving=3 waiting=2 stale=0 spool={run-worktree}/.qa-slots/spool
+serving ticket=11 pid=85224 age=3s task=- label=alpha1
+serving ticket=12 pid=86002 age=3s task=- label=alpha2
+serving ticket=13 pid=86576 age=2s task=- label=gamma
+waiting position=1 ticket=14 pid=87950 age=1s task=- label=alpha3
+waiting position=2 ticket=15 pid=89236 age=1s task=- label=beta
+
+Beta started before alpha3
+test-queue: slots=3 load_ceiling=999 load1=0 serving=3 waiting=1 stale=0 spool={run-worktree}/.qa-slots/spool
+serving ticket=11 pid=85224 age=3s task=- label=alpha1
+serving ticket=12 pid=86002 age=3s task=- label=alpha2
+serving ticket=15 pid=89236 age=0s task=- label=beta
+waiting position=1 ticket=14 pid=87950 age=1s task=- label=alpha3
+
+All three alpha workloads started
+test-queue: slots=3 load_ceiling=999 load1=0 serving=3 waiting=0 stale=0 spool={run-worktree}/.qa-slots/spool
+serving ticket=11 pid=85224 age=4s task=- label=alpha1
+serving ticket=12 pid=86002 age=4s task=- label=alpha2
+serving ticket=14 pid=87950 age=0s task=- label=alpha3
+
+Exit codes [0, 0, 0, 0, 0] test-queue: slots=3 load_ceiling=999 load1=0 serving=0 waiting=0 stale=0 spool={run-worktree}/.qa-slots/spool
+

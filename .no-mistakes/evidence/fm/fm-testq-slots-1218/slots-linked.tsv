@@ -1,0 +1,10 @@
+1797636048	admit	1	local	1	-	-	-	sh -c : > "$1/started-$2"; while [ ! -e "$1/release-$2" ]; do sleep 0.05; done _ {run-worktree}/.qa-slots/tmp/fm-test-queue.CTeI11/
+1797636051	admit	2	local	1	-	-	-	sh -c : > "$1/started-$2"; while [ ! -e "$1/release-$2" ]; do sleep 0.05; done _ {run-worktree}/.qa-slots/tmp/fm-test-queue.CTeI11/
+1797636052	admit	3	local	9	-	-	-	gc1
+1797636057	done	3	local	9	0	-	-	gc1
+1797636057	admit	5	local	9	-	-	-	gb1
+1797636058	done	5	local	9	0	-	-	gb1
+1797636058	admit	4	local	1	-	-	-	sh -c : > "$1/started-$2"; while [ ! -e "$1/release-$2" ]; do sleep 0.05; done _ {run-worktree}/.qa-slots/tmp/fm-test-queue.CTeI11/
+1797636059	done	1	local	1	0	-	-	sh -c : > "$1/started-$2"; while [ ! -e "$1/release-$2" ]; do sleep 0.05; done _ {run-worktree}/.qa-slots/tmp/fm-test-queue.CTeI11/
+1797636059	done	4	local	1	0	-	-	sh -c : > "$1/started-$2"; while [ ! -e "$1/release-$2" ]; do sleep 0.05; done _ {run-worktree}/.qa-slots/tmp/fm-test-queue.CTeI11/
+1797636059	done	2	local	1	0	-	-	sh -c : > "$1/started-$2"; while [ ! -e "$1/release-$2" ]; do sleep 0.05; done _ {run-worktree}/.qa-slots/tmp/fm-test-queue.CTeI11/

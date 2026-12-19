@@ -1,0 +1,20 @@
+ok - fm-test-queue.sh: warm delta prepared in 3s; mismatch falls back and uncertain execution does not
+ok - fm-test-queue.sh: rsync paths, delta shallow, stale lock, nested staging, and quick-check self-heal hold
+ok - fm-test-queue.sh: help prints the header and malformed calls are usage errors
+ok - fm-test-queue.sh: fair share gives the third slot to a waiting project when another project holds 2 of 3
+ok - fm-test-queue.sh: one project uses all slots alone and offloaded worktrees share admission
+ok - fm-test-queue.sh: busy status stays readable and cleanup waits for the first alarm
+ok - fm-test-queue.sh: status recovers one dead lock and does not wait when that recovery cannot finish
+ok - fm-test-queue.sh: a failed lock preparation removes its own candidate
+ok - fm-test-queue.sh: cleanup that cannot take a live lock removes only its own candidate
+ok - fm-test-queue.sh: one long-holder alarm is recorded once and the sleeper stays alive
+ok - fm-test-queue.sh: an admission check records one long-holder alarm and leaves the holder running
+ok - fm-test-queue.sh: saturation alarms once when every served slot is old and a ticket is waiting
+ok - fm-test-queue.sh: high load offloads current source and preserves arguments and failure status
+ok - fm-test-queue.sh: unreachable hosts preserve local admission; threshold is configurable
+ok - fm-test-queue.sh: offload is per-project opt-in; a failed upload runs locally
+ok - fm-test-queue.sh: run returns the command's status, keeps its stdio, and leaves
+ok - fm-test-queue.sh: runs are served one at a time in ticket order
+ok - fm-test-queue.sh: no more runs are served at once than there are slots
+ok - fm-test-queue.sh: the reserved slot serves the oldest at any load and the second slot obeys the ceiling
+not ok - a command ended by INT: expected exit 130, got 0

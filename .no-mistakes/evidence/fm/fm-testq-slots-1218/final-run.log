@@ -1,0 +1,25 @@
+ok - exact suite coverage: --all lists every tests/*.test.sh once
+ok - broad selections wait in the machine-wide queue with at most two inner scripts; targeted runs stay prompt
+ok - queued runs default to 900s per-script timeout, explicit overrides win, and timed-out scripts are reported distinct from failed
+ok - offloaded broad selections name bash portably; runs given --json stay local
+ok - family selection returns a proper subset of the suite
+ok - single-script selection lists exactly that path
+ok - changed-file selection stays conservative (never silent full suite)
+ok - a task marker refuses execution in the primary checkout and leaves worktrees and inspection alone
+ok - runner and its documentation surfaces select their curated family, not just their contract owners
+ok - shell line-ending policy selects runner coverage
+ok - changed inheritance sender, receiver and counter select the focused generation contract
+fm-test-run: no tests selected for changes vs HEAD (map is conservative; use --all for the complete suite)
+ok - changed selection covers dependents, fails closed for live unmapped source, and accepts retired unconsumed source
+fm-test-run: no tests selected for changes vs HEAD (map is conservative; use --all for the complete suite)
+ok - vendored .cursor overlay is empty-mapped; other .cursor paths keep the catch-all
+ok - a change to bin/fm-ci-select.sh selects the classifier and workflow contract tests
+ok - a bin reference selects the referencing scripts, and consumers still select their curated families
+ok - changed defaults to bounded automatic scheduling with serial override
+ok - Windows emulation exempts only synthetic POSIX modes
+ok - a plain script list defaults to bounded automatic concurrency without an automatic timeout
+ok - family proofs run concurrently only within separate family phases
+ok - empty changed selection emits deterministic text and JSON summaries and cannot pass
+ok - a documentation-only change passes with one line, and any other empty selection still fails
+ok - --changed selects files under the suite bound and fails a selection that outruns it
+not ok - a bounded script that ends itself by INT must exit 130 under the external timeout mechanism, run exit 1: not ok - a self-INT exited 0, not 130

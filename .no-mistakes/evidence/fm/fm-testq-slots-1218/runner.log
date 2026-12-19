@@ -1,0 +1,103 @@
+$ bin/fm-test-queue.sh run -- bin/fm-test-run.sh tests/fm-brief.test.sh
+FM_TEST_BEGIN 2026-12-18T22:47:01Z tests/fm-brief.test.sh family=pure-contract-unit expected_gate_skip=none
+changed
+FM_TEST_END 2026-12-18T22:47:01Z tests/fm-brief.test.sh exit=0 duration_ms=255 gate_skip=false timed_out=false
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 timed_out=0 duration_ms=315
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=1 duration_ms=255 failed=0 timed_out=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-brief.test.sh duration_ms=255
+
++ run_timed_script 900 bash -c $'\n      if [ "$3" = 1 ]; then\n        bash "$1" 2>&1 | tee "$2"\n        rc=${PIPESTATUS[0]}\n      else\n        bash "$1" >"$2" 2>&1\n        rc=$?\n      fi\n      if [ "$rc" = 124 ]; then : >"$2.exit124"; fi\n      exit "$rc"\n    ' _ tests/fm-brief.test.sh /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-test-run.bpe4KG/out.0 1
++ fm_run_timed 900 bash -c $'\n      if [ "$3" = 1 ]; then\n        bash "$1" 2>&1 | tee "$2"\n        rc=${PIPESTATUS[0]}\n      else\n        bash "$1" >"$2" 2>&1\n        rc=$?\n      fi\n      if [ "$rc" = 124 ]; then : >"$2.exit124"; fi\n      exit "$rc"\n    ' _ tests/fm-brief.test.sh /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-test-run.bpe4KG/out.0 1 exit 0
+$ bin/fm-test-queue.sh run -- bin/fm-test-run.sh --family pure-contract-unit
+FM_TEST_BEGIN 2026-12-18T22:47:02Z tests/fm-brief.test.sh family=pure-contract-unit expected_gate_skip=none
+changed
+FM_TEST_END 2026-12-18T22:47:03Z tests/fm-brief.test.sh exit=0 duration_ms=159 gate_skip=false timed_out=false
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 timed_out=0 duration_ms=397
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=1 duration_ms=159 failed=0 timed_out=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-brief.test.sh duration_ms=159
+
++ run_timed_script 900 bash -c $'\n      if [ "$3" = 1 ]; then\n        bash "$1" 2>&1 | tee "$2"\n        rc=${PIPESTATUS[0]}\n      else\n        bash "$1" >"$2" 2>&1\n        rc=$?\n      fi\n      if [ "$rc" = 124 ]; then : >"$2.exit124"; fi\n      exit "$rc"\n    ' _ tests/fm-brief.test.sh /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-test-run.ZKslCx/out.0 1
++ fm_run_timed 900 bash -c $'\n      if [ "$3" = 1 ]; then\n        bash "$1" 2>&1 | tee "$2"\n        rc=${PIPESTATUS[0]}\n      else\n        bash "$1" >"$2" 2>&1\n        rc=$?\n      fi\n      if [ "$rc" = 124 ]; then : >"$2.exit124"; fi\n      exit "$rc"\n    ' _ tests/fm-brief.test.sh /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-test-run.ZKslCx/out.0 1 exit 0
+$ bin/fm-test-queue.sh run -- bin/fm-test-run.sh --changed --base HEAD --suite-timeout-secs 1200
+FM_TEST_BEGIN 2026-12-18T22:47:04Z tests/fm-brief.test.sh family=pure-contract-unit expected_gate_skip=none
+changed
+FM_TEST_END 2026-12-18T22:47:04Z tests/fm-brief.test.sh exit=0 duration_ms=65 gate_skip=false timed_out=false
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 timed_out=0 duration_ms=448
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=1 duration_ms=65 failed=0 timed_out=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-brief.test.sh duration_ms=65
+
++ run_timed_script 900 bash -c $'\n      if [ "$3" = 1 ]; then\n        bash "$1" 2>&1 | tee "$2"\n        rc=${PIPESTATUS[0]}\n      else\n        bash "$1" >"$2" 2>&1\n        rc=$?\n      fi\n      if [ "$rc" = 124 ]; then : >"$2.exit124"; fi\n      exit "$rc"\n    ' _ tests/fm-brief.test.sh /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-test-run.OVGRWh/out.0 1
++ fm_run_timed 900 bash -c $'\n      if [ "$3" = 1 ]; then\n        bash "$1" 2>&1 | tee "$2"\n        rc=${PIPESTATUS[0]}\n      else\n        bash "$1" >"$2" 2>&1\n        rc=$?\n      fi\n      if [ "$rc" = 124 ]; then : >"$2.exit124"; fi\n      exit "$rc"\n    ' _ tests/fm-brief.test.sh /var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T//fm-test-run.OVGRWh/out.0 1 exit 0
+$ bin/fm-test-queue.sh run -- bin/fm-test-run.sh --jobs 1 --per-script-timeout-secs 2 --json ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/serial.json tests/fm-brief.test.sh tests/fm-kimi-harness.test.sh tests/fm-lint.test.sh tests/fm-muse-harness.test.sh
+FM_TEST_BEGIN 2026-12-18T22:47:05Z tests/fm-brief.test.sh family=pure-contract-unit expected_gate_skip=none
+changed
+FM_TEST_END 2026-12-18T22:47:06Z tests/fm-brief.test.sh exit=0 duration_ms=179 gate_skip=false timed_out=false
+FM_TEST_BEGIN 2026-12-18T22:47:06Z tests/fm-kimi-harness.test.sh family=pure-contract-unit expected_gate_skip=none
+FM_TEST_END 2026-12-18T22:47:06Z tests/fm-kimi-harness.test.sh exit=1 duration_ms=34 gate_skip=false timed_out=false
+FM_TEST_BEGIN 2026-12-18T22:47:06Z tests/fm-lint.test.sh family=pure-contract-unit expected_gate_skip=none
+FM_TEST_END 2026-12-18T22:47:06Z tests/fm-lint.test.sh exit=124 duration_ms=153 gate_skip=false timed_out=false
+FM_TEST_BEGIN 2026-12-18T22:47:06Z tests/fm-muse-harness.test.sh family=pure-contract-unit expected_gate_skip=none
+not ok - tests/fm-muse-harness.test.sh exceeded the per-script bound of 2s and was terminated
+FM_TEST_END 2026-12-18T22:47:08Z tests/fm-muse-harness.test.sh exit=124 duration_ms=2314 gate_skip=false timed_out=true
+FM_TEST_SUMMARY total=4 failed=2 skipped_gate=0 timed_out=1 duration_ms=2957
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=4 duration_ms=2680 failed=2 timed_out=1
+FM_TEST_SLOWEST rank=1 script=tests/fm-muse-harness.test.sh duration_ms=2314
+FM_TEST_SLOWEST rank=2 script=tests/fm-brief.test.sh duration_ms=179
+FM_TEST_SLOWEST rank=3 script=tests/fm-lint.test.sh duration_ms=153
+FM_TEST_SLOWEST rank=4 script=tests/fm-kimi-harness.test.sh duration_ms=34
+
+fm-test-run: wrote timing artifact: ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/serial.json exit 1
+Unrelated sleep still running 48224
+$ bin/fm-test-queue.sh run -- bin/fm-test-run.sh --jobs 2 --per-script-timeout-secs 2 --json ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/parallel.json tests/fm-brief.test.sh tests/fm-kimi-harness.test.sh tests/fm-lint.test.sh tests/fm-muse-harness.test.sh
+FM_TEST_BEGIN 2026-12-18T22:47:10Z tests/fm-brief.test.sh family=pure-contract-unit expected_gate_skip=none
+FM_TEST_BEGIN 2026-12-18T22:47:10Z tests/fm-lint.test.sh family=pure-contract-unit expected_gate_skip=none
+changed
+FM_TEST_END 2026-12-18T22:47:10Z tests/fm-brief.test.sh exit=0 duration_ms=218 gate_skip=false timed_out=false
+FM_TEST_END 2026-12-18T22:47:11Z tests/fm-lint.test.sh exit=124 duration_ms=181 gate_skip=false timed_out=false
+FM_TEST_BEGIN 2026-12-18T22:47:11Z tests/fm-kimi-harness.test.sh family=pure-contract-unit expected_gate_skip=none
+FM_TEST_BEGIN 2026-12-18T22:47:11Z tests/fm-muse-harness.test.sh family=pure-contract-unit expected_gate_skip=none
+FM_TEST_END 2026-12-18T22:47:11Z tests/fm-kimi-harness.test.sh exit=1 duration_ms=197 gate_skip=false timed_out=false
+not ok - tests/fm-muse-harness.test.sh exceeded the per-script bound of 2s and was terminated
+FM_TEST_END 2026-12-18T22:47:13Z tests/fm-muse-harness.test.sh exit=124 duration_ms=2243 gate_skip=false timed_out=true
+FM_TEST_SUMMARY total=4 failed=2 skipped_gate=0 timed_out=1 duration_ms=3783
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=4 duration_ms=2839 failed=2 timed_out=1
+FM_TEST_SLOWEST rank=1 script=tests/fm-muse-harness.test.sh duration_ms=2243
+FM_TEST_SLOWEST rank=2 script=tests/fm-brief.test.sh duration_ms=218
+FM_TEST_SLOWEST rank=3 script=tests/fm-kimi-harness.test.sh duration_ms=197
+FM_TEST_SLOWEST rank=4 script=tests/fm-lint.test.sh duration_ms=181
+
+fm-test-run: wrote timing artifact: ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/parallel.json exit 1
+Unrelated sleep still running 48224
+$ bin/fm-test-queue.sh run -- bin/fm-test-run.sh --jobs 1 --per-script-timeout-secs 2 --json ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/timeout.json tests/fm-muse-harness.test.sh
+FM_TEST_BEGIN 2026-12-18T22:47:14Z tests/fm-muse-harness.test.sh family=pure-contract-unit expected_gate_skip=none
+not ok - tests/fm-muse-harness.test.sh exceeded the per-script bound of 2s and was terminated
+FM_TEST_END 2026-12-18T22:47:17Z tests/fm-muse-harness.test.sh exit=124 duration_ms=2296 gate_skip=false timed_out=true
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 timed_out=1 duration_ms=2406
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=1 duration_ms=2296 failed=0 timed_out=1
+FM_TEST_SLOWEST rank=1 script=tests/fm-muse-harness.test.sh duration_ms=2296
+
+fm-test-run: wrote timing artifact: ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/timeout.json exit 1
+Unrelated sleep still running 48224
+$ bin/fm-test-run.sh --jobs 1 --per-script-timeout-secs 2 --json ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/direct.json tests/fm-muse-harness.test.sh
+FM_TEST_BEGIN 2026-12-18T22:47:17Z tests/fm-muse-harness.test.sh family=pure-contract-unit expected_gate_skip=none
+not ok - tests/fm-muse-harness.test.sh exceeded the per-script bound of 2s and was terminated
+FM_TEST_END 2026-12-18T22:47:20Z tests/fm-muse-harness.test.sh exit=124 duration_ms=2216 gate_skip=false
+FM_TEST_SUMMARY total=1 failed=1 skipped_gate=0 duration_ms=2393
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=1 duration_ms=2216 failed=1
+FM_TEST_SLOWEST rank=1 script=tests/fm-muse-harness.test.sh duration_ms=2216
+
+fm-test-run: wrote timing artifact: ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/direct.json exit 1
+Unrelated sleep still running 48224
+Sentinel cleanup exit -15
+$ bin/fm-test-run.sh --aggregate-json ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/mixed.json ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/serial.json ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/direct.json
+FM_TEST_AGGREGATE lanes=2 total=5 failed=3 skipped_gate=0 timed_out=1 critical_path_duration_ms=2957
+
+ exit 0
+$ bin/fm-test-run.sh --aggregate-json ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/unqueued.json ~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/direct.json
+FM_TEST_AGGREGATE lanes=1 total=1 failed=1 skipped_gate=0 critical_path_duration_ms=2393
+
+ exit 0
+$ bin/fm-test-queue.sh status
+test-queue: slots=3 load_ceiling=16 load1=62.56 serving=0 waiting=0 stale=0 spool={run-worktree}/.validate-slots/live
+
+ exit 0

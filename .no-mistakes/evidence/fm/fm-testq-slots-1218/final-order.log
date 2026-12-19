@@ -1,0 +1,39 @@
+a1 https://github.com/Org-A/Api.git
+a2 git@github.com:org-a/API
+g https://github.com/other/g
+a3 ssh://git@GITHUB.com:22/ORG-A/api.git/
+b https://github.com/org-b/api.git
+fm-test-queue: ticket 4, position 1: all 3 slot(s) busy
+test-queue: slots=3 load_ceiling=16 load1=1 serving=3 waiting=2 stale=0 spool={run-worktree}/.slot-check/share
+serving ticket=1 pid=37304 age=12s task=- label=a1
+serving ticket=2 pid=39747 age=7s task=- label=a2
+serving ticket=3 pid=41998 age=4s task=- label=g
+waiting position=1 ticket=4 pid=43772 age=3s task=- label=a3
+waiting position=2 ticket=5 pid=44953 age=1s task=- label=b
+
+fm-test-queue: ticket 5, position 2: waiting behind 1 earlier ticket(s)
+g exit 0
+fm-test-queue: ticket 4, position 1: fair share: this project holds 2 of 3 slot(s) while another project waits
+fm-test-queue: ticket 5 served
+test-queue: slots=3 load_ceiling=16 load1=1 serving=3 waiting=1 stale=0 spool={run-worktree}/.slot-check/share
+serving ticket=1 pid=37304 age=17s task=- label=a1
+serving ticket=2 pid=39747 age=12s task=- label=a2
+serving ticket=5 pid=44953 age=1s task=- label=b
+waiting position=1 ticket=4 pid=43772 age=8s task=- label=a3
+
+fm-test-queue: ticket 4, position 1: all 3 slot(s) busy
+b exit 0
+fm-test-queue: ticket 4 served
+test-queue: slots=3 load_ceiling=16 load1=1 serving=3 waiting=0 stale=0 spool={run-worktree}/.slot-check/share
+serving ticket=1 pid=37304 age=18s task=- label=a1
+serving ticket=2 pid=39747 age=13s task=- label=a2
+serving ticket=4 pid=43772 age=0s task=- label=a3
+
+a1 exit 0
+start order a1
+a2
+g
+b
+a3
+ test-queue: slots=3 load_ceiling=16 load1=1 serving=0 waiting=0 stale=0 spool={run-worktree}/.slot-check/share
+

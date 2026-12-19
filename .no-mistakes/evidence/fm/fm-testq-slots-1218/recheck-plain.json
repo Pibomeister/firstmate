@@ -1,0 +1,86 @@
+{
+  "kind": "aggregate",
+  "lanes": [
+    {
+      "finished_at": "2026-12-18T23:41:57Z",
+      "path": "~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/recheck-ci.json",
+      "run_id": "fm-test-run-1797637317484-20168",
+      "selection": "scripts;jobs=1",
+      "started_at": "2026-12-18T23:41:57Z",
+      "summary": {
+        "duration_ms": 174,
+        "failed": 0,
+        "skipped_gate": 0,
+        "total": 1
+      }
+    },
+    {
+      "finished_at": "2026-12-18T23:41:57Z",
+      "path": "~/.no-mistakes/evidence/01MA5G1BRBK3Q54J0HG46JHP20/recheck-direct.json",
+      "run_id": "fm-test-run-1797637315072-17276",
+      "selection": "scripts;jobs=1",
+      "started_at": "2026-12-18T23:41:55Z",
+      "summary": {
+        "duration_ms": 2281,
+        "failed": 1,
+        "skipped_gate": 0,
+        "total": 1
+      }
+    }
+  ],
+  "scripts": [
+    {
+      "duration_ms": 2209,
+      "exit": 124,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "lane_run_id": "fm-test-run-1797637315072-17276",
+      "lane_selection": "scripts;jobs=1",
+      "path": "tests/fm-muse-harness.test.sh"
+    },
+    {
+      "duration_ms": 96,
+      "exit": 0,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "lane_run_id": "fm-test-run-1797637317484-20168",
+      "lane_selection": "scripts;jobs=1",
+      "path": "tests/fm-brief.test.sh"
+    }
+  ],
+  "slowest": [
+    {
+      "duration_ms": 2209,
+      "exit": 124,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "lane_run_id": "fm-test-run-1797637315072-17276",
+      "lane_selection": "scripts;jobs=1",
+      "path": "tests/fm-muse-harness.test.sh"
+    },
+    {
+      "duration_ms": 96,
+      "exit": 0,
+      "expected_gate_skip": "none",
+      "family": "pure-contract-unit",
+      "gate_skip": false,
+      "gate_skip_reason": "",
+      "lane_run_id": "fm-test-run-1797637317484-20168",
+      "lane_selection": "scripts;jobs=1",
+      "path": "tests/fm-brief.test.sh"
+    }
+  ],
+  "summary": {
+    "critical_path_duration_ms": 2281,
+    "failed": 1,
+    "lanes": 2,
+    "skipped_gate": 0,
+    "total": 2
+  }
+}
