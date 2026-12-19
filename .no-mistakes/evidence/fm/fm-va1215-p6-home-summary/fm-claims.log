@@ -1,0 +1,32 @@
+1..29
+ok - a committed claim on the task branch is verified and its record carries the documented members
+ok - a refuted claim is recorded, reopens the task, opens a failure-class occurrence, and is never judged twice
+ok - hedges, non-sha words, claim-id tokens, void and cue-less pushes, test words that are not a result, and contrary words yield no claim; a reserved token exempts nothing
+ok - a pushed claim is checked against the remote branch head at the claim's commit
+ok - a claim about a commit that history rewrote away is unverifiable, not refuted
+ok - PR and test claims are judged from gh pr view and gh pr checks
+ok - PR claims bind to the task's PR and judge closed, merged, draft, and head state
+ok - tests-green reads the no-mistakes test and ci steps, then a note-free AgentKit verify gate, each only at the claim's head
+ok - unverifiable claims retry after the interval up to the cap, and a hung read is bounded and unverifiable
+ok - order claims check the recognized rules and need a current AgentKit gate for the rest
+ok - alive is judged from the endpoint, fresh polled output, bounded CPU reads in the copy, and unread steers, and closes its own blocker
+ok - secret-shaped text is redacted in claim text, reasons, observed values, blockers, and stdout
+ok - common secret shapes never reach a record, and plain words that share their names stay
+ok - a PR whose merge state was not read leaves the default-branch rule and a deleted branch unverifiable, never refuted
+ok - a ship done: counts PR checks only while the PR is at HEAD
+ok - an alive blocker stays single through an unverifiable read and closes on the next verified read
+ok - malformed ids, symlinked records, malformed tunables, and unknown commands refuse
+ok - done: lines a task wrote as a scout carry no claim
+ok - a custody acceptance from a local ref does not verify a push the remote lacks
+ok - a GitHub origin's branch head, 404s, merged-PR stand-in, compare answers, and repository binding are judged
+ok - the clean-copy check follows the newest mate line, not any writer's line
+ok - a mate line written during the scan skips the reopen and the occurrence says so
+ok - a failed blocker append withholds the occurrence, and the next scan finishes both
+ok - claim ids follow the status log's first line, so a replaced log gets new ids and a new launch generation alone does not
+ok - each done: report carries the claims its mode and forge define, and a review server the gate cannot read never verifies
+ok - the clean-copy, ship-branch, commit-after-run, default-branch, and version rules hold or break as their briefs say, and prohibition rules need a negation
+ok - a scan judges only the newest tests claim
+ok - an oversized line is bounded and hides nothing, and a torn ledger or unterminated status line keeps records on their own lines
+ok - a scan of every task keeps each task's records and blockers apart, and a held task lock refuses the scan
+FM_TEST_COMPLETE
+exit=0
