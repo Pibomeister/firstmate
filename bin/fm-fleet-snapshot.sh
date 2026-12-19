@@ -1075,22 +1075,37 @@ SNAPSHOT_REUSE_DIR="$STATE/.fleet-observation-cache"
 SNAPSHOT_REUSE_LOCK="$SNAPSHOT_REUSE_DIR/.revalidate.lock"
 
 snapshot_observation_key() {  # <captured-meta> <id> <captured-status>
-  local wt kind branch='' head=''
+  local wt kind branch='' head='' batch_wt='' batch_branch='' batch_meta
   fm_meta_get_into kind "$1" kind
   if [ "${kind:-ship}" = ship ]; then
     fm_meta_get_into wt "$1" worktree
     FM_GIT_PRELOAD_FILE=$SNAPSHOT_GIT_PRELOAD_FILE fm_nm_worktree_git_preloaded_into "$wt" branch head || return 1
     [ -n "$branch" ] && [ -n "$head" ] || return 1
+    [ -n "$SNAPSHOT_NM_BATCH_DIR" ] || return 1
+    batch_meta="$SNAPSHOT_NM_BATCH_DIR/$2.meta"
+    [ -f "$SNAPSHOT_NM_BATCH_DIR/$2.ok" ] && [ -f "$batch_meta" ] && [ ! -L "$batch_meta" ] || return 1
+    IFS=$'\t' read -r batch_wt batch_branch _ < "$batch_meta" || true
+    [ "$batch_wt" = "$wt" ] && [ "$batch_branch" = "$branch" ] || return 1
   fi
   perl -MDigest::MD5 -e '
-    my ($root, $id, $meta, $status, $turn, $runs, $branch, $head) = @ARGV;
+    my ($root, $id, $meta, $status, $state, $runs, $branch, $head) = @ARGV;
     my $d = Digest::MD5->new;
     $d->add("v2\0$root\0$id\0$branch\0$head\0");
     for my $f ($meta, $status) {
       if (open(my $h, "<", $f)) { binmode $h; $d->addfile($h); $d->add("\0present\0"); }
       else { $d->add("\0absent\0"); }
     }
-    my @s = lstat($turn);
+    for my $suffix (qw(busy-gen busy-state)) {
+      my $path = "$state/$id.$suffix";
+      $d->add("\0$suffix\0");
+      next unless -e $path;
+      -f $path or exit 1;
+      open(my $h, "<", $path) or exit 1;
+      my @identity = stat($h) or exit 1;
+      $d->add(join(":", @identity[0, 1, 7, 9]), "\0");
+      $d->addfile($h);
+    }
+    my @s = lstat("$state/$id.turn-ended");
     $d->add(@s ? join(":", @s[0, 1, 7, 9]) : "no-turn-marker");
     for my $part ($runs eq "" ? () : qw(status selected select ci_log)) {
       open(my $h, "<", "$runs.$part") or next;
@@ -1110,7 +1125,7 @@ snapshot_observation_key() {  # <captured-meta> <id> <captured-status>
     $d->add(join("\0", map { "$_=$ENV{$_}" } sort
       grep { /^FM_CREW_STATE_/ && $_ ne "FM_CREW_STATE_NM_DAEMON_OVERRIDE" } keys %ENV));
     print $d->hexdigest;
-  ' "$SCRIPT_DIR" "$2" "$1" "$3" "$STATE/$2.turn-ended" \
+  ' "$SCRIPT_DIR" "$2" "$1" "$3" "$STATE" \
     "${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_NM_BATCH_DIR/$2}" "$branch" "$head" 2>/dev/null
 }
 
@@ -1299,20 +1314,18 @@ snapshot_reuse_prune() {
 
 prefetch_task_observations() {  # <meta> <id>
   local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
-  local status_log status_capture report_path report_capture
+  local status_capture report_path report_capture
   local kind backend target endpoint_exists=null agent_alive=not_checked generation_current=1
   local reuse_key='' reuse_verdict=miss reuse_observed='' observe_epoch='' observe_iso=''
   fm_meta_get_into remote_host "$meta" remote_host
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
   endpoint_file="$SNAPSHOT_TASK_DIR/$id.endpoint"
-  status_log="$STATE/$id.status"
   status_capture="$SNAPSHOT_TASK_DIR/$id.status"
   report_path="$DATA/$id/report.md"
   report_capture="$SNAPSHOT_TASK_DIR/$id.report"
 
   snapshot_task_generation_is_current "$meta" "$id" || generation_current=0
   if [ "$generation_current" = 1 ] && [ -z "${SNAPSHOT_REUSE_FORCE_LIVE:-}" ]; then
-    snapshot_capture_optional "$status_log" "$status_capture" || current_rc=1
     snapshot_mark_optional_present "$report_path" "$report_capture" || current_rc=1
   fi
 
@@ -1394,7 +1407,8 @@ EOF_PROBE
   fi
   printf 'endpoint_exists=%s\nagent_alive=%s\n' "$endpoint_exists" "$agent_alive" > "$endpoint_file" || current_rc=1
   if [ -n "$current_pid" ] && { [ -n "$reuse_key" ] || [ -f "$SNAPSHOT_REUSE_DIR/$id.obs" ]; }; then
-    [ "$current_rc" -eq 0 ] && snapshot_task_generation_is_current "$meta" "$id" || observe_epoch=
+    [ -n "$observe_epoch" ] && [ "$current_rc" -eq 0 ] && snapshot_task_generation_is_current "$meta" "$id" \
+      && [ "$reuse_key" = "$(snapshot_observation_key "$meta" "$id" "$status_capture")" ] || observe_epoch=
     snapshot_reuse_store "$reuse_key" "$id" "$observe_epoch" "$observe_iso" "$current_file" "$endpoint_exists" "$agent_alive"
   fi
   return "$current_rc"
@@ -1574,12 +1588,8 @@ snapshot_load_crew_state_lib() {
   fi
 }
 
-# Current-state and endpoint reads are independent observations. Start each
-# task's pair together so five local workers pay one slow no-mistakes response
-# window rather than five in series, while every command bound remains owned by
-# fm-timeout-lib.sh.
-prefetch_task_current_states() {
-  local meta captured_meta id index=0 rc=0
+snapshot_capture_tasks() {
+  local meta captured_meta id
   snapshot_task_cleanup
   SNAPSHOT_TASK_DIR=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-fleet-tasks.XXXXXX") || return 1
   # Keep the metadata generation that selected each task beside its observations.
@@ -1602,9 +1612,18 @@ prefetch_task_current_states() {
       return 1
     fi
     rm -f -- "$captured_meta.copy-error"
+    snapshot_capture_optional "$STATE/$id.status" "$SNAPSHOT_TASK_DIR/$id.status" || return 1
     SNAPSHOT_TASK_METAS[SNAPSHOT_TASK_META_COUNT]=$captured_meta
     SNAPSHOT_TASK_META_COUNT=$((SNAPSHOT_TASK_META_COUNT + 1))
   done
+}
+
+# Current-state and endpoint reads are independent observations. Start each
+# task's pair together so five local workers pay one slow no-mistakes response
+# window rather than five in series, while every command bound remains owned by
+# fm-timeout-lib.sh.
+prefetch_task_current_states() {
+  local meta id index=0 rc=0
   snapshot_preload_nm_batch
   snapshot_preload_tmux_panes
   snapshot_preload_git_batch
@@ -3010,6 +3029,9 @@ SECONDMATE_CURRENT_JSON_FILE="$JSON_TRANSPORT_DIR/secondmate-current.json"
 SECONDMATE_LANDED_JSON_FILE="$JSON_TRANSPORT_DIR/secondmate-landed.json"
 
 snapshot_stage backlog
+if [ "$OUTPUT_MODE" != contribution-input ]; then
+  snapshot_capture_tasks || { echo "fm-fleet-snapshot: task capture failed" >&2; exit 1; }
+fi
 _backlog_inited=0
 if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; then
   if [ "$OUTPUT_MODE" = contribution-input ]; then
@@ -3044,8 +3066,7 @@ if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; 
     _tmux_tgts_json='' _tmux_sep=''
     _need_pre_tmux=0
     _init_rem='' _init_wt='' _init_id='' _init_kind='' _init_br='' _init_be='' _init_tgt='' _js_tmp='' _js_tmp2=''
-    for _init_meta in "$STATE"/*.meta; do
-      [ -f "$_init_meta" ] && [ ! -L "$_init_meta" ] || continue
+    for _init_meta in ${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"}; do
       snapshot_meta_id_into _init_id "$_init_meta"
       fm_meta_get_into _init_rem "$_init_meta" remote_host
       [ -z "$_init_rem" ] || continue

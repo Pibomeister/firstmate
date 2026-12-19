@@ -378,9 +378,13 @@ SH
   chmod +x "$mirror/bin/fm-crew-state.sh"
   printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/task.meta"
   printf 'paused: fixture pause\n' > "$fixture_home/state/task.status"
+  "$ROOT/bin/fm-busy-event.sh" arm "$fixture_home/state" task >/dev/null || fail "could not arm busy state"
+  "$ROOT/bin/fm-busy-event.sh" apply "$fixture_home/state" task idle --current-gen --source claude-hook --event stop \
+    || fail "could not publish idle state"
   FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=60 \
     "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/first.json" || fail "first snapshot failed"
   sleep 3
+  printf 'state: working · source: backend · resumed during refresh\n' > "$fixture_home/answer"
   FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=60 \
     "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/stale.json" || fail "stale-window snapshot failed"
   jq -e '.tasks[0].current_state.freshness == "stale"' "$fixture_home/stale.json" >/dev/null \
@@ -394,9 +398,17 @@ SH
   [ "$(ls -A "$fixture_home/state/.fleet-observation-cache")" = task.obs ] || fail "the detached refresh left its lock behind"
   FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=30 FM_SNAPSHOT_REUSE_MAX_SECS=60 \
     "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/after.json" || fail "post-refresh snapshot failed"
-  jq -e '.tasks[0].current_state.freshness == "fresh"' "$fixture_home/after.json" >/dev/null \
-    || fail "the refreshed observation was not reused as fresh"
+  jq -e --slurpfile refresh "$fixture_home/stale.json" '
+    .tasks[0] | .current_state.freshness == "fresh"
+      and .current_state.state == "working"
+      and .current_state.observed_at == $refresh[0].generated
+      and .endpoint.observed_at == $refresh[0].generated
+  ' "$fixture_home/after.json" >/dev/null || fail "the refreshed answer and observation time were not reused"
   [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 2 ] || fail "the pass after the refresh observed the task again"
+  "$ROOT/bin/fm-busy-event.sh" apply "$fixture_home/state" task busy --current-gen --source claude-hook --event user-prompt-submit \
+    || fail "could not publish busy state"
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=600 "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "busy snapshot failed"
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 3 ] || fail "a busy-state change without a status line reused the old reading"
   sleep 2
   FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=1 \
     "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/expired.json" || fail "expired snapshot failed"

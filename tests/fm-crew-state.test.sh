@@ -7254,6 +7254,13 @@ with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$NM_HOME/stat
   case "$(run_reuse_snapshot)" in
     *'"failed"'*|'') fail "the failed run survived a change of HEAD" ;;
   esac
+  git -C "$d/wt" checkout -q -b fm/moved "$head_a" || fail "could not change the actual branch"
+  run_reuse_sql "UPDATE runs SET branch = 'fm/moved' WHERE branch = 'fm/ship-a'"
+  sleep 2
+  assert_contains "$(run_reuse_snapshot)" '"failed"' "the actual branch's failed run was not read"
+  run_reuse_sql "UPDATE runs SET status = 'running' WHERE branch = 'fm/moved'"
+  sleep 2
+  assert_contains "$(run_reuse_snapshot)" '"parked"' "a batch for the recorded branch hid the actual branch's new verdict"
   pass "a fleet snapshot reuses an observation only while the task's no-mistakes run is unchanged"
 }
 
@@ -7263,7 +7270,7 @@ with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$NM_HOME/stat
 # database gets its own partition, and an unusable host directory falls back to
 # the per-home copy.
 test_status_snapshot_shared_across_homes_on_one_host() {
-  local d=$TMP_ROOT/snap-host head_a head_b out_1 out_2 cap_1 cap_2 out_3 shared other holder start elapsed out_held
+  local d=$TMP_ROOT/snap-host head_a head_b out_1 out_2 cap_1 cap_2 out_3 shared other holder start elapsed out_held out_fresh
   reset_fakes
   mkdir -p "$d/home-1/state" "$d/home-2/state"
   make_repo_on_branch "$d/wt" fm/ship-a
@@ -7331,28 +7338,34 @@ EOF
   # is cached and fresh is served without the lock, and a read that needs a new
   # capture reads the database directly, leaving the shared copy untouched,
   # instead of waiting on the holder until its own time limit.
+  cp "$shared" "$d/before-lock.json" || fail "could not preserve the shared capture"
+  python3 - "$NM_HOME/state.sqlite" <<'PY' || fail "could not change the database verdict"
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE runs SET status = 'failed' WHERE branch = 'fm/ship-a'")
+PY
   perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; sleep 90' \
     "$shared.lock" </dev/null >/dev/null 2>&1 &
   holder=$!
   sleep 1
   start=$(date +%s)
-  out_held=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
-  assert_contains "$out_held" 'state: parked' "a fresh shared capture was not served while another home held the lock"
+  out_fresh=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
   sleep 2
   out_held=$(PATH="$d/fakebin:$PATH" FM_NM_SNAPSHOT_TTL=1 FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
   elapsed=$(( $(date +%s) - start ))
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
   [ "$elapsed" -lt 30 ] || fail "a read waited ${elapsed}s on another home's hold of the shared snapshot lock"
-  assert_contains "$out_held" 'state: parked' "a read under another home's lock did not read the database directly"
+  assert_contains "$out_fresh" 'state: parked' "a fresh shared capture was not served while another home held the lock"
+  assert_contains "$out_held" 'state: failed' "an expired read under another home's lock missed the new database verdict"
   [ ! -e "$d/nm-cli.log" ] || fail "a read under another home's lock fell back to the no-mistakes CLI"
-  [ "$(python3 -c "$repo_cap" "$shared" repo-1)" = "$cap_1" ] || fail "a read without the lock rewrote the shared snapshot"
+  cmp "$d/before-lock.json" "$shared" || fail "a read without the lock rewrote the shared snapshot"
 
   printf 'not a directory\n' > "$d/xdg-file"
   XDG_STATE_HOME="$d/xdg-file"
   out_3=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
   [ -f "$d/home-1/state/.nm-status-snapshot.json" ] || fail "an unusable host cache did not fall back to the per-home snapshot"
-  assert_contains "$out_3" 'state: parked' "the per-home fallback still reads the run"
+  assert_contains "$out_3" 'state: failed' "the per-home fallback missed the new database verdict"
   unset FM_NM_SNAPSHOT_TTL FM_CREW_STATE_NM_TIMEOUT FM_NM_CLI_LOG XDG_STATE_HOME
   export FM_HOST_CACHE=off
   pass "one host-wide status snapshot serves every home without waiting on another home's capture, with a per-home fallback"
