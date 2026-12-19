@@ -801,12 +801,16 @@ FM_COMPOSER_BARE_PLACEHOLDERS_DEFAULT=$(printf '%s\t%s\n' '›' 'Ask Codex to do
 # styling for fm_composer_strip_ghost to strip - so an idle pane read
 # `pending` and every doorbell was deferred. The catalogue is consulted
 # ONLY on a prompt row proven to sit inside Muse's own container
-# (_fm_composer_muse_prompt_row: Voice-input rule, prompt row, solid
-# rule, status footer last); the same bytes anywhere else, and any other
+# (_fm_composer_muse_prompt_row: Voice-input rule, prompt row and its
+# wraps, solid rule, status footer last); the same bytes anywhere else, and any other
 # text inside that container, keep their ordinary verdict. Matching is
 # exact after _fm_composer_muse_normalize on both sides: case-insensitive
 # (1.4.14 renders `Ctrl+B` as `ctrl+b`) and with Muse's rendered Alt
 # spellings `alt(option)+` and `option+` read as `alt+`.
+# A wrapped suggestion is joined across the rows between the glyph and
+# the separator, and a trailing `...` or `…` is empty only when the stem
+# is at least 24 characters and a unique proper prefix of one catalogue
+# entry. An extension with no ellipsis stays pending.
 # A typed line that is exactly a catalogue entry reads `empty` inside
 # the container - the same accepted ambiguity as the per-glyph table
 # above, confined to Muse's container.
@@ -847,79 +851,199 @@ _fm_composer_muse_normalize() {  # <text>
   printf '%s' "$text"
 }
 
+_fm_composer_muse_match_rows() {
+  local body=$1 rest=$2 row
+  while [[ $body == *$'\n'* ]]; do
+    row=${body%%$'\n'*}
+    [[ $rest == "$row"* ]] || return 1
+    rest=${rest#"$row"}
+    rest=${rest# }
+    body=${body#*$'\n'}
+  done
+  if [ "${3:-}" = prefix ]; then
+    [[ $rest == "$body"?* ]] && [ "$(( ${#2} - ${#rest} + ${#body} ))" -ge 24 ]
+  else
+    [ "$rest" = "$body" ]
+  fi
+}
+
 FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED=''
 _fm_composer_muse_suggestion_matches() {  # <body>
-  local entry body_norm
+  local entry body_norm stem hits=0
   if [ -z "$FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED" ]; then
     FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED=$(_fm_composer_muse_normalize "$FM_COMPOSER_MUSE_SUGGESTIONS_DEFAULT")
   fi
   body_norm=$(_fm_composer_muse_normalize "$1")
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
-    [ "$body_norm" = "$entry" ] && return 0
+    _fm_composer_muse_match_rows "$body_norm" "$entry" && return 0
   done <<EOF
 $FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED
+EOF
+  # A truncated hint keeps the ellipsis Muse draws when the row is narrow.
+  # The stem must be a unique proper prefix: the whole entry plus an
+  # ellipsis is an extension, and a short stem that fits two entries is not
+  # a placeholder.
+  case "$body_norm" in
+    *...) stem=${body_norm%...} ;;
+    *…) stem=${body_norm%…} ;;
+    *) return 1 ;;
+  esac
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    if _fm_composer_muse_match_rows "$stem" "$entry" prefix; then
+      hits=$((hits + 1))
+    fi
+  done <<EOF
+$FM_COMPOSER_MUSE_SUGGESTIONS_NORMALIZED
+EOF
+  [ "$hits" -eq 1 ]
+}
+
+fm_composer_is_doorbell_copies() {
+  local held line
+  held=$(printf '%s' "$1" | tr -d '[:space:]') || return 1
+  line=$(printf '%s' "$2" | tr -d '[:space:]') || return 1
+  [ -n "$held" ] && [ -n "$line" ] || return 1
+  while [ "${held#"$line"}" != "$held" ]; do
+    held=${held#"$line"}
+  done
+  [ -z "$held" ]
+}
+
+# fm_composer_muse_admission_withheld: 0 when <screen> shows Muse's own
+# turn-admission banner. The captured 1.5.0 row is
+# `! Message not sent — turn admission intake is not durable; ack withheld`
+# (em dash or hyphen). The
+# warning marker keeps a launch brief that merely quotes the sentence from
+# matching. A miss returns 1.
+fm_composer_muse_admission_withheld() {  # <screen>
+  local plain=$1 line joined='' warning='! Message not sent - turn admission intake is not durable; ack withheld'
+  warning=${warning// /}
+  [ -n "$plain" ] || return 1
+  plain=$(printf '%s\n' "$plain" | fm_composer_strip_ansi)
+  while IFS= read -r line || [ -n "$line" ]; do
+    fm_composer_normalize_trim_var line
+    case "$line" in
+      '') joined=''; continue ;;
+      '!'*) joined='' ;;
+      *) [ -n "$joined" ] || continue ;;
+    esac
+    line=${line//[[:space:]]/}
+    joined="$joined${line//—/-}"
+    [[ $joined == "$warning"* ]] && return 0
+    if [[ $warning != "$joined"* ]]; then
+      joined=''
+    fi
+  done <<EOF
+$plain
 EOF
   return 1
 }
 
-# _fm_composer_muse_prompt_row: print the row index of Muse's composer
-# prompt row in <plain-screen>, or return 1. The container is proven by
-# four consecutive rows - the `Voice input (... to start)` titled rule,
-# an agent-glyph prompt row, a solid separator rule, and a middle-dot
-# status footer - and the footer must be the screen's last non-blank
-# row, so a Muse frame quoted in a transcript above a live composer
-# (or a modal drawn below the footer) proves nothing.
+# _fm_composer_muse_prompt_row: 0 when <plain-screen> holds Muse's composer
+# container, and set FM_COMPOSER_MUSE_PROMPT_ROW and
+# FM_COMPOSER_MUSE_BODY_LAST to that container's glyph row and last body
+# row.
 _fm_composer_muse_prompt_row() {  # <plain-screen>
-  local plain=$1 row=0 line trimmed candidate=-1 footer_row=-1 last_nonblank=-1
-  local prev1='' prev2='' prev3='' glyph=''
+  local plain=$1 line trimmed n=0 i glyph sep footer_row
+  local glyph_char='' last_nonblank=-1
+  local -a rows=()
+  FM_COMPOSER_MUSE_PROMPT_ROW=-1
+  FM_COMPOSER_MUSE_BODY_LAST=-1
   case "$plain" in
     *'Voice input ('*) ;;
     *) return 1 ;;
   esac
-  while IFS= read -r line; do
+  while IFS= read -r line || [ -n "$line" ]; do
     trimmed=$line
     fm_composer_normalize_trim_var trimmed
-    if [ -n "$trimmed" ]; then last_nonblank=$row; fi
-    if [ "$row" -ge 3 ]; then
-      case "$prev3" in
-        '──'*'Voice input ('*'to start)'*)
-          case "$trimmed" in
-            *' · '*' · '*)
-              if _fm_composer_pi_separator_row "$prev1" \
-                 && fm_composer_leading_agent_glyph_var glyph "$prev2"; then
-                candidate=$((row - 2))
-                footer_row=$row
-              fi
-              ;;
-          esac
-          ;;
-      esac
+    rows[n]=$trimmed
+    if [ -n "$trimmed" ]; then
+      last_nonblank=$n
     fi
-    prev3=$prev2; prev2=$prev1; prev1=$trimmed
-    row=$((row + 1))
+    n=$((n + 1))
   done <<EOF
 $plain
 EOF
-  [ "$candidate" -ge 0 ] || return 1
-  [ "$footer_row" -eq "$last_nonblank" ] || return 1
-  printf '%s' "$candidate"
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    case "${rows[i]}" in
+      '──'*'Voice input ('*'to start)'*) ;;
+      *) i=$((i + 1)); continue ;;
+    esac
+    glyph=$((i + 1))
+    if [ "$glyph" -ge "$n" ] \
+      || ! fm_composer_leading_agent_glyph_var glyph_char "${rows[glyph]}" \
+      || [ -z "$glyph_char" ]; then
+      i=$((i + 1))
+      continue
+    fi
+    sep=$((glyph + 1))
+    while [ "$sep" -lt "$n" ]; do
+      if _fm_composer_pi_separator_row "${rows[sep]}"; then
+        break
+      fi
+      if [ -z "${rows[sep]}" ]; then
+        sep=$n
+        break
+      fi
+      sep=$((sep + 1))
+    done
+    if [ "$sep" -ge "$n" ] || ! _fm_composer_pi_separator_row "${rows[sep]}"; then
+      i=$((i + 1))
+      continue
+    fi
+    footer_row=$((sep + 1))
+    if [ "$footer_row" -ge "$n" ]; then
+      i=$((i + 1))
+      continue
+    fi
+    case "${rows[footer_row]}" in
+      *' · '*' · '*) ;;
+      *)
+        i=$((i + 1))
+        continue
+        ;;
+    esac
+    if [ "$footer_row" -eq "$last_nonblank" ]; then
+      FM_COMPOSER_MUSE_PROMPT_ROW=$glyph
+      FM_COMPOSER_MUSE_BODY_LAST=$((sep - 1))
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  return 1
 }
 
-# _fm_composer_muse_body: print the prompt-row body (glyph stripped,
-# trimmed) of Muse's composer at <prompt-row> in <screen>. The plain
-# row is authoritative here: Muse's suggestion and its typed text are
+# _fm_composer_muse_body: print the prompt body (glyph stripped, wrap
+# rows between the glyph and the separator preserved) of the
+# container _fm_composer_muse_prompt_row just proved in <screen>. The
+# plain row is authoritative: Muse's suggestion and its typed text are
 # drawn in the same unstripped style, so styling proves neither.
 _fm_composer_muse_body() {  # <screen> <prompt-row>
-  local raw plain glyph=''
-  raw=$(_fm_composer_screen_row "$2" "$1")
-  plain=$(printf '%s\n' "$raw" | fm_composer_strip_ansi)
-  fm_composer_normalize_trim_var plain
-  if fm_composer_leading_agent_glyph_var glyph "$plain"; then
-    plain=${plain#*"$glyph"}
+  local screen=$1 first=$2 last=${FM_COMPOSER_MUSE_BODY_LAST:-$2}
+  local row part glyph='' joined=''
+  case "$last" in ''|*[!0-9-]*) last=$first ;; esac
+  if [ "$last" -lt "$first" ]; then
+    last=$first
   fi
-  fm_composer_normalize_trim_var plain
-  printf '%s' "$plain"
+  row=$first
+  while [ "$row" -le "$last" ]; do
+    part=$(_fm_composer_screen_row "$row" "$screen")
+    part=$(printf '%s\n' "$part" | fm_composer_strip_ansi)
+    fm_composer_normalize_trim_var part
+    if [ "$row" -eq "$first" ] && fm_composer_leading_agent_glyph_var glyph "$part"; then
+      part=${part#*"$glyph"}
+      fm_composer_normalize_trim_var part
+    fi
+    if [ -n "$joined" ] && [ -n "$part" ]; then
+      joined+=$'\n'
+    fi
+    joined+="$part"
+    row=$((row + 1))
+  done
+  printf '%s' "$joined"
 }
 
 # _fm_composer_muse_verdict: the Muse-container verdict. An empty row
@@ -2674,10 +2798,11 @@ EOF
   # (its top rule is titled, so the separator pair never closes over
   # it); its content is the prompt-row body, with a catalogue suggestion
   # extracting as no content at all.
-  if muse_row=$(_fm_composer_muse_prompt_row "$plain"); then
+  if _fm_composer_muse_prompt_row "$plain"; then
+    muse_row=$FM_COMPOSER_MUSE_PROMPT_ROW
     muse_body=$(_fm_composer_muse_body "$screen" "$muse_row")
     if [ -n "$muse_body" ] && ! _fm_composer_muse_suggestion_matches "$muse_body"; then
-      printf '%s' "$muse_body"
+      printf '%s' "${muse_body//$'\n'/ }"
     fi
     return 0
   fi
@@ -2769,66 +2894,98 @@ EOF
 # Recorded 2026-10-05 on Claude Code 2.1.289: /exit while a background shell
 # is still running opens this picker, and its selected row is Exit and stop tasks.
 fm_composer_blocking_dialog() {  # <screen> -> dialog name
-  local screen=${1-}
-  [ -n "$screen" ] || return 1
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
-    /^[ \t]*Background work is running[ \t\r]*$/ { heading = 1 }
-    heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { selected = 1 }
-    /[^ \t\r]/ { last = $0 }
-    END { exit !(selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/) }
-  '; then
-    printf '%s' 'Claude background-task exit picker'
-    return 0
+  local name
+  fm_composer_blocking_dialog_into name "${1-}" || return 1
+  printf '%s' "$name"
+}
+
+# fm_composer_blocking_dialog_into <out-var> <screen>: the same verdict and
+# name, assigned rather than printed. Every recorded dialog below is matched in
+# ONE awk pass over the ANSI-stripped screen, in the order listed; the verdict
+# for the last screen read is kept, so the several per-poll readers of one
+# capture share a single pass. Each recorded structure needs literal text that
+# the stripped screen must hold (_fm_composer_dialog_text_present), so a screen
+# holding none of it skips the pass; the pass itself is unchanged.
+_FM_COMPOSER_DIALOG_MEMO_SCREEN=
+_FM_COMPOSER_DIALOG_MEMO_NAME=
+_FM_COMPOSER_DIALOG_MEMO_SET=0
+fm_composer_blocking_dialog_into() {
+  local __fcbd_out=$1 __fcbd_screen=${2-} __fcbd_name='' __fcbd_plain
+  printf -v "$__fcbd_out" '%s' ''
+  [ -n "$__fcbd_screen" ] || return 1
+  if [ "$_FM_COMPOSER_DIALOG_MEMO_SET" = 1 ] && [ "$__fcbd_screen" = "$_FM_COMPOSER_DIALOG_MEMO_SCREEN" ]; then
+    __fcbd_name=$_FM_COMPOSER_DIALOG_MEMO_NAME
+  else
+    case "$__fcbd_screen" in
+      *$'\033'*) __fcbd_plain=$(printf '%s\n' "$__fcbd_screen" | fm_composer_strip_ansi) ;;
+      *) __fcbd_plain=$__fcbd_screen ;;
+    esac
+    if _fm_composer_dialog_text_present "$__fcbd_plain"; then
+      __fcbd_name=$(LC_ALL=C awk "$_FM_COMPOSER_YES_NO_AWK$_FM_COMPOSER_DIALOG_AWK" <<< "$__fcbd_plain")
+    fi
+    _FM_COMPOSER_DIALOG_MEMO_SCREEN=$__fcbd_screen
+    _FM_COMPOSER_DIALOG_MEMO_NAME=$__fcbd_name
+    _FM_COMPOSER_DIALOG_MEMO_SET=1
   fi
-  # Recorded 2026-10-19 on Grok 4.7 over Herdr: a prompt sent at 0% weekly
-  # quota opens this left-barred choice, whose first row is Buy more credits.
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
-    /^[ \t]*┃[ \t]+You hit your weekly limit\.[ \t\r]*$/ { heading = 1 }
-    heading && /^[ \t]*┃[ \t]+1 \(○\) Buy more credits([ \t]|$)/ { selected = 1 }
-    selected && /^[ \t]*┃[ \t]+2 \(○\) Try Again([ \t]|$)/ { retry = 1 }
-    /[^ \t\r]/ { last = $0 }
-    END { exit !(retry && last ~ /^[ \t]*Tab:next answer[ \t]+│[ \t]+Esc:scrollback[ \t]+│[ \t]+Shift\+x:dismiss([ \t]+│[ \t]+Ctrl\+e:expand thinking)?[ \t\r]*$/) }
-  '; then
-    printf '%s' 'Grok weekly-limit choice'
-    return 0
-  fi
-  # Recorded 2026-11-25 on Codex CLI 0.172.0 with an empty Codex home: the
-  # first-run picker, whose Enter starts a ChatGPT sign-in. Its heading
-  # wording has changed between releases, so the first option and the footer
-  # are the proof; the cursor may sit on any numbered row.
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
-    /^[ \t]*((>|›)[ \t]+)?1\. Sign in with ChatGPT[ \t\r]*$/ { first = 1; more = 0; cursor = 0 }
-    first && /^[ \t]*((>|›)[ \t]+)?[2-9]\. [^ \t]/ { more = 1 }
-    first && /^[ \t]*(>|›)[ \t]+[1-9]\. / { cursor++ }
-    /[^ \t\r]/ { last = $0 }
-    END { exit !(first && more && cursor == 1 && last ~ /^[ \t]*Press [Ee]nter to continue[ \t\r]*$/) }
-  '; then
-    printf '%s' 'Codex sign-in picker'
-    return 0
-  fi
-  # Recorded 2026-11-25 on Codex CLI 0.172.0: a session launched with a
-  # feature flag the shared background server does not run with, such as
-  # --disable hooks, opens this picker. It has no footer, so its third option
-  # is the last row. Enter answers it, and its second option restarts a server
-  # that other Codex clients share.
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
-    /^[ \t]*Background server has incompatible feature settings[ \t\r]*$/ { heading = 1; step = 0; cursor = 0 }
-    heading && step == 0 && /^[ \t]*((>|›)[ \t]+)?1\. Run without daemon this time[ \t\r]*$/ { step = 1 }
-    heading && step == 1 && /^[ \t]*((>|›)[ \t]+)?2\. Restart with these settings( \(recommended\))?[ \t\r]*$/ { step = 2 }
-    heading && step == 2 && /^[ \t]*((>|›)[ \t]+)?3\. Cancel[ \t\r]*$/ { step = 3 }
-    heading && /^[ \t]*(>|›)[ \t]+[1-3]\. / { cursor++ }
-    /[^ \t\r]/ { last = $0 }
-    END { exit !(step == 3 && cursor == 1 && last ~ /^[ \t]*((>|›)[ \t]+)?3\. Cancel[ \t\r]*$/) }
-  '; then
-    printf '%s' 'Codex background-server settings picker'
-    return 0
-  fi
-  if fm_composer_yes_no_prompt "$screen"; then
-    printf '%s' 'yes-no confirmation prompt'
-    return 0
-  fi
+  [ -n "$__fcbd_name" ] || return 1
+  printf -v "$__fcbd_out" '%s' "$__fcbd_name"
+}
+
+# 0 when the ANSI-stripped <screen> holds literal text that some recorded
+# dialog below requires: a dialog heading or first option, or the yes/no row,
+# which lowercased holds `y/n`, `s/n` (yes/no), or `for yes`.
+_fm_composer_dialog_text_present() {  # <screen>
+  case "$1" in
+    *'Background work is running'*|*'You hit your weekly limit.'*) return 0 ;;
+    *'Sign in with ChatGPT'*|*'Background server has incompatible feature settings'*) return 0 ;;
+    *[yYsS]/[nN]*|*[Ff][Oo][Rr]' '[Yy][Ee][Ss]*) return 0 ;;
+  esac
   return 1
 }
+
+# The recorded dialogs, one state set each, read in a single pass:
+# Recorded 2026-10-05 on Claude Code 2.1.289: /exit while a background shell
+# is still running opens this picker, and its selected row is Exit and stop tasks.
+# Recorded 2026-10-19 on Grok 4.7 over Herdr: a prompt sent at 0% weekly
+# quota opens this left-barred choice, whose first row is Buy more credits.
+# Recorded 2026-11-25 on Codex CLI 0.172.0 with an empty Codex home: the
+# first-run picker, whose Enter starts a ChatGPT sign-in. Its heading
+# wording has changed between releases, so the first option and the footer
+# are the proof; the cursor may sit on any numbered row.
+# Recorded 2026-11-25 on Codex CLI 0.172.0: a session launched with a
+# feature flag the shared background server does not run with, such as
+# --disable hooks, opens this picker. It has no footer, so its third option
+# is the last row. Enter answers it, and its second option restarts a server
+# that other Codex clients share.
+# A terminal yes/no confirmation is last (fm_composer_yes_no_prompt).
+# shellcheck disable=SC2016 # An awk program: awk expands its own fields.
+_FM_COMPOSER_DIALOG_AWK='
+  /^[ \t]*Background work is running[ \t\r]*$/ { c_heading = 1 }
+  c_heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { c_selected = 1 }
+
+  /^[ \t]*┃[ \t]+You hit your weekly limit\.[ \t\r]*$/ { g_heading = 1 }
+  g_heading && /^[ \t]*┃[ \t]+1 \(○\) Buy more credits([ \t]|$)/ { g_selected = 1 }
+  g_selected && /^[ \t]*┃[ \t]+2 \(○\) Try Again([ \t]|$)/ { g_retry = 1 }
+
+  /^[ \t]*((>|›)[ \t]+)?1\. Sign in with ChatGPT[ \t\r]*$/ { s_first = 1; s_more = 0; s_cursor = 0 }
+  s_first && /^[ \t]*((>|›)[ \t]+)?[2-9]\. [^ \t]/ { s_more = 1 }
+  s_first && /^[ \t]*(>|›)[ \t]+[1-9]\. / { s_cursor++ }
+
+  /^[ \t]*Background server has incompatible feature settings[ \t\r]*$/ { b_heading = 1; b_step = 0; b_cursor = 0 }
+  b_heading && b_step == 0 && /^[ \t]*((>|›)[ \t]+)?1\. Run without daemon this time[ \t\r]*$/ { b_step = 1 }
+  b_heading && b_step == 1 && /^[ \t]*((>|›)[ \t]+)?2\. Restart with these settings( \(recommended\))?[ \t\r]*$/ { b_step = 2 }
+  b_heading && b_step == 2 && /^[ \t]*((>|›)[ \t]+)?3\. Cancel[ \t\r]*$/ { b_step = 3 }
+  b_heading && /^[ \t]*(>|›)[ \t]+[1-3]\. / { b_cursor++ }
+
+  /[^ \t\r]/ { last = $0 }
+  END {
+    if (c_selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/) { printf "%s", "Claude background-task exit picker"; exit 0 }
+    if (g_retry && last ~ /^[ \t]*Tab:next answer[ \t]+│[ \t]+Esc:scrollback[ \t]+│[ \t]+Shift\+x:dismiss([ \t]+│[ \t]+Ctrl\+e:expand thinking)?[ \t\r]*$/) { printf "%s", "Grok weekly-limit choice"; exit 0 }
+    if (s_first && s_more && s_cursor == 1 && last ~ /^[ \t]*Press [Ee]nter to continue[ \t\r]*$/) { printf "%s", "Codex sign-in picker"; exit 0 }
+    if (b_step == 3 && b_cursor == 1 && last ~ /^[ \t]*((>|›)[ \t]+)?3\. Cancel[ \t\r]*$/) { printf "%s", "Codex background-server settings picker"; exit 0 }
+    if (fm_yes_no_row(last)) { printf "%s", "yes-no confirmation prompt"; exit 0 }
+    exit 1
+  }'
 
 # fm_composer_yes_no_prompt: 0 when the last non-blank row of the screen ends
 # in a terminal yes/no confirmation: [y/N], (y/n), [yes/no], (yes/no) in any
@@ -2837,19 +2994,22 @@ fm_composer_blocking_dialog() {  # <screen> -> dialog name
 # after it. A harness draws its footer or composer as the last row, so only a
 # pane that a plain command line holds can match. Any typed line answers such
 # a prompt, and a single-key prompt takes the first character.
-# This function is the one owner of that row; bin/fm-hung-ladder.sh and
+# This function is the one owner of that row (the awk function below, which
+# the blocking-dialog pass also calls); bin/fm-hung-ladder.sh and
 # bin/fm-permission-prompt.sh read it from here.
+_FM_COMPOSER_YES_NO_AWK='
+  function fm_yes_no_row(last,    row) {
+    sub(/[ \t\r]+$/, "", last)
+    row = tolower(last)
+    if (row ~ /(\[|\()(y|yes)\/(n|no)(\/\[fingerprint\])?(\]|\))[ \t]*[?:]?$/) return 1
+    if (row ~ /press y\|y for yes, any other key for no[ \t]*[?:]?$/) return 1
+    return 0
+  }'
 fm_composer_yes_no_prompt() {  # <screen>
   [ -n "${1-}" ] || return 1
-  printf '%s\n' "$1" | fm_composer_strip_ansi | LC_ALL=C awk '
+  printf '%s\n' "$1" | fm_composer_strip_ansi | LC_ALL=C awk "$_FM_COMPOSER_YES_NO_AWK"'
     /[^ \t\r]/ { last = $0 }
-    END {
-      sub(/[ \t\r]+$/, "", last)
-      row = tolower(last)
-      if (row ~ /(\[|\()(y|yes)\/(n|no)(\/\[fingerprint\])?(\]|\))[ \t]*[?:]?$/) exit 0
-      if (row ~ /press y\|y for yes, any other key for no[ \t]*[?:]?$/) exit 0
-      exit 1
-    }'
+    END { exit !fm_yes_no_row(last) }'
 }
 
 # A command substitution drops a shell variable, and every composer read runs
@@ -2924,7 +3084,7 @@ _fm_composer_hermes_state() {  # <screen> <styled>
 
 fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
   local caps=$1 screen=$2 cy=${3:-} identity=${4:-}
-  local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain
+  local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain muse_row='' muse_last=''
   # Note the dialog before any early return so a pending picker is still named.
   fm_composer_note_blocking_dialog "$screen" || true
   while IFS= read -r kv; do
@@ -2983,11 +3143,13 @@ EOF
   # Muse's container (see the shape catalogue): its suggestion has no
   # styling for the ghost stripper, so this one shape is decided here,
   # before the generic bare-row and separator-pair rules misread it.
-  # In cursor mode the cursor must sit on the Muse prompt row itself;
-  # a cursor elsewhere (Muse's blank queue row while a turn runs) keeps
-  # the ordinary verdict.
-  if muse_row=$(_fm_composer_muse_prompt_row "$plain"); then
-    if [ -z "$cy" ] || [ "$cy" = "$muse_row" ]; then
+  # In cursor mode the cursor must sit on the Muse prompt body (the
+  # glyph row or a wrap row before the separator); a cursor elsewhere
+  # (Muse's blank queue row while a turn runs) keeps the ordinary verdict.
+  if _fm_composer_muse_prompt_row "$plain"; then
+    muse_row=$FM_COMPOSER_MUSE_PROMPT_ROW
+    muse_last=$FM_COMPOSER_MUSE_BODY_LAST
+    if [ -z "$cy" ] || { [ "$cy" -ge "$muse_row" ] && [ "$cy" -le "$muse_last" ]; }; then
       _fm_composer_muse_verdict "$screen" "$styled" "$muse_row"
       return 0
     fi
