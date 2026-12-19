@@ -1,0 +1,26 @@
+# real bin/fm-watch.sh, disposable lab home, ak learn dir resolved from CLAUDE_CONFIG_DIR (FM_AK_LEARN_DIR unset)
+== 1 copy of this host's real healthy health.json (rc=0)
+stdout: 
+queued: 
+marker: <absent>
+== 2 failing record, alert=true (rc=0)
+stdout: check: ak learn is failing: 2 consecutive failed ticks since 2026-12-19T13:20:00Z (last reason: no-source); last ok: 2026-12-19T13:51:40Z
+queued: check | ak-learn-health | check: ak learn is failing: 2 consecutive failed ticks since 2026-12-19T13:20:00Z (last reason: no-source); last ok: 2026-12-19T13:51:40Z
+marker: alert:2026-12-19T13:20:00Z
+== 3 same episode, one more failure (rc=0)
+stdout: 
+queued: 
+marker: alert:2026-12-19T13:20:00Z
+== 4 recovery to the real healthy record (rc=0)
+stdout: 
+queued: 
+marker: <absent>
+== 5 new failing episode after recovery (rc=0)
+stdout: check: ak learn is failing: 2 consecutive failed ticks since 2026-12-19T15:00:00Z (last reason: judge-error); last ok: 2026-12-19T13:51:40Z
+queued: check | ak-learn-health | check: ak learn is failing: 2 consecutive failed ticks since 2026-12-19T15:00:00Z (last reason: judge-error); last ok: 2026-12-19T13:51:40Z
+marker: alert:2026-12-19T15:00:00Z
+== 6 ak learn absent entirely (rc=0)
+stdout: 
+queued: 
+marker: alert:2026-12-19T15:00:00Z
+lab removed
