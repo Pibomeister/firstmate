@@ -6255,6 +6255,58 @@ test_cross_host_with_local_meta_respects_local_harness_and_supports_tracking_met
     "cross-host-local-harness-conflict: refusal did not cite local task record"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "cross-host-local-harness-conflict: merged despite local harness conflict"
 
+  # Without --expected-head, a local meta with harness=claude and unnamed model
+  # must still reject a same-tool review even when the PR body supplies a model.
+  case_dir=$(make_case cross-host-unnamed-local-model)
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "harness=claude" \
+    "model=default"
+  add_gh_mocks "$case_dir" "$head"
+  local claude_block
+  claude_block=$(format_test_author_block "$head" claude claude-haiku claude:default "Alex Example" "alex@example.invalid")
+  write_github_cross_host_fixtures "$case_dir" "$head" "$claude_block" "Alex Example" "alex@example.invalid"
+  fm_test_review_file "$case_dir/home" "$url" "$head" \
+    tool=claude model=claude-opus seat=claude:other \
+    author_tool=claude author_model=claude-haiku author_seat=claude:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --cross-host \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "cross-host-unnamed-local-model: must refuse same-tool review when local model is unnamed"
+  assert_grep 'must review, not claude' "$case_dir/stderr" \
+    "cross-host-unnamed-local-model: refusal did not enforce different-tool rule"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "cross-host-unnamed-local-model: merged despite unnamed local model"
+
+  # Task-less --cross-host MUST refuse when a local state/*.meta already tracks
+  # this PR URL (preventing bypass of local captain holds or local author truth).
+  case_dir=$(make_case cross-host-taskless-blocked-by-local-pr)
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "harness=claude" \
+    "pr=$url"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Alex Example" "alex@example.invalid"
+  fm_test_review_file "$case_dir/home" "$url" "$head" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "cross-host-taskless-blocked-by-local-pr: must refuse when local task tracks this PR"
+  assert_grep 'local task task-x1 already tracks this pull request' "$case_dir/stderr" \
+    "cross-host-taskless-blocked-by-local-pr: refusal did not name local task"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "cross-host-taskless-blocked-by-local-pr: merged despite local tracked PR"
+
   pass "fm-pr-merge --cross-host supports tracking task metadata and never weakens a local author harness"
 }
 

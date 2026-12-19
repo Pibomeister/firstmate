@@ -434,6 +434,31 @@ test_cross_host_cannot_override_local_meta_and_upsert_is_idempotent() {
   expect_cross_host_refused local-meta-mismatch 'but the local task record names claude' \
     "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Alex Example" "alex@example.invalid" "" "$home/state/task-r.meta"
 
+  # Local meta with harness=claude and unnamed model=default must still require
+  # a reviewer on another tool even when the PR body claims author_model=claude-haiku.
+  fm_write_meta "$home/state/task-unnamed.meta" kind=ship harness=claude model=default
+  local claude_block
+  claude_block=$(make_author_block "$HEAD_A" claude claude-haiku claude:default \
+    "Alex Example" "alex@example.invalid")
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=claude model=claude-opus seat=claude:other \
+    author_tool=claude author_model=claude-haiku author_seat=claude:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  expect_cross_host_refused local-unnamed-model-same-tool 'must review, not claude' \
+    "$home" "$URL" "$HEAD_A" "$claude_block" "$HEAD_A" "Alex Example" "alex@example.invalid" "" "$home/state/task-unnamed.meta"
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=claude author_model=claude-haiku author_seat=claude:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  expect_cross_host_ok local-unnamed-model-other-tool \
+    "$home" "$URL" "$HEAD_A" "$claude_block" "$HEAD_A" "Alex Example" "alex@example.invalid" "" "$home/state/task-unnamed.meta"
+
+  # Restore agy review file for the tracking-meta check below.
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+
   # Local tracking meta without harness= defers to cross-host proof cleanly.
   fm_write_meta "$home/state/task-track.meta" kind=ship mode=no-mistakes
   expect_cross_host_ok tracking-meta-no-harness \

@@ -631,6 +631,13 @@ fm_author_record_verify_commit() {  # <head> <pr-body> <commit-sha> <commit-name
       FM_REVIEW_FILE_REFUSAL="the PR author record names author_model \"$FM_AUTHOR_RECORD_MODEL\", but the local task record names $meta_model"
       return 1
     fi
+    # Keep the local task record authoritative, including an unnamed model
+    # (which requires a reviewer on another tool), so the PR body can never
+    # weaken the local non-author rule.
+    FM_REVIEW_FILE_AUTHOR_TOOL=$meta_tool
+    FM_REVIEW_FILE_AUTHOR_MODEL=$meta_model
+    FM_REVIEW_FILE_AUTHOR_SEAT=$meta_seat
+    return 0
   fi
 
   model_norm=$FM_AUTHOR_RECORD_MODEL

@@ -240,7 +240,7 @@
 # stderr. After a confirmed merge it checks the landed head; remote APIs still
 # race.
 #
-# Usage: fm-pr-merge.sh [<task-id>] [--cross-host] <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
+# Usage: fm-pr-merge.sh <task-id> <pr-url> [--cross-host] ... | fm-pr-merge.sh --cross-host <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
 # an auto-merge-queued or unconfirmed request leaves the poll armed and records
@@ -679,6 +679,31 @@ cross_host_verify_review_file() {  # <head> <pr-body> <commit-sha> <commit-name>
   fi
   printf 'verified: exact-head non-author review: %s\n' "$FM_REVIEW_FILE_PROOF" >&2
 }
+
+# Task-less --cross-host must never bypass a local task's captain holds,
+# recorded author, or lifecycle lock when this home already tracks the PR.
+refuse_cross_host_if_local_task_tracks_pr() {
+  local target_key meta_file meta_pr meta_key local_id
+  target_key=$(_fm_rf_target_key "$URL") || return 0
+  for meta_file in "$STATE"/*.meta; do
+    [ -f "$meta_file" ] && [ ! -L "$meta_file" ] || continue
+    meta_pr=$(_fm_rf_meta_get "$meta_file" pr)
+    [ -n "$meta_pr" ] || continue
+    meta_key=$(_fm_rf_target_key "$meta_pr" 2>/dev/null) || continue
+    if [ "$meta_key" = "$target_key" ]; then
+      local_id=${meta_file##*/}
+      local_id=${local_id%.meta}
+      printf 'error: refusing to merge %s in task-less --cross-host mode: local task %s already tracks this pull request; re-run with %s %s\n' \
+        "$URL" "$local_id" "$local_id" "$URL" >&2
+      return 1
+    fi
+  done
+  return 0
+}
+
+if [ "$HAS_TASK" = false ]; then
+  refuse_cross_host_if_local_task_tracks_pr || exit 1
+fi
 
 # A pinned head is checked for its exact-head non-author review before any
 # forge read or write; every merge is checked again at its live head.
