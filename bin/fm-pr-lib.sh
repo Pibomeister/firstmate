@@ -1276,10 +1276,11 @@ fm_pr_forgejo_read_record() {  # <host> <path> <number>
   done <<FIELDS
 $fields
 FIELDS
-  if [ "$named" -ne 3 ] || [ "$total" -ne 3 ] || [ -z "$state" ] \
-    || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
-    return 1
-  fi
+  [ "$named" -eq 3 ] && [ "$total" -eq 3 ] || return 1
+  case "$state:$merged" in
+    closed:true|closed:false|open:false) ;;
+    *) return 1 ;;
+  esac
 
   # Consumed by bin/fm-crew-state.sh passed_pr_detail.
   # shellcheck disable=SC2034
@@ -1347,6 +1348,55 @@ fm_pr_gerrit_read_record() {  # <host> <number>
   # Consumed by bin/fm-crew-state.sh passed_pr_detail.
   # shellcheck disable=SC2034
   FM_PR_RECORD_MERGED=$merged
+}
+
+# Read the current PR/MR/change state for a canonical URL from its forge.
+# Prints one of: merged, closed, open.
+# Returns 1 when the URL is invalid, the forge CLI is missing or fails, or the
+# response does not establish a recognized non-contradictory state.
+fm_pr_read_state_for_url() {  # <url> [timeout-seconds]
+  local url=${1-} bound=${2:-}
+  fm_pr_url_parse "$url" || return 1
+  case "$FM_PR_PROVIDER" in
+    github)
+      fm_pr_github_read_record "$FM_PR_HOST" "$FM_PR_OWNER" "$FM_PR_REPO" "$FM_PR_NUMBER" "$bound" || return 1
+      case "$FM_PR_RECORD_STATE:$FM_PR_RECORD_MERGED" in
+        MERGED:true) printf 'merged\n' ;;
+        CLOSED:false) printf 'closed\n' ;;
+        OPEN:false) printf 'open\n' ;;
+        *) return 1 ;;
+      esac
+      ;;
+    gitlab)
+      fm_pr_gitlab_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 1
+      case "$FM_PR_RECORD_STATE:$FM_PR_RECORD_MERGED" in
+        merged:true) printf 'merged\n' ;;
+        closed:false) printf 'closed\n' ;;
+        opened:false) printf 'open\n' ;;
+        *) return 1 ;;
+      esac
+      ;;
+    forgejo)
+      fm_pr_forgejo_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 1
+      if [ "$FM_PR_RECORD_MERGED" = true ]; then
+        printf 'merged\n'
+      else
+        printf '%s\n' "$FM_PR_RECORD_STATE"
+      fi
+      ;;
+    gerrit)
+      fm_pr_gerrit_read_record "$FM_PR_HOST" "$FM_PR_NUMBER" || return 1
+      case "$FM_PR_RECORD_STATE:$FM_PR_RECORD_MERGED" in
+        MERGED:true) printf 'merged\n' ;;
+        ABANDONED:false) printf 'closed\n' ;;
+        NEW:false) printf 'open\n' ;;
+        *) return 1 ;;
+      esac
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 # The current patch set revision of one Gerrit change, read from the same exact

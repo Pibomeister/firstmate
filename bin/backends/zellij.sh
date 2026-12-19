@@ -223,7 +223,9 @@ fm_backend_zellij_cli() {  # <session> <action-subcommand-and-args...>
 # orphan whatever the caller actually meant to reach). Every op below calls
 # this first and fails rather than guessing.
 fm_backend_zellij_session_exists() {  # <session>
-  zellij list-sessions --short --no-formatting 2>/dev/null | grep -qxF "$1"
+  local sessions
+  sessions=$(zellij list-sessions --short --no-formatting 2>/dev/null) || return 2
+  grep -qxF -- "$1" <<< "$sessions"
 }
 
 # fm_backend_zellij_server_ensure: create the named session in the background,
@@ -281,9 +283,13 @@ fm_backend_zellij_pane_for_tab() {  # <session> <tab_id>
 # target string; the tab id is looked up fresh rather than trusted stale,
 # mirroring herdr's label-based, never-trust-a-stored-id recovery posture).
 fm_backend_zellij_tab_for_pane() {  # <session> <pane_id>
-  local session=$1 pane_id=$2
-  fm_backend_zellij_cli "$session" action list-panes --json 2>/dev/null \
-    | jq -r --argjson p "$pane_id" '.[]? | select(.id == $p and .is_plugin == false) | .tab_id' 2>/dev/null | head -1
+  local session=$1 pane_id=$2 panes
+  panes=$(fm_backend_zellij_cli "$session" action list-panes --json 2>/dev/null) || return 2
+  jq -er --argjson p "$pane_id" '
+    if type != "array" or any(.[]; (.id|type) != "number" or (.is_plugin|type) != "boolean") then empty
+    else [.[] | select(.id == $p and .is_plugin == false)] |
+      if length == 0 then "" elif length == 1 and (.[0].tab_id|type) == "number" then .[0].tab_id else empty end
+    end' <<< "$panes" 2>/dev/null || return 2
 }
 
 fm_backend_zellij_pane_exists() {  # <session> <pane_id>
@@ -308,15 +314,15 @@ fm_backend_zellij_pane_exists() {  # <session> <pane_id>
 # already-fetched JSON), so a caller whose fake-CLI fixture supplies exactly
 # one list-tabs response keeps working unchanged.
 fm_backend_zellij_tab_matches_label() {  # <session> <tab_id> <label>
-  local session=$1 tab_id=$2 label=$3 scoped tabs count
-  scoped=$(fm_backend_zellij_scoped_title "$label")
-  tabs=$(fm_backend_zellij_cli "$session" action list-tabs --json 2>/dev/null)
-  printf '%s' "$tabs" | jq -e --argjson t "$tab_id" --arg want "$scoped" \
-    '[.[]? | select(.tab_id == $t and .name == $want)] | length > 0' >/dev/null 2>&1 && return 0
-  printf '%s' "$tabs" | jq -e --argjson t "$tab_id" --arg want "$label" \
-    '[.[]? | select(.tab_id == $t and .name == $want)] | length > 0' >/dev/null 2>&1 || return 1
-  count=$(printf '%s' "$tabs" | jq -r --arg want "$label" '[.[]? | select(.name == $want)] | length' 2>/dev/null)
-  [ "$count" = "1" ]
+  local session=$1 tab_id=$2 label=$3 scoped tabs
+  scoped=$(fm_backend_zellij_scoped_title "$label") || return 2
+  tabs=$(fm_backend_zellij_cli "$session" action list-tabs --json 2>/dev/null) || return 2
+  jq -e --argjson t "$tab_id" --arg scoped "$scoped" --arg want "$label" '
+    if type != "array" or any(.[]; (.tab_id|type) != "number" or (.name|type) != "string") then empty
+    elif any(.[]; .tab_id == $t and .name == $scoped) then true
+    else [.[] | select(.name == $want)] |
+      if length > 1 and any(.[]; .tab_id == $t) then empty
+      else length == 1 and .[0].tab_id == $t end end' <<< "$tabs" >/dev/null 2>&1
 }
 
 # fm_backend_zellij_create_task: create the task's tab (one terminal pane) in
@@ -381,10 +387,10 @@ fm_backend_zellij_parse_target() {  # <target>
 # the pane belongs to that named tab before trusting the numeric pane id.
 fm_backend_zellij_target_ready() {  # <target> [expected-label]
   local expected_label=${2:-} tab_id
-  fm_backend_zellij_parse_target "$1" || return 1
-  fm_backend_zellij_session_exists "$FM_BACKEND_ZELLIJ_SESSION" || return 1
+  fm_backend_zellij_parse_target "$1" || return 2
+  fm_backend_zellij_session_exists "$FM_BACKEND_ZELLIJ_SESSION" || return $?
   if [ -n "$expected_label" ]; then
-    tab_id=$(fm_backend_zellij_tab_for_pane "$FM_BACKEND_ZELLIJ_SESSION" "$FM_BACKEND_ZELLIJ_PANE" 2>/dev/null)
+    tab_id=$(fm_backend_zellij_tab_for_pane "$FM_BACKEND_ZELLIJ_SESSION" "$FM_BACKEND_ZELLIJ_PANE" 2>/dev/null) || return 2
     [ -n "$tab_id" ] || return 1
     fm_backend_zellij_tab_matches_label "$FM_BACKEND_ZELLIJ_SESSION" "$tab_id" "$expected_label"
     return $?

@@ -2,15 +2,17 @@
 # fm-task-records.sh - keep a retired task's records for later measurement.
 #
 # Usage:
-#   fm-task-records.sh keep <task-id>
+#   fm-task-records.sh keep <task-id> [--print-path]
 #   fm-task-records.sh prune
 #   fm-task-records.sh --help
 #
 # keep copies state/<id>.meta, state/<id>.status, and the steering-inbox
 # records state/<id>.inbox/*.msg and state/<id>.inbox/handled/*.msg into a new
 # entry state/task-records/<id>.<epoch>/, under the same names, so the entry
-# reads like a one-task state directory. It never moves or removes a live
-# record: bin/fm-teardown.sh calls keep just before it removes them.
+# reads like a one-task state directory. With --print-path, it prints the
+# published entry path on stdout when an entry was created. It never moves or
+# removes a live record: bin/fm-teardown.sh calls keep just before it removes
+# them.
 # Only regular files are copied; a symlinked source is skipped. A task with
 # none of those records gets no entry. A reused id gets a fresh entry because
 # <epoch> is the keep time, advanced past any existing entry of that id.
@@ -71,8 +73,9 @@ copy_regular() {  # <source> <dest>
   cp -p -- "$1" "$2"
 }
 
-keep() {  # <task-id>
-  local id=$1 stage epoch msg sub copied=0
+keep() {  # <task-id> [--print-path]
+  local id=$1 print_path=0 stage epoch msg sub copied=0 dest=''
+  [ "${2:-}" != --print-path ] || print_path=1
   task_id_safe "$id" || die "invalid task id: $id" 2
   [ -d "$STATE" ] || die "no state directory: $STATE"
   archive_root
@@ -100,17 +103,23 @@ keep() {  # <task-id>
     while [ -e "$ARCHIVE/$id.$epoch" ] || [ -L "$ARCHIVE/$id.$epoch" ]; do
       epoch=$((epoch + 1))
     done
-    mv -- "$stage" "$ARCHIVE/$id.$epoch" || die "cannot publish task records for $id"
+    dest="$ARCHIVE/$id.$epoch"
+    mv -- "$stage" "$dest" || die "cannot publish task records for $id"
   fi
   trap - EXIT
   rm -rf -- "$stage"
   prune
+  [ "$print_path" -eq 0 ] || [ -z "$dest" ] || printf '%s\n' "$dest"
 }
 
 [ "$#" -ge 1 ] || { usage >&2; exit 2; }
 case "$1:$#" in
   -h:1|--help:1) usage ;;
   keep:2) keep "$2" ;;
+  keep:3)
+    [ "$3" = --print-path ] || { usage >&2; exit 2; }
+    keep "$2" --print-path
+    ;;
   prune:1) prune ;;
   *) usage >&2; exit 2 ;;
 esac
