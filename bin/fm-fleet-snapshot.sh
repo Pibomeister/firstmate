@@ -1044,9 +1044,9 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 }
 
 prefetch_task_observations() {  # <meta> <id>
-  local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
+  local meta=$1 id=$2 remote_host='' current_file endpoint_file current_pid='' current_rc=0
   local status_log status_capture open_capture report_path report_capture
-  local kind backend target endpoint_exists=null agent_alive=not_checked generation_current=1
+  local kind='' backend='' target='' endpoint_exists=null agent_alive=not_checked generation_current=1
   fm_meta_get_into remote_host "$meta" remote_host
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
   endpoint_file="$SNAPSHOT_TASK_DIR/$id.endpoint"
@@ -1355,7 +1355,7 @@ task_row_json() {  # <captured-meta>
   local branch remote_host remote_root current_file endpoint_file observation_line
   local pr pr_source event_json current_json endpoint_exists agent_alive
   local current_state current_source report_present=false pr_from_status pr_head
-  local open_decisions_tsv meta_present=false report_file_present=false worktree_present=false home_present=false
+  local open_decisions_tsv='' meta_present=false report_file_present=false worktree_present=false home_present=false
 
   snapshot_meta_id_into id "$meta"
   original_meta="$STATE/$id.meta"
