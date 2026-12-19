@@ -1,0 +1,22 @@
+
+$ fm_spawn_check_away_cap $lab/state new-task ship 0   (cap 1, 1 live worker)
+error: spawn refused - the away-posture record caps concurrent workers at 1 and 1 ordinary task(s) are live in this home; task new-task stays queued for the captain's return or for a worker to finish (spend cap: bin/fm-afk-contract.sh)
+exit=1
+
+$ fm_spawn_check_away_cap $lab/state new-task ship 0 2   (priority 2 preempts)
+exit=0
+
+$ fm_spawn_check_away_cap $lab/state mate1 secondmate 0   (secondmate exempt)
+exit=0
+
+$ fm_spawn_check_away_cap $lab/state other ship 1   (relaunch replacing the live worker)
+held=1 lock_exists=yes
+release rc=0 held=0 lock_exists=no
+exit=0
+
+$ fm_spawn_lock_task_set twice (second taker must refuse), then release
+first held=1 role=task-spawn
+error: this home's task set is locked by another spawn; refusing to create task t2 rather than racing it
+second taker exit=1
+release rc=0 lock_exists=no
+second release (nothing held) rc=0

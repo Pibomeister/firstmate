@@ -18,6 +18,7 @@ ok - fm_backend_zellij_resolve_bare_selector: checks every session for the scope
 ok - fm_backend_zellij_resolve_bare_selector: requires untagged legacy labels to be globally unique across sessions
 ok - fm_backend_zellij_session_exists: true when the session name is listed
 ok - fm_backend_zellij_session_exists: false when the session name is not listed
+ok - fm_backend_zellij_session_exists: no active sessions is absence, other list failures are unknown
 ok - fm_backend_zellij_server_ensure: reuses an existing session without calling attach
 ok - fm_backend_zellij_server_ensure: drops the agent-kit lifecycle pair from the session it creates and keeps other creator variables
 ok - fm_backend_validate: zellij is a known backend (P3)

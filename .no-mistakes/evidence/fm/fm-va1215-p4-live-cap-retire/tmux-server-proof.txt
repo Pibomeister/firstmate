@@ -1,0 +1,14 @@
+== real tmux 3.6, socket path that does not exist ==
+  real tmux says: error connecting to /tmp/fmp.Kn0j/nosuch (No such file or directory)
+pre-fix => gone
+fixed => gone
+== real tmux 3.6, stale socket file with no server ==
+  real tmux says: no server running on /tmp/fmp.Kn0j/stale
+pre-fix => gone
+fixed => gone
+== real tmux 3.6, live server on socket, recorded pid dead (replaced server) ==
+pre-fix => gone
+fixed => gone
+== tmux answering bare 'no server running' (fixture wording used by tests/fm-ledger.test.sh) ==
+pre-fix => unproven	the tmux server on /tmp/fmp.Kn0j/x could not be read: no server running
+fixed => gone
