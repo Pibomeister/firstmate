@@ -1,0 +1,3 @@
+1..1
+ok - busy panes defer without a ring and unknown panes keep the parent alarm
+FM_TEST_COMPLETE
