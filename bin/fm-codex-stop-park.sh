@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Codex 0.163.0 model-free supervision. Native SessionStart registers the
-# session; asynchronous Stop owns one foreground arm and queues only a real
-# wake through `codex queue --thread`. This works in embedded CLI mode without
-# an app-server daemon. No terminal injection or separate event selector.
+# Model-free supervision for stable Codex CLI 0.163.x through 0.174.x,
+# inclusive. Versions require three decimal components without leading zeros;
+# prerelease, build metadata and malformed versions are rejected.
+# Native SessionStart registers the session; asynchronous Stop owns one
+# foreground arm and queues only a real wake through `codex queue --thread`.
+# This works in embedded CLI mode without an app-server daemon.
+# No terminal injection or separate event selector.
 #
 # Usage: fm-codex-stop-park.sh --session-start|--guard|--capable
 #        fm-codex-stop-park.sh                 (asynchronous Stop hook)
 # Hook modes read the native JSON payload on stdin. --capable is read-only.
-# The park is opt-in: only a home with config/codex-stop-park
-# (docs/configuration.md owns it) registers or parks. Without it --session-start
-# only runs the session start, --guard only runs the turn-end guard, the
-# asynchronous Stop hook exits at once, and --capable fails.
+# The park is opt-in: only a home with config/codex-stop-park registers or parks.
+# Without it --session-start only runs the session start, --guard only runs
+# the turn-end guard, the asynchronous Stop hook exits at once, and --capable
+# fails.
 # Registration also requires the native transcript's codex-tui originator;
 # headless exec sessions have no persistent interactive input surface.
 # Homes without the opt-in, unsupported versions, manual session starts,
@@ -73,7 +76,7 @@ CODEX_COMMAND=
 opted_in() { [ -f "$CONFIG/codex-stop-park" ]; }
 
 verified_cli() {
-  local pid executable
+  local pid executable ver major minor patch
   command -v jq >/dev/null 2>&1 || return 1
   [ "$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null)" = codex ] || return 1
   # Version the running native ancestor, not a possibly upgraded PATH shim.
@@ -85,7 +88,14 @@ verified_cli() {
     fi
     case "$executable" in */codex) ;; *) continue ;; esac
     [ -x "$executable" ] || return 1
-    [ "$("$executable" --version 2>/dev/null)" = 'codex-cli 0.163.0' ] || return 1
+    ver=$("$executable" --version 2>/dev/null)
+    case "$ver" in 'codex-cli '*) ;; *) return 1 ;; esac
+    ver=${ver#codex-cli }
+    [[ "$ver" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || return 1
+    IFS=. read -r major minor patch <<< "$ver"
+    [ "$major" -eq 0 ] 2>/dev/null || return 1
+    [ "$minor" -ge 163 ] 2>/dev/null || return 1
+    [ "$minor" -le 174 ] 2>/dev/null || return 1
     CODEX_COMMAND=$executable
     return 0
   done < <(fm_harness_ancestry_pids)
