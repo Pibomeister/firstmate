@@ -48,10 +48,10 @@
 #       answers: the usage-limit path owns the picker, and offering paid usage
 #       among its answers is not a spend prompt, while its title and the
 #       answer under the cursor, the one Enter would take, still are. One with
-#       no numbered cursor row is checked whole. The external-imports and
-#       bypass dialogs are checked only in the rows they do not fix (the
-#       listed import paths), so their fixed security text never names a
-#       stop. The Codex first-run picker
+#       no numbered cursor row is checked whole. The external-imports,
+#       bypass, and add-directory dialogs are checked only in the rows they do
+#       not fix (the listed import or directory paths), so their fixed security
+#       or help text never names a stop or masks the dialog. The Codex first-run picker
 #       (`1. Sign in with ChatGPT` over `Press enter to continue`, recorded on
 #       Codex CLI 0.172.0) is `hardstop sign-in` by its structure alone.
 #   hold daemon-settings
@@ -74,11 +74,13 @@
 #       other screen with no
 #       recognized dialog has no verdict: other terminal and external-CLI
 #       prompts, such as a password input, are out of scope here.
-#   hold <external-imports|bypass-confirm|hooks-review>
+#   hold <external-imports|bypass-confirm|add-directory|hooks-review>
 #       A dialog whose every answer is a standing decision or whose default
-#       answer exits the worker: Claude's external-imports dialog (Escape
-#       records a permanent decline), Claude's bypass-permissions confirmation
-#       (the cursor sits on `No, exit`), and Codex's hook-review modal. No key.
+#       answer exits or omits a granted directory: Claude's external-imports
+#       dialog (Escape records a permanent decline), Claude's bypass-permissions
+#       confirmation (the cursor sits on `No, exit`), Claude's add-directory
+#       prompt (the cursor sits on `No, exit` or `No, start without it`), and
+#       Codex's hook-review modal. No key.
 #   hold unproven
 #       Any other permission dialog, including a recorded Codex command
 #       approval that names no hard stop. No key. Any other question picker
@@ -226,7 +228,7 @@ _fm_pp_claude_tool_approval() {  # <screen>
         if (r[i] ~ /^[ \t]*[0-9]+\.[ \t]+No([ ,.].*)?$/) no = 1
       }
       if (!(yes && no)) exit 1
-      if (r[last] !~ /^[ \t]*Esc to cancel([ \t]*·.*)?$/) exit 1
+      if (tolower(r[last]) !~ /^[ \t]*esc to cancel([ \t]*·.*)?$/) exit 1
       print "ok"
     }') || return 1
   [ "$rows" = ok ]
@@ -262,7 +264,7 @@ _fm_pp_trust_dialog() {  # <screen>
       }
       # Claude: the answer rows end the screen above its footer, with no
       # composer or later picker below them.
-      if (claude && yes && no && !quoted && after < 4 && r[last] ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t]*$/) { print "ok"; exit 0 }
+      if (claude && yes && no && !quoted && after < 4 && tolower(r[last]) ~ /^[ \t]*enter to confirm · esc to (cancel|exit)[ \t]*$/) { print "ok"; exit 0 }
       # Antigravity: the answer rows end the screen, with no composer below.
       if (agy && yes && !quoted && after < 4) { print "ok"; exit 0 }
       exit 1
@@ -299,13 +301,13 @@ _fm_pp_trust_workspace_rows() {  # <screen>
     }'
 }
 
-# A Claude external-imports or bypass-confirmation dialog, proven by its
-# heading anywhere in the capture, both fixed answer rows below it, and its
-# footer as the last row with at most one blank row between them, so a dialog
-# left in scrollback is never read as the current one. The first output row names it,
-# and the rows after it are the only rows the dialog does not fix: the listed
-# import paths. Its fixed text, such as the security-docs line, is never read
-# for a hard stop.
+# A Claude external-imports, bypass-confirmation, or add-directory dialog,
+# proven by its heading anywhere in the capture, both fixed answer rows below
+# it, and its footer as the last row with at most one blank row between them,
+# so a dialog left in scrollback is never read as the current one. The first
+# output row names it, and the rows after it are the only rows the dialog does
+# not fix: the listed import or directory paths. Its fixed text, such as the
+# security-docs or Learn more line, is never read for a hard stop.
 _fm_pp_fixed_dialog() {  # <screen>
   local out
   out=$(printf '%s\n' "${1-}" | fm_wd_strip_ansi | awk '
@@ -318,6 +320,7 @@ _fm_pp_fixed_dialog() {  # <screen>
       for (i = last; i >= floor; i--) {
         if (r[i] ~ /^[ \t]*Allow external CLAUDE\.md file imports\?[ \t]*$/) { kind = "external-imports"; head = i; break }
         if (r[i] ~ /^[ \t]*WARNING: Claude Code running in Bypass Permissions mode[ \t]*$/) { kind = "bypass-confirm"; head = i; break }
+        if (r[i] ~ /^[ \t]*Adding a new directory:[ \t]*$/) { kind = "add-directory"; head = i; break }
       }
       if (!head) exit 1
       no = 0; yes = 0; first = 0
@@ -326,13 +329,26 @@ _fm_pp_fixed_dialog() {  # <screen>
         if (kind == "external-imports" && r[i] ~ /^[ \t]*(❯)?[ \t]*2\.[ \t]+Yes, allow external imports[ \t]*$/) { yes = 1; if (!first) first = i }
         if (kind == "bypass-confirm" && r[i] ~ /^[ \t]*(❯)?[ \t]*1\.[ \t]+No, exit[ \t]*$/) { no = 1; if (!first) first = i }
         if (kind == "bypass-confirm" && r[i] ~ /^[ \t]*(❯)?[ \t]*2\.[ \t]+Yes, I accept[ \t]*$/) { yes = 1; if (!first) first = i }
+        if (kind == "add-directory" && r[i] ~ /^[ \t]*(❯)?[ \t]*([0-9]+\.[ \t]*)?No, (exit|start without it)[ \t]*$/) { no = 1; if (!first) first = i }
+        if (kind == "add-directory" && r[i] ~ /^[ \t]*(❯)?[ \t]*([0-9]+\.[ \t]*)?Yes, add it[ \t]*$/) { yes = 1; if (!first) first = i }
       }
       if (!(no && yes)) exit 1
-      if (r[last] !~ /^[ \t]*Enter to confirm · Esc to cancel[ \t]*$/) exit 1
+      if (tolower(r[last]) !~ /^[ \t]*enter to confirm · esc to (cancel|exit)[ \t]*$/) exit 1
       after = 0
       for (i = first; i < last; i++) if (r[i] ~ /[^ \t]/) after++
       if (after != 2) exit 1
       print kind
+      if (kind == "add-directory") {
+        # The granted directory and repository rows sit above the fixed trust
+        # question and help link, so fixed lines like `Security guide` or
+        # `Learn more` never decide the verdict while sensitive paths still do.
+        stop = first
+        for (i = head + 1; i < first; i++) {
+          if (r[i] ~ /^[ \t]*(This session hasn[^a-z]*t worked here before\.|(Security guide|Learn more)[ \t]*$)/) { stop = i; break }
+        }
+        for (i = head + 1; i < stop; i++) if (r[i] ~ /[^ \t]/) print r[i]
+        exit 0
+      }
       if (kind != "external-imports") exit 0
       # The import list is the run of rows below `External imports:` up to
       # the next blank row, so a wrapped path is read whole. Without that row

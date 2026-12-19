@@ -517,6 +517,12 @@ test_dialog_detection() {
   assert_equals permission "$(lib fm_wd_pane_dialog "$permission")" "permission dialog"
   assert_equals "" "$(lib fm_wd_pane_dialog "$plain")" "a numbered list in prose is no dialog"
   assert_equals permission "$(lib fm_wd_pane_dialog "$trust")" "unnumbered folder-trust picker is a permission dialog"
+  assert_equals question "$(lib fm_wd_pane_dialog $' Adding a new directory:\n\n /lab/home/state/operational-inbox\n\n Learn more\n\n ❯ No, start without it\n   Yes, add it\n\n enter to confirm · esc to exit')" "Claude 2.1.353 add-directory picker with lowercase footer is a question dialog"
+  assert_equals permission "$(lib fm_wd_pane_dialog $'Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel · tab to amend')" "lowercase esc to cancel tool footer is a permission dialog"
+  assert_equals question "$(lib fm_wd_pane_dialog $'Which option?\n ❯ 1. A\n   2. B\n\n esc to exit')" "lowercase esc to exit footer is a question dialog"
+  assert_equals "" "$(lib fm_wd_pane_dialog $'❯ earlier prompt\n\nesc to cancel                                Gemini 3.8 Flash · low')" "Antigravity busy footer with esc to cancel is not a picker dialog"
+  assert_equals "" "$(lib fm_wd_pane_dialog $'❯ earlier prompt\n  Continuing automatically at 4pm · esc to cancel')" "auto-wait footer with esc to cancel is not a picker dialog"
+  assert_equals "" "$(lib fm_wd_pane_dialog $'Would you like to run the following command?\n\n  $ npm test\n\n› 1. Yes, proceed (y)\n  2. No\n\n  Press enter to confirm or esc to cancel')" "Codex 0.151.0 command approval stays outside fm_wd_pane_dialog"
   assert_equals "" "$(lib fm_wd_pane_dialog "$composer")" "a composer prompt glyph without a picker footer is no dialog"
   local grok=$'                                                                                             █\n\n  ┃\n  ┃  You hit your weekly limit.\n  ┃\n  ┃\n  ┃  1 (○) Buy more credits  Purchase credits to keep using Grok Build\n  ┃  2 (○) Try Again         Resubmit the last prompt once you have usage again\n  ┃\n  ┃  ↑/↓ navigate · y copy                                                  Enter:submit\n  ┃\n\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss'
   assert_equals "" "$(lib fm_wd_pane_dialog "$grok")" "Grok weekly-limit radio rows are not a pane picker"
@@ -7568,9 +7574,9 @@ test_supervisor_failover_relaunches_a_second_mate_through_its_parent() {
   failover_seam 0 'candidate harness=claude model=default account=pin skip=secondmate_account_is_a_captain_pin' \
     'replaced scope=secondmate:ghost-mate from=claude:default:pin harness=codex model=gpt-5.5 account=ambient via=runtime_switch reason=claude_pool_exhausted verdict=ok'
   sleep 0.5
-  run_wd_failover 0 || fail "second mate failover pass failed"
+  CLAUDE_CONFIG_DIR="$parent/watchdog-claude" run_wd_failover 0 || fail "second mate failover pass failed"
   assert_equals 'argv: secondmate ghost-mate --expect-spawn-gen g7 --at-usage-limit' "$(grep '^argv:' "$parent/failover.log")" "the second mate, the generation this pass observed, and its limit are named to the failover script: $(cat "$parent/failover.log" 2>&1)"
-  assert_grep "env: home=$parent " "$parent/failover.log" "the parent home owns the relaunch: $(cat "$parent/failover.log")"
+  assert_grep "env: home=$parent backend= flag= lock= store=unset" "$parent/failover.log" "the parent home owns the relaunch and unsets the watchdog's CLAUDE_CONFIG_DIR: $(cat "$parent/failover.log")"
   assert_equals 1 "$(failover_rows pending)" "one second mate failover start is recorded: $(ledger | cut -f4-8)"
   assert_equals 1 "$(failover_rows "done")" "the second mate replacement is recorded: $(ledger | cut -f4-8)"
   [ ! -s "$mate/typed.log" ] || fail "the watchdog typed into the second mate's pane: $(cat "$mate/typed.log")"
@@ -8675,6 +8681,8 @@ test_human_step_detection() {
   assert_equals sign-in "$(lib fm_wd_human_step $'Working.\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n Enter to confirm · Esc to cancel')" "an unnumbered sign-in picker is a step"
   assert_equals sign-in "$(lib fm_wd_human_step $'Earlier: Do you want to proceed?\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n Enter to confirm · Esc to cancel')" "permission wording in conversation does not mask a sign-in picker"
   assert_equals sign-in "$(lib fm_wd_human_step $'Earlier: Do you want to proceed?\n\nSign in to continue:\n\n ❯ 1. Open the browser\n   2. Paste a token\n\n Enter to confirm · Esc to cancel')" "permission wording in conversation does not mask a numbered sign-in picker"
+  assert_equals "" "$(lib fm_wd_human_step $'I set up 2FA on the account earlier.\n\nLearn more\n\n ❯ No, start without it\n   Yes, add it\n\n enter to confirm · esc to exit')" "conversation above a lowercase-footer unnumbered picker is not a step"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Working.\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n enter to confirm · esc to exit')" "a lowercase-footer sign-in picker is still a step"
   pass "human-only step: sign-in, OTP, code, captcha, and approval prompts are detected, and conversation, dialogs, and status lines about them are not"
 }
 

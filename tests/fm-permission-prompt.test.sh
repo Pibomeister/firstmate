@@ -237,7 +237,19 @@ test_declining_cursor_dialogs_never_route() {
   assert_equals $'hold\tunproven' "$(bash_prompt | sed -e 's/^ ❯ 1\. Yes$/   1. Yes/' -e 's/^   4\. No$/ ❯ 4. No/' | classify claude)" \
     "a tool prompt whose cursor moved off 1. Yes is not proven"
   assert_equals $'hold\tunproven' "$(bash_prompt | sed '/^─\{20,\}$/d' | classify claude)" "a tool prompt with no rule above it is not proven"
-  pass "declining-cursor dialogs: imports, bypass, hook review, and a moved cursor are held, and their fixed text names no stop"
+  local add_dir_332 add_dir_353
+  add_dir_332=$'────────────────────────────────────────\n Adding a new directory:\n /lab/home/state/operational-inbox\n\n This directory is part of the repository at /lab/home. Trusting it trusts that whole repository.\n\n This session hasn\'t worked here before. Is this a directory you created or one you trust?\n\n Security guide\n\n ❯ No, exit\n   Yes, add it\n\n Enter to confirm · Esc to cancel'
+  add_dir_353=$'────────────────────────────────────────\n Adding a new directory:\n\n /lab/home/state/operational-inbox\n\n This directory is part of the repository at /lab/home. Trusting it trusts that whole repository, including its other worktrees and\n subdirectories.\n\n This session hasn\'t worked here before. Is this a directory you created or one you trust?\n Claude Code\'ll be able to read, edit, and execute files here.\n\n Learn more\n\n ❯ No, start without it\n   Yes, add it\n\n enter to confirm · esc to exit'
+  assert_equals $'hold\tadd-directory' "$(printf '%s\n' "$add_dir_332" | classify claude)" "the 2.1.332 add-directory dialog is held, and its Security guide line names no stop"
+  assert_equals $'hold\tadd-directory' "$(printf '%s\n' "$add_dir_353" | classify claude)" "the 2.1.353 add-directory dialog with Learn more and lowercase footer is held"
+  assert_equals $'hardstop\trelease' "$(printf '%s\n' "$add_dir_353" | sed 's#/lab/home#/srv/production/home#g' | classify claude)" "a sensitive path inside the 2.1.353 add-directory dialog is still a hard stop"
+  printf '%s\n\n❯ \n  ? for shortcuts\n' "$add_dir_353" | classify claude >/dev/null \
+    && fail "an add-directory dialog left in scrollback above a composer must not classify"
+  assert_equals $'route\ttool-approval' "$(bash_prompt | sed 's/Esc to cancel · Tab to amend/esc to cancel · tab to amend/' | classify claude)" "a tool prompt with a lowercase footer still routes on claude"
+  assert_equals $'trust\tworkspace' "$(sed 's/Enter to confirm · Esc to cancel/enter to confirm · esc to exit/' "$FIX/claude-2.1.325-trust.txt" | classify claude)" "a trust dialog with a lowercase exit footer still classifies as trust"
+  assert_equals $'hold\texternal-imports' "$(full_imports /Users/u/work/shared/notes.md | sed 's/Enter to confirm · Esc to cancel/enter to confirm · esc to exit/' | classify claude)" "external-imports with a lowercase exit footer is still held"
+  assert_equals $'hold\tbypass-confirm' "$(full_bypass | sed 's/Enter to confirm · Esc to cancel/enter to confirm · esc to exit/' | classify claude)" "bypass-confirm with a lowercase exit footer is still held"
+  pass "declining-cursor dialogs: imports, bypass, add-directory, hook review, and a moved cursor are held, and their fixed text names no stop"
 }
 
 test_hardstop_categories() {

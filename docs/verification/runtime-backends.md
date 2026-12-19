@@ -894,7 +894,7 @@ The composer-classification record below observes the same gate from the other s
 
 ### Channel directories
 
-Verified 2026-11-25 on Claude Code 2.1.332 with tmux 3.6a on macOS arm64.
+Verified 2026-12-19 on Claude Code 2.1.353 with tmux 3.6 on Linux x86_64.
 Every Claude launch is granted its task-channel directories with `--add-dir`, and those directories live in the firstmate home and its code root rather than in the directory the launch starts in.
 Claude Code stops such a launch on a separate prompt, `Adding a new directory`, when the selected store has never trusted the repository that holds a granted directory.
 A launch on another signed-in account meets exactly that store.
@@ -904,11 +904,11 @@ bash tests/fm-claude-channel-trust-live-e2e.test.sh
 ```
 
 ```
-ok - claude 2.1.332 (Claude Code) (primary-checkout home): the add-directory prompt renders for an untrusted repository and reads as a waiting prompt (question, hardstop	reserved)
-ok - claude 2.1.332 (Claude Code) (primary-checkout home): a launch granted a directory in a registered home reaches its composer with no add-directory prompt
-ok - claude 2.1.332 (Claude Code) (linked-worktree home): the add-directory prompt renders for an untrusted repository and reads as a waiting prompt (question, hardstop	reserved)
-ok - claude 2.1.332 (Claude Code) (linked-worktree home): a launch granted a directory in a registered home reaches its composer with no add-directory prompt
-# checked the channel-home registration against 2.1.332 (Claude Code)
+ok - claude 2.1.353 (Claude Code) (primary-checkout home): the add-directory prompt renders for an untrusted repository and reads as a waiting prompt (question, hold	add-directory)
+ok - claude 2.1.353 (Claude Code) (primary-checkout home): a launch granted a directory in a registered home reaches its composer with no add-directory prompt
+ok - claude 2.1.353 (Claude Code) (linked-worktree home): the add-directory prompt renders for an untrusted repository and reads as a waiting prompt (question, hold	add-directory)
+ok - claude 2.1.353 (Claude Code) (linked-worktree home): a launch granted a directory in a registered home reaches its composer with no add-directory prompt
+# checked the channel-home registration against 2.1.353 (Claude Code)
 ```
 
 The control arm starts real Claude in an already trusted worktree with one granted directory inside a home the store has no entry for, and the prompt renders.

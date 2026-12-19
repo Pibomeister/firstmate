@@ -2817,7 +2817,7 @@ wd_supervisor_failover() {  # <symptom>
       return 0
     fi
     WD_RESTARTED=1
-    out=$(FM_HOME=$O_PARENT FM_SUPERVISOR_FAILOVER_DEADLINE=$(( $(date +%s) + limit )) fm_run_timed "$limit" env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE \
+    out=$(FM_HOME=$O_PARENT FM_SUPERVISOR_FAILOVER_DEADLINE=$(( $(date +%s) + limit )) fm_run_timed "$limit" env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u CLAUDE_CONFIG_DIR \
       bash "$WD_FAILOVER" secondmate "$O_ID" --expect-spawn-gen "$O_SPAWN_GEN" --at-usage-limit 2>&1 </dev/null) || rc=$?
   fi
   # The result line names the account store by path, so only its runtime

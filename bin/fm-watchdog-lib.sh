@@ -635,7 +635,7 @@ fm_wd_feedback_dialog_key() {  # <screen> [<harness>]
   printf '%s\n' "${spec#*$'\t'}"
 }
 
-FM_WD_PICKER_FOOTER_RE='(Enter to (confirm|select|submit|continue)|Esc to (cancel|exit|go back)|↑/↓ to (navigate|select)|Tab:next answer)'
+FM_WD_PICKER_FOOTER_RE='((^[ \t]*|·[ \t]*)enter to (confirm|select|submit|continue)|(^[ \t]*|·[ \t]*)esc to (exit|go back)|^[ \t]*esc to cancel([ \t]*·[ \t]*(tab|ctrl|enter|↑).*)?[ \t]*$|↑/↓ to (navigate|select)|tab:next answer)'
 
 # The screen rows of a picker from the top of the paragraph that holds its
 # first option row through the end of the screen, read from it because the
@@ -683,7 +683,7 @@ fm_wd_pane_dialog() {  # <screen> [<harness>]
   # in one (FM_WD_PICKER_FOOTER_RE): skip the row reads.
   case "$1" in
     *$'\033'*|*$'\r'*) ;;
-    *'Enter to '*|*'Esc to '*|*'↑/↓ to '*|*'Tab:next answer'*) ;;
+    *[Ee][Nn][Tt][Ee][Rr]' '[Tt][Oo]' '*|*[Ee][Ss][Cc]' '[Tt][Oo]' '*|*'↑/↓ '[Tt][Oo]' '*|*[Tt][Aa][Bb]:[Nn][Ee][Xx][Tt]' '[Aa][Nn][Ss][Ww][Ee][Rr]*) ;;
     *) return 1 ;;
   esac
   tail=$(_fm_wd_tail_rows "$1" 14)
@@ -693,7 +693,7 @@ fm_wd_pane_dialog() {  # <screen> [<harness>]
   printf '%s\n' "$tail" | awk -v footer="$FM_WD_PICKER_FOOTER_RE" '
     /(❯|›)[ \t]*[^ \t]/ || />[ \t]*[0-9]+[.)][ \t]/ { selected = 1 }
     NF { last = $0 }
-    END { exit !(selected && last ~ footer) }
+    END { exit !(selected && tolower(last) ~ footer) }
   ' || return 1
   if _fm_wd_picker_rows "$1" | LC_ALL=C grep -Eiq "do you want to (proceed|make this edit|create|allow|run|overwrite|delete)|allow (this|once|always)|yes, and don.t ask again|background work is running|trust (this|the files)"; then
     printf 'permission\n'
@@ -763,7 +763,7 @@ fm_wd_codex_dialog() {  # <screen>
     END {
       last = NR
       while (last > 0 && r[last] !~ /[^ \t]/) last--
-      if (r[last] !~ /^[ \t]*Press enter to confirm or esc to (cancel|go back)[ \t]*$/) exit 1
+      if (tolower(r[last]) !~ /^[ \t]*press enter to confirm or esc to (cancel|go back|exit)[ \t]*$/) exit 1
       floor = last - 40; if (floor < 1) floor = 1
       head = 0
       for (i = last - 1; i >= floor; i--) if (r[i] ~ /^[ \t]*(Would you like to run the following command\?|Hooks need review)[ \t]*$/) { head = i; break }
@@ -793,7 +793,7 @@ fm_wd_human_step() {  # <screen>
   if printf '%s\n' "$1" | fm_wd_strip_ansi | LC_ALL=C awk '
     NF { r[++n] = $0 }
     END {
-      if (r[n] !~ /^[ \t]*Press enter to continue[ \t]*$/) exit 1
+      if (tolower(r[n]) !~ /^[ \t]*press enter to continue[ \t]*$/) exit 1
       for (i = n - 1; i > 0 && i >= n - 13; i--) if (r[i] ~ /^[ \t]*(›|>)[ \t]*1\.[ \t]+Sign in /) exit 0
       exit 1
     }'; then
@@ -825,7 +825,7 @@ fm_wd_human_step() {  # <screen>
       # A picker cursor, as fm_wd_pane_dialog reads it: a cursor glyph before
       # any text, or a bare `>` before a number. An unnumbered picker has no
       # `1.` row, so its cursor row stands for its options.
-      if (row[last] ~ footer) for (i = last; i >= floor; i--) if (row[i] ~ /(❯|›)[ \t]*[^ \t]/ || row[i] ~ />[ \t]*[0-9]+[.)][ \t]/) { opt = i; break }
+      if (tolower(row[last]) ~ footer) for (i = last; i >= floor; i--) if (row[i] ~ /(❯|›)[ \t]*[^ \t]/ || row[i] ~ />[ \t]*[0-9]+[.)][ \t]/) { opt = i; break }
       if (opt) {
         if (row[opt] ~ /(❯|›|>)[ \t]*[0-9]+[.)][ \t]/) for (i = opt; i >= floor; i--) if (row[i] ~ /^[^0-9A-Za-z]*1[.)][ \t]/) { opt = i; break }
         i = opt - 1
