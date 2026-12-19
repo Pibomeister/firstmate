@@ -598,7 +598,7 @@ test_secondmate_unread_age_ceiling_reports_once_then_recovers
 # Drive the normal watcher poll with an enrolled home and a controlled Orca
 # observation boundary. The queue, inbox, locks and drain are production code.
 test_droid_wake_reconciles_parent_mail() (
-  local home="$TMP_ROOT/droid-parent" child="$TMP_ROOT/droid-child" state inbox rec seq gen previous test_send_log fixture_runtime_pid
+  local home="$TMP_ROOT/droid-parent" child="$TMP_ROOT/droid-child" state inbox rec seq gen previous test_send_log fixture_runtime_pid self_pid
   state="$home/state"
   mkdir -p "$state" "$child/state" "$child/data"
   printf '%s\n' mate > "$child/.fm-secondmate-home"
@@ -629,10 +629,11 @@ SH
   rec="$inbox/001.msg"
   grep -Fq 'original parent instruction' "$rec" || fail "original parent record was not preserved"
   mkdir "$state/.watch.lock"
-  printf '%s\n' "$BASHPID" > "$state/.watch.lock/pid"
+  fm_current_pid self_pid || fail "could not resolve test subshell pid"
+  printf '%s\n' "$self_pid" > "$state/.watch.lock/pid"
   printf '%s\n' "$FM_HOME" > "$state/.watch.lock/fm-home"
   printf '%s\n' "$WATCH_PATH" > "$state/.watch.lock/watcher-path"
-  fm_pid_identity "$BASHPID" > "$state/.watch.lock/pid-identity"
+  fm_pid_identity "$self_pid" > "$state/.watch.lock/pid-identity"
   test_send_log="$home/sends"
   : > "$test_send_log"
   # shellcheck disable=SC2329 # Fixture override called by the sourced watcher.
@@ -641,7 +642,7 @@ SH
   fm_backend_orca_terminal_facts() {
     printf 'ok\037true\037\037local\037pty\037%s\037true\037%s' "$child" "$OBSERVED_INCAR"
   }
-  fixture_runtime_pid=$BASHPID
+  fixture_runtime_pid=$self_pid
   printf 'orca_wake_process=%s\n' "$(fm_pid_identity "$fixture_runtime_pid")" >> "$state/mate.meta"
   # shellcheck disable=SC2329 # Fixture override called by the sourced watcher.
   fm_backend_orca_session_pid() {
@@ -721,7 +722,7 @@ SH
   printf '%s\n' 0 > "$state/.watch.lock/pid"
   secondmate_wake_stall_tick || fail "wrong watcher owner did not defer"
   [ ! -s "$home/sends" ] || fail "wrong watcher owner sent a wake"
-  printf '%s\n' "$BASHPID" > "$state/.watch.lock/pid"
+  printf '%s\n' "$self_pid" > "$state/.watch.lock/pid"
   secondmate_wake_stall_tick || fail "replacement did not reconcile the wake"
   secondmate_wake_stall_tick || fail "duplicate poll failed"
   [ "$(cat "$home/sends")" = term-2 ] || fail "wake did not ring exactly the replacement terminal"
@@ -782,7 +783,7 @@ SH
   [ -z "$(status_open_decisions "$state/mate.status")" ] || fail "Droid acknowledgement left the blocker open"
   pass "Droid watcher binds parent ingress, leaves a busy or stale target alone and reconciles the same wake through replacement acknowledgement"
 )
-test_droid_wake_reconciles_parent_mail
+test_droid_wake_reconciles_parent_mail || exit 1
 
 # A Droid mate keeps the parent's bounded stall notification: a frozen child
 # queue alarms the parent once past the stall interval without the generic
@@ -831,4 +832,4 @@ test_droid_frozen_queue_still_alarms_the_parent() (
   [ "$(wc -l < "$WAKE_LOG")" -eq 1 ] || fail "the same frozen Droid row alarmed twice"
   pass "a frozen Droid queue alarms the parent once and a failing Droid tick does not stop the loop"
 )
-test_droid_frozen_queue_still_alarms_the_parent
+test_droid_frozen_queue_still_alarms_the_parent || exit 1

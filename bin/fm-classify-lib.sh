@@ -159,11 +159,13 @@ FM_CLASSIFY_EVENT_WINDOW_LINES=200
 
 # Return the last recognized status event, ignoring continuation prose and blanks
 # (empty if missing/blank), and with <previous-event-var> the event before it.
+# Passing `worker` as the third argument skips unread-steer blockers and
+# acknowledgements.
 # The optional previous event is what this reader returned before the latest one
 # was appended, so a consumer can name the head it is superseding; asking for it
 # always reads the whole file, since a bounded window cannot bound two events.
 # This is an event read; status_current_line below reconciles open decisions.
-last_status_line() {  # <status-file> [<previous-event-var>]
+last_status_line() {  # <status-file> [<previous-event-var> [worker]]
   local f=$1 scan=''
   if [ "$#" -eq 1 ]; then
     _fm_latest_status_event "$f"
@@ -236,11 +238,12 @@ last_status_line_into() {  # <out-var> <status-file> [worker]
 }
 
 # The last status event whose decision key is not <key>, read over the same
-# window as last_status_line (empty if missing/blank). A supervisor library
-# that appends its own keyed bookkeeping lines - load relief's paused and
-# resolved [key=load-relief] - reads the task's own latest declaration past
-# them, however the two writers' appends interleave.
-last_status_line_without_key() {  # <status-file> <key>
+# window as last_status_line (empty if missing/blank). Passing `worker` as the
+# third argument also skips unread-steer blockers and acknowledgements. A
+# supervisor library that appends its own keyed bookkeeping lines - load
+# relief's paused and resolved [key=load-relief] - reads the task's own latest
+# declaration past them, however the two writers' appends interleave.
+last_status_line_without_key() {  # <status-file> <key> [worker]
   local f=$1 key=$2 scan=''
   [ -f "$f" ] && [ -r "$f" ] || return 0
   if ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_drop_key "$key" | _fm_status_event_scan "${3:-}"); then
@@ -1028,22 +1031,26 @@ EOF
 # into it verbatim. So without a rule here, any writer could claim a reserved
 # key with an unrelated note, take the key over in this fold, and permanently
 # block the owner's close - leaving a decision nothing will ever resolve - or
-# clear the owner's decision with a bare resolution. The reserved namespaces are
-# `pending-reply-` (bin/fm-pending-reply-lib.sh) and `claim-refuted-`, the
-# blocker that reopens a task whose claim was refuted (bin/fm-claims-lib.sh).
+# clear the owner's decision with a bare resolution. The generic reserved
+# namespaces are `pending-reply-` (bin/fm-pending-reply-lib.sh) and
+# `claim-refuted-`, the blocker that reopens a task whose claim was refuted
+# (bin/fm-claims-lib.sh). In addition, `unread-steer-<digits>` is reserved to
+# bin/fm-task-inbox-lib.sh with its own strict verb and note vocabulary:
+# `blocked` with `unread steer <seq>.msg: <non-empty text>`, and `resolved`
+# with `unread steer <seq>.msg acknowledged`.
 #
-# The rule is deliberately generic, so this fold needs no knowledge of any
-# particular owner: a reserved key may only be opened or closed by a line whose
-# note speaks that namespace's own vocabulary, which its owner states by
-# beginning the note with a `<namespace>...:` token. A line failing that is not a
-# decision transition at all here and is folded as ordinary status. This is a
-# consumer-side rule on purpose - it protects local and remote writers
-# identically, and it can never fail a whole delta or wedge a stream the way a
-# writer-side rejection would.
+# For the generic reserved namespaces, a reserved key may only be opened or
+# closed by a line whose note speaks that namespace's own vocabulary, which its
+# owner states by beginning the note with a `<namespace>...:` token. A line
+# failing either rule is not a decision transition at all here and is folded as
+# ordinary status. This is a consumer-side rule on purpose - it protects local
+# and remote writers identically, and it can never fail a whole delta or wedge
+# a stream the way a writer-side rejection would.
 FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT='pending-reply- claim-refuted-'
 
-# 0 when <key> is not reserved, or is reserved and <note> speaks its vocabulary.
-_fm_decision_key_transition_allowed() {  # <key> <note>
+# 0 when <key> is not reserved, or is reserved and <note> (and <verb> for
+# unread-steer-<digits>) speaks its vocabulary.
+_fm_decision_key_transition_allowed() {  # <key> <note> [<verb>]
   local key=$1 note=$2 prefix seq
   if _fm_is_unread_steer_key "$key"; then
     seq=${key#unread-steer-}
@@ -1385,18 +1392,19 @@ EOF
   return 1
 }
 
-# 0, printing `blocked` or `needs-decision`, when the task's newest status event
+# 0, printing `blocked` or `needs-decision`, when the task's newest worker
+# status event (skipping unread-steer-<digits> blockers and acknowledgements)
 # is a line of that verb that the worker wrote and that is still open: its key
 # must still hold that verb in status_open_decisions after excluding reserved
 # namespaces, remote-reply-continuity-, unread-steer-<digits>, and captain-hold-. Unlike
 # status_own_open_decisions, this includes a worker's `human-step-` key, so an
 # idle worker whose last line reports one is bounded like any blocker.
-# Only the newest event is read, so any later line ends it - a
-# resolved line for any key included. A steering-inbox record does not end it
-# here: a steer the worker acknowledged may as easily be "keep waiting" as the
-# answer, so a caller that bounds repeated alarms reads this and lets the
-# worker's own next line, or its next busy turn, end the wait.
-status_worker_open_wait_verb() {  # <status-file>
+# Only that newest worker event is read, so any later non-unread-steer line ends
+# it - a resolved line for any other key included. A steering-inbox record does
+# not end it here: a steer the worker acknowledged may as easily be "keep
+# waiting" as the answer, so a caller that bounds repeated alarms reads this and
+# lets the worker's own next line, or its next busy turn, end the wait.
+status_worker_open_wait_verb() {  # <status-file> [<last-worker-event>]
   local f=$1 last verb key own
   last=${2-$(_fm_latest_status_event "$f" worker)}
   [ -n "$last" ] || return 1
@@ -1671,6 +1679,12 @@ _fm_open_decisions_cursor_path_into() {  # <out-var> <status-file>
 # 10: the fold gained the timed-all view, which ages keyless events and keeps
 # each opening's identity across keyed note updates, so cursors folded before
 # it are discarded.
+# 11: ship/scout terminal events now retain open unread-steer blockers, and
+# unread-steer transitions require the inbox's exact verb and note vocabulary,
+# so cursors folded before those rules are discarded.
+# 12: unread-steer key reservation narrowed strictly to unread-steer-<digits>
+# so non-numeric unread-steer-* keys stay ordinary worker keys; cursors folded
+# under the broader prefix rule are discarded.
 # Version 4 was already spent on the bracketed-tag parser change above, and a
 # cursor persisted under that reading predates this one, so it must still be
 # discarded and rebuilt from byte 0 under the new reading.
@@ -3230,9 +3244,9 @@ status_new_lines_since_cursor() {  # <status-file> [<captured-end-offset>]
 }
 
 # 0 when a status line is an informational `note:` or a reserved-key
-# resolution, such as a pending-reply or refuted-claim close. Those lines never
-# fold into OPEN DECISIONS, so the drain's unread-status surface is their only
-# guaranteed presentation.
+# resolution, such as a pending-reply, refuted-claim, or unread-steer close.
+# Those lines never fold into OPEN DECISIONS, so the drain's unread-status
+# surface is their only guaranteed presentation.
 status_line_is_unread_surface() {  # <status-line>
   local line=$1 verb key note resolve held prefix
   [ -n "$line" ] || return 1

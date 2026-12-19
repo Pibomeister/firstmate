@@ -1115,13 +1115,14 @@ EOF
   printf -v "$__ftda_out" 'ring %s' "$__ftda_oldest"
 }
 
-# Advance the ladder after a delivery attempt. A failed ring or a composer-
-# protected skip still consumes budget so neither an unreadable pane nor a
-# permanently blocked composer can retry silently forever. A positively dead or
-# missing endpoint never enters the ladder: the watcher escalates it directly.
-# A concurrently removed inbox is a successful no-op; otherwise failure means
-# the caller must surface the unwritable ladder while the record remains
-# unhandled.
+# Advance the ladder after a delivery attempt. Pass increment 0 to renew the
+# grace timestamp without advancing the re-ring count (used by recovery). A
+# failed ring or a composer-protected skip still consumes budget so neither an
+# unreadable pane nor a permanently blocked composer can retry silently forever.
+# A positively dead or missing endpoint never enters the ladder: the watcher
+# escalates it directly. A concurrently removed inbox is a successful no-op;
+# otherwise failure means the caller must surface the unwritable ladder while
+# the record remains unhandled.
 fm_task_inbox_record_ring() {  # <state-dir> <task-id> <record-path> [increment]
   local dir base ladder rec_base count increment=${4:-1}
   dir=$(fm_task_inbox_dir "$1" "$2")
@@ -1183,7 +1184,8 @@ fm_task_inbox_recover_next() {  # <state-dir> <task-id> <record-path> <spawn-gen
 
 # Whether the parent status log already holds an answer to this exact record:
 # a line carrying the record's own corr token, stamped no earlier than the
-# record was enqueued. A record without a token never qualifies.
+# record was enqueued, ignoring unread-steer blockers (which quote the steer
+# body and its corr token). A record without a token never qualifies.
 fm_task_inbox_record_answered() {  # <state-dir> <task-id> <record-path>
   local corr enq
   corr=$(fm_task_inbox_body "$3" 2>/dev/null | grep -o 'corr=[A-Za-z0-9]*' | head -n 1)
@@ -1213,8 +1215,9 @@ fm_task_inbox_record_escalated() {  # <state-dir> <task-id> <record-path>
   fi
 }
 
-# Mark the record's age-ceiling report after its stale wake is queued. Unlike
-# fm_task_inbox_record_escalated it leaves the record on the ladder.
+# Mark the record's age report after its stale wake is queued. Unlike
+# fm_task_inbox_record_escalated it leaves the record eligible for automatic
+# recovery and final escalation.
 fm_task_inbox_record_age_escalated() {  # <state-dir> <task-id> <record-path>
   local dir
   dir=$(fm_task_inbox_dir "$1" "$2")

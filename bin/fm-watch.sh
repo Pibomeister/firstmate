@@ -1740,6 +1740,9 @@ droid_secondmate_enrolled_home() { # <task>
 
 # The ring checks for an enrolled Droid home, shared by the lock-free pre-check
 # and the locked re-check. Sets target, row, marker and proof in the caller.
+# When the ring marker already matches the pending parent-mail row and the
+# record has remained unread for a full grace period since that ring, files its
+# unread-steer blocker before returning 1.
 droid_secondmate_ring_ready() { # <task> <home> <oldest-record-name>
   local task=$1 home=$2 meta="$STATE/$1.meta" epoch seq generation busy_gen incarnation expected_process kind key record
   [ "$(droid_secondmate_enrolled_home "$task")" = "$home" ] || return 1
