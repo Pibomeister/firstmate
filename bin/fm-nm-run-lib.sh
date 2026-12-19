@@ -252,7 +252,10 @@ fm_nm_state_db() {  # <worktree>
   printf '%s/state.sqlite\n' "$root"
 }
 
-# Scalar value of a TOON key in captured `axi status` output $1.
+# Scalar value of a TOON key in captured `axi status` output $1: the rest of
+# the first line whose first word, after leading whitespace, is `<key>:`, with
+# whitespace after the colon dropped. Parsed in this shell, with no child
+# process, because status readers call it many times per observation.
 fm_nm_field() {  # <toon-output> <key>
   local line key=${2:-} trimmed
   [ -n "$key" ] || return 0
