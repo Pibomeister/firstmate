@@ -6,14 +6,14 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-fm_git_identity "Eduardo Picazo" "edy7picazo@gmail.com"
+fm_git_identity "Alex Example" "alex@example.invalid"
 
 PR_AUTHOR="$ROOT/bin/fm-pr-author.sh"
 TMP_ROOT=$(fm_test_tmproot fm-pr-author)
 BASE_PATH=$PATH
 JQ_BIN=$(command -v jq) || fail "tests/fm-pr-author.test.sh requires jq on PATH"
 
-URL=https://github.com/Pibomeister/firstmate/pull/531
+URL=https://github.com/example/repo/pull/531
 MR_URL=https://gitlab.example/team/sub/firstmate/-/merge_requests/19
 FJ_URL=https://forgejo.example/owner/firstmate/pulls/8
 HEAD_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -75,15 +75,15 @@ test_format_from_meta_and_worktree() {
   fm_write_meta "$dir/state/task-1.meta" kind=ship harness=agy model=gemini-neon-high account=default
 
   out=$(bash "$PR_AUTHOR" format --meta "$dir/state/task-1.meta" --worktree "$wt" \
-    --host beelink --task-id fm-author-record-1218 2>&1) || rc=$?
+    --host host-a --task-id fm-author-record-1218 2>&1) || rc=$?
   expect_code 0 "$rc" "format from meta+worktree should succeed: $out"
   assert_contains "$out" "format=fm-author-record-v1" "missing format line"
   assert_contains "$out" "head=$head" "missing head sha"
   assert_contains "$out" "author_tool=agy" "missing author_tool"
   assert_contains "$out" "author_model=gemini-neon-high" "missing author_model"
   assert_contains "$out" "author_seat=agy:default" "missing author_seat"
-  assert_contains "$out" "commit_author_name=Eduardo Picazo" "missing commit_author_name"
-  assert_contains "$out" "commit_author_email=edy7picazo@gmail.com" "missing commit_author_email"
+  assert_contains "$out" "commit_author_name=Alex Example" "missing commit_author_name"
+  assert_contains "$out" "commit_author_email=alex@example.invalid" "missing commit_author_email"
 
   # Supplying a conflicting --commit-author-email against the worktree commit refuses.
   rc=0
@@ -102,7 +102,7 @@ test_upsert_body_appends_and_replaces_idempotently() {
 
   out=$(bash "$PR_AUTHOR" upsert-body "$body_file" \
     --head "$HEAD_A" --tool agy --model gemini-neon-high --seat agy:default \
-    --commit-author-name "Eduardo Picazo" --commit-author-email "edy7picazo@gmail.com" 2>&1) || rc=$?
+    --commit-author-name "Alex Example" --commit-author-email "alex@example.invalid" 2>&1) || rc=$?
   expect_code 0 "$rc" "first upsert-body should succeed: $out"
   assert_grep "Cross-host author proof." "$body_file" "upsert dropped PR prose"
   assert_grep "head=$HEAD_A" "$body_file" "upsert did not write HEAD_A"
@@ -110,7 +110,7 @@ test_upsert_body_appends_and_replaces_idempotently() {
   rc=0
   out=$(bash "$PR_AUTHOR" upsert-body "$body_file" \
     --head "$HEAD_B" --tool agy --model gemini-neon-high --seat agy:default \
-    --commit-author-name "Eduardo Picazo" --commit-author-email "edy7picazo@gmail.com" 2>&1) || rc=$?
+    --commit-author-name "Alex Example" --commit-author-email "alex@example.invalid" 2>&1) || rc=$?
   expect_code 0 "$rc" "second upsert-body should succeed: $out"
   assert_grep "head=$HEAD_B" "$body_file" "second upsert did not replace head"
   assert_no_grep "head=$HEAD_A" "$body_file" "second upsert left stale head"
@@ -124,16 +124,16 @@ test_github_record_and_verify_roundtrip_and_spoofing_rejection() {
   home="$dir/home"
   mkdir -p "$home/data" "$home/state"
   body_file="$dir/pr-body.md"
-  printf '## Intent\nBuilt on Beelink.\n' > "$body_file"
-  setup_github_mock "$dir" "$HEAD_A" "$body_file" "Eduardo Picazo" "edy7picazo@gmail.com"
+  printf '## Intent\nBuilt on host-a.\n' > "$body_file"
+  setup_github_mock "$dir" "$HEAD_A" "$body_file" "Alex Example" "alex@example.invalid"
 
   # Record stamps the PR body on GitHub.
   out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_DIR="$dir" FM_MOCK_BODY="$body_file" \
     bash "$PR_AUTHOR" record "$URL" \
-    --tool agy --model gemini-neon-high --seat agy:default --host beelink 2>&1) || rc=$?
+    --tool agy --model gemini-neon-high --seat agy:default --host host-a 2>&1) || rc=$?
   expect_code 0 "$rc" "record should succeed: $out"
   assert_contains "$out" "recorded: fm-author-record-v1 on $URL" "record confirmation missing"
-  assert_grep "Built on Beelink." "$body_file" "record dropped human PR body prose"
+  assert_grep "Built on host-a." "$body_file" "record dropped human PR body prose"
   assert_grep "author_tool=agy" "$body_file" "record did not write author_tool"
 
   # Verify without --check-review succeeds and prints machine-readable fields.
@@ -143,7 +143,7 @@ test_github_record_and_verify_roundtrip_and_spoofing_rejection() {
   expect_code 0 "$rc" "verify should succeed: $out"
   assert_contains "$out" "author_tool=agy" "verify output missing author_tool"
   assert_contains "$out" "author_model=gemini-neon-high" "verify output missing author_model"
-  assert_contains "$out" "commit_author_email=edy7picazo@gmail.com" "verify output missing commit_author_email"
+  assert_contains "$out" "commit_author_email=alex@example.invalid" "verify output missing commit_author_email"
 
   # Verify with --check-review MUST refuse without a saved review file (never trust PR body alone).
   rc=0
@@ -156,7 +156,7 @@ test_github_record_and_verify_roundtrip_and_spoofing_rejection() {
   fm_test_review_file "$home" "$URL" "$HEAD_A" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_DIR="$dir" FM_MOCK_BODY="$body_file" \
     bash "$PR_AUTHOR" verify "$URL" --expected-head "$HEAD_A" --check-review 2>&1) || rc=$?
@@ -213,7 +213,7 @@ case "${1:-} ${2:-}" in
     done
     ;;
   "api projects/"*)
-    jq -n --arg id "$FM_MOCK_HEAD" '{id: $id, author_name: "Eduardo Picazo", author_email: "edy7picazo@gmail.com", message: "feat: gl"}'
+    jq -n --arg id "$FM_MOCK_HEAD" '{id: $id, author_name: "Alex Example", author_email: "alex@example.invalid", message: "feat: gl"}'
     ;;
   *) exit 2 ;;
 esac
@@ -229,7 +229,7 @@ case "${1:-} ${2:-}" in
     ;;
   "api --login")
     if printf '%s' "$*" | grep -q '/git/commits/'; then
-      jq -n --arg sha "$FM_MOCK_HEAD" '{sha: $sha, commit: {author: {name: "Eduardo Picazo", email: "edy7picazo@gmail.com"}, message: "feat: fj"}}'
+      jq -n --arg sha "$FM_MOCK_HEAD" '{sha: $sha, commit: {author: {name: "Alex Example", email: "alex@example.invalid"}, message: "feat: fj"}}'
     elif printf '%s' "$*" | grep -q -- '-X PATCH'; then
       body_val=
       prev=

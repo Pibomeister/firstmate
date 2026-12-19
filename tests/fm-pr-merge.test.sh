@@ -464,7 +464,7 @@ case "${1:-} ${2:-}" in
           cat "$view_dir/github-commit.json"
         else
           jq -n --arg sha "$(cat "$FM_TEST_GH_HEAD")" \
-            '{sha: $sha, commit: {author: {name: "Eduardo Picazo", email: "edy7picazo@gmail.com"}, message: "feat: test"}}'
+            '{sha: $sha, commit: {author: {name: "Alex Example", email: "alex@example.invalid"}, message: "feat: test"}}'
         fi
         exit 0
         ;;
@@ -592,7 +592,7 @@ case "${1:-} ${2:-}" in
     if [ -f "$case_dir/glab-commit.json" ]; then
       cat "$case_dir/glab-commit.json"
     else
-      printf '{"id":"%s","author_name":"Eduardo Picazo","author_email":"edy7picazo@gmail.com","message":"feat: gl"}\n' \
+      printf '{"id":"%s","author_name":"Alex Example","author_email":"alex@example.invalid","message":"feat: gl"}\n' \
         "${2##*/}"
     fi
     exit 0
@@ -736,7 +736,7 @@ case "$endpoint" in
     if [ -f "$log_dir/tea-commit.json" ]; then
       cat "$log_dir/tea-commit.json"
     else
-      printf '{"sha":"%s","commit":{"author":{"name":"Eduardo Picazo","email":"edy7picazo@gmail.com"},"message":"feat: fj"}}\n' \
+      printf '{"sha":"%s","commit":{"author":{"name":"Alex Example","email":"alex@example.invalid"},"message":"feat: fj"}}\n' \
         "${endpoint##*/}"
     fi
     ;;
@@ -6096,9 +6096,9 @@ test_cross_host_github_merge_without_local_meta_and_spoofing_rejection() {
   case_dir=$(make_case cross-host-no-review)
   rm -f "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" "$head"
-  block=$(format_test_author_block "$head" agy gemini-neon-high agy:default "Eduardo Picazo" "edy7picazo@gmail.com")
+  block=$(format_test_author_block "$head" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
   body=$'Cross-host PR.\n\n'"$block"
-  write_github_cross_host_fixtures "$case_dir" "$head" "$body" "Eduardo Picazo" "edy7picazo@gmail.com"
+  write_github_cross_host_fixtures "$case_dir" "$head" "$body" "Alex Example" "alex@example.invalid"
   : > "$case_dir/gh.log"
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
@@ -6112,7 +6112,7 @@ test_cross_host_github_merge_without_local_meta_and_spoofing_rejection() {
   fm_test_review_file "$case_dir/home" "$url" "$head" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -6125,11 +6125,11 @@ test_cross_host_github_merge_without_local_meta_and_spoofing_rejection() {
   case_dir=$(make_case cross-host-missing-block)
   rm -f "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" "$head"
-  write_github_cross_host_fixtures "$case_dir" "$head" "Plain PR body without author record." "Eduardo Picazo" "edy7picazo@gmail.com"
+  write_github_cross_host_fixtures "$case_dir" "$head" "Plain PR body without author record." "Alex Example" "alex@example.invalid"
   fm_test_review_file "$case_dir/home" "$url" "$head" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -6143,16 +6143,16 @@ test_cross_host_github_merge_without_local_meta_and_spoofing_rejection() {
   rm -f "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" "$head"
   spoof_block=$(format_test_author_block "$head" agy gemini-neon-high agy:default "Spoofed Name" "spoof@example.invalid")
-  write_github_cross_host_fixtures "$case_dir" "$head" "$spoof_block" "Eduardo Picazo" "edy7picazo@gmail.com"
+  write_github_cross_host_fixtures "$case_dir" "$head" "$spoof_block" "Alex Example" "alex@example.invalid"
   fm_test_review_file "$case_dir/home" "$url" "$head" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 1 "$rc" "cross-host-spoof-commit-author: must refuse"
-  assert_grep "is authored by \"Eduardo Picazo <edy7picazo@gmail.com>\"" "$case_dir/stderr" \
+  assert_grep "is authored by \"Alex Example <alex@example.invalid>\"" "$case_dir/stderr" \
     "cross-host-spoof-commit-author: refusal did not catch commit author mismatch"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "cross-host-spoof-commit-author: merged with spoofed commit author"
 
@@ -6178,12 +6178,12 @@ test_cross_host_github_merge_without_local_meta_and_spoofing_rejection() {
   case_dir=$(make_case cross-host-spoof-body-vs-review)
   rm -f "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" "$head"
-  spoof_block=$(format_test_author_block "$head" agy gemini-other agy:default "Eduardo Picazo" "edy7picazo@gmail.com")
-  write_github_cross_host_fixtures "$case_dir" "$head" "$spoof_block" "Eduardo Picazo" "edy7picazo@gmail.com"
+  spoof_block=$(format_test_author_block "$head" agy gemini-other agy:default "Alex Example" "alex@example.invalid")
+  write_github_cross_host_fixtures "$case_dir" "$head" "$spoof_block" "Alex Example" "alex@example.invalid"
   fm_test_review_file "$case_dir/home" "$url" "$head" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -6196,12 +6196,12 @@ test_cross_host_github_merge_without_local_meta_and_spoofing_rejection() {
   case_dir=$(make_case cross-host-stale-head)
   rm -f "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" "$head"
-  spoof_block=$(format_test_author_block "$other" agy gemini-neon-high agy:default "Eduardo Picazo" "edy7picazo@gmail.com")
-  write_github_cross_host_fixtures "$case_dir" "$head" "$spoof_block" "Eduardo Picazo" "edy7picazo@gmail.com"
+  spoof_block=$(format_test_author_block "$other" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
+  write_github_cross_host_fixtures "$case_dir" "$head" "$spoof_block" "Alex Example" "alex@example.invalid"
   fm_test_review_file "$case_dir/home" "$url" "$head" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -6227,12 +6227,12 @@ test_cross_host_with_local_meta_respects_local_harness_and_supports_tracking_met
     "kind=ship" \
     "mode=no-mistakes"
   add_gh_mocks "$case_dir" "$head"
-  block=$(format_test_author_block "$head" agy gemini-neon-high agy:default "Eduardo Picazo" "edy7picazo@gmail.com")
-  write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Eduardo Picazo" "edy7picazo@gmail.com"
+  block=$(format_test_author_block "$head" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
+  write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Alex Example" "alex@example.invalid"
   fm_test_review_file "$case_dir/home" "$url" "$head" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --cross-host --expected-head "$head" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -6242,11 +6242,11 @@ test_cross_host_with_local_meta_respects_local_harness_and_supports_tracking_met
   # Local task meta WITH harness=claude CANNOT be overridden by --cross-host PR body claiming agy.
   case_dir=$(make_case cross-host-local-harness-conflict)
   add_gh_mocks "$case_dir" "$head"
-  write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Eduardo Picazo" "edy7picazo@gmail.com"
+  write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Alex Example" "alex@example.invalid"
   fm_test_review_file "$case_dir/home" "$url" "$head" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --cross-host --expected-head "$head" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -6265,7 +6265,7 @@ test_cross_host_gitlab_and_forgejo_merges_verify_commit_author() {
   case_dir=$(make_case cross-host-gitlab)
   rm -f "$case_dir/state/task-x1.meta"
   add_glab_mock "$case_dir"
-  block=$(format_test_author_block "$MR_HEAD" agy gemini-neon-high agy:default "Eduardo Picazo" "edy7picazo@gmail.com")
+  block=$(format_test_author_block "$MR_HEAD" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
   write_mr_json "$case_dir/mr.json"
   jq --arg desc "$block" '. + {description: $desc}' "$case_dir/mr.json" > "$case_dir/mr.tmp"
   mv "$case_dir/mr.tmp" "$case_dir/mr.json"
@@ -6273,7 +6273,7 @@ test_cross_host_gitlab_and_forgejo_merges_verify_commit_author() {
   fm_test_review_file "$case_dir/home" "$MR_URL" "$MR_HEAD" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$MR_URL" --expected-head "$MR_HEAD" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -6284,7 +6284,7 @@ test_cross_host_gitlab_and_forgejo_merges_verify_commit_author() {
   case_dir=$(make_case cross-host-gitlab-spoof)
   rm -f "$case_dir/state/task-x1.meta"
   add_glab_mock "$case_dir"
-  block=$(format_test_author_block "$MR_HEAD" agy gemini-neon-high agy:default "Eduardo Picazo" "edy7picazo@gmail.com")
+  block=$(format_test_author_block "$MR_HEAD" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
   write_mr_json "$case_dir/mr.json"
   jq --arg desc "$block" '. + {description: $desc}' "$case_dir/mr.json" > "$case_dir/mr.tmp"
   mv "$case_dir/mr.tmp" "$case_dir/mr.json"
@@ -6293,7 +6293,7 @@ test_cross_host_gitlab_and_forgejo_merges_verify_commit_author() {
   fm_test_review_file "$case_dir/home" "$MR_URL" "$MR_HEAD" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$MR_URL" --expected-head "$MR_HEAD" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -6305,13 +6305,13 @@ test_cross_host_gitlab_and_forgejo_merges_verify_commit_author() {
   # Forgejo cross-host merge without local meta.
   case_dir=$(make_forgejo_case cross-host-forgejo)
   rm -f "$case_dir/state/task-x1.meta"
-  block=$(format_test_author_block "$FJ_HEAD" agy gemini-neon-high agy:default "Eduardo Picazo" "edy7picazo@gmail.com")
+  block=$(format_test_author_block "$FJ_HEAD" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
   jq --arg body "$block" '. + {body: $body}' "$case_dir/pr.json" > "$case_dir/pr.tmp"
   mv "$case_dir/pr.tmp" "$case_dir/pr.json"
   fm_test_review_file "$case_dir/home" "$FJ_URL" "$FJ_HEAD" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$FJ_URL" --expected-head "$FJ_HEAD" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -6328,7 +6328,7 @@ test_cross_host_gitlab_and_forgejo_merges_verify_commit_author() {
   fm_test_review_file "$case_dir/home" "$FJ_URL" "$FJ_HEAD" \
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
-    "commit_author_name=Eduardo Picazo" "commit_author_email=edy7picazo@gmail.com" >/dev/null
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$FJ_URL" --expected-head "$FJ_HEAD" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
