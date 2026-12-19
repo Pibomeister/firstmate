@@ -10037,6 +10037,24 @@ restart=off'
   run_wd 3600 once >/dev/null 2>&1
   run_wd 7200 once >/dev/null 2>&1
   assert_present "$H/state/watchdog/escalated/$(home_key)" "a lock with no start time never lifts the escalation"
+  # A Codex owner proven by its session id, with no anchored lock, still lifts it.
+  local bound
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  printf 'setInterval(() => {}, 1e9);\n' > "$H/codex.js"
+  ( env CODEX_THREAD_ID="$SID" CODEX_SESSION_ID="$SID" node "$H/codex.js" "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/bound" )
+  bound=$(cat "$H/bound")
+  LOCK_PIDS="$LOCK_PIDS $bound"
+  for _ in $(seq 1 20); do python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$SID" && break; sleep 0.1; done
+  python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$SID" || fail "the fixture process is not bound to session $SID"
+  kill "$LOCKPID" 2>/dev/null
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.1; done
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals live "$(captain_field alive)" "the session-bound Codex owner reads live"
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "a Codex owner proven by its session lifts the escalation: $(ledger | cut -f5-8)"
   # A ready PR left unlanded is a stall, not health.
   make_home $'Captain session\n> ' 'interval-secs=3600'
   transcript 100 "Working."
