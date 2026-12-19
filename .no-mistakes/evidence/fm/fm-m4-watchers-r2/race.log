@@ -1,0 +1,6 @@
+2026-12-19T12:55:57Z [('alpha', True, 'fresh', '2026-12-19T12:55:57Z', []), ('beta', True, 'fresh', '2026-12-19T12:55:57Z', []), ('gamma', True, 'fresh', '2026-12-19T12:55:57Z', [])]
+suspended refresh 54343
+2026-12-19T12:56:04Z [('alpha', True, 'stale', '2026-12-19T12:55:57Z', []), ('beta', True, 'stale', '2026-12-19T12:55:57Z', []), ('gamma', True, 'stale', '2026-12-19T12:55:57Z', [])]
+2026-12-19T12:56:07Z [('alpha', True, 'fresh', '2026-12-19T12:56:04Z', []), ('beta', True, 'fresh', '2026-12-19T12:55:57Z', []), ('gamma', False, 'fresh', '2026-12-19T12:56:07Z', [{'key': 'race', 'verb': 'needs-decision', 'summary': 'new question'}])]
+resumed refresh 54343
+2026-12-19T12:56:14Z [('alpha', True, 'fresh', '2026-12-19T12:56:04Z', []), ('beta', True, 'fresh', '2026-12-19T12:56:04Z', []), ('gamma', False, 'fresh', '2026-12-19T12:56:07Z', [{'key': 'race', 'verb': 'needs-decision', 'summary': 'new question'}])]

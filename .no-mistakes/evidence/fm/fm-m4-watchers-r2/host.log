@@ -1,0 +1,25 @@
+repeat
+{"generated":"2026-12-19T12:53:20Z","tasks":[{"id":"ship","current_state":{"state":"parked","source":"run-step","detail":"parked at review: 1 finding(s) · ask-user: authority decision · findings: scope-check · question: Confirm scope with captain · parked: 22684680s · run: 01M7SNAPSHOTA0000000000001","raw":"state: parked · source: run-step · parked at review: 1 finding(s) · ask-user: authority decision · findings: scope-check · question: Confirm scope with captain · parked: 22684680s · run: 01M7SNAPSHOTA0000000000001","observed_at":"2026-12-19T12:53:00Z","freshness":"fresh"},"endpoint":{"target":"fm:fm-ship","exists":true,"agent_alive":"not_checked","status":"unknown","observed_at":"2026-12-19T12:53:00Z","freshness":"fresh"}}]}
+"2026-12-19T12:53:24Z"
+{"stage":{"state":"parked","source":"run-step","detail":"parked at review: 1 finding(s) · ask-user: authority decision · findings: scope-check · question: Confirm scope with captain · parked: 22684680s · run: 01M7SNAPSHOTA0000000000001","observed_at":"2026-12-19T12:53:00Z","freshness":"fresh"},"terminal":{"backend":"tmux","target":"fm:fm-ship","exists":true,"observed_at":"2026-12-19T12:53:00Z","freshness":"fresh"}}
+locked cache, other home TTL 300
+state: parked · source: run-step · parked at review: 1 finding(s) · ask-user: authority decision · findings: scope-check · question: Confirm scope with captain · parked: 22684713s · run: 01M7SNAPSHOTA0000000000001
+locked cache, other home TTL 1
+state: failed · source: run-step · run failed · run: 01M7SNAPSHOTA0000000000001
+shared copy unchanged
+state: failed · source: run-step · run failed · run: 01M7SNAPSHOTA0000000000001
+partitions:
+nm%2Fstate.sqlite.json
+nm2%2Fstate.sqlite.json
+state: failed · source: run-step · run failed · run: 01M7SNAPSHOTA0000000000001
+-rw-------@ 1 eduardopicazo  staff  1629 Dec 19 06:53 {run-worktree}/.validation/lab/state/.nm-status-snapshot.json
+failed
+{"generated":"2026-12-19T12:53:39Z","tasks":[{"id":"ship","current_state":{"state":"failed","source":"run-step","detail":"run failed · run: 01M7SNAPSHOTA0000000000001","raw":"state: failed · source: run-step · run failed · run: 01M7SNAPSHOTA0000000000001","observed_at":"2026-12-19T12:53:39Z","freshness":"fresh"},"endpoint":{"target":"fm:fm-ship","exists":true,"agent_alive":"not_checked","status":"unknown","observed_at":"2026-12-19T12:53:39Z","freshness":"fresh"}}]}
+[fm/ship-a 6eacb0d] advance
+advanced
+{"generated":"2026-12-19T12:53:41Z","tasks":[{"id":"ship","current_state":{"state":"unknown","source":"pane","detail":"harness state unavailable (unknown missing)","raw":"state: unknown · source: pane · harness state unavailable (unknown missing)","observed_at":"2026-12-19T12:53:41Z","freshness":"fresh"},"endpoint":{"target":"fm:fm-ship","exists":true,"agent_alive":"not_checked","status":"unknown","observed_at":"2026-12-19T12:53:41Z","freshness":"fresh"}}]}
+Switched to a new branch 'fm/moved'
+moved
+{"generated":"2026-12-19T12:53:45Z","tasks":[{"id":"ship","current_state":{"state":"failed","source":"run-step","detail":"run failed · run: 01M7SNAPSHOTA0000000000001","raw":"state: failed · source: run-step · run failed · run: 01M7SNAPSHOTA0000000000001","observed_at":"2026-12-19T12:53:45Z","freshness":"fresh"},"endpoint":{"target":"fm:fm-ship","exists":true,"agent_alive":"not_checked","status":"unknown","observed_at":"2026-12-19T12:53:45Z","freshness":"fresh"}}]}
+moved-parked
+{"generated":"2026-12-19T12:53:49Z","tasks":[{"id":"ship","current_state":{"state":"parked","source":"run-step","detail":"parked at review: 1 finding(s) · ask-user: authority decision · findings: scope-check · question: Confirm scope with captain · parked: 22684730s · run: 01M7SNAPSHOTA0000000000001","raw":"state: parked · source: run-step · parked at review: 1 finding(s) · ask-user: authority decision · findings: scope-check · question: Confirm scope with captain · parked: 22684730s · run: 01M7SNAPSHOTA0000000000001","observed_at":"2026-12-19T12:53:49Z","freshness":"fresh"},"endpoint":{"target":"fm:fm-ship","exists":true,"agent_alive":"not_checked","status":"unknown","observed_at":"2026-12-19T12:53:49Z","freshness":"fresh"}}]}
