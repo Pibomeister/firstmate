@@ -447,6 +447,69 @@ runs[1]{id,branch,status,head,pr}:
   pass "security boundaries hold for git refs, git-heads TSV, transcript timestamps, select branch, tmux panes, and proc PIDs"
 }
 
+test_stale_prescreen_classification() {
+  local work="$TMP_ROOT/stale-prescreen" st out now_epoch old_epoch boundary_epoch young_epoch
+  st="$work/state"
+  out="$work/prescreen.tsv"
+  mkdir -p "$st"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+  boundary_epoch=$((now_epoch - 3 * 86400))
+  young_epoch=$((now_epoch - 2 * 86400))
+
+  printf 'window=fm:fm-a\nbackend=tmux\nspawn_gen=s%s.a\n' "$old_epoch" > "$st/old-dead.meta"
+  printf 'backend=tmux\nspawn_gen=s%s.b\n' "$boundary_epoch" > "$st/exact-3d-no-win.meta"
+  printf 'window=fm:fm-c\nbackend=tmux\nspawn_gen=s%s.c\n' "$young_epoch" > "$st/young-2d.meta"
+  printf 'window=fm:fm-d\nbackend=tmux\nspawn_gen=s%s.d\npr=https://github.com/o/r/pull/1\n' "$old_epoch" > "$st/old-meta-pr.meta"
+  printf 'window=fm:fm-e\nbackend=tmux\nspawn_gen=s%s.e\n' "$old_epoch" > "$st/old-done-pr.meta"
+  printf 'done: PR https://github.com/o/r/pull/2 checks green\n' > "$st/old-done-pr.status"
+  cp "$st/old-done-pr.meta" "$st/gitlab.meta"
+  cp "$st/old-done-pr.meta" "$st/forgejo.meta"
+  cp "$st/old-done-pr.meta" "$st/gerrit.meta"
+  printf 'done: PR https://gitlab.example/o/r/-/merge_requests/42 checks green\n' > "$st/gitlab.status"
+  printf 'done: PR https://forgejo.example/o/r/pulls/42 checks green\n' > "$st/forgejo.status"
+  printf 'done: PR https://gerrit.example/c/project/+/42 published for review\n' > "$st/gerrit.status"
+  printf 'window=fm:fm-f\nbackend=tmux\nspawn_gen=s%s.f\n' "$old_epoch" > "$st/old-working-pr-only.meta"
+  printf 'working: saw https://github.com/o/r/pull/3\ndone: finished\n' > "$st/old-working-pr-only.status"
+  printf 'window=fm:fm-g\nbackend=tmux\nkind=secondmate\nspawn_gen=s%s.g\n' "$old_epoch" > "$st/old-secondmate.meta"
+  printf 'window=r:h\nremote_host=mac2\nspawn_gen=s%s.h\n' "$old_epoch" > "$st/old-remote.meta"
+  printf 'terminal=orca-term-9\nbackend=orca\nspawn_gen=s%s.i\n' "$old_epoch" > "$st/old-orca.meta"
+  printf 'window=fm:fm-j\nbackend=tmux\nspawn_gen=nonnumeric\n' > "$st/mtime-old.meta"
+  python3 -B -c 'import os,sys; t=int(sys.argv[2]); os.utime(sys.argv[1], (t,t))' "$st/mtime-old.meta" "$old_epoch"
+  ln -s "$st/old-dead.meta" "$st/symlinked.meta"
+
+  python3 -B "$HELPER" stale-prescreen "$st" "$now_epoch" 3 "$out" \
+    || fail "stale-prescreen exited non-zero"
+
+  python3 -B - "$out" <<'PY' || fail "stale-prescreen classification mismatch"
+import sys
+got = {}
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    for line in fh:
+        bucket, tid, be, tgt = line.rstrip("\n").split("\x1f")
+        got[tid] = (bucket, be, tgt)
+
+want = {
+    "old-dead": ("probe", "tmux", "fm:fm-a"),
+    "exact-3d-no-win": ("stale_unknown", "tmux", ""),
+    "young-2d": ("keep", "", ""),
+    "old-meta-pr": ("keep", "", ""),
+    "old-done-pr": ("keep", "", ""),
+    "gitlab": ("keep", "", ""),
+    "forgejo": ("keep", "", ""),
+    "gerrit": ("keep", "", ""),
+    "old-working-pr-only": ("probe", "tmux", "fm:fm-f"),
+    "old-secondmate": ("keep", "", ""),
+    "old-remote": ("keep", "", ""),
+    "old-orca": ("probe", "orca", "orca-term-9"),
+    "mtime-old": ("probe", "tmux", "fm:fm-j"),
+    "symlinked": ("keep", "", ""),
+}
+assert got == want, f"got={got!r}\nwant={want!r}"
+PY
+  pass "stale-prescreen classifies age, PR, kind, remote, backend targets, mtime fallback, and symlinks"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
 else
@@ -458,5 +521,6 @@ else
     test_session_lock_proc_fake_ps_guard \
     test_pr_lib_gh_auth_short_circuit \
     test_composer_unicode_and_ghost_strip_parity \
-    test_security_boundaries_refs_tsv_transcript_and_select_branch
+    test_security_boundaries_refs_tsv_transcript_and_select_branch \
+    test_stale_prescreen_classification
 fi

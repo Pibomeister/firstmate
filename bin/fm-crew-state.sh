@@ -26,6 +26,11 @@
 #
 #   state: <working|parked|done|blocked|paused|failed|unknown> · source: <run-step|pane|status-log|remote-endpoint|none> · <detail>
 #
+# For home-summary candidates, <id> --report-no-runs returns the single line
+# `status-absent` instead when status confirms zero runs on the crew branch.
+# This lets the snapshot reuse the run check without treating an unavailable
+# status read as evidence of absence.
+#
 # A run-step reading whose run came from inventory selection ends its detail
 # with a `run: <id>` field naming that run, and a terminal one appends
 # `pr=<url>` after it. The field is always the last clause of the detail so the
@@ -1169,7 +1174,9 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
     NM_SNAPSHOT_ACTIVE=1
     RUN_OUT=$NM_SNAPSHOT_STATUS_OUT
   else
-    RUN_OUT=$(nm_run axi status)
+    RUN_OUT=$(fm_nm_run_checked "$WT" "$NM_TIMEOUT" axi status) || {
+      if [ "${2:-}" = --report-no-runs ]; then RUN_OUT=""; fi
+    }
   fi
   if [ "$(strip_quotes "$(nm_field error)")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
     RUN_OUT=""
@@ -1186,6 +1193,10 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
     if [ "$(strip_quotes "$(nm_field current_branch)")" = "$CREW_BRANCH" ] \
       && [ "$(strip_quotes "$(nm_field runs_on_current_branch)")" = 0 ]; then
       run_choice="status-absent"
+      if [ "${2:-}" = --report-no-runs ]; then
+        printf 'status-absent\n'
+        exit 0
+      fi
     else
       overview_ok=1
       if [ "$NM_SNAPSHOT_ACTIVE" = 1 ]; then

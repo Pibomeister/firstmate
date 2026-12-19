@@ -227,10 +227,8 @@
 # bin/fm-crew-state.sh <id> owns the reconciled current state, and the raw
 # state/<id>.meta and state/<id>.status files hold the full records. The
 # section header prints that pointer once, so no per-task tail is needed.
-# A stale task - endpoint dead or unknown, no recorded PR, and at least
-# STALE_TASK_DAYS old - is condensed to an id:state:age:endpoint entry on one
-# shared line, so long-dead work costs a few words while staying visible to
-# recovery.
+# Tasks that pass fm-classify-lib.sh's fm_is_stale_task stay visible for
+# recovery as id:state:age:endpoint entries on one shared line.
 #
 # SIZE BUDGET: every primary handoff pays this digest, so on a large home it
 # stays under 30 KB (tests/fm-session-start.test.sh pins that on a fixture
@@ -980,9 +978,9 @@ fm_task_pr_url() {  # <meta> <status-file>
 }
 
 # fm_task_age <meta>: age since spawn (spawn_gen epoch, else the meta file's
-# mtime) as Nd/Nh/Nm, or "-" when neither is readable.
+# mtime) formatted by fm_task_age_from_epoch, or "-" when neither is readable.
 fm_task_age() {  # <meta>
-  local meta=$1 gen epoch now secs mtime
+  local meta=$1 gen epoch now mtime
   gen=$(fm_meta_get "$meta" spawn_gen)
   epoch=${gen#s}
   epoch=${epoch%%.*}
@@ -993,29 +991,7 @@ fm_task_age() {  # <meta>
     epoch=$mtime
   fi
   now=$(date +%s 2>/dev/null || printf '')
-  case "$now" in ''|*[!0-9]*) printf '-'; return 0 ;; esac
-  secs=$((now - epoch))
-  [ "$secs" -ge 0 ] 2>/dev/null || secs=0
-  if [ "$secs" -ge 86400 ]; then printf '%dd' $((secs / 86400));
-  elif [ "$secs" -ge 3600 ]; then printf '%dh' $((secs / 3600));
-  elif [ "$secs" -ge 60 ]; then printf '%dm' $((secs / 60));
-  else printf '%ds' "$secs"; fi
-}
-
-# is_stale_task <endpoint> <pr> <age>: true for a task whose endpoint is dead or
-# unknown, that has no recorded PR, and that is at least STALE_TASK_DAYS old.
-# Work under way condenses such a task to one short id:state:age:endpoint entry
-# instead of a full line; every live, errored, young, or PR-bearing task keeps its
-# full line.
-STALE_TASK_DAYS=3
-# shellcheck disable=SC2329  # Invoked by print_startup_task_observations via fm_run_timed_fn.
-is_stale_task() {  # <endpoint> <pr> <age>
-  local endpoint=$1 pr=$2 age=$3 days
-  case "$endpoint" in dead|unknown) ;; *) return 1 ;; esac
-  [ "$pr" = '-' ] || return 1
-  case "$age" in *d) days=${age%d} ;; *) return 1 ;; esac
-  case "$days" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$days" -ge "$STALE_TASK_DAYS" ]
+  fm_task_age_from_epoch "$now" "$epoch"
 }
 
 # fm_task_project_label <meta>: the recorded project's basename, or "-".
@@ -2079,7 +2055,7 @@ print_startup_task_observations() {
   local task_state task_pr task_age task_project
   local META_FOUND STALE_COUNT STALE_ENTRIES ORPHAN_STATUS_FOUND
   local snap_out='' ep_batch_in='' ep_batch_out='' ep_batch_rc=0 ep_batch_ok=0
-  local rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target
+  local rec_id rec_proj rec_state rec_pr rec_epoch rec_win rec_backend rec_target observation_epoch
   local ep_line ep_k ep_v found_ep
   local -a meta_rows=()
   local -a orphan_rows=()
@@ -2176,17 +2152,8 @@ print_startup_task_observations() {
         my @st = stat($mp);
         $epoch = $st[9] if @st;
       }
-      my $age = "-";
-      if ($epoch ne "" && $epoch =~ /\A[0-9]+\z/) {
-        my $secs = $now - $epoch;
-        $secs = 0 if $secs < 0;
-        if ($secs >= 86400) { $age = int($secs / 86400) . "d"; }
-        elsif ($secs >= 3600) { $age = int($secs / 3600) . "h"; }
-        elsif ($secs >= 60) { $age = int($secs / 60) . "m"; }
-        else { $age = $secs . "s"; }
-      }
-      for ($id, $proj, $st_word, $pr, $age, $win, $be, $tgt) { tr/\x1f\t\r\n/    /; }
-      print join($sep, "M", $id, $proj, $st_word, $pr, $age, $win, $be, $tgt), "\n";
+      for ($id, $proj, $st_word, $pr, $win, $be, $tgt) { tr/\x1f\t\r\n/    /; }
+      print join($sep, "M", $id, $proj, $st_word, $pr, $now, $epoch, $win, $be, $tgt), "\n";
     }
     my @statuses = grep { !/\A\./ && /\.status\z/ && -f "$state_dir/$_" } @entries;
     for my $f (@statuses) {
@@ -2224,7 +2191,7 @@ EOF
   if [ "${#meta_rows[@]}" -gt 0 ]; then
     META_FOUND=1
     for ep_line in "${meta_rows[@]}"; do
-      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target <<EOF
+      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr observation_epoch rec_epoch rec_win rec_backend rec_target <<EOF
 $ep_line
 EOF
       if [ -n "$rec_win" ]; then
@@ -2255,14 +2222,14 @@ EOF
     fi
 
     for ep_line in "${meta_rows[@]}"; do
-      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr rec_age rec_win rec_backend rec_target <<EOF
+      IFS=$'\x1f' read -r _ rec_id rec_proj rec_state rec_pr observation_epoch rec_epoch rec_win rec_backend rec_target <<EOF
 $ep_line
 EOF
       id=$rec_id
       task_project=$rec_proj
       task_state=$rec_state
       task_pr=$rec_pr
-      task_age=$rec_age
+      fm_task_age_from_epoch "$observation_epoch" "$rec_epoch" task_age
       window=$rec_win
       backend=$rec_backend
       target=$rec_target
@@ -2294,7 +2261,7 @@ EOF
       else
         endpoint='unknown'
       fi
-      if is_stale_task "$endpoint" "$task_pr" "$task_age"; then
+      if fm_is_stale_task "$endpoint" "$task_pr" "$task_age"; then
         STALE_COUNT=$((STALE_COUNT + 1))
         STALE_ENTRIES="$STALE_ENTRIES $id:$task_state:$task_age:$endpoint"
         continue
@@ -2306,7 +2273,7 @@ EOF
   [ "$META_FOUND" -eq 1 ] || printf '(none)\n'
   if [ "$STALE_COUNT" -gt 0 ]; then
     printf '%d stale task(s) (endpoint dead or unknown, at least %d days old, no recorded PR), condensed to id:state:age:endpoint:%s\n' \
-      "$STALE_COUNT" "$STALE_TASK_DAYS" "$STALE_ENTRIES"
+      "$STALE_COUNT" "$FM_STALE_TASK_DAYS" "$STALE_ENTRIES"
   fi
 
   subsection "Orphan status logs (state/*.status without matching .meta)"

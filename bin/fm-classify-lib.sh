@@ -3963,3 +3963,64 @@ stale_is_terminal() {  # <window> <state>
   last=$(last_status_line "$state/$(window_to_task "$win" "$state").status")
   [ -n "$last" ] && status_is_captain_relevant "$last"
 }
+
+# Session start uses this predicate to condense Work under way.
+# The fleet snapshot header owns the additional checks for summary omissions.
+# A task record is stale when its endpoint is dead or unknown (never alive or
+# error), it has no recorded PR, and its age (from spawn_gen epoch, else meta
+# mtime) is at least FM_STALE_TASK_DAYS days.
+FM_STALE_TASK_DAYS=3
+
+# An explicit done: PR <url> handoff can use any forge's URL format.
+fm_dod_pr_url_from_done_note() {
+  local note=$1 url
+  case "$note" in
+    PR\ https://*|PR\ http://*) ;;
+    *) return 1 ;;
+  esac
+  url=${note#PR }
+  url=${url%% *}
+  printf '%s\n' "$url"
+}
+
+status_latest_done_pr_into() {
+  local line verb ready='' note url='' pattern='https?://[^[:space:])"]+/pull/[0-9]+'
+  if [ -f "$2" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      status_line_verb "$line" verb
+      if [ "$verb" = "done" ]; then ready=$line; fi
+    done < "$2" || return 1
+    if [ -n "$ready" ]; then
+      status_line_note "$ready" note
+      if ! url=$(fm_dod_pr_url_from_done_note "$note"); then
+        while [[ "$note" =~ $pattern ]]; do
+          url=${BASH_REMATCH[0]}
+          note=${note#*"$url"}
+        done
+      fi
+    fi
+  fi
+  printf -v "$1" '%s' "$url"
+}
+
+fm_task_age_from_epoch() {
+  local now=$1 epoch=$2 secs formatted=-
+  if [[ "$now" =~ ^[0-9]+$ && "$epoch" =~ ^[0-9]+$ ]]; then
+    secs=$((10#$now - 10#$epoch))
+    if [ "$secs" -ge 86400 ]; then formatted="$((secs / 86400))d"
+    elif [ "$secs" -ge 3600 ]; then formatted="$((secs / 3600))h"
+    elif [ "$secs" -ge 60 ]; then formatted="$((secs / 60))m"
+    elif [ "$secs" -ge 0 ]; then formatted="${secs}s"
+    else formatted=0s; fi
+  fi
+  if [ "$#" -gt 2 ]; then printf -v "$3" '%s' "$formatted"; else printf '%s' "$formatted"; fi
+}
+
+fm_is_stale_task() {  # <endpoint> <pr> <age>
+  local endpoint=$1 pr=$2 age=$3 days
+  case "$endpoint" in dead|unknown) ;; *) return 1 ;; esac
+  case "$pr" in ''|'-') ;; *) return 1 ;; esac
+  case "$age" in *d) days=${age%d} ;; *) return 1 ;; esac
+  case "$days" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$days" -ge "$FM_STALE_TASK_DAYS" ]
+}
