@@ -905,7 +905,8 @@ SH
   assert_ledger "$home" '(.tasks[0].last_commit.sha | type) == "string" and .tasks[0].last_commit.branch == "fm/hb-task"' \
     "the lean git reads lost their result"
   [ -s "$log" ] || fail "no local git read ran"
-  parents=$(sort -u "$log" | tr '\n' ' ')
+  # macOS ps can report the full executable path in comm.
+  parents=$(sed 's|.*/||' "$log" | sort -u | tr '\n' ' ')
   [ "$parents" = "${runner##*/} " ] || fail "local git reads ran under '$parents', not only ${runner##*/}"
   pass "local git reads run directly under the external timeout"
 }

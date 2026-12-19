@@ -8,12 +8,11 @@
 # atomically refresh parent-side cached copies of remote home summaries under
 # state/secondmate-summary-cache; those cached copies, the home-local
 # observation lock/results, and the per-task observation cache below are its
-# only fleet-state writes.
+# fleet-state writes. Run reads can also populate the status cache described
+# in bin/fm-nm-run-lib.sh.
 # Concurrent equivalent readers share the complete observation produced while
-# they waited. Independent later calls compose a new snapshot, reusing each
-# task's recent current-state and endpoint observation while that task's
-# metadata, status log, turn-ended marker, and no-mistakes run are unchanged (see "Per-task
-# observation reuse" below; FM_SNAPSHOT_REUSE_SECS=0 turns it off). Worker-observing
+# they waited. Independent later calls compose a new snapshot. See "Per-task
+# observation reuse" below for current_state and endpoint freshness. Worker-observing
 # modes share one per-home collector lock, so heartbeat and summary readers
 # cannot multiply per-task probes. Contribution-only inventory uses a separate
 # flight and never waits for worker probes. Missing state stays observational,
@@ -1051,18 +1050,19 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 # ledger, the home-summary refresh, secondmate reconcile, fleet view, bearings -
 # used to repeat them for every task on every call. A completed local
 # observation is kept in the home-private state/.fleet-observation-cache/<id>.obs,
-# keyed by the code root, the captured metadata, the captured status log, the
-# task's turn-ended marker, the no-mistakes run reading this pass batched for the
-# task, and the crew-state settings (apart from a lent no-mistakes daemon
-# answer). Elapsed times and free-form activity text stay out of the run part; a
-# run no batch covers is bounded by the windows alone. A later pass whose key
+# keyed by code root, task id, captured metadata and status log, busy generation
+# and record, turn-ended marker, and FM_CREW_STATE_ settings except the shared
+# daemon answer. Ship tasks also require the actual branch and HEAD and a
+# successful run batch for that worktree and branch. Missing or mismatched
+# inputs force a live read. The run key ignores parked duration and free-form
+# activity text but retains the quiet/active distinction. A later pass whose key
 # matches reuses it while it is at most FM_SNAPSHOT_REUSE_SECS old (default 30),
 # and up to FM_SNAPSHOT_REUSE_MAX_SECS (default 120) serves it while the home's
 # one detached worker refreshes every stale entry of the pass, under the same read
-# fan-out limit as a pass. A new status line,
-# a metadata change, a relaunch, or a run that starts, changes step, parks, or
-# ends changes the key, so that task is observed again at once.
-# FM_SNAPSHOT_REUSE_SECS=0 turns reuse off. An endpoint probe that did not
+# fan-out limit as a pass. The worker may replace or remove only the entry
+# selected by that pass, so a late refresh cannot undo a newer observation.
+# FM_SNAPSHOT_REUSE_SECS=0 bypasses reuse and invalidates the prior entry
+# after a live read. An endpoint probe that did not
 # complete (it failed, hit its bound, or printed no answer) or a current state of
 # unknown, which is also what a read that hit its bound reports, is never stored,
 # a write is a same-directory temporary file renamed into place, and any

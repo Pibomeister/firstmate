@@ -1063,10 +1063,10 @@ fm_nm_runs_newest_for_branch() {  # <branch> <runs-list-output>
   return 0
 }
 
-# --- read-only SQLite status snapshot (one snapshot per supervision sweep) --
+# --- read-only SQLite status snapshot ---
 # Reads <NM_HOME>/state.sqlite strictly read-only (?mode=ro + PRAGMA
 # query_only=ON) behind a schema-version and column-contract guard, caching
-# one short-lived snapshot across crewmate reads in a supervision sweep and
+# short-lived repository captures across crewmate reads and
 # failing closed (returning 1) when the database is absent, unreadable,
 # corrupt, or uses an unknown schema version so callers fall back to the
 # daemon/CLI calls. Never creates or writes state.sqlite.
@@ -1080,7 +1080,7 @@ fm_nm_runs_newest_for_branch() {  # <branch> <runs-list-output>
 # database's path, which every home of the same account reading the same
 # daemon shares, so it lives in fm_host_cache_dir_into's per-user directory,
 # partitioned by account (uid) and daemon (the resolved state database path);
-# every such home then shares one capture per FM_NM_SNAPSHOT_TTL. When that
+# each reader applies its own TTL to the shared capture. When that
 # directory is off or unusable, or no one database covers the read, the per-home
 # state/.nm-status-snapshot.json is used as before. This cache serves
 # observation only: a path that kills, tears down, cleans up, or relaunches

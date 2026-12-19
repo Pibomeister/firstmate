@@ -177,6 +177,9 @@ SH
 
 test_snapshot_entrypoint_shares_only_overlapping_results() {
   local fixture_home="$TMP_ROOT/observer" mirror="$TMP_ROOT/observer-code" first second i id
+  # Keep all 217 rows fresh across the two passes even on a loaded host.
+  # Expiry and detached refresh have their own bounded-window test.
+  local -x FM_SNAPSHOT_REUSE_SECS=600 FM_SNAPSHOT_REUSE_MAX_SECS=600
   make_flight_home "$fixture_home"
   mirror_bin "$mirror"
   rm "$mirror/bin/fm-crew-state.sh"
