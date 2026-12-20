@@ -28,10 +28,41 @@ t3_fake_start() {
   T3_FAKE_URL="http://127.0.0.1:$(cat "$dir/port")"
 }
 
+t3_fixture_running() {
+  [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
+  case "$(ps -p "$1" -o stat= 2>/dev/null || true)" in Z*) return 1 ;; esac
+  return 0
+}
+
+t3_poll_exit() {
+  local remaining=$((10 * $2)) deadline=$((SECONDS + $2))
+  while t3_fixture_running "$1"; do
+    [ "$remaining" -gt 0 ] && [ "$SECONDS" -le "$deadline" ] || return 1
+    sleep 0.1
+    remaining=$((remaining - 1))
+  done
+  return 0
+}
+
+t3_bounded_stop() {
+  t3_fixture_running "$1" || return 0
+  kill -CONT "$1" 2>/dev/null || true
+  kill -TERM "$1" 2>/dev/null || true
+  t3_poll_exit "$1" 10
+}
+
+t3_stop_and_reap() {
+  local pid=$1
+  [ -n "$pid" ] || return 0
+  if ! t3_bounded_stop "$pid"; then
+    kill -KILL "$pid" 2>/dev/null || true
+    t3_poll_exit "$pid" 1 || return 0
+  fi
+  wait "$pid" 2>/dev/null || true
+}
+
 t3_fake_stop() {
-  [ -n "$T3_FAKE_PID" ] || return 0
-  kill "$T3_FAKE_PID" 2>/dev/null || true
-  wait "$T3_FAKE_PID" 2>/dev/null || true
+  t3_stop_and_reap "$T3_FAKE_PID"
   T3_FAKE_PID=
 }
 

@@ -29,38 +29,13 @@ export PATH="$FAKEBIN:$PATH"
 t3_fake_start "$TMP_ROOT/server"
 WATCH_PID=
 PROVIDER_PID=
-# t3_bounded_stop <pid>: TERM with a 10s grace, the fixture stop pattern from
-# the dead-agent watcher case. Returns 0 once the process is gone or a zombie
-# the caller's wait can reap, and 1 when it is still running after the grace,
-# so no fixture wait on it can hold the script without a bound.
-t3_bounded_stop() {
-  local pid=$1 i=0
-  [ -n "$pid" ] || return 0
-  kill -0 "$pid" 2>/dev/null || return 0
-  case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in Z*) return 0 ;; esac
-  kill "$pid" 2>/dev/null || true
-  while [ "$i" -lt 100 ]; do
-    kill -0 "$pid" 2>/dev/null || return 0
-    case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in Z*) return 0 ;; esac
-    sleep 0.1
-    i=$((i + 1))
-  done
-  kill -0 "$pid" 2>/dev/null || return 0
-  case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in Z*) return 0 ;; esac
-  return 1
-}
 # fm-spawn.sh creates each task's /tmp/fm-<id> outside TMP_ROOT, so every id a
 # case spawns is recorded (t3_task_id) and its directory removed on exit.
 T3_TASK_IDS="$TMP_ROOT/task-ids"
 cleanup() {
   local pid id
   for pid in "$WATCH_PID" "$PROVIDER_PID"; do
-    [ -n "$pid" ] || continue
-    # Bounded like every fixture stop: a process still running after the
-    # grace is left unwaited rather than holding exit without a bound.
-    if t3_bounded_stop "$pid"; then
-      wait "$pid" 2>/dev/null || true
-    fi
+    t3_stop_and_reap "$pid"
   done
   if [ -f "$T3_TASK_IDS" ]; then
     while IFS= read -r id; do
@@ -2622,8 +2597,7 @@ TH
     FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
   rc=$?
-  kill "$provider" 2>/dev/null || true
-  wait "$provider" 2>/dev/null || true
+  t3_stop_and_reap "$provider"
   expect_code 0 "$rc" "pooled t3code secondmate teardown should succeed"$'\n'"$out"
   [ "$(cat "$CASE_DIR/return.log" 2>/dev/null)" = provider-gone ] \
     || fail "the slot must be returned exactly once, after the provider process ended and without the T3 environment, got '$(cat "$CASE_DIR/return.log" 2>/dev/null)'"$'\n'"$out"
