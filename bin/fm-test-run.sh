@@ -218,12 +218,13 @@
 # smaller, so it is accepted, named on stderr, and counted as serial_oversized;
 # only splitting that script shrinks it. Neither figure is an execution timeout
 # or proof of observed headroom: refresh growing files from CI measurements.
-# --changed is conservative: it over-selects related families rather than
-# under-selecting, and never expands to the complete suite unless --all. The one
-# place it is deliberately narrow is a bin/ path with no curated family: a test
-# that names it is selected as that SCRIPT, because the reference is per-script
-# evidence. Consumer bin/ scripts still resolve through the curated map, so
-# recorded family-level coupling still expands to the whole family.
+# --changed favors related families and never expands to the complete suite.
+# It checks both paths of a rename so moving a file out of the Claude seed
+# tree still selects the catalog drift check in fm-quota-choose.test.sh.
+# Seed changes add that script to the tests normally selected for the path.
+# For a bin/ path with no curated family, a direct test reference selects
+# only the script that names it. The curated map still selects whole
+# families for bin/ scripts that consume that path.
 # tests/lib.sh, tests/fixtures.sh, tests/*-helpers.sh, tests/*-common.sh and
 # tests/*-fixture.sh are shared files that map to the suites naming them; a
 # fixture under tests/fixtures/<dir>/ or a recorded capture under
