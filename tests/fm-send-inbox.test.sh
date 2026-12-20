@@ -135,6 +135,12 @@ record_body() { # <record>
   bash -c '. "$1"; fm_task_inbox_body "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$2"
 }
 
+assert_record_body() {
+  local record=$1 expected=$2
+  cmp <(printf '%s' "$expected") <(record_body _ "$record") ||
+    fail "the decoded body of $record differs from the sent payload"
+}
+
 # run_send under bin/fm-timeout-lib.sh's hard bound: exit 124 means fm-send
 # did not finish inside <seconds> and was stopped, so a stall in the send
 # path itself fails the case instead of hanging the whole suite.
@@ -175,7 +181,7 @@ large_whitespace_payload() { # <out-var> <bytes>
 }
 
 test_text_steer_rides_inbox() {
-  local dir err rc rec body typed
+  local dir err rc rec typed
   dir=$(setup_case rides)
   err="$dir/send.err"
   run_send "$dir" "$err" -- t1 "please rebase onto main"
@@ -183,8 +189,7 @@ test_text_steer_rides_inbox() {
   expect_code 0 "$rc" "an inbox-plane steer should exit 0 at enqueue"
   rec="$dir/home/state/t1.inbox/001.msg"
   [ -f "$rec" ] || fail "the steer was not durably recorded at $rec"
-  body=$(record_body _ "$rec")
-  [ "$body" = "please rebase onto main" ] || fail "the recorded body differs: $body"
+  assert_record_body "$rec" "please rebase onto main"
   typed=$(cat "$dir/send.log")
   assert_contains "$typed" "Firstmate instruction waiting: list \"\$FM_TASK_INBOX\"/*.msg in your 't1.inbox' steering inbox" \
     "the doorbell should direct the worker to drain the inbox"
@@ -236,15 +241,13 @@ test_deep_home_doorbell_stays_short() {
 }
 
 test_multiline_steer_is_legal() {
-  local dir err rc body
+  local dir err rc
   dir=$(setup_case multiline)
   err="$dir/send.err"
   run_send "$dir" "$err" -- t1 $'first line\nsecond line\nthird: with punctuation'
   rc=$?
   expect_code 0 "$rc" "a multi-line steer should succeed"
-  body=$(record_body _ "$dir/home/state/t1.inbox/001.msg")
-  [ "$body" = $'first line\nsecond line\nthird: with punctuation' ] ||
-    fail "the multi-line body did not round-trip:"$'\n'"$body"
+  assert_record_body "$dir/home/state/t1.inbox/001.msg" $'first line\nsecond line\nthird: with punctuation'
   case "$(cat "$dir/send.log")" in
   *"second line"*) fail "a payload line leaked onto the typed channel" ;;
   esac
@@ -593,7 +596,7 @@ test_empty_message_refused() {
 # A steer that big must land promptly and byte-exact; the hard bound turns
 # any stall in fm-send's pre-send handling into a failure, not a hang.
 test_large_steer_delivers_promptly() {
-  local dir err rc payload rec body size
+  local dir err rc payload rec size
   dir=$(setup_case large-steer)
   err="$dir/send.err"
   large_text_payload payload 21000
@@ -608,8 +611,7 @@ test_large_steer_delivers_promptly() {
   [ -f "$rec" ] || fail "the large steer was not durably recorded at $rec"
   size=$(wc -c <"$rec" | tr -d ' ')
   [ "$size" -ge 20480 ] || fail "the recorded steer is smaller than the payload: $size bytes"
-  body=$(record_body _ "$rec")
-  [ "$body" = "$payload" ] || fail "the large body did not round-trip byte-exact"
+  assert_record_body "$rec" "$payload"
   case "$(cat "$dir/send.log")" in
   *"Definition of done below is the current"*) fail "a large payload line leaked onto the typed channel" ;;
   esac
@@ -620,7 +622,7 @@ test_large_steer_delivers_promptly() {
 # retries by re-running the same delivery. That exact shape, at that size,
 # must stay one record no matter how many times it runs.
 test_large_idempotent_redelivery_stays_single() {
-  local dir err rc payload count body
+  local dir err rc payload count
   dir=$(setup_case large-idempotent)
   err="$dir/send.err"
   large_text_payload payload 21000
@@ -638,8 +640,7 @@ test_large_idempotent_redelivery_stays_single() {
   expect_code 0 "$rc" "a retried idempotent large delivery should exit 0"
   count=$(find "$dir/home/state/t1.inbox" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')
   [ "$count" = 1 ] || fail "an idempotent re-delivery must reuse its record, found $count records"
-  body=$(record_body _ "$dir/home/state/t1.inbox/001.msg")
-  [ "$body" = "$payload" ] || fail "the reused record's body is not the delivered payload"
+  assert_record_body "$dir/home/state/t1.inbox/001.msg" "$payload"
   pass "fm-send inbox: a retried 20 KiB idempotent delivery (promotion's shape) stays a single record"
 }
 
@@ -689,8 +690,7 @@ test_standing_holds_travel_with_the_steer() {
   order ack "$hold" >/dev/null
   order finish "$hold" "done" "lifted" >/dev/null
   run_send "$dir" "$err" -- t1 "carry on" || fail "a steer after the hold is lifted should succeed"
-  body=$(record_body _ "$dir/home/state/t1.inbox/002.msg")
-  [ "$body" = "carry on" ] || fail "a lifted hold must not travel, got: $body"
+  assert_record_body "$dir/home/state/t1.inbox/002.msg" "carry on"
   pass "fm-send holds: standing holds ride every recorded steer until lifted"
 }
 
