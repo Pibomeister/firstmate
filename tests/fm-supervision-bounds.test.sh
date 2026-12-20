@@ -394,6 +394,22 @@ SH
   pass "a hung inventory preserves the declared wait within the capture bound"
 }
 
+test_failed_agent_probe_stays_unknown() {
+  local dir
+  dir=$(make_case failed-agent-probe)
+  # shellcheck disable=SC2016
+  fm_run_timed 10 env FM_STATE_OVERRIDE="$dir/state" bash -c '
+    . "$1"
+    fm_backend_agent_state() { printf "%s" "$probe_output"; return 1; }
+    for probe_output in dead alive; do
+      result=$(fm_backend_agent_alive tmux sess:fm-t1) || exit 1
+      [ "$result" = unknown ] || exit 2
+      [ "$(watcher_agent_alive sess:fm-t1)" = unknown ] || exit 3
+    done
+  ' _ "$ROOT/bin/fm-watch.sh" || fail "failed agent probes must yield unknown (rc $?)"
+  pass "failed agent probes stay unknown even when they print dead or alive"
+}
+
 test_partial_alive_cannot_authorize_ring() {
   local dir
   dir=$(make_case partial-alive)
@@ -663,6 +679,7 @@ if [ -n "${FM_SUPERVISION_BOUNDS_ONLY:-}" ]; then
 fi
 
 test_watcher_liveness_honors_capture_bound
+test_failed_agent_probe_stays_unknown
 test_partial_alive_cannot_authorize_ring
 test_secondmate_poll_deadlines
 test_signal_batch_progress

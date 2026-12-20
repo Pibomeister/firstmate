@@ -1513,7 +1513,7 @@ test_take_over_owns_a_fresh_cycle_and_keeps_queued_work_surfacing() {
   SEED_PID=$(cat "$state/.watch.lock/pid")
   # Keep the owner from delivering this already-handled fixture wake before
   # main acknowledges it. That delivery would close the cycle before takeover.
-  kill -STOP "$SEED_PID" || fail "fixture: could not pause the owned watcher"
+  freeze_watcher_outside_queue_locks "$state" "$SEED_PID"
   append_wake "$state" signal take-over "signal: fixture handled by main"
   status=0
   ack_wakes "$state" >/dev/null || status=$?
@@ -1628,7 +1628,7 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
   watcher=$(cat "$state/.watch.lock/pid")
   # Retire the fixture wake before the owner can deliver it and close the
   # cycle whose event wait this case must interrupt.
-  kill -STOP "$watcher" || fail "fixture: could not pause the owned watcher"
+  freeze_watcher_outside_queue_locks "$state" "$watcher"
   append_wake "$state" signal take-over "signal: fixture handled by main"
   status=0
   ack_wakes "$state" >/dev/null || status=$?
