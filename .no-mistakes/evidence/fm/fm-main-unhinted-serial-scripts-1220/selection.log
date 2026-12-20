@@ -1,0 +1,28 @@
+CI matrix shards: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29
+$ bin/fm-test-run.sh --list --lane portable-serial-25of25
+fm-test-run: lane 'portable-serial-25of25' asks for 25 portable serial shards but this runner is configured for 29 (see --list-lanes)
+exit 2
+$ bin/fm-test-run.sh --list --lane portable-serial-29of29
+tests/fm-host-audit.test.sh
+tests/fm-spawn-pool-base-freshen.test.sh
+tests/fm-droid-harness.test.sh
+tests/fm-spawn-compact-adviser-disable-remote.test.sh
+tests/fm-calm-pi-extension.test.sh
+tests/fm-relay-guard.test.sh
+tests/fm-backlog-read-bound.test.sh
+tests/fm-rovo-harness.test.sh
+tests/fm-memory-guard.test.sh
+tests/fm-tmux-relaunch-input.test.sh
+tests/fm-escalate.test.sh
+tests/fm-droid-supervision.test.sh
+tests/fm-park.test.sh
+tests/fm-pr-reviewers.test.sh
+tests/fm-gitignore-config.test.sh
+tests/fm-opencode-abs-cwd-rail-live-e2e.test.sh
+$ bin/fm-test-run.sh --list-scheduled <six scripts in reverse weight order>
+tests/fm-handoff-reconcile.test.sh
+tests/fm-agent-chrome.test.sh
+tests/fm-kill-pretool-check.test.sh
+tests/fm-review-file-lib.test.sh
+tests/fm-worktrunk.test.sh
+tests/fm-watch-fork-budget.test.sh
