@@ -424,7 +424,10 @@ It does this because it holds no handle on the watcher's stdout and cannot read 
 
 The watchdog's managed-hold watcher (`fm-watch.sh --managed-hold`, run by `bin/fm-monitor-watchdog.sh`) never ends its cycle on a wake, so an arm attached to it would follow it forever.
 Such an arm reports main's queued work itself: while the holder is managed-hold, away mode is off, and main has pending wake rows, it prints `check: rearm-resurface` and exits zero, which is how a Claude Stop hook parked on it rewakes the primary.
-Only managed holds qualify for stale attachment and reporting. An attached arm keeps checking the queue while the live holder's beacon is past the guard grace but below the stall bound. A fresh arm can attach in that same window. A young lock alone cannot substitute for a missing or stalled beacon. Grok continuity still requires a fresh beacon to attach or report queued work.
+Outside away mode, a new foreground arm can attach to the live, identity-matched managed holder even after the guard grace expires.
+An attached arm keeps checking main's queue while the beacon exists and its age stays below the stall bound.
+A young lock cannot substitute for a missing or stalled beacon.
+Attachment and queue reporting for a `--grok-hold` watcher still require a fresh beacon.
 The watchdog's own arm (`FM_WATCH_MANAGED_HOLD=1`) never takes this branch.
 A handling successor (`FM_WATCH_PREDECESSOR_ARM_PID` set) reports only rows newer than the highest main row queued when it attached, because its predecessor already delivered those.
 
@@ -500,8 +503,11 @@ They also prove that a legacy or handoff-phase watcher marker from an absent rep
 
 ### Arm, recovery, triage, and lock suites
 
+`tests/fm-supervision-bounds.test.sh` checks read deadlines, discarded partial results, and progress between coalesced records.
+
 `tests/fm-watch-arm.test.sh` covers:
 
+- New and existing attachments during a managed hold with a stale beacon, including the exclusions for Grok holds and missing or stalled beacons.
 - Durable queue replay.
 - Real remote parent-replies ingestion into the authoritative status log.
 - An unchanged open decision folded by the next drain after an empty-queue down interval, without a bookkeeping wake.

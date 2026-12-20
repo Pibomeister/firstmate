@@ -211,7 +211,9 @@ The Stop-parked primaries therefore keep parking the host beside that record, wh
 
 ### Guard grace and the poll cadence
 
-`bin/fm-watch.sh` touches `state/.last-watcher-beat` at the start of each cycle, again when the next stage begins after the previous stage has returned, at completed-record and scan-completion boundaries in the away decision, page-retry, council-result, and council-candidate scans, again when a pane-staleness record begins after the previous record has returned, and again when that scan returns.
+`bin/fm-watch.sh` touches `state/.last-watcher-beat` at cycle start and between stages.
+It also records progress between records and at scan completion for away decisions, page retries, council results, council candidates, and pane staleness.
+During coalesced signal checks and secondmate wake-stall and liveness scans, it records progress between records so a batch of slow reads does not look like one stalled read.
 A stage or subordinate call that has not returned does not refresh the beacon, so a helper that stays blocked still ages past grace.
 Those extra touches are completed-boundary beats, not a timer and not a larger grace.
 After the scan returns, the beacon can still age through the rest of the cycle and the terminal wait (`event_wait_or_sleep`).

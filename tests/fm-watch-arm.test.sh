@@ -1723,8 +1723,8 @@ test_take_over_preserves_downtime_from_watcher_self_exit() {
   # Only the taking arm gets this shim. Release the real queue lock before
   # exposing the barrier: the self-exiting watcher needs it for cleanup.
   mkdir -p "$dir/barrier-bin"
-  printf '#!/usr/bin/env bash\n"%s" "$@"\n' "$real_rm" > "$dir/barrier-bin/rm"
-  printf 'if [ "$*" = "-f %s/.wake-queue.lock" ]; then\n' "$state" >> "$dir/barrier-bin/rm"
+  printf '#!/usr/bin/env bash\n"%s" "$@" || exit $?\n' "$real_rm" > "$dir/barrier-bin/rm"
+  printf 'if [ "${!#}" = "%s/.wake-queue.lock" ]; then\n' "$state" >> "$dir/barrier-bin/rm"
   printf '  touch "%s/snapshot-read"\n  for ((i=0; i<700; i++)); do\n    [ -e "%s/release" ] && break\n    sleep 0.05\n  done\nfi\n' "$dir" "$dir" >> "$dir/barrier-bin/rm"
   chmod +x "$dir/barrier-bin/rm"
   PATH="$dir/barrier-bin:$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \

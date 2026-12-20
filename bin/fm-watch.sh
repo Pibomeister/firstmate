@@ -5641,11 +5641,12 @@ watcher_bound_watchdog_stop() {
   [ "$status" != 124 ]
 }
 
-# watcher_waited_bounded <bound-seconds|0> <command...>: watcher_waited with
-# an optional hard bound (0 keeps the unbounded wait). At the bound the group
-# is stopped through fm_active_check_stop, the capture is discarded, and the
-# call reports 124. watcher_waited below keeps the
-# unbounded form for the event wait, whose budget is the POLL it spans.
+# Pane captures and event waits run in a waited process group so a blocked
+# read cannot delay shutdown (watcher_stop_signals). As with checks, cleanup
+# can stop the in-flight group. At the deadline fm_active_check_stop stops
+# the group, the partial capture is discarded and the caller receives 124.
+# Completed reads reuse the emptied output file. Timeout cleanup removes it
+# so the next read starts with a fresh file.
 watcher_waited_bounded() {  # <bound-seconds> <command...>
   local bound=$1 rc pgid
   shift
@@ -5695,15 +5696,9 @@ watcher_waited_bounded() {  # <bound-seconds> <command...>
   return "$rc"
 }
 
-# watcher_waited: <command...> into WATCHER_CAPTURE with its exit status. The
-# command runs as a waited background process group rather than inside $(...),
-# so a stop is not held for a blocked read (watcher_stop_signals): pane reads
-# (watcher_capture) and the event wait that spans a whole POLL
-# (event_wait_or_sleep) both run here. The group is recorded like a check's, so
-# watcher_cleanup stops one still in flight. Its own setup failures return 2,
-# which the event wait reads as an unusable event path (sleep the budget).
-# A completed read empties its output file and keeps it for the next one; a
-# stopped or failed one removes it, so the next read starts a fresh file.
+# The event wait spans a whole POLL and supplies its own budget, so zero
+# disables the capture deadline here. Setup failure returns 2, telling
+# event_wait_or_sleep to sleep the budget instead.
 watcher_waited() {  # <command...>
   watcher_waited_bounded 0 "$@"
 }
