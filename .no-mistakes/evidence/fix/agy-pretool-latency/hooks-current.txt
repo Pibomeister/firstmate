@@ -1,0 +1,32 @@
+GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu)
+run_command git status arm silent allow   timeout=30s executables=bash,env,jq,sh,sh
+run_command git status cd silent allow   timeout=30s executables=bash,env,jq,sh,sh
+run_command git status subagent silent allow   timeout=30s executables=bash,env,jq,sh,sh
+run_command direct-watcher arm deny watcher-direct 
+run_command direct-watcher cd silent allow  
+run_command direct-watcher subagent silent allow  
+Capture ['toolCall']
+run_command cd demo arm silent allow  
+run_command cd demo cd deny persistent-cd 
+run_command cd demo subagent silent allow  
+run_command (cd demo && pwd) arm silent allow  
+run_command (cd demo && pwd) cd silent allow  
+run_command (cd demo && pwd) subagent silent allow  
+InVoKe_Sub-Agent  subagent deny subagent-dispatch 
+mcp__demo__invoke_subagent  subagent silent allow  
+Claude arm 2048 padding bytes, exit 2 deny watcher-direct
+Claude arm 32768 padding bytes, exit 2 deny watcher-direct
+Codex arm 2048 padding bytes, exit 2 deny watcher-direct
+Codex arm 32768 padding bytes, exit 2 deny watcher-direct
+Cursor duplicate arm 2048 padding bytes, exit 0 silent allow
+Cursor duplicate arm 32768 padding bytes, exit 0 silent allow
+Cursor arm 2048 padding bytes, exit 0 deny watcher-direct
+Cursor arm 32768 padding bytes, exit 0 deny watcher-direct
+Claude cd 2048 padding bytes, exit 2 deny persistent-cd
+Claude cd 32768 padding bytes, exit 2 deny persistent-cd
+Codex cd 2048 padding bytes, exit 2 deny persistent-cd
+Codex cd 32768 padding bytes, exit 2 deny persistent-cd
+Cursor duplicate cd 2048 padding bytes, exit 0 silent allow
+Cursor duplicate cd 32768 padding bytes, exit 0 silent allow
+Cursor cd 2048 padding bytes, exit 0 deny persistent-cd
+Cursor cd 32768 padding bytes, exit 0 deny persistent-cd
