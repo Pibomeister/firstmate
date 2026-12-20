@@ -1,18 +1,15 @@
-managed watcher 734197, grace=300s stall=900s
-watcher: attached pid=734197 (beacon 0s)
+watcher: attached pid=3448456 (beacon 0s)
+releasing synthetic contention .wake-queue.lock
     PID STAT COMMAND
- 734197 T    bash
-heartbeat age=400s, queue and recovery locks absent
-1797800808	1	check	demo	check: pending lab work
+3448456 T    bash
+freeze returned with both locks absent
+releasing synthetic contention .watcher-down.lock
+    PID STAT COMMAND
+3448456 T    bash
+freeze returned with both locks absent
+heartbeat aged 400s, grace 300s, stall limit 900s
+1797806604	1	check	lab	check: pending lab wake
+watcher: attached pid=3448456 (beacon 0s)
 check: rearm-resurface
-new foreground arm
-watcher: attached pid=734197 (beacon 401s)
+watcher: attached pid=3448456 (beacon 400s)
 check: rearm-resurface
-watcher: lock held by live pid 734197 but heartbeat is stale for 401s (>300s); inspect or stop that watcher before re-arming.
-away exit=1 watcher: FAILED - watcher cycle exited 1 without an actionable reason
-watcher: lock held by live pid 734197 but heartbeat is stale for 402s (>300s); inspect or stop that watcher before re-arming.
-watchdog exit=1 watcher: FAILED - watcher cycle exited 1 without an actionable reason
-missing exit=1 watcher: already running pid 734197
-watcher: FAILED - cycle ended without an actionable reason
-watcher: lock held by live pid 734197 but heartbeat is stale for 950s (>300s); inspect or stop that watcher before re-arming.
-stalled exit=1 watcher: FAILED - watcher cycle exited 1 without an actionable reason

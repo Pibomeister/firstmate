@@ -1,0 +1,10 @@
+probe:fm-a bash
+probe:fm-b tmux
+beat mtime ns 1797806410260127218
+beat mtime ns 1797806710470749426
+beat mtime ns 1797806710594749428
+beat mtime ns 1797806710714749430
+beat mtime ns 1797806710766749430
+batch exit=0
+.churn-since-probe_fm-a
+.churn-since-probe_fm-b

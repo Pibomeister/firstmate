@@ -1,9 +1,14 @@
-before stop: lab pane ready
-private tmux server 740842 suspended
-capture exit=124 bytes=0
-declared waitawaiting externalexternalconfirm the wait still holds{run-worktree}/.test544/fm-lab.UqFik2/state/a.status
+probe:shell bash 100x30
+raw=dead
+control=dead
+secondmate poll relaunchable/dead kill=1
+interrupt after adapter output pid=3472859
+interrupted raw=dead status=137
+interrupt after adapter output pid=3472965
+interrupted backend=unknown watcher=unknown
+secondmate poll skipped/unreadable kill=0
+stalled capture status=124 bytes=0 seconds=2
+secondmate poll skipped/unreadable kill=0
 state: unknown · source: none · backend unreachable (tmux endpoint probe timed out after 1s)
-elapsed 5 seconds
-after resume: lab pane ready
-state: unknown · source: pane · harness state unavailable (unknown missing)
-delayed exit after real crew output: bytes=0 elapsed=2s
+stalled probe=unknown
+resumed probe=dead

@@ -1,0 +1,7 @@
+probe:shell codex 100x30
+raw=alive
+control=alive
+interrupt after adapter output pid=3459579
+interrupted raw=alive status=137
+interrupt after adapter output pid=3459599
+interrupted backend=unknown watcher=unknown
