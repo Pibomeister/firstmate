@@ -960,7 +960,8 @@ Any value other than `tmux`, `herdr`, `zellij`, `orca`, `cmux`, `paseo`, `rex`, 
 The session-start secondmate liveness sweep and the watcher's secondmate liveness tick use the recovery-grade `fm_backend_agent_state` classifier where verified.
 The comment above that function in `bin/fm-backend.sh` is the single owner of its detailed state contract and recovery authorization.
 
-The compatibility helper `fm_backend_agent_alive` continues to collapse those detailed results to `alive`, `dead`, or `unknown` for older callers.
+The compatibility helper `fm_backend_agent_alive` maps successful probes to `alive`, `dead`, or `unknown`.
+If the probe exits nonzero, the helper returns `unknown` even if the probe printed a verdict.
 
 ### Dependency and socket checks
 

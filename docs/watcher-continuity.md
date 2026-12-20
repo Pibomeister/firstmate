@@ -3,7 +3,7 @@
 This document explains how Firstmate keeps the watcher re-armed after a wake, how wakes are ordered and acknowledged, and which tests and live evidence cover that contract.
 Read it when debugging a supervision gap or changing a harness's re-arm path.
 
-Except for Grok's handling successor below, the watcher remains intentionally one-shot: an actionable wake closes one watcher cycle.
+An actionable wake normally closes one watcher cycle, with exceptions for [holding watchers](#how-an-arm-resolves-a-close).
 The [P0 alarm contract](../bin/fm-watch.sh) permits multiple due blocker reasons in that wake.
 Must-work continuity now lives above that process boundary instead of depending on the model remembering a re-arm step.
 In this document, an arm is one run of `bin/fm-watch-arm.sh`, which starts a watcher cycle or attaches to one and returns the cycle's reason.
@@ -229,9 +229,8 @@ so this owner can coexist with the ordinary Stop hook or supervision host.
 The watchdog's arm owns a non-detached holding watcher: after an actionable
 wake, that watcher keeps its live lock while the wake remains queued for the
 captain. It suppresses a second recovery announcement for that same pending
-queue, and resumes ordinary recovery checks after acknowledgement. The usual
-one-shot watcher contract remains in force outside this managed mode; away
-and quiet supervision keep their existing daemon-owned triage behavior.
+queue, and resumes ordinary recovery checks after acknowledgement.
+Away and quiet supervision keep their existing daemon-owned triage behavior.
 
 Install the rendered service for each intended home explicitly. The script's
 `help`, `render-launchd`, `render-systemd`, and `manager-status` commands own
