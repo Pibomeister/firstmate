@@ -1,0 +1,9 @@
+child=94643 mode=accept
+received-TERM
+normal exit after 1s
+pid=94643 gone after 1s
+child=95721 mode=resist
+received-TERM
+grace expired after 11s
+tests/t3-fake-lib.sh: line 37: 95721 Killed: 9               /bin/bash -c 'if [ "$1" = resist ]; then trap "echo received-TERM" TERM; else trap "echo received-TERM; exit 0" TERM; fi; touch .qa/ready-$1; while :; do sleep 0.2; done' _ "$mode"
+pid=95721 gone after 11s

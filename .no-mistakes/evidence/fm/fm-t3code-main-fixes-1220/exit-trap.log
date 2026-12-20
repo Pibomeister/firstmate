@@ -1,0 +1,8 @@
+not ok - injected early exit while fresh failed Codex watcher is stopped
+base watcher still present after 15s, sending CONT and TERM 95811
+base watcher gone after 15.71s
+base test exit 1
+not ok - injected early exit while fresh failed Codex watcher is stopped
+target watcher gone after 10.11s
+tests/t3-fake-lib.sh: line 37: 25155 Killed: 9               PATH="$fb:$PATH" FM_T3_TEST_RUN="$CASE_DIR/run.toon" FM_CONFIG_OVERRIDE="$CONFIG" FM_HOME="$CASE_DIR" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$CASE_DIR/data" FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_BUSY_TURN_MAX_SECS="$busy_bound" FM_STALE_ESCALATE_SECS=1 FM_WEDGE_DEMAND_INSPECT_COUNT=3 "$ROOT/bin/fm-watch.sh" > "$out" 2>&1
+target test exit 1

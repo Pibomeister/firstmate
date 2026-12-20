@@ -1,0 +1,25 @@
+{
+  "hooks": [
+    "PermissionRequest",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "SessionEnd",
+    "Stop",
+    "StopFailure",
+    "UserPromptSubmit"
+  ],
+  "env": [
+    "AK_LIFECYCLE_POLICY",
+    "AK_LIFECYCLE_SUPERVISOR",
+    "AK_LIFECYCLE_SUPERVISOR_DECLARATION",
+    "COMPACT_ADVISER_DISABLE",
+    "FM_HOME",
+    "FM_T3CODE_ENV_KEYS",
+    "FM_TASK_ID",
+    "FM_TASK_INBOX",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_KEY_0",
+    "GIT_CONFIG_VALUE_0",
+    "GOTMPDIR"
+  ]
+}

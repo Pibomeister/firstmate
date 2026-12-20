@@ -1,0 +1,21 @@
+Firstmate liveness / Bash 3.2.57(1)-release / local MCP http://127.0.0.1:54042
+original initial=missing target=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012 status=relaunchable kill=1
+locked=unreadable status=skipped rc=1 reason=could not prove the old t3code endpoint mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012 closed; it and its record are left in place, not replaced
+{"tool":"t3_environment_read","thread":null}
+{"tool":"t3_thread_read","thread":"mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012"}
+{"tool":"t3_environment_read","thread":null}
+{"tool":"t3_thread_read","thread":"mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012"}
+mutations=[]
+unchanged t3_thread_id=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012
+1797791383	attempt
+1797791383	failed
+replacement initial=missing target=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012 status=relaunchable kill=1
+locked=unreadable status=deferred rc=1 reason=endpoint read 'unreadable' when re-read under its lifecycle lock (endpoint probe unreadable (backend=t3code)); nothing was closed or relaunched
+{"tool":"t3_environment_read","thread":null}
+{"tool":"t3_thread_read","thread":"mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012"}
+{"tool":"t3_environment_read","thread":null}
+{"tool":"t3_thread_read","thread":"mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef013"}
+mutations=[]
+unchanged t3_thread_id=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef013
+no ledger
+tests/t3-fake-lib.sh: line 37: 75379 Terminated: 15          env -u T3CODE_TELEMETRY_ENABLED "$@" node "$T3_FAKE_SERVER" --case-file "$T3_FAKE_CASE_FILE" --port-file "$dir/port" --parent-pid "$$" > "$dir/server.out" 2>&1

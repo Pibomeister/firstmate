@@ -1,0 +1,14 @@
+ok - T3 stale watcher: harness=codex status=failed turn=fresh -> dead
+stale: mcp:6a0e1f2b-3c4d-4a5b-8c6d-0123456789ab (idle 1797791515s, agent dead - the endpoint is still there with no agent running in it, so this is not a wedge; reported once and not re-escalated while it stays that way - reconcile this record, and check for unlanded work before any cleanup)
+server calls:
+   4 t3_environment_read
+   6 t3_thread_read
+ok - T3 stale watcher: harness=codex status=running turn=fresh -> absorb
+server calls:
+   8 t3_environment_read
+  11 t3_thread_read
+ok - T3 stale watcher: harness=codex status=completed turn=fresh -> surface
+stale: mcp:6a0e1f2b-3c4d-4a5b-8c6d-0123456789ab (idle 1797791689s, possible wedge, escalation 4, demand-deep-inspection: same pane has wedge-escalated 4 times in a row - do not re-absorb on the run-step/pane state alone)
+server calls:
+   7 t3_environment_read
+  11 t3_thread_read
