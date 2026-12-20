@@ -905,7 +905,8 @@ test_return_brief_names_unclosed_postmortem_machines() {
   old_path=$PATH
   dir="$TMP_ROOT/brief-postmortems"
   install_runner "$dir"
-  mkdir -p "$dir/fakebin"
+  mkdir -p "$dir/fakebin" "$dir/home/config"
+  printf 'host-a\nhost-b\nhost-c\nlocal\n' > "$dir/home/config/postmortem-machines"
   real_date=$(command -v date)
   export POSTMORTEM_REAL_DATE="$real_date"
   cat > "$dir/fakebin/date" <<'SH'
@@ -923,7 +924,7 @@ SH
   contract_in "$dir" enter --words 'collect the overnight postmortems' >/dev/null 2>&1 || fail "could not confirm the away-posture record"
   POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,7,45).timestamp()))')
   night=2026-11-24
-  for machine in M3 local; do
+  for machine in host-a local; do
     artifact="$dir/home/$machine-postmortem.md"
     printf '%s postmortem\n' "$machine" > "$artifact"
     if command -v shasum >/dev/null 2>&1; then
@@ -931,7 +932,7 @@ SH
     else
       hash=$(sha256sum "$artifact" | awk '{print $1}')
     fi
-    if [ "$machine" = M3 ]; then
+    if [ "$machine" = host-a ]; then
       FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" "$dir/bin/fm-postmortem-checklist.sh" receipt \
         --machine "$machine" --path "$artifact" --hash "$hash" >/dev/null || fail "could not record default-date receipt"
     else
@@ -939,18 +940,18 @@ SH
         "$(printf 'postmortem-receipt\t%s\t%s\t%s\t%s' "$night" "$machine" "$artifact" "$hash")") || fail "could not submit inbox receipt: $out"
     fi
   done
-  artifact="$dir/home/Studio-postmortem.md"
-  printf 'Studio postmortem\n' > "$artifact"
+  artifact="$dir/home/host-b-postmortem.md"
+  printf 'host-b postmortem\n' > "$artifact"
   out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" "$ROOT/bin/fm-inbox.sh" note \
-    "$(printf 'postmortem-receipt\t%s\tStudio\t%s\t%064d' "$night" "$artifact" 0)") || fail "could not submit bad-hash inbox receipt: $out"
+    "$(printf 'postmortem-receipt\t%s\thost-b\t%s\t%064d' "$night" "$artifact" 0)") || fail "could not submit bad-hash inbox receipt: $out"
   touch "$dir/home/state/.last-watcher-beat"
   : > "$dir/home/state/.fake-drain"
   out=$(run_return "$dir" begin) || fail "the postmortem return did not complete: $out"
   waiting=$(printf '%s\n' "$out" | awk '/^Waiting on you:/{show=1} /^Tried and failed, or could not be fixed:/{show=0} show')
   assert_contains "$waiting" 'overnight postmortems not received:' "unclosed postmortems were not listed under waiting on you: $out"
-  assert_contains "$waiting" '    - Hetzner: 2026-11-24: no artifact receipt recorded' "the missing machine was not named at 07:45: $waiting"
-  assert_contains "$waiting" '    - Studio: 2026-11-24: artifact hash mismatch' "a bad-hash artifact was not kept open in the brief: $waiting"
-  assert_not_contains "$waiting" '    - M3:' "a default-date receipt was lost across midnight: $waiting"
+  assert_contains "$waiting" '    - host-c: 2026-11-24: no artifact receipt recorded' "the missing machine was not named at the morning cutoff: $waiting"
+  assert_contains "$waiting" '    - host-b: 2026-11-24: artifact hash mismatch' "a bad-hash artifact was not kept open in the brief: $waiting"
+  assert_not_contains "$waiting" '    - host-a:' "a default-date receipt was lost across midnight: $waiting"
   assert_not_contains "$waiting" '    - local:' "the inbox receipt did not close the local row: $waiting"
   assert_not_contains "$waiting" '(nothing)' "unclosed postmortems left waiting on you empty"
   POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,8,30).timestamp()))')
@@ -958,13 +959,13 @@ SH
   POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,9).timestamp()))')
   out=$(run_return "$dir" begin) || fail "the second morning return did not complete: $out"
   waiting=$(printf '%s\n' "$out" | awk '/^Waiting on you:/{show=1} /^Tried and failed, or could not be fixed:/{show=0} show')
-  assert_contains "$waiting" '    - Hetzner: 2026-11-24: no artifact receipt recorded' "new away window hid the missing machine"
-  assert_contains "$waiting" '    - Studio: 2026-11-24: artifact hash mismatch' "new away window hid the bad hash"
-  assert_not_contains "$waiting" '    - M3:' "second return reopened a verified machine"
+  assert_contains "$waiting" '    - host-c: 2026-11-24: no artifact receipt recorded' "new away window hid the missing machine"
+  assert_contains "$waiting" '    - host-b: 2026-11-24: artifact hash mismatch' "new away window hid the bad hash"
+  assert_not_contains "$waiting" '    - host-a:' "second return reopened a verified machine"
   assert_not_contains "$waiting" '    - local:' "second return lost the inbox receipt"
   export PATH="$old_path"
   unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH
-  pass "the return collects receipts across midnight and names missing and bad-hash machines at 07:45"
+  pass "the return collects receipts across midnight and names missing and bad-hash machines at the morning cutoff"
 }
 
 test_return_brief_points_at_the_drain_on_a_host_home_only() {
@@ -1259,7 +1260,7 @@ test_malformed_posture_record_keeps_catchup_gated() {
     [ "$(cat "$record"; printf x)" = "$before" ] || fail "a malformed posture record lost its captain words"
     [ ! -e "$dir/home/state/afk-contracts/123.afk-contract" ] || fail "a malformed posture record was archived"
     assert_contains "$out" "away-posture record unreadable: $record; catch-up stays gated" "return did not name the malformed posture record"
-    assert_contains "$out" '    - Hetzner: 2000-01-01: no artifact receipt recorded' "recovery hid an existing unresolved checklist"
+    assert_contains "$out" '    - local: 2000-01-01: no artifact receipt recorded' "recovery hid an existing unresolved checklist"
     awk -F '\t' -v today="$today" '$1 != "2000-01-01" && $1 != today { exit 1 }' \
       "$dir/home/state/postmortem-checklist.tsv" || fail "recovery manufactured historical checklists from an invalid posture"
     ! grep -q $'^evidence\tretained-health\t' "$gate" \

@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # fm-postmortem-checklist.sh - the overnight postmortem receipt checklist.
 #
-# The 07:45 overnight-postmortem order is a checklist with one row per
-# machine: M3, Studio, Hetzner, and the local home. A row closes only when
-# that machine's artifact receipt verifies: the recorded artifact path
-# exists as a readable regular file and its sha256 content hash matches
-# the hash the receipt recorded (the artifact receipt shape shared with
-# the delegated-agent progress contract: path plus content hash). A row
-# with no receipt, a missing artifact, or a mismatched hash stays open.
+# Tracks one checklist row per configured machine (default: local; configure
+# additional hosts such as host-a, host-b, local via FM_POSTMORTEM_MACHINES
+# or $FM_HOME/config/postmortem-machines). A row closes only when that
+# machine's artifact receipt verifies: the recorded artifact path resolves
+# outside /dev, /proc, and /sys, opens without following symlinks as a
+# readable regular file within the size bound, and its sha256 content hash
+# matches the hash the receipt recorded (the artifact receipt shape shared
+# with the delegated-agent progress contract: path plus content hash). A row
+# with no receipt, a missing artifact, an invalid target, or a mismatched
+# hash stays open.
 #
 # Usage:
 #   fm-postmortem-checklist.sh start [--night <YYYY-MM-DD>]
@@ -25,27 +28,37 @@
 #       Print only the open rows, in the same shape as `check`.
 #       Exit 0; an unopened night lists every machine as missing.
 #   fm-postmortem-checklist.sh collect [--since <epoch>]
-#       Open mornings due at 07:45 and print retained open rows.
-#       Nights name the morning of collection; --night defaults to today.
-#       Inbox note bodies may contain a tab-separated receipt line:
+#       Open mornings due at the morning cutoff (7:45 local time) and print
+#       retained open rows. Nights name the morning of collection; --night
+#       defaults to today. Inbox note bodies may contain a tab-separated
+#       receipt line:
 #       postmortem-receipt<TAB>night<TAB>machine<TAB>absolute-path<TAB>sha256
 #       Pending and handled notes both count; their id supplies the epoch.
 #
-# Collection uses the process-local timezone; 07:45 is a due time, not a
-# scheduled invocation. `collect` opens today's checklist once due, even
-# when --since is later than 07:45 (or in the future due to clock skew).
-# It also backfills due mornings from --since through now (bounded to at
-# most 31 days of backfill) and rechecks every ledger night through today.
-# Historical rows can reopen if their artifacts change.
-# Output contains only open rows, with the night prefixed to each detail.
-# Collection exits 0 even with open rows, and nonzero on collection failure.
-# Unreadable receipt inputs, symlinks, non-regular/oversized files, or failed
-# hash verification keep rows open.
+# Configuration:
+#   FM_POSTMORTEM_MACHINES (whitespace- or comma-separated machine names)
+#       overrides $FM_HOME/config/postmortem-machines (whitespace- or
+#       comma-separated names; # comments and blank lines are ignored).
+#       When neither supplies names, the roster defaults to `local`.
+#
+# Collection uses the process-local timezone; the morning cutoff (7:45 local)
+# is a due time, not a scheduled invocation. `collect` opens today's checklist
+# once due, even when --since is later than the morning cutoff (or in the
+# future due to clock skew). It also backfills due mornings from --since
+# through now (bounded to at most 31 days of backfill) and rechecks every
+# ledger night through today. Historical rows can reopen if their artifacts
+# change. Output contains only open rows, with the night prefixed to each
+# detail. Collection exits 0 even with open rows, and nonzero on collection
+# failure. Unreadable receipt inputs, symlinks, FIFOs, non-regular/oversized
+# files, or failed hash verification keep rows open.
 #
 # State: an append-only tab-separated ledger at
 # ${FM_STATE_OVERRIDE:-$FM_HOME/state}/postmortem-checklist.tsv. Rows are
 # <night><TAB><machine><TAB><event><TAB><path><TAB><hash><TAB><epoch>
 # with event `opened` (machine `-`, from `start`) or `receipt`.
+# All state, config, and append operations open targets directly with
+# O_NOFOLLOW | O_NONBLOCK and verify S_ISREG on the opened file descriptor
+# before reading or writing, bounding reads in bytes.
 # The last ledger receipt by append order competes with inbox receipts
 # by epoch; conflicting ties between candidates stay open.
 # Identical path/hash ties agree; hash letter case does not matter.
@@ -60,8 +73,9 @@
 # This script records and verifies receipts only. It never writes any
 # machine's postmortem content. bin/fm-afk-return.sh reads the open rows
 # through `collect` and names each unclosed machine in the morning return
-# brief's "Waiting on you" section. A return at or after 07:45 names missing
-# machines without requiring a manual `start`; no separate timer is armed.
+# brief's "Waiting on you" section. A return at or after the morning cutoff
+# names missing machines without requiring a manual `start`; no separate
+# timer is armed.
 # Regression coverage: tests/fm-postmortem-checklist.test.sh and
 # tests/fm-afk-return.test.sh.
 set -uo pipefail
@@ -72,24 +86,106 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+MACHINES_CONFIG="$CONFIG_DIR/postmortem-machines"
 LEDGER="$STATE/postmortem-checklist.tsv"
 RECEIPT_ROWS=""
 RECEIPTS_READABLE=0
 MAX_ARTIFACT_BYTES=16777216
 MAX_STATE_BYTES=16777216
 MAX_BACKFILL_DAYS=31
-
-# The fixed machine roster, in checklist order. The local home's row is
-# named `local`.
-MACHINES="M3 Studio Hetzner local"
+MACHINES="local"
 
 usage() {
-  sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {  # <message> [code]
   printf 'fm-postmortem-checklist: %s\n' "$1" >&2
   exit "${2:-1}"
+}
+
+load_machines() {
+  local loaded rc=0
+  loaded=$(python3 - "${FM_POSTMORTEM_MACHINES:-}" "$MACHINES_CONFIG" "$MAX_STATE_BYTES" <<'PYMACHINES'
+import errno
+import os
+import re
+import stat
+import sys
+
+env_raw = sys.argv[1]
+cfg_path = sys.argv[2]
+max_bytes = int(sys.argv[3])
+name_re = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def parse_tokens(text):
+    tokens = []
+    seen = set()
+    for line in text.splitlines():
+        line = line.split("#", 1)[0]
+        for token in re.split(r"[\s,]+", line.strip()):
+            if not token:
+                continue
+            if not name_re.match(token):
+                sys.stderr.write(f"fm-postmortem-checklist: invalid machine name in roster: {token}\n")
+                sys.exit(2)
+            if token not in seen:
+                seen.add(token)
+                tokens.append(token)
+    return tokens
+
+
+if env_raw:
+    machines = parse_tokens(env_raw)
+    if not machines:
+        sys.stderr.write("fm-postmortem-checklist: FM_POSTMORTEM_MACHINES contains no valid machine names\n")
+        sys.exit(2)
+    print(" ".join(machines))
+    sys.exit(0)
+
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+try:
+    fd = os.open(cfg_path, flags)
+except OSError as exc:
+    if exc.errno == errno.ENOENT:
+        print("local")
+        sys.exit(0)
+    sys.stderr.write(f"fm-postmortem-checklist: cannot open roster config {cfg_path}\n")
+    sys.exit(1)
+
+try:
+    fst = os.fstat(fd)
+    if not stat.S_ISREG(fst.st_mode) or fst.st_size > max_bytes:
+        sys.stderr.write(f"fm-postmortem-checklist: unsafe or oversized roster config {cfg_path}\n")
+        sys.exit(1)
+    chunks = []
+    total = 0
+    while True:
+        chunk = os.read(fd, min(65536, max_bytes + 1 - total))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            sys.stderr.write(f"fm-postmortem-checklist: oversized roster config {cfg_path}\n")
+            sys.exit(1)
+        chunks.append(chunk)
+except OSError:
+    sys.stderr.write(f"fm-postmortem-checklist: cannot read roster config {cfg_path}\n")
+    sys.exit(1)
+finally:
+    os.close(fd)
+
+text = b"".join(chunks).decode("utf-8", errors="replace")
+machines = parse_tokens(text)
+print(" ".join(machines) if machines else "local")
+PYMACHINES
+  ) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    exit "$rc"
+  fi
+  MACHINES="$loaded"
 }
 
 valid_night() {  # <YYYY-MM-DD>
@@ -143,17 +239,39 @@ import sys
 path = sys.argv[1]
 max_bytes = int(sys.argv[2])
 
-if not path.startswith("/") or "\x00" in path:
+if not path.startswith("/") or "\x00" in path or path.endswith("/"):
     sys.exit(3)
 if ".." in path.split("/"):
     sys.exit(3)
-for blocked in ("/dev/", "/proc/", "/sys/"):
-    if path.startswith(blocked) or path == blocked[:-1]:
+
+
+def normalize_posix(candidate):
+    return "/" + os.path.normpath(candidate).lstrip("/")
+
+
+def is_blocked(candidate):
+    normalized = normalize_posix(candidate)
+    for blocked in ("/dev", "/proc", "/sys"):
+        if normalized == blocked or normalized.startswith(blocked + "/"):
+            return True
+    return False
+
+
+norm = normalize_posix(path)
+parent = os.path.dirname(norm)
+try:
+    real_parent = os.path.realpath(parent)
+    real_target = os.path.realpath(norm)
+except OSError:
+    sys.exit(3)
+
+for candidate in (norm, parent, real_parent, real_target):
+    if is_blocked(candidate):
         sys.exit(3)
 
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 try:
-    fd = os.open(path, flags)
+    fd = os.open(norm, flags)
 except OSError as exc:
     if exc.errno in (errno.ENOENT, errno.ENOTDIR):
         sys.exit(2)
@@ -214,17 +332,60 @@ finally:
 PYHASH
 }
 
+# Return codes: 0 found, 1 not found (or ledger missing), 2 invalid/unreadable ledger.
 night_exists() {  # <night>
   if [ "$RECEIPTS_READABLE" -eq 1 ]; then
     awk -F '\t' -v night="$1" '$1 == night && $3 != "inbox-receipt" { found = 1 } END { exit !found }' <<< "$RECEIPT_ROWS"
     return
   fi
-  [ ! -L "$LEDGER" ] && [ -f "$LEDGER" ] || return 1
-  awk -F '\t' -v night="$1" '$1 == night { found = 1 } END { exit !found }' "$LEDGER"
+  python3 - "$LEDGER" "$1" "$MAX_STATE_BYTES" <<'PYEXISTS'
+import errno
+import os
+import stat
+import sys
+
+ledger = sys.argv[1]
+night = sys.argv[2]
+max_bytes = int(sys.argv[3])
+
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+try:
+    fd = os.open(ledger, flags)
+except OSError as exc:
+    if exc.errno == errno.ENOENT:
+        sys.exit(1)
+    sys.exit(2)
+
+try:
+    fst = os.fstat(fd)
+    if not stat.S_ISREG(fst.st_mode) or fst.st_size > max_bytes:
+        sys.exit(2)
+    chunks = []
+    total = 0
+    while True:
+        chunk = os.read(fd, min(65536, max_bytes + 1 - total))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            sys.exit(2)
+        chunks.append(chunk)
+except OSError:
+    sys.exit(2)
+finally:
+    os.close(fd)
+
+text = b"".join(chunks).decode("utf-8", errors="replace")
+for line in text.splitlines():
+    if line.split("\t", 1)[0] == night:
+        sys.exit(0)
+sys.exit(1)
+PYEXISTS
 }
 
 load_receipts() {
   RECEIPT_ROWS=$(python3 - "$LEDGER" "$STATE/inbox" "$MAX_STATE_BYTES" <<'PYRECEIPTS'
+import errno
 import os
 import stat
 import sys
@@ -236,27 +397,56 @@ max_bytes = int(sys.argv[3])
 
 
 def read_bounded_regular(path, ignore_missing):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        st = os.lstat(str(path))
-    except FileNotFoundError:
-        if ignore_missing:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT and ignore_missing:
             return None
         sys.exit(1)
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
-        sys.exit(1)
     try:
-        with open(str(path), "r", encoding="utf-8", errors="replace") as fh:
-            fst = os.fstat(fh.fileno())
-            if not stat.S_ISREG(fst.st_mode) or fst.st_size > max_bytes:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_size > max_bytes:
+            sys.exit(1)
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes + 1 - total))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
                 sys.exit(1)
-            data = fh.read(max_bytes + 1)
-    except FileNotFoundError:
-        if ignore_missing:
+            chunks.append(chunk)
+    except OSError:
+        sys.exit(1)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def list_safe_dir(directory):
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        dfd = os.open(str(directory), flags)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
             return None
         sys.exit(1)
-    if len(data) > max_bytes:
+    try:
+        dst = os.fstat(dfd)
+        if not stat.S_ISDIR(dst.st_mode):
+            sys.exit(1)
+        return sorted(os.listdir(dfd))
+    except OSError:
         sys.exit(1)
-    return data
+    finally:
+        os.close(dfd)
 
 
 def split_lf(text):
@@ -274,23 +464,16 @@ if ledger_text is not None:
         print(line)
 
 for directory in (inbox, inbox / "handled"):
-    try:
-        dst = os.lstat(str(directory))
-    except FileNotFoundError:
+    names = list_safe_dir(directory)
+    if names is None:
         continue
-    if stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode):
-        sys.exit(1)
-    try:
-        entries = sorted(directory.iterdir(), key=lambda p: p.name)
-    except FileNotFoundError:
-        continue
-    for note in entries:
-        if not note.name.endswith(".note"):
+    for name in names:
+        if not name.endswith(".note"):
             continue
-        epoch = note.name.split("-", 1)[0]
+        epoch = name.split("-", 1)[0]
         if not epoch.isascii() or not epoch.isdecimal() or not (1 <= len(epoch) <= 15):
             continue
-        text = read_bounded_regular(note, ignore_missing=True)
+        text = read_bounded_regular(directory / name, ignore_missing=True)
         if text is None:
             continue
         body = False
@@ -386,11 +569,44 @@ print_rows() {  # <night> <all|open>
 }
 
 append_row() {  # <night> <machine> <event> <path> <hash>
+  local epoch
+  epoch=$(date +%s) || die "cannot read clock"
   mkdir -p "$STATE" || die "cannot create state directory $STATE"
-  [ ! -L "$LEDGER" ] || die "refusing symlink ledger $LEDGER"
-  [ ! -e "$LEDGER" ] || [ -f "$LEDGER" ] || die "ledger is not a regular file: $LEDGER"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$(date +%s)" >> "$LEDGER" \
-    || die "cannot append to $LEDGER"
+  python3 - "$LEDGER" "$1" "$2" "$3" "$4" "$5" "$epoch" <<'PYAPPEND' || die "cannot append to $LEDGER"
+import os
+import stat
+import sys
+
+ledger, night, machine, event, path, digest, epoch = sys.argv[1:8]
+row = f"{night}\t{machine}\t{event}\t{path}\t{digest}\t{epoch}\n".encode("utf-8")
+flags = (
+    os.O_WRONLY
+    | os.O_APPEND
+    | os.O_CREAT
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+)
+try:
+    fd = os.open(ledger, flags, 0o600)
+except OSError:
+    sys.exit(1)
+
+try:
+    fst = os.fstat(fd)
+    if not stat.S_ISREG(fst.st_mode):
+        sys.exit(1)
+    view = memoryview(row)
+    written = 0
+    while written < len(row):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            sys.exit(1)
+        written += n
+except OSError:
+    sys.exit(1)
+finally:
+    os.close(fd)
+PYAPPEND
 }
 
 parse_night() {  # consumes [--night <date>] from $@; prints the night
@@ -409,9 +625,12 @@ parse_night() {  # consumes [--night <date>] from $@; prints the night
 }
 
 cmd_start() {
-  local night
+  local night exists_rc=0
   night=$(parse_night "$@") || exit $?
-  if ! night_exists "$night"; then
+  night_exists "$night" || exists_rc=$?
+  if [ "$exists_rc" -eq 2 ]; then
+    die "refusing invalid or unreadable ledger: $LEDGER"
+  elif [ "$exists_rc" -ne 0 ]; then
     append_row "$night" - opened "" ""
   fi
   printf 'night=%s machines=%s\n' "$night" "$MACHINES"
@@ -452,11 +671,12 @@ cmd_receipt() {
 cmd_check() {  # <all|open> [args...]
   local mode=$1
   shift
-  local night
+  local night exists_rc=0
   night=$(parse_night "$@") || exit $?
   load_receipts || :
   if [ "$mode" = all ] && [ "$RECEIPTS_READABLE" -eq 1 ]; then
-    night_exists "$night" || die "no postmortem checklist for night $night" 2
+    night_exists "$night" || exists_rc=$?
+    [ "$exists_rc" -eq 0 ] || die "no postmortem checklist for night $night" 2
   fi
   print_rows "$night" "$mode"
 }
@@ -537,11 +757,11 @@ PYDATES
 }
 
 case "${1:-}" in
-  collect) shift; cmd_collect "$@" ;;
-  start) shift; cmd_start "$@" ;;
-  receipt) shift; cmd_receipt "$@" ;;
-  check) shift; cmd_check all "$@" ;;
-  open) shift; cmd_check open "$@" ;;
+  collect) shift; load_machines; cmd_collect "$@" ;;
+  start) shift; load_machines; cmd_start "$@" ;;
+  receipt) shift; load_machines; cmd_receipt "$@" ;;
+  check) shift; load_machines; cmd_check all "$@" ;;
+  open) shift; load_machines; cmd_check open "$@" ;;
   --help|-h|help|"") usage ;;
   *) die "unknown command: $1 (expected start, receipt, check, open, or collect)" 2 ;;
 esac
