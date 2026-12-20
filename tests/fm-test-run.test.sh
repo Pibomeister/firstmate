@@ -178,6 +178,9 @@ init_changed_fixture_repo() {
   : >"$repo/.agents/skills/harness-adapters/SKILL.md"
   : >"$repo/.agents/skills/harness-adapters/references/common/dispatch.md"
   : >"$repo/.claude/settings.json"
+  : >"$repo/.claude/skills"
+  mkdir -p "$repo/.claude/mods/firstmate-calm/hooks"
+  : >"$repo/.claude/mods/firstmate-calm/hooks/hooks.json"
   : >"$repo/.pi/extensions/fm-primary-pi-watch.ts"
   : >"$repo/.pi/extensions/fm-primary-turnend-guard.ts"
   mkdir -p "$repo/.pi/extensions/lib"
@@ -434,6 +437,24 @@ test_changed_dependency_selection_and_unmapped_failure() {
     "seed catalog selects relaunch coverage"
   git -C "$repo" add bin/fm-claude-seed.manifest
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm seed-catalog-change
+
+  # Every Claude seed prefix must select the quota chooser suite, whose
+  # seed-catalog drift check is the only guard that keeps
+  # bin/fm-claude-seed.manifest honest when a seeded file changes.
+  for seed_path in \
+    .agents/skills/example/SKILL.md \
+    .agents/skills/harness-adapters/references/common/dispatch.md \
+    .claude/settings.json \
+    .claude/skills \
+    .claude/mods/firstmate-calm/hooks/hooks.json; do
+    printf '\n' >>"$repo/$seed_path"
+    listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+    assert_contains "$listed" "tests/fm-quota-choose.test.sh" \
+      "seed file $seed_path selects seed-catalog drift coverage"
+    git -C "$repo" add "$seed_path"
+    git -C "$repo" -c user.name=test -c user.email=test@example.invalid \
+      commit -qm "seed-file-change: $seed_path"
+  done
 
   printf '\n' >>"$repo/bin/fm-quota-axi-lib.sh"
   listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
