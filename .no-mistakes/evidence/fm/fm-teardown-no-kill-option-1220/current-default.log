@@ -1,0 +1,25 @@
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-1c9e49/1/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-1c9e49/1/sandbox' to release it.
+['bin/fm-teardown.sh', 'probe-default'] FM_TEARDOWN_NO_KILL= None worktree,tasktmp: [30756, 30764]
+before keeper
+fm-probe-default
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.probe/tmppcchk0sh
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: reaping leaked worktree process(es) for probe-default: 30756 30764 38084
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Worktree returned to pool.
+teardown probe-default complete (window firstmate:fm-probe-default, worktree {run-worktree}/.probe/tmppcchk0sh/pool/.treehouse/sandbox-1c9e49/1/sandbox)
+Backlog: probe-default just finished (this home keeps no markdown backlog at {run-worktree}/.probe/tmppcchk0sh/data/backlog.md). Update {run-worktree}/.probe/tmppcchk0sh/data/backlog.md - move probe-default to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+exit 0 metadata retained False
+after keeper
+worktree 30756 exit -15
+tasktmp 30764 exit -15

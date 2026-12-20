@@ -1,0 +1,26 @@
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-3ce47c/1/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-3ce47c/1/sandbox' to release it.
+['bin/fm-teardown.sh', 'probe-precedence', '--no-kill'] FM_TEARDOWN_NO_KILL= 'yes' worktree,tasktmp: [79166, 79172]
+before keeper
+fm-probe-precedence
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.probe/tmpuylcl7kd
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: Firstmate no-kill mode: leaving leaked worktree process(es) for probe-precedence unsignalled: 79166 79172 88246
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Terminated lingering processes: sleep (79166)
+🌳 Worktree returned to pool.
+teardown probe-precedence complete (window firstmate:fm-probe-precedence, worktree {run-worktree}/.probe/tmpuylcl7kd/pool/.treehouse/sandbox-3ce47c/1/sandbox)
+Backlog: probe-precedence just finished (this home keeps no markdown backlog at {run-worktree}/.probe/tmpuylcl7kd/data/backlog.md). Update {run-worktree}/.probe/tmpuylcl7kd/data/backlog.md - move probe-precedence to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+exit 0 metadata retained False
+after keeper
+worktree 79166 exit -15
+tasktmp 79172 alive

@@ -1,0 +1,28 @@
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-a11819/1/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-a11819/1/sandbox' to release it.
+['bin/fm-teardown.sh', 'probe-flag', '--no-kill'] FM_TEARDOWN_NO_KILL None worktree/tasktmp PIDs [17419, 17431]
+windows before keeper
+fm-probe-flag
+observed sweep 44152 75497 bash {run-worktree}/bin/fm-remote-job-reap-orphans.sh
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.probe4/tmp_03jjnfs
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 2s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: Firstmate no-kill mode: leaving leaked worktree process(es) for probe-flag unsignalled: 17419 17431 63890
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Terminated lingering processes: sleep (17419)
+🌳 Worktree returned to pool.
+teardown probe-flag complete (window firstmate:fm-probe-flag, worktree {run-worktree}/.probe4/tmp_03jjnfs/pool/.treehouse/sandbox-a11819/1/sandbox)
+Backlog: probe-flag just finished (this home keeps no markdown backlog at {run-worktree}/.probe4/tmp_03jjnfs/data/backlog.md). Update {run-worktree}/.probe4/tmp_03jjnfs/data/backlog.md - move probe-flag to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+
+exit 0 metadata retained False
+windows after keeper
+worktree 17419 exit -15
+tasktmp 17431 alive

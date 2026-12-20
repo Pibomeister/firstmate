@@ -1,0 +1,2 @@
+50941 42589 bash bin/fm-teardown.sh check-flag --no-kill
+80232 50941 bash {run-worktree}/bin/fm-remote-job-reap-orphans.sh

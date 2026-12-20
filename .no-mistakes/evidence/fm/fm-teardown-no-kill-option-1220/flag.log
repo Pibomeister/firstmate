@@ -1,0 +1,29 @@
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-247d9d/1/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-247d9d/1/sandbox' to release it.
+mode=flag worktree_pid=41094 tasktmp_pid=41095
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.probe/lab.kjLwYK
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 3s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: Firstmate no-kill mode: leaving leaked worktree process(es) for check-flag unsignalled: 41094 41095 51857
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Terminated lingering processes: sleep (41094)
+🌳 Worktree returned to pool.
+teardown check-flag complete (window firstmate:fm-check-flag, worktree {run-worktree}/.probe/lab.kjLwYK/pool/.treehouse/sandbox-247d9d/1/sandbox)
+Backlog: check-flag just finished (this home keeps no markdown backlog at {run-worktree}/.probe/lab.kjLwYK/data/backlog.md). Update {run-worktree}/.probe/lab.kjLwYK/data/backlog.md - move check-flag to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+.probe/live: line 21: 41094 Terminated: 15          ( cd "$wt" && exec sleep 900 )
+exit=0
+metadata=removed
+keeper
+pid=41094 gone
+pid=41094 wait=143
+pid=41095 alive
+.probe/live: line 51: 41095 Terminated: 15          ( cd "$tmp" && exec sleep 900 )
+pid=41095 wait=143

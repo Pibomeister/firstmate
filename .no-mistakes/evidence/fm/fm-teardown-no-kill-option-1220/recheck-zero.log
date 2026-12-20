@@ -1,0 +1,28 @@
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-292875/1/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-292875/1/sandbox' to release it.
+mode=zero FM_TEARDOWN_NO_KILL='0' bin/fm-teardown.sh probe-zero worktree=8068 tasktmp=8081
+before keeper
+before fm-probe-zero
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.verify/home.gRSrr4
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 2s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: reaping leaked worktree process(es) for probe-zero: 8068 8081 30912
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Worktree returned to pool.
+teardown probe-zero complete (window firstmate:fm-probe-zero, worktree {run-worktree}/.verify/home.gRSrr4/pool/.treehouse/sandbox-292875/1/sandbox)
+Backlog: probe-zero just finished (this home keeps no markdown backlog at {run-worktree}/.verify/home.gRSrr4/data/backlog.md). Update {run-worktree}/.verify/home.gRSrr4/data/backlog.md - move probe-zero to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+.verify/run: line 63:  8068 Terminated: 15          ( cd "$wt" && exec sleep 600 )
+.verify/run: line 63:  8081 Terminated: 15          ( cd "$tmp" && exec sleep 600 )
+teardown exit=0
+metadata=removed
+after keeper
+8068 gone wait=143
+8081 gone wait=143

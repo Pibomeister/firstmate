@@ -1,0 +1,12 @@
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-5b3d3b/1/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-5b3d3b/1/sandbox' to release it.
+['bin/fm-teardown.sh', 'probe-empty'] FM_TEARDOWN_NO_KILL '' worktree/tasktmp PIDs [84601, 84671]
+windows before keeper
+fm-probe-empty
+error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got "")
+
+exit 2 metadata retained True
+windows after keeper
+fm-probe-empty
+worktree 84601 alive
+tasktmp 84671 alive

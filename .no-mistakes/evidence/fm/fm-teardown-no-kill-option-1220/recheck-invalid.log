@@ -1,0 +1,12 @@
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-c66942/1/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-c66942/1/sandbox' to release it.
+mode=invalid FM_TEARDOWN_NO_KILL='yes' bin/fm-teardown.sh probe-invalid worktree=99915 tasktmp=99917
+before keeper
+before fm-probe-invalid
+error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got "yes")
+teardown exit=2
+metadata=retained
+after keeper
+after fm-probe-invalid
+99915 alive before lab cleanup
+99917 alive before lab cleanup

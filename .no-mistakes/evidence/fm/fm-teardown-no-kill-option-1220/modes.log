@@ -1,0 +1,118 @@
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-f33ff8/1/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-f33ff8/1/sandbox' to release it.
+mode=invalid worktree_pid=32522 tasktmp_pid=32527
+error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got "yes")
+exit=2
+metadata=kept
+keeper
+fm-check-invalid
+pid=32522 alive
+.probe/live: line 51: 32522 Terminated: 15          ( cd "$wt" && exec sleep 900 )
+pid=32522 wait=143
+pid=32527 alive
+.probe/live: line 51: 32527 Terminated: 15          ( cd "$tmp" && exec sleep 900 )
+pid=32527 wait=143
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-f33ff8/2/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-f33ff8/2/sandbox' to release it.
+mode=empty worktree_pid=38484 tasktmp_pid=38488
+error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got "")
+exit=2
+metadata=kept
+keeper
+fm-check-invalid
+fm-check-empty
+pid=38484 alive
+.probe/live: line 51: 38484 Terminated: 15          ( cd "$wt" && exec sleep 900 )
+pid=38484 wait=143
+pid=38488 alive
+.probe/live: line 51: 38488 Terminated: 15          ( cd "$tmp" && exec sleep 900 )
+pid=38488 wait=143
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-f33ff8/3/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-f33ff8/3/sandbox' to release it.
+mode=env worktree_pid=45705 tasktmp_pid=45707
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.probe/lab.A0uNuG
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  3 task(s) in flight, but no live watcher process holds this home lock (last beat: 5s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: Firstmate no-kill mode: leaving leaked worktree process(es) for check-env unsignalled: 45705 45707 57382
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Terminated lingering processes: sleep (45705)
+🌳 Worktree returned to pool.
+teardown check-env complete (window firstmate:fm-check-env, worktree {run-worktree}/.probe/lab.A0uNuG/pool/.treehouse/sandbox-f33ff8/3/sandbox)
+Backlog: check-env just finished (this home keeps no markdown backlog at {run-worktree}/.probe/lab.A0uNuG/data/backlog.md). Update {run-worktree}/.probe/lab.A0uNuG/data/backlog.md - move check-env to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+.probe/live: line 21: 45705 Terminated: 15          ( cd "$wt" && exec sleep 900 )
+exit=0
+metadata=removed
+keeper
+fm-check-invalid
+fm-check-empty
+pid=45705 gone
+pid=45705 wait=143
+pid=45707 alive
+.probe/live: line 51: 45707 Terminated: 15          ( cd "$tmp" && exec sleep 900 )
+pid=45707 wait=143
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-f33ff8/3/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-f33ff8/3/sandbox' to release it.
+mode=zero worktree_pid=1817 tasktmp_pid=1836
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.probe/lab.A0uNuG
+WARNING: watcher still down (same stale episode; last beat: 7s ago, grace 300s; down 51s) - full banner already printed this episode.
+teardown: reaping leaked worktree process(es) for check-zero: 1817 1836
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Worktree returned to pool.
+teardown check-zero complete (window firstmate:fm-check-zero, worktree {run-worktree}/.probe/lab.A0uNuG/pool/.treehouse/sandbox-f33ff8/3/sandbox)
+Backlog: check-zero just finished (this home keeps no markdown backlog at {run-worktree}/.probe/lab.A0uNuG/data/backlog.md). Update {run-worktree}/.probe/lab.A0uNuG/data/backlog.md - move check-zero to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+.probe/live: line 21:  1817 Terminated: 15          ( cd "$wt" && exec sleep 900 )
+.probe/live: line 21:  1836 Terminated: 15          ( cd "$tmp" && exec sleep 900 )
+exit=0
+metadata=removed
+keeper
+fm-check-invalid
+fm-check-empty
+pid=1817 gone
+pid=1817 wait=143
+pid=1836 gone
+pid=1836 wait=143
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/sandbox-f33ff8/3/sandbox. Run 'treehouse return ~/pool/.treehouse/sandbox-f33ff8/3/sandbox' to release it.
+mode=default worktree_pid=96889 tasktmp_pid=96893
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.probe/lab.A0uNuG
+WARNING: watcher still down (same stale episode; last beat: 9s ago, grace 300s; down 151s) - full banner already printed this episode.
+teardown: reaping leaked worktree process(es) for check-default: 96889 96893
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Worktree returned to pool.
+teardown check-default complete (window firstmate:fm-check-default, worktree {run-worktree}/.probe/lab.A0uNuG/pool/.treehouse/sandbox-f33ff8/3/sandbox)
+Backlog: check-default just finished (this home keeps no markdown backlog at {run-worktree}/.probe/lab.A0uNuG/data/backlog.md). Update {run-worktree}/.probe/lab.A0uNuG/data/backlog.md - move check-default to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+.probe/live: line 21: 96889 Terminated: 15          ( cd "$wt" && exec sleep 900 )
+.probe/live: line 21: 96893 Terminated: 15          ( cd "$tmp" && exec sleep 900 )
+exit=0
+metadata=removed
+keeper
+fm-check-invalid
+fm-check-empty
+pid=96889 gone
+pid=96889 wait=143
+pid=96893 gone
+pid=96893 wait=143
