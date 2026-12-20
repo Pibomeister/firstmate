@@ -1681,6 +1681,22 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
   pass "watch-arm: --take-over of a watcher inside its herdr event wait confirms the stop and resurfaces nothing"
 }
 
+freeze_watcher_outside_queue_locks() {
+  local state=$1 watcher=$2 i
+  i=0
+  while :; do
+    kill -STOP "$watcher" 2>/dev/null || fail "fixture: could not freeze watcher"
+    if [ ! -e "$state/.wake-queue.lock" ] && [ ! -L "$state/.wake-queue.lock" ] \
+      && [ ! -e "$state/.watcher-down.lock" ] && [ ! -L "$state/.watcher-down.lock" ]; then
+      break
+    fi
+    kill -CONT "$watcher" 2>/dev/null || true
+    [ "$i" -lt 100 ] || fail "fixture: watcher kept its queue locks held"
+    sleep 0.05
+    i=$((i + 1))
+  done
+}
+
 # Pause just after handover releases its snapshot locks, then fail the old
 # watcher's secondmate tick write so it exits through cleanup before TERM lands.
 # The ledger and recovery wake are public output contracts, not source probes.
@@ -1703,18 +1719,7 @@ test_take_over_preserves_downtime_from_watcher_self_exit() {
   # row is queued and handled. A running watcher whose poll reaches the row
   # before the acknowledgement correctly resurfaces it and ends the cycle, so
   # whether this fixture survived depended on the watcher's poll phase.
-  i=0
-  while :; do
-    kill -STOP "$watcher" 2>/dev/null || fail "fixture: could not freeze the owner's watcher"
-    if [ ! -e "$state/.wake-queue.lock" ] && [ ! -L "$state/.wake-queue.lock" ] \
-      && [ ! -e "$state/.watcher-down.lock" ] && [ ! -L "$state/.watcher-down.lock" ]; then
-      break
-    fi
-    kill -CONT "$watcher" 2>/dev/null || true
-    [ "$i" -lt 100 ] || fail "fixture: the owner's watcher kept its queue locks held"
-    sleep 0.05
-    i=$((i + 1))
-  done
+  freeze_watcher_outside_queue_locks "$state" "$watcher"
   append_wake "$state" signal take-over "signal: fixture handled by main"
   ack_wakes "$state" >/dev/null || { kill -CONT "$watcher" 2>/dev/null; fail "fixture: could not acknowledge wake"; }
   kill -CONT "$watcher" 2>/dev/null || true
@@ -2646,7 +2651,7 @@ test_stale_attachment_requires_managed_hold_and_recent_beacon() {
     else
       start_holding_seed_watcher "$state" "$dir/fakebin" "$dir/watch.out"
     fi
-    kill -STOP "$SEED_PID"
+    freeze_watcher_outside_queue_locks "$state" "$SEED_PID"
     case "$variant" in
       grok) fm_touch_epoch "$(( $(date +%s) - 400 ))" "$state/.last-watcher-beat"
             sleep 1
@@ -2655,7 +2660,8 @@ test_stale_attachment_requires_managed_hold_and_recent_beacon() {
       missing) rm -f "$state/.last-watcher-beat" ;;
     esac
     PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_WATCH_GROK_CONTINUITY=1 \
-      FM_ARM_CONFIRM_TIMEOUT=2 FM_GUARD_GRACE=300 FM_WATCHER_STALL_BOUND=900 "$WATCH_ARM" > "$dir/new.out" &
+      FM_ARM_CONFIRM_TIMEOUT=2 FM_ARM_SUCCESSOR_CONFIRM_TIMEOUT=2 \
+      FM_GUARD_GRACE=300 FM_WATCHER_STALL_BOUND=900 "$WATCH_ARM" > "$dir/new.out" &
     wait_for_exit "$!" 80
     status=$?
     output=$(cat "$dir/new.out")
@@ -2786,7 +2792,7 @@ test_attached_arm_reports_queued_wake_under_managed_hold_with_stale_beacon() {
   start_holding_seed_watcher "$state" "$fakebin" "$out"
   start_attached_arm_env "$state" "$fakebin" "$armout" \
     FM_WATCH_MANAGED_HOLD= FM_GUARD_GRACE=4 FM_WATCHER_STALL_BOUND=600
-  kill -STOP "$SEED_PID"
+  freeze_watcher_outside_queue_locks "$state" "$SEED_PID"
   i=0
   while [ "$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_path_age "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.last-watcher-beat")" -lt 10 ] \
     && [ "$i" -lt 300 ]; do
@@ -2836,7 +2842,7 @@ test_fresh_arm_attaches_to_managed_hold_holder_with_stale_beacon() {
   out="$dir/watch.out"
   armout="$dir/arm.out"
   start_holding_seed_watcher "$state" "$fakebin" "$out"
-  kill -STOP "$SEED_PID"
+  freeze_watcher_outside_queue_locks "$state" "$SEED_PID"
   i=0
   while [ "$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_path_age "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.last-watcher-beat")" -lt 10 ] \
     && [ "$i" -lt 300 ]; do

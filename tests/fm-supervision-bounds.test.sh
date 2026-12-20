@@ -394,6 +394,23 @@ SH
   pass "a hung inventory preserves the declared wait within the capture bound"
 }
 
+test_partial_alive_cannot_authorize_ring() {
+  local dir
+  dir=$(make_case partial-alive)
+  # shellcheck disable=SC2016
+  fm_run_timed 10 env FM_STATE_OVERRIDE="$dir/state" FM_WATCHER_CAPTURE_TIMEOUT=1 bash -c '
+    . "$1"
+    secondmate_busy_class() { SECONDMATE_BUSY_CLASS=idle; }
+    fm_backend_composer_state() { printf empty; }
+    fm_backend_agent_state() { printf alive; }
+    secondmate_idle_ring_safe sess:fm-t1 || exit 1
+    fm_backend_agent_state() { printf alive; sleep 30; }
+    secondmate_idle_ring_safe sess:fm-t1 && exit 2
+    exit 0
+  ' _ "$ROOT/bin/fm-watch.sh" || fail "only a completed alive probe may authorize an idle ring (rc $?)"
+  pass "an alive verdict printed before timeout cannot authorize an idle ring"
+}
+
 test_secondmate_poll_deadlines() {
   local dir result
   dir=$(make_case secondmate-bound)
@@ -646,6 +663,7 @@ if [ -n "${FM_SUPERVISION_BOUNDS_ONLY:-}" ]; then
 fi
 
 test_watcher_liveness_honors_capture_bound
+test_partial_alive_cannot_authorize_ring
 test_secondmate_poll_deadlines
 test_signal_batch_progress
 test_busy_reads_honor_caller_bounds

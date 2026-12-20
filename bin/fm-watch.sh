@@ -1221,7 +1221,7 @@ inbox_steer_check() {  # <window> <task>
   window_backend_into backend "$w"
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed_fn >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
-  agent_state=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)
+  agent_state=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_state "$backend" "$w" 2>/dev/null) || agent_state=unknown
   case "$agent_state" in
     dead|missing)
       if [ "$verb" = retry ]; then
@@ -1623,7 +1623,7 @@ secondmate_idle_ring_safe() {  # <window>
   window_backend_into backend "$w"
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed_fn >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
-  agent_state=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)
+  agent_state=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_state "$backend" "$w" 2>/dev/null) || agent_state=unknown
   [ "$agent_state" = alive ] || return 1
   cstate=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_composer_state "$backend" "$w" "$(window_label "$w")" 2>/dev/null) || cstate=unknown
   [ "$cstate" != pending ] || return 1
