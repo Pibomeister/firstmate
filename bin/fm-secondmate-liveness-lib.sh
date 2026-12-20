@@ -15,7 +15,7 @@
 #   dead        - no agent remains in a pane, or T3 reports a failed run
 #   missing     - the endpoint itself is gone
 #   ambiguous   - backend inventory could not prove either way
-#   unreadable  - backend state exists but could not be parsed
+#   unreadable  - backend state could not be retrieved or parsed
 #   unverified  - the endpoint is recorded under a session this home does not
 #                 own, so probing is not authorized
 #
@@ -145,8 +145,9 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 #   FM_SM_LIVE_STATUS  silent | alive | relaunchable | skipped; the relaunch
 #                      below also sets deferred
 #   FM_SM_LIVE_STATE   the raw classifier/state word
-#   FM_SM_LIVE_KILL    1 when relaunch must first kill a confirmed-dead local
-#                      endpoint (its shell husk occupies the name)
+#   FM_SM_LIVE_KILL    1 when replacement requires closing a dead local pane
+#                      or proving a missing T3 thread closed
+#   FM_SM_LIVE_T3_TARGET  local T3 thread ID observed by this probe, else empty
 #   FM_SM_LIVE_RESUME  1 when relaunch continues the endpoint in place instead
 #                      of replacing it: a T3 thread whose last run failed is
 #                      still readable and takes a new turn on its own
@@ -317,11 +318,11 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
 # nothing is killed or spawned, no attempt is recorded, FM_SM_LIVE_STATE holds
 # the re-read state when one was taken, and the caller treats it as a quiet
 # wait for the next check, not as a failure.
-# One re-read is not deferred: a t3code endpoint whose close the earlier
-# probe required re-proving (missing, so FM_SM_LIVE_KILL=1) and whose re-read
-# is unreadable is the unproved close below, recorded attempt plus failed,
-# because the kill's proof starts with that same read; no kill is attempted
-# on an endpoint that cannot be read.
+# One exception applies when the probe found a missing T3 thread and the
+# locked re-read finds that same thread unreadable. The read is the first
+# step in proving closure, so record an attempt and a failed outcome without
+# issuing a kill. An unreadable replacement still defers without spending
+# the mate's relaunch budget.
 # On t3code a close that cannot be proven stops there: the thread and its
 # metadata stay as recorded, the verdict becomes skipped, and nothing is
 # spawned, because a second thread beside a live one is the duplicate
