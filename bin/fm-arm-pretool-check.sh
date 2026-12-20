@@ -151,33 +151,34 @@ render_deny() {
 if [ "$CMD_SET" -eq 0 ]; then
   command -v jq >/dev/null 2>&1 || exit 0
   # Let jq read agy stdin directly unless another consumer needs a copy.
-  if [ "$AGY_MODE" -eq 0 ] || [ -n "${FM_PRETOOL_PAYLOAD_KEYS_FILE:-}" ]; then
-    IFS= read -r -d '' PAYLOAD || :
+  CMD_FILTER='(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)'
+  if [ "$AGY_MODE" -eq 1 ] && [ -z "${FM_PRETOOL_PAYLOAD_KEYS_FILE:-}" ]; then
+    CMD=$(jq -r "$CMD_FILTER" 2>/dev/null) || exit 0
+  else
+    PAYLOAD=$(cat 2>/dev/null || true)
     [ -n "$PAYLOAD" ] || exit 0
-    exec <<< "$PAYLOAD"
-  fi
-  # Live-guard capture switch: only the payload's top-level key names, never
-  # a value, so a real harness payload shape can be recorded without its content.
-  if [ -n "${FM_PRETOOL_PAYLOAD_KEYS_FILE:-}" ]; then
-    printf '%s' "$PAYLOAD" | jq -c 'keys' >> "$FM_PRETOOL_PAYLOAD_KEYS_FILE" 2>/dev/null || true
-  fi
-  if [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ]; then
-    # Ignore duplicate registrations delivered by a foreign host.
-    # shellcheck source=bin/fm-hook-host-lib.sh
-    . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/fm-hook-host-lib.sh"
-    fm_hook_payload_is_foreign_host "$PAYLOAD" && exit 0
-  fi
-  if [ "$CLAUDE_MODE" -eq 0 ] && [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ]; then
-    GUARD=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/fm-secondmate-inbox-guard.sh
-    if HOOK_ROOT=$(pwd -P 2>/dev/null) \
-      && INBOX_REASON=$(printf '%s' "$PAYLOAD" | "$GUARD" "$HOOK_ROOT" 2>/dev/null) && [ -n "$INBOX_REASON" ]; then
-      CODE=secondmate-inbox
-      REASON=$INBOX_REASON
-      render_deny
+    # Live-guard capture switch: only the payload's top-level key names, never
+    # a value, so a real harness payload shape can be recorded without its content.
+    if [ -n "${FM_PRETOOL_PAYLOAD_KEYS_FILE:-}" ]; then
+      printf '%s' "$PAYLOAD" | jq -c 'keys' >> "$FM_PRETOOL_PAYLOAD_KEYS_FILE" 2>/dev/null || true
     fi
+    if [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ]; then
+      # Ignore duplicate registrations delivered by a foreign host.
+      # shellcheck source=bin/fm-hook-host-lib.sh
+      . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/fm-hook-host-lib.sh"
+      fm_hook_payload_is_foreign_host "$PAYLOAD" && exit 0
+    fi
+    if [ "$CLAUDE_MODE" -eq 0 ] && [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ]; then
+      GUARD=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/fm-secondmate-inbox-guard.sh
+      if HOOK_ROOT=$(pwd -P 2>/dev/null) \
+        && INBOX_REASON=$(printf '%s' "$PAYLOAD" | "$GUARD" "$HOOK_ROOT" 2>/dev/null) && [ -n "$INBOX_REASON" ]; then
+        CODE=secondmate-inbox
+        REASON=$INBOX_REASON
+        render_deny
+      fi
+    fi
+    CMD=$(printf '%s' "$PAYLOAD" | jq -r "$CMD_FILTER" 2>/dev/null) || exit 0
   fi
-  CMD=$(jq -r '(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)' 2>/dev/null) || exit 0
-  [ -n "$CMD" ] || exit 0
 fi
 
 [ -n "$CMD" ] || exit 0

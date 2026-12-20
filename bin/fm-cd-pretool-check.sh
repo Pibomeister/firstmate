@@ -108,18 +108,20 @@ done
 if [ "$CMD_SET" -eq 0 ]; then
   command -v jq >/dev/null 2>&1 || exit 0
   # Let jq read agy stdin directly unless another consumer needs a copy.
-  if [ "$AGY_MODE" -eq 0 ]; then
-    IFS= read -r -d '' PAYLOAD || :
+  CMD_FILTER='(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)'
+  if [ "$AGY_MODE" -eq 1 ]; then
+    CMD=$(jq -r "$CMD_FILTER" 2>/dev/null) || exit 0
+  else
+    PAYLOAD=$(cat 2>/dev/null || true)
     [ -n "$PAYLOAD" ] || exit 0
-    exec <<< "$PAYLOAD"
+    if [ "$CURSOR_MODE" -eq 0 ]; then
+      # Ignore duplicate registrations delivered by a foreign host.
+      # shellcheck source=bin/fm-hook-host-lib.sh
+      . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/fm-hook-host-lib.sh"
+      fm_hook_payload_is_foreign_host "$PAYLOAD" && exit 0
+    fi
+    CMD=$(printf '%s' "$PAYLOAD" | jq -r "$CMD_FILTER" 2>/dev/null) || exit 0
   fi
-  if [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ]; then
-    # Ignore duplicate registrations delivered by a foreign host.
-    # shellcheck source=bin/fm-hook-host-lib.sh
-    . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/fm-hook-host-lib.sh"
-    fm_hook_payload_is_foreign_host "$PAYLOAD" && exit 0
-  fi
-  CMD=$(jq -r '(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)' 2>/dev/null) || exit 0
 fi
 
 [ -n "$CMD" ] || exit 0
