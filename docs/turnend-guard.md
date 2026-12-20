@@ -87,7 +87,7 @@ With none of these sources, the default cross-harness mode exits silently with n
 ### Strict watcher check at the turn boundary
 
 Otherwise the guard calls `fm_watcher_healthy <state-dir> <watch-path> [grace-seconds] [home]` from `bin/fm-wake-lib.sh`.
-It is the same PID-strict identity-matched lock and fresh-beacon check used by `bin/fm-watch-arm.sh`.
+The guard requires an identity-matched live PID and a fresh beacon even when an arm can [attach to a managed hold](watcher-continuity.md#how-an-arm-resolves-a-close).
 Under that check:
 
 - A stale beacon blocks even when a watcher pid is live.
@@ -241,9 +241,8 @@ Once the live holder's beacon is stale past `FM_WATCHER_STALL_BOUND` (default th
 
 A watcher wedged mid-cycle can therefore no longer refuse every replacement indefinitely.
 `bin/fm-watch.sh`'s header owns the exact wording and what happens to a holder still alive after that.
-Below that bound a stale beacon alone does not end an attached arm's watch of a live, identity-matched holder; a changed lock can end it sooner.
-At the bound the arm, whether it attached to the holder or started it, reports a typed stalled-holder failure so its owner's retry can replace the holder; an arm that started it stops it first.
-`fm_watcher_stall_bound` in `bin/fm-wake-lib.sh` owns the shared derivation; `bin/fm-watch-arm.sh`'s header owns the exact attached-arm close behavior.
+`fm_watcher_stall_bound` in `bin/fm-wake-lib.sh` owns the shared derivation.
+The [arm header](../bin/fm-watch-arm.sh) describes how started and attached arms handle a stall or missing beacon.
 
 The auto-arm hook additionally exports its resolved `FM_GUARD_GRACE` when it forks `bin/fm-watch-arm.sh`.
 The arm wrapper and the watcher it may start then judge staleness with the exact same value the hook just judged it with, whether that value came from an operator override or the poll-derived default.

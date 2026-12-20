@@ -54,19 +54,15 @@
 # exits, and a side watchdog checks the stall bound every
 # FM_ARM_STALL_CHECK_SECS whole seconds (default 5); a check that can prove
 # the beacon younger than the bound with builtins forks nothing. On attached it
-# stays live across identity-matched successors. Once
-# attached, a stale beacon alone does not end the followed cycle: while that
-# holder is alive and the lock still names it under the same identity, the arm
-# keeps following it, as a started arm waits out a slow child, until the lock
-# changes or the beacon reaches fm_watcher_stall_bound (bin/fm-wake-lib.sh), the
-# age at which the watcher's own re-arm evicts it; there it fails with the
-# stalled-holder line so its owner's retry replaces the holder. A cycle
+# stays live across identity-matched successors. While the same verified
+# holder remains live, a missing beacon or one at or past the stall bound
+# triggers the stalled-holder failure so the owner can retry. Expiry of
+# the shorter guard grace alone does not end the attachment. A cycle
 # that ends with no reason line and no healthy successor is resolved against the
 # watcher's identity-bound delivery record: a matching record reports that wake
 # and exits 0 when cleanup succeeded; failed cleanup remains nonzero even
 # when a reason was delivered. Neither is ever a clean empty completion. On FAILED it exits non-zero
-# so the failure is loud. A live cycle already present means re-arm attaches - do
-# not start a second watcher.
+# so the failure is loud.
 #
 # Every observed watcher cycle appends one tab-separated lifecycle record to
 # state/.watch-cycle-exits.log. The arm layer owns that bounded ledger; it records
@@ -643,29 +639,10 @@ attached_holder_live() {
 }
 
 
-# Grok arms can report queued work while their tagged holding watcher stays live.
-# Stay alive across identity-matched healthy holders. If one cycle ends, attach
-# to a verified successor. With no successor, report the wake that cycle durably
-# delivered, or fail loudly - never a clean empty completion that an adapter could
-# mistake for a no-op.
-# A stale beacon alone does not end the followed cycle: while the holder is alive
-# and the lock still names it under the same identity, it is a slow cycle, which
-# a started arm tolerates by waiting on its child, so this arm keeps following it
-# (still reporting queued work itself for a managed hold).
-# Only at the stall bound, where the watcher's own re-arm evicts a live holder,
-# does it fail with the typed stalled-holder line so its owner's retry replaces it.
-# A Grok arm can report queued work without ending its tagged holding watcher.
-# The watchdog's managed-hold watcher never ends its cycle on a wake either, so
-# an arm attached to one (the Claude Stop hook's foreground arm, or a supervision
-# host cycle) reports main's queued rows the same way, outside away mode and
-# never as the watchdog's own managed-hold arm. Any pending main row counts,
-# an unsequenced one included, because only a main drain retires it. A handling
-# successor (FM_WATCH_PREDECESSOR_ARM_PID set) reports only rows newer than the
-# highest main row queued when it attached: its predecessor already delivered
-# those, and the next foreground arm still reports any row it skips. The check
-# runs on every attached poll, fresh beacon or stale-but-not-stalled alike:
-# gating it on freshness left the grace-to-stall-bound window with no reporter
-# at all, since the holder retains its lock and never exits on a wake.
+# Check main's queue on both poll paths. Between grace and the stall bound
+# the holder keeps its lock and never exits on a wake, leaving this arm as
+# the only reporter. Include unsequenced rows unless a predecessor supplied
+# a cutoff, since only a main drain retires them.
 attached_managed_resurface() {
   local attached_pid=$1 managed_floor=$2
   if [ "${FM_WATCH_MANAGED_HOLD:-}" != 1 ] && [ ! -e "$STATE/.afk" ] \
