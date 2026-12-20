@@ -140,15 +140,17 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "$TOOL_SET" -eq 0 ]; then
-  PAYLOAD=$(cat 2>/dev/null || true)
-  [ -n "$PAYLOAD" ] || exit 0
   command -v jq >/dev/null 2>&1 || exit 0
-  TOOL=$(printf '%s' "$PAYLOAD" | jq -r '(.toolCall.name // .tool_name // .toolName // empty)' 2>/dev/null) || exit 0
+  # Prefix the original name with one normalized ASCII line for matching.
+  PAIR=$(jq -r '(.toolCall.name // .tool_name // .toolName // empty) | tostring |
+    (ascii_downcase | gsub("[^a-z0-9]"; "")), .' 2>/dev/null) || exit 0
+  NORMALIZED=${PAIR%%$'\n'*}
+  TOOL=${PAIR#*$'\n'}
+else
+  LC_ALL=C NORMALIZED=$(printf '%s' "$TOOL" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
 fi
 
 [ -n "$TOOL" ] || exit 0
-
-LC_ALL=C NORMALIZED=$(printf '%s' "$TOOL" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
 
 # An MCP tool belongs to an external integration, not to the harness's own
 # delegation surface, and its name is chosen by that server. Never classify one
