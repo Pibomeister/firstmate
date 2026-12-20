@@ -339,13 +339,6 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
 fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
   local meta=$1 id=$2 timeout=${3:-} relaunch_lock control_lock wait_seconds recheck_reason rc=0
   local prior_status=$FM_SM_LIVE_STATUS prior_kill=$FM_SM_LIVE_KILL prior_target=$FM_SM_LIVE_T3_TARGET
-  if [ -n "$prior_target" ]; then
-    local entry_target
-    entry_target=$(fm_backend_target_of_meta "$meta") || entry_target=$(fm_meta_get "$meta" window)
-    if [ "$(fm_backend_of_meta "$meta")" != t3code ] || [ "$entry_target" != "$prior_target" ]; then
-      prior_target=''
-    fi
-  fi
   FM_SM_LIVE_OUT='' FM_SM_LIVE_RC=0
   if ! fm_secondmate_liveness_recent_attempts "$id" 0 >/dev/null; then
     FM_SM_LIVE_STATUS=skipped

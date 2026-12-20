@@ -51,14 +51,19 @@ t3_bounded_stop() {
   t3_poll_exit "$1" 10
 }
 
+t3_reap_survivor() {
+  kill -KILL "$1" 2>/dev/null || true
+  t3_poll_exit "$1" 1 || return 0
+  wait "$1" 2>/dev/null || true
+}
+
 t3_stop_and_reap() {
-  local pid=$1
-  [ -n "$pid" ] || return 0
-  if ! t3_bounded_stop "$pid"; then
-    kill -KILL "$pid" 2>/dev/null || true
-    t3_poll_exit "$pid" 1 || return 0
+  [ -n "$1" ] || return 0
+  if t3_bounded_stop "$1"; then
+    wait "$1" 2>/dev/null || true
+  else
+    t3_reap_survivor "$1"
   fi
-  wait "$pid" 2>/dev/null || true
 }
 
 t3_fake_stop() {

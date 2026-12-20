@@ -1166,7 +1166,7 @@ SH
     # the escalation count to the next transcript change.
     assert_absent "$state/.wake-queue" "a running T3 session must not queue a wake"
     if ! t3_bounded_stop "$WATCH_PID"; then
-      t3_stop_and_reap "$WATCH_PID"
+      t3_reap_survivor "$WATCH_PID"
       WATCH_PID=
       fail "the fixture watcher ignored the stop"
     fi
@@ -1175,7 +1175,7 @@ SH
     # reports it once instead of aging it on the wedge ladder.
     assert_contains "$(cat "$out")" 'agent dead' "a stopped or failed T3 session must be reported as a dead agent"
     if ! t3_bounded_stop "$WATCH_PID"; then
-      t3_stop_and_reap "$WATCH_PID"
+      t3_reap_survivor "$WATCH_PID"
       WATCH_PID=
       fail "the fixture watcher ignored the stop after the dead-agent report"
     fi
@@ -1184,7 +1184,7 @@ SH
     # The escalation was delivered. Stop the fixture before waiting on it,
     # as the absorb and dead branches do, with the same bounded grace.
     if ! t3_bounded_stop "$WATCH_PID"; then
-      t3_stop_and_reap "$WATCH_PID"
+      t3_reap_survivor "$WATCH_PID"
       WATCH_PID=
       fail "the fixture watcher ignored the stop after the escalation"
     fi
