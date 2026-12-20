@@ -44,8 +44,8 @@ bash "$PHASE0/host/00-preflight-macos.sh"   # re-check the existing profile is u
 bash "$PHASE0/host/20-colima-profile.sh"
 ```
 
-- Access: creates a **new** Colima profile `factory-vfs-pilot` (arm64, vz, 2 CPU, 4 GiB RAM, 20 GiB disk, docker runtime). The existing profile is never started, stopped or edited. The VM mounts only the staging root (`--mount "$HOME/factory-vfs-pilot:w"`). Colima switches the current docker context on start; the script restores the previous one and later steps use `--context colima-factory-vfs-pilot` explicitly. Network: VM image download.
-- Undo: `bash "$PHASE0/host/99-undo.sh" colima` (stops and deletes only `factory-vfs-pilot`, restores the recorded docker context).
+- Access: creates a **new** Colima profile `factory-vfs-pilot` (arm64, vz, 2 CPU, 4 GiB RAM, 20 GiB disk, docker runtime). The existing profile is never started, stopped or edited. The VM mounts only the staging root (`--mount "$HOME/factory-vfs-pilot:w"`). It refuses to start if `colima list` fails or the profile already exists in the store (`$COLIMA_HOME`, default `~/.colima`), and records an ownership marker naming that store. Colima switches the current docker context on start; the script restores the previous one and addresses the new VM by its store socket (`<store>/factory-vfs-pilot/docker.sock`). R3 still uses `--context colima-factory-vfs-pilot`. Network: VM image download.
+- Undo: `bash "$PHASE0/host/99-undo.sh" colima` (stops and deletes only `factory-vfs-pilot`, only when the ownership marker matches the current store, and restores the recorded docker context).
 
 ## R3: Mac -> Linux container receiver
 
@@ -68,7 +68,7 @@ bash "$PHASE0/host/30-container-receiver.sh" tier1c
   - `--cap-add SYS_ADMIN` (mounting FUSE, the user and mount namespaces `vfs run` creates, and `mount --make-rshared /` inside the container's own mount namespace, which `vfs run` requires). `SYS_ADMIN` is broad; it is confined here by `--network none`, no host paths beyond the four listed, tmpfs working tree, and a throwaway container.
   - `tier1a` keeps every other capability dropped. `tier1b` restores Docker's default set. `tier1c` additionally sets `apparmor=unconfined`.
   Tier 1 also runs the Linux live-checkpoint leg.
-- Undo: `bash "$PHASE0/host/99-undo.sh" container` (the container is already `--rm`; this removes any leftover receiver container and the image; it refuses when the profile exists without a matching ownership marker, and does nothing when neither exists).
+- Undo: `bash "$PHASE0/host/99-undo.sh" container` (the container is already `--rm`; this removes any leftover receiver container and the image through the owned profile's store socket, never the shared docker context; it refuses when the profile exists without a matching ownership marker, and does nothing when neither exists).
 - Pass: exit 0 and no `FAIL` row in `evidence/container-<tier>/checks.tsv`; `tier0` must show `B-resume-state SKIP`, tier 1 must show it `PASS`.
 
 ## Full undo
