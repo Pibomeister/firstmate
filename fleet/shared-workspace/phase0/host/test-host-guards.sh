@@ -12,6 +12,7 @@ HOST_DIR="$(cd "$(dirname "$0")" && pwd)"
 TMP_BASE="$(mktemp -d "${TMPDIR:-/tmp}/phase0-host-guards.XXXXXX")"
 trap 'rm -rf "$TMP_BASE"' EXIT
 
+unset COLIMA_HOME
 FAILS=0
 PASSES=0
 
@@ -45,7 +46,7 @@ test_colima_preexisting_non_owned() {
     local docker_log="$cdir/docker.log"
     local out rc ok=1
 
-    mkdir -p "$stub_bin" "$home_dir"
+    mkdir -p "$stub_bin" "$home_dir/.colima"
     : > "$colima_log"
     : > "$docker_log"
 
@@ -131,7 +132,7 @@ EOF
     fi
 
     # 1d: Symlink marker pointing to matching content must also be refused.
-    printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=factory-vfs-pilot\nroot=%s\n' "$root_dir" > "$cdir/fake-marker.txt"
+    printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=factory-vfs-pilot\nroot=%s\nstore=%s/factory-vfs-pilot\n' "$root_dir" "$(cd "$home_dir/.colima" && pwd -P)" > "$cdir/fake-marker.txt"
     ln -s "$cdir/fake-marker.txt" "$marker"
     set +e
     out="$(PATH="$stub_bin:$PATH" HOME="$home_dir" FIXTURE_HOST_ROOT="$root_dir" \
@@ -159,7 +160,7 @@ test_colima_owned_create_and_undo() {
     local docker_log="$cdir/docker.log"
     local out rc ok=1
 
-    mkdir -p "$stub_bin" "$home_dir"
+    mkdir -p "$stub_bin" "$home_dir/.colima"
     : > "$colima_log"
     : > "$docker_log"
 
@@ -204,7 +205,7 @@ EOF
         printf '  expected regular ownership marker at %s\n' "$marker" >&2
         ok=0
     else
-        expected="$(printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=factory-vfs-pilot\nroot=%s' "$root_dir")"
+        expected="$(printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=factory-vfs-pilot\nroot=%s\nstore=%s/factory-vfs-pilot' "$root_dir" "$(cd "$home_dir/.colima" && pwd -P)")"
         if [ "$(cat "$marker")" != "$expected" ]; then
             printf '  unexpected marker contents: %s\n' "$(cat "$marker")" >&2
             ok=0
@@ -469,7 +470,7 @@ EOF
 }
 
 # Shared stubs for scope tests: colima list reflects $LIST_MODE (profile,
-# empty, fail); colima delete fails when $DELETE_FAILS=1. Mutating calls are
+# empty, fail, fail-profile); colima delete fails when $DELETE_FAILS=1. Mutating calls are
 # logged; list is not.
 make_scope_stubs() {
     local stub_bin="$1" colima_log="$2" docker_log="$3"
@@ -479,12 +480,13 @@ make_scope_stubs() {
 if [ "\${1:-}" = "list" ]; then
     case "\${LIST_MODE:-empty}" in
         fail) exit 1 ;;
-        profile)
+        profile|fail-profile)
             printf 'PROFILE              STATUS\n'
             printf 'factory-vfs-pilot    Running\n'
             ;;
         *) printf 'PROFILE    STATUS\n' ;;
     esac
+    [ "\$LIST_MODE" != fail-profile ] || exit 1
     exit 0
 fi
 printf 'colima %s\n' "\$*" >> "$colima_log"
@@ -508,8 +510,8 @@ EOF
 }
 
 write_owned_marker() {
-    mkdir -p "$1/evidence"
-    printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=factory-vfs-pilot\nroot=%s\n' "$1" > "$1/evidence/colima-profile-owner.txt"
+    mkdir -p "$1/evidence" "$2/.colima"
+    printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=factory-vfs-pilot\nroot=%s\nstore=%s/factory-vfs-pilot\n' "$1" "$(cd "$2/.colima" && pwd -P)" > "$1/evidence/colima-profile-owner.txt"
 }
 
 # 7. Container and colima undo (alone and via all) refuse on an unowned or
@@ -528,12 +530,16 @@ test_container_undo_ownership() {
     make_scope_stubs "$stub_bin" "$colima_log" "$docker_log"
 
     for scope in container colima all; do
-        for state in listed-no-marker dir-no-marker foreign-marker list-fails; do
+        for state in listed-no-marker dir-no-marker foreign-marker legacy-marker list-fails; do
             rm -rf "$root_dir" "$home_dir"
             mkdir -p "$root_dir/evidence" "$home_dir"
             local list_mode=profile
             case "$state" in
                 dir-no-marker) list_mode=empty; mkdir -p "$home_dir/.colima/factory-vfs-pilot" ;;
+                legacy-marker)
+                    mkdir -p "$home_dir/.colima"
+                    printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=factory-vfs-pilot\nroot=%s\n' "$root_dir" > "$marker"
+                    ;;
                 foreign-marker) printf 'owner=foreign-tool\nprofile=factory-vfs-pilot\n' > "$marker" ;;
                 list-fails) list_mode=fail ;;
             esac
@@ -561,7 +567,7 @@ test_container_undo_ownership() {
 
     rm -rf "$root_dir" "$home_dir"
     mkdir -p "$home_dir"
-    write_owned_marker "$root_dir"
+    write_owned_marker "$root_dir" "$home_dir"
     : > "$colima_log"
     : > "$docker_log"
     set +e
@@ -642,7 +648,7 @@ test_native_preserves_marker() {
     mkdir -p "$home_dir"
     for scope in native all; do
         rm -rf "$root_dir"
-        write_owned_marker "$root_dir"
+        write_owned_marker "$root_dir" "$home_dir"
         set +e
         out="$(PATH="$stub_bin:$PATH" HOME="$home_dir" LIST_MODE=profile DELETE_FAILS=1 \
             FIXTURE_HOST_ROOT="$root_dir" bash "$HOST_DIR/99-undo.sh" "$scope" 2>&1)"
@@ -661,6 +667,72 @@ test_native_preserves_marker() {
     if [ "$ok" -eq 1 ]; then pass "$name"; else fail "$name"; fi
 }
 
+test_colima_cross_store() {
+    local cdir="$TMP_BASE/cross-store"
+    local root="$cdir/factory-vfs-pilot" home_a="$cdir/a" home_b="$cdir/b"
+    local marker="$root/evidence/colima-profile-owner.txt" scope store rc
+    local PATH="$cdir/bin:$PATH" FIXTURE_HOST_ROOT="$root"
+    export PATH FIXTURE_HOST_ROOT
+    make_scope_stubs "$cdir/bin" "$cdir/colima.log" "$cdir/docker.log"
+    mkdir -p "$home_a/.colima" "$home_b/.colima/factory-vfs-pilot"
+    HOME="$home_a" LIST_MODE=empty bash "$HOST_DIR/20-colima-profile.sh" >/dev/null
+    ln -s "$home_a/.colima" "$cdir/alias"
+    if HOME="$home_a" COLIMA_HOME="$cdir/alias" bash "$HOST_DIR/99-undo.sh" container &&
+        grep -q ' rm -f abc123$' "$cdir/docker.log"; then
+        pass "same-store alias"
+    else
+        fail "same-store alias"
+    fi
+    cp "$marker" "$cdir/original"
+    for store in home override; do
+        local HOME="$home_b" COLIMA_HOME="" LIST_MODE=profile
+        export HOME COLIMA_HOME LIST_MODE
+        if [ "$store" = override ]; then
+            HOME="$home_a"
+            COLIMA_HOME="$home_b/.colima"
+            LIST_MODE=empty
+        fi
+        for scope in create container colima all; do
+            mkdir -p "$root/evidence"
+            cp "$cdir/original" "$marker"
+            : > "$cdir/colima.log"
+            : > "$cdir/docker.log"
+            rc=0
+            if [ "$scope" = create ]; then
+                bash "$HOST_DIR/20-colima-profile.sh" >/dev/null 2>&1 || rc=$?
+            else
+                bash "$HOST_DIR/99-undo.sh" "$scope" >/dev/null 2>&1 || rc=$?
+            fi
+            if [ "$rc" -eq 0 ] || [ -s "$cdir/colima.log" ] || [ -s "$cdir/docker.log" ] ||
+                ! cmp -s "$marker" "$cdir/original"; then
+                cat "$cdir/colima.log" "$cdir/docker.log" >&2
+                fail "cross-store $store $scope"
+            else
+                pass "cross-store $store $scope"
+            fi
+        done
+    done
+}
+
+test_colima_list_failure() {
+    local mode cdir root
+    for mode in fail fail-profile; do
+        cdir="$TMP_BASE/list-$mode"
+        root="$cdir/factory-vfs-pilot"
+        mkdir -p "$cdir/home/.colima"
+        make_scope_stubs "$cdir/bin" "$cdir/colima.log" "$cdir/docker.log"
+        if PATH="$cdir/bin:$PATH" HOME="$cdir/home" LIST_MODE="$mode" FIXTURE_HOST_ROOT="$root" \
+            bash "$HOST_DIR/20-colima-profile.sh" >/dev/null 2>&1 ||
+            [ -s "$cdir/colima.log" ] || [ -e "$root/evidence/colima-profile-owner.txt" ]; then
+            fail "colima-list-$mode"
+        else
+            pass "colima-list-$mode"
+        fi
+    done
+}
+
+test_colima_cross_store
+test_colima_list_failure
 test_colima_preexisting_non_owned
 test_colima_owned_create_and_undo
 test_colima_failed_start_no_marker

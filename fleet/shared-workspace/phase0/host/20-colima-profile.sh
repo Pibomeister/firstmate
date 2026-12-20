@@ -11,10 +11,15 @@ while [ "${ROOT%/}" != "$ROOT" ] && [ "$ROOT" != "/" ]; do
     ROOT="${ROOT%/}"
 done
 PROFILE=factory-vfs-pilot
+STORE="${COLIMA_HOME:-$HOME/.colima}"
 OWNER_MARKER="$ROOT/evidence/colima-profile-owner.txt"
 
-if [ -e "$HOME/.colima/$PROFILE" ] || [ -L "$HOME/.colima/$PROFILE" ] || \
-    colima list 2>/dev/null | awk -v p="$PROFILE" 'NR>1 && $1 == p { found=1 } END { exit(found ? 0 : 1) }'; then
+if ! listing="$(colima list)"; then
+    echo "colima list failed; refusing to start $PROFILE" >&2
+    exit 1
+fi
+if [ -e "$STORE/$PROFILE" ] || [ -L "$STORE/$PROFILE" ] || \
+    printf '%s\n' "$listing" | awk -v p="$PROFILE" 'NR>1 && $1 == p { found=1 } END { exit(found ? 0 : 1) }'; then
     echo "profile $PROFILE already exists; inspect it first" >&2
     exit 1
 fi
@@ -23,9 +28,10 @@ mkdir -p "$ROOT/evidence"
 docker context show > "$ROOT/evidence/docker-context-before.txt" 2>/dev/null || echo default > "$ROOT/evidence/docker-context-before.txt"
 colima start --profile "$PROFILE" --arch aarch64 --vm-type vz --cpu 2 --memory 4 --disk 20 \
     --runtime docker --mount "$ROOT:w"
+profile_path="$(CDPATH='' cd -P -- "$STORE" && printf '%s/%s' "${PWD%/}" "$PROFILE")"
 marker_tmp="$OWNER_MARKER.tmp.$$"
-printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=%s\nroot=%s\n' \
-    "$PROFILE" "$ROOT" > "$marker_tmp"
+printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=%s\nroot=%s\nstore=%s\n' \
+    "$PROFILE" "$ROOT" "$profile_path" > "$marker_tmp"
 mv -f "$marker_tmp" "$OWNER_MARKER"
 # colima switches the current docker context; put the previous one back and
 # address the new VM only by explicit --context from here on.

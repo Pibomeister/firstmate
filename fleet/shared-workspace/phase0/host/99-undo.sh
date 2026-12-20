@@ -17,6 +17,7 @@ while [ "${ROOT%/}" != "$ROOT" ] && [ "$ROOT" != "/" ]; do
     ROOT="${ROOT%/}"
 done
 PROFILE=factory-vfs-pilot
+STORE="${COLIMA_HOME:-$HOME/.colima}"
 OWNER_MARKER="$ROOT/evidence/colima-profile-owner.txt"
 
 validate_root() {
@@ -42,16 +43,19 @@ validate_root() {
 
 colima_profile_owned() {
     [ -f "$OWNER_MARKER" ] && [ ! -L "$OWNER_MARKER" ] || return 1
+    local profile_path
+    profile_path="$(CDPATH='' cd -P -- "$STORE" && printf '%s/%s' "${PWD%/}" "$PROFILE")" || return 1
     cmp -s "$OWNER_MARKER" - <<EOF
 owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh
 profile=$PROFILE
 root=$ROOT
+store=$profile_path
 EOF
 }
 
 colima_profile_absent() {
     local listing=""
-    if [ -e "$HOME/.colima/$PROFILE" ] || [ -L "$HOME/.colima/$PROFILE" ]; then
+    if [ -e "$STORE/$PROFILE" ] || [ -L "$STORE/$PROFILE" ]; then
         return 1
     fi
     listing="$(colima list 2>/dev/null)" || return 1
