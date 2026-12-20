@@ -1,0 +1,10 @@
+c0282f609 73 seed paths; 7 stale ['.agents/skills/ask-user-authority/SKILL.md', '.agents/skills/harness-adapters/SKILL.md', '.agents/skills/harness-adapters/references/harness/droid.md', '.agents/skills/operational-home-layout/SKILL.md', '.agents/skills/ship-landing/SKILL.md', '.agents/skills/validation-supervision/SKILL.md', '.claude/settings.json']
+c0282f609 claude-tooling fresh seed exit 0 'worktree .agents/skills/ask-user-authority/SKILL.md\n' 
+c0282f609 claude-tooling edited settings exit 0 'worktree .agents/skills/ask-user-authority/SKILL.md\n' 
+dcf7faa51 73 seed paths; 0 stale []
+dcf7faa51 claude-tooling fresh seed exit 1 '' 
+dcf7faa51 claude-tooling edited settings exit 0 '{run-worktree}/.check227/seeddcf7faa51/.claude/settings.json .hooks\n' 
+Traceback (most recent call last):
+  File "{run-worktree}/.check227/catalog.py", line 26, in <module>
+    if rev.startswith('d'): assert (a.returncode,a.stdout.strip())==((0,'worktree .claude/settings.json') if edited else (1,''))
+AssertionError

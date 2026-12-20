@@ -1,0 +1,17 @@
+../base
+73
+tracked files, mismatches:
+7
+.agents/skills/ask-user-authority/SKILL.md
+.agents/skills/harness-adapters/SKILL.md
+.agents/skills/harness-adapters/references/harness/droid.md
+.agents/skills/operational-home-layout/SKILL.md
+.agents/skills/ship-landing/SKILL.md
+.agents/skills/validation-supervision/SKILL.md
+.claude/settings.json
+bin/fm-claude-seed.manifest
+73
+tracked files, mismatches:
+0
+claude-tooling clean exit=1 signal=
+claude-tooling edited exit=0 signal=worktree .agents/skills/afk/SKILL.md
