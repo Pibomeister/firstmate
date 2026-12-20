@@ -153,7 +153,8 @@ Assignment is longest-processing-time bin packing over per-script duration hints
 A script with no hint gets the `PORTABLE_SERIAL_DEFAULT_WEIGHT_MS` default.
 Hints only affect balance: the coverage guard keeps the partition complete and disjoint whatever they say, so a stale hint costs a slower shard rather than lost coverage.
 Balance is still worth keeping current, because enough unmeasured scripts let one shard carry more than twice another shard's real work and reach the job cap while another runner sits idle.
-`bin/fm-test-run.sh --check-coverage` reports the unmeasured share as `serial_unhinted=` and refuses past `PORTABLE_SERIAL_MAX_UNHINTED_PERCENT`.
+`bin/fm-test-run.sh --check-coverage` reports the count of serial scripts without hints as `serial_unhinted=` and fails when their percentage exceeds `PORTABLE_SERIAL_MAX_UNHINTED_PERCENT`.
+The real-repository check in [`tests/fm-test-run.test.sh`](../tests/fm-test-run.test.sh) requires `serial_unhinted=0`.
 That catches missing hints, not stale existing hints: the host suite still had a 41512 ms hint after growing to over 1000 seconds in CI, so the old split placed it beside another 12 minutes of work while passing the guard.
 Refresh the hints whenever a serial member grows materially or the lane gains scripts, rather than waiting for missing-hint coverage to trip.
 
