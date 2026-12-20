@@ -2668,7 +2668,9 @@ test_claude_pr_tool_clause_version_boundary() {
 # through the idempotent kill before any replacement thread is launched; when
 # that proof fails, the thread and its record stay and nothing is spawned.
 test_t3_secondmate_missing_thread_reproves_close_before_replacement() {
-  local thread=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012 root state out
+  local thread=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012 root out
+  local replacement=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef013
+  local unavailable='w.failTools = { t3_thread_read: { code: "unavailable", message: "read unavailable" } }'
   t3_case secondmate-missing completed
   t3_world "$(t3_thread_json "$thread" completed true)"
   root="$CASE_DIR/fake-root"
@@ -2683,6 +2685,7 @@ test_t3_secondmate_missing_thread_reproves_close_before_replacement() {
 . "$0/bin/fm-secondmate-liveness-lib.sh"
 fm_secondmate_liveness_probe "$1" smgone poll
 printf "probe=%s kill=%s\n" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_KILL"
+[ ! -f "$STATE/replacement.meta" ] || mv "$STATE/replacement.meta" "$1"
 node -e "const fs=require(\"fs\"); let w=JSON.parse(fs.readFileSync(process.env.WORLD,\"utf8\")); eval(process.env.BETWEEN); fs.writeFileSync(process.env.WORLD, JSON.stringify(w))"
 fm_secondmate_liveness_relaunch "$1" smgone && echo relaunched=yes || echo "relaunched=no status=$FM_SM_LIVE_STATUS reason=$FM_SM_LIVE_REASON"
 ' "$ROOT" "$1/smgone.meta" 2>&1
@@ -2692,11 +2695,19 @@ fm_secondmate_liveness_relaunch "$1" smgone && echo relaunched=yes || echo "rela
   assert_contains "$out" "relaunched=yes" "a proven archive lets the replacement launch: $out"
   assert_grep "SPAWN smgone --secondmate" "$CASE_DIR/spawns" "the guarded secondmate spawn runs after the proven close"
   : > "$CASE_DIR/spawns"
-  out=$(run_relaunch "$CASE_DIR/state-fail" 'w.failTools = { t3_thread_read: { code: "unavailable", message: "read unavailable" } }')
+  mkdir -p "$CASE_DIR/state-replaced"
+  fm_write_meta "$CASE_DIR/state-replaced/replacement.meta" "window=fm-smgone" "kind=secondmate" "harness=claude" "backend=t3code" "t3_thread_id=$replacement" "home=$CASE_DIR/sm-home"
+  out=$(run_relaunch "$CASE_DIR/state-replaced" "$unavailable")
+  assert_contains "$out" "probe=relaunchable kill=1" "the original missing thread must require close proof: $out"
+  assert_contains "$out" "relaunched=no status=deferred reason=endpoint read 'unreadable'" "an unreadable replacement must defer: $out"
+  assert_absent "$CASE_DIR/state-replaced/.secondmate-relaunch-smgone" "a replacement must not consume recovery budget"
+  [ ! -s "$CASE_DIR/spawns" ] || fail "an unreadable replacement must not trigger another spawn"
+  t3_world_set 'delete w.failTools'
+  out=$(run_relaunch "$CASE_DIR/state-fail" "$unavailable")
   assert_contains "$out" "relaunched=no status=skipped reason=could not prove the old t3code endpoint $thread closed" "an unproved close must stop recovery: $out"
   [ ! -s "$CASE_DIR/spawns" ] || fail "no replacement may be spawned after an unproved close, got $(cat "$CASE_DIR/spawns")"
   assert_grep "t3_thread_id=$thread" "$CASE_DIR/state-fail/smgone.meta" "the endpoint record is kept"
-  assert_grep failed "$CASE_DIR/state-fail/.secondmate-relaunch-smgone" "the refused attempt is recorded in the relaunch ledger"
+  [ "$(cut -f2 "$CASE_DIR/state-fail/.secondmate-relaunch-smgone")" = $'attempt\nfailed' ] || fail "an unproved close must record exactly one attempt and failure"
   pass "secondmate liveness backend=t3code: a missing thread re-proves its archive before replacement, and an unproved close spawns nothing"
 }
 

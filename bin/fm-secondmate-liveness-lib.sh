@@ -164,6 +164,7 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   local meta=$1 id=$2 mode=$3
   FM_SM_LIVE_STATUS=skipped FM_SM_LIVE_STATE=unknown FM_SM_LIVE_KILL=0 FM_SM_LIVE_RESUME=0
+  FM_SM_LIVE_T3_TARGET=''
   FM_SM_LIVE_CAUSE='' FM_SM_LIVE_WHERE='' FM_SM_LIVE_REASON='' FM_SM_LIVE_LINE=''
   local window harness remote_host remote_rc out agent_state readiness_reason route_out remote_backend expected_remote_backend
   window=$(fm_meta_get "$meta" window)
@@ -257,6 +258,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   backend=$(fm_backend_of_meta "$meta")
   target=$(fm_backend_target_of_meta "$meta")
   [ -n "$target" ] || target="$window"
+  [ "$backend" != t3code ] || FM_SM_LIVE_T3_TARGET=$target
   agent_state=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null) || agent_state=unreadable
   case "$harness" in
     claude|codex|opencode|pi|pi-signed|grok|kimi|omp) ;;
@@ -336,7 +338,14 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
 # Caller holds the liveness lock and owns reporting.
 fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
   local meta=$1 id=$2 timeout=${3:-} relaunch_lock control_lock wait_seconds recheck_reason rc=0
-  local prior_status prior_kill
+  local prior_status=$FM_SM_LIVE_STATUS prior_kill=$FM_SM_LIVE_KILL prior_target=$FM_SM_LIVE_T3_TARGET
+  if [ -n "$prior_target" ]; then
+    local entry_target
+    entry_target=$(fm_backend_target_of_meta "$meta") || entry_target=$(fm_meta_get "$meta" window)
+    if [ "$(fm_backend_of_meta "$meta")" != t3code ] || [ "$entry_target" != "$prior_target" ]; then
+      prior_target=''
+    fi
+  fi
   FM_SM_LIVE_OUT='' FM_SM_LIVE_RC=0
   if ! fm_secondmate_liveness_recent_attempts "$id" 0 >/dev/null; then
     FM_SM_LIVE_STATUS=skipped
@@ -361,17 +370,12 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
     FM_SM_LIVE_RC=1
     return 1
   fi
-  prior_status=$FM_SM_LIVE_STATUS
-  prior_kill=$FM_SM_LIVE_KILL
   fm_secondmate_liveness_probe "$meta" "$id" poll
   if [ "$FM_SM_LIVE_STATUS" != relaunchable ]; then
     recheck_reason=$FM_SM_LIVE_REASON
     if [ "$prior_status" = relaunchable ] && [ "$prior_kill" = 1 ] \
-      && [ "$FM_SM_LIVE_STATE" = unreadable ] \
-      && [ "$(fm_backend_of_meta "$meta")" = t3code ]; then
-      local recheck_target
-      recheck_target=$(fm_backend_target_of_meta "$meta")
-      [ -n "$recheck_target" ] || recheck_target=$(fm_meta_get "$meta" window)
+      && [ -n "$prior_target" ] && [ "$FM_SM_LIVE_STATE" = unreadable ] \
+      && [ "$FM_SM_LIVE_T3_TARGET" = "$prior_target" ]; then
       if ! fm_secondmate_liveness_ledger_add "$id" attempt; then
         fm_lock_release "$control_lock" || true
         fm_lock_release "$relaunch_lock" || true
@@ -384,7 +388,7 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
       FM_SM_LIVE_STATUS=skipped
       fm_lock_release "$control_lock" || true
       fm_lock_release "$relaunch_lock" || true
-      FM_SM_LIVE_REASON="could not prove the old t3code endpoint $recheck_target closed; it and its record are left in place, not replaced"
+      FM_SM_LIVE_REASON="could not prove the old t3code endpoint $prior_target closed; it and its record are left in place, not replaced"
       FM_SM_LIVE_RC=1
       return 1
     fi
