@@ -1,0 +1,434 @@
+Bash 3.2.57 | isolated FM_HOME | FM_TEST_SEAM=1 FM_NOW=1893456000 (2030-01-01 UTC) {"switchAwayPercent": 8, "switchBackPercent": 25, "minDwellSeconds": 7200, "resetStaySeconds": 14400, "setupSinceEpoch": 0, "seats": {"captain": {"kind": "personal", "harness": "claude", "model": "opus"}, "worker": {"kind": "personal", "harness": "codex", "model": "gpt-5.5"}, "helper": {"kind": "personal", "harness": "droid", "model": "glm-5.3-flash"}}}
+
+### omitted 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 0 claude default 
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high why=switch-to-scenario stale=false
+seat=worker scenario=gemini-fresh action=switch from=codex:gpt-5.5 to=codex:gpt-6.2-sol why=switch-to-scenario stale=false
+seat=helper scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=already-on-scenario stale=false 
+
+### counted empty 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,accountKey,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,default,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,default,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,default,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[0]:
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 0 claude default 
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high why=switch-to-scenario stale=false
+seat=worker scenario=gemini-fresh action=switch from=codex:gpt-5.5 to=codex:gpt-6.2-sol why=switch-to-scenario stale=false
+seat=helper scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=already-on-scenario stale=false 
+
+### healthy 5 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[2]{provider,scope,models,observed}:
+  droid,all_models,"glm-5.3-flash, glm-5.3",2026-11-11
+  cursor,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 0 claude default 
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high why=switch-to-scenario stale=false
+seat=worker scenario=gemini-fresh action=switch from=codex:gpt-5.5 to=codex:gpt-6.2-sol why=switch-to-scenario stale=false
+seat=helper scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=already-on-scenario stale=false 
+
+### pool only 5 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[2]{provider,scope,models,observed}:
+  droid,all_models,"glm-5.3-flash, glm-5.3",2026-11-11
+  cursor,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 1 none 
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=unknown-scenario stale=false
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=unknown-scenario stale=false
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=unknown-scenario stale=false 
+$ /bin/bash -c . bin/fm-quota-axi-lib.sh && fm_quota_toon_to_json 
+exit 0 {
+  "schemaVersion": 5,
+  "providers": [],
+  "attention": [],
+  "exhaustion": []
+} 
+
+### empty 5 attention 5 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[2]{provider,scope,models,observed}:
+  droid,all_models,"glm-5.3-flash, glm-5.3",2026-11-11
+  cursor,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[1]{provider,scope,kind,detail,remedy}:
+  droid,core,unknown,missing,retry
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 1 none 
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=attention stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=attention stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=attention stale=true 
+$ /bin/bash -c . bin/fm-quota-axi-lib.sh && fm_quota_toon_to_json 
+exit 0 {
+  "schemaVersion": 5,
+  "providers": [
+    {
+      "provider": "droid",
+      "quotaSemantics": {
+        "status": "unknown",
+        "effectiveAvailability": []
+      }
+    }
+  ],
+  "attention": [
+    {
+      "provider": "droid",
+      "scope": "core",
+      "kind": "unknown",
+      "detail": "missing",
+      "remedy": "retry"
+    }
+  ],
+  "exhaustion": []
+} 
+
+### empty 5 attention 6 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[2]{provider,scope,models,observed}:
+  droid,all_models,"glm-5.3-flash, glm-5.3",2026-11-11
+  cursor,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[1]{provider,accountKey,scope,kind,detail,remedy}:
+  droid,default,core,unknown,missing,retry
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### healthy 6 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,accountKey,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,default,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,default,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,default,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[2]{provider,accountKey,scope,models,observed}:
+  droid,default,all_models,"glm-5.3-flash, glm-5.3",2026-11-11
+  cursor,default,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 0 claude default 
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high why=switch-to-scenario stale=false
+seat=worker scenario=gemini-fresh action=switch from=codex:gpt-5.5 to=codex:gpt-6.2-sol why=switch-to-scenario stale=false
+seat=helper scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=already-on-scenario stale=false 
+
+### pool only 6 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[2]{provider,accountKey,scope,models,observed}:
+  droid,default,all_models,"glm-5.3-flash, glm-5.3",2026-11-11
+  cursor,default,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 1 none 
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=unknown-scenario stale=false
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=unknown-scenario stale=false
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=unknown-scenario stale=false 
+$ /bin/bash -c . bin/fm-quota-axi-lib.sh && fm_quota_toon_to_json 
+exit 0 {
+  "schemaVersion": 6,
+  "providers": [],
+  "attention": [],
+  "exhaustion": []
+} 
+
+### empty 6 attention 5 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[2]{provider,accountKey,scope,models,observed}:
+  droid,default,all_models,"glm-5.3-flash, glm-5.3",2026-11-11
+  cursor,default,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[1]{provider,scope,kind,detail,remedy}:
+  droid,core,unknown,missing,retry
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### empty 6 attention 6 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[2]{provider,accountKey,scope,models,observed}:
+  droid,default,all_models,"glm-5.3-flash, glm-5.3",2026-11-11
+  cursor,default,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[1]{provider,accountKey,scope,kind,detail,remedy}:
+  droid,default,core,unknown,missing,retry
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 1 none 
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=attention stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=attention stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=attention stale=true 
+$ /bin/bash -c . bin/fm-quota-axi-lib.sh && fm_quota_toon_to_json 
+exit 0 {
+  "schemaVersion": 6,
+  "providers": [
+    {
+      "provider": "droid",
+      "accountKey": "default",
+      "quotaSemantics": {
+        "status": "unknown",
+        "effectiveAvailability": []
+      }
+    }
+  ],
+  "attention": [
+    {
+      "provider": "droid",
+      "accountKey": "default",
+      "scope": "core",
+      "kind": "unknown",
+      "detail": "missing",
+      "remedy": "retry"
+    }
+  ],
+  "exhaustion": []
+} 
+
+### short 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[2]{provider,scope,models,observed}:
+  droid,core,glm,2026-11-11
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### extra 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[1]{provider,scope,models,observed}:
+  droid,core,glm,2026-11-11
+  droid,core,glm,2026-11-11
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### missing field 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[1]{provider,scope,models,observed}:
+  droid,core,glm
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### extra field 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[1]{provider,scope,models,observed}:
+  droid,core,glm,2026-11-11,extra
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### empty field 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[1]{provider,scope,models,observed}:
+  droid,core,,2026-11-11
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### unterminated pool only 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[1]{provider,scope,models,observed}:
+  droid,core,"glm,2026-11-11
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### wrong column 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[1]{provider,scope,models,date}:
+  droid,core,glm,2026-11-11
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### keyed vs unkeyed 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[1]{provider,accountKey,scope,models,observed}:
+  droid,work,core,glm,2026-11-11
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### alias 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools: []
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### unknown after valid pool 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[1]{provider,scope,models,observed}:
+  droid,core,glm,2026-11-11
+future[0]:
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
+
+### duplicate 
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[1]{provider,scope,models,observed}:
+  droid,core,glm,2026-11-11
+modelPools[0]:
+exhaustion[0]:
+attention[0]:
+$ /bin/bash bin/fm-quota-choose.sh --snapshot .quota-lab/in.toon --candidate cursor:default --candidate claude:default 
+exit 2  error: invalid quota-axi snapshot
+$ /bin/bash bin/fm-quota-alloc.sh recommend --snapshot .quota-lab/in.toon 
+exit 0 seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true 
