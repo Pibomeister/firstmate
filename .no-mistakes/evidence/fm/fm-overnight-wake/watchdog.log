@@ -1,0 +1,117 @@
+restart-scope=second-mates bin/fm-watchdog.sh once --dry-run
+exit 0
+updated 2026-12-20T22:55:16Z, scan every 1s, mode dry-run, restart on (second mates only); scan incomplete; completed worker checks 17; last complete none
+updated 2026-12-20T22:55:16Z, scan every 1s, mode dry-run, restart on (second mates only)
+# Firstmate watchdog - DESKTOP-80NN051
+updated 2026-12-20T22:55:16Z, scan every 1s, mode dry-run, restart on (second mates only)
+STALE IF NOT UPDATED BY 2026-12-20T23:00:19Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- second-mates: AGENT-GONE, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:15Z
+- second-mates-child: AGENT-GONE, last turn 0m ago via session-lock, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:15Z
+
+## Actions since last read (2026-12-20T21:55:16Z)
+- 22:55 second-mates-child restart agent-gone dry-run
+
+## Open gaps
+- no model configured; judged symptoms are re
+exit 0
+updated 2026-12-20T22:55:16Z, scan every 1s, mode dry-run, restart on (second mates only)
+updated 2026-12-20T22:55:19Z, scan every 1s, mode dry-run, restart on (second mates only); scan incomplete; completed worker checks 9; last complete 2026-12-20T22:55:16Z
+updated 2026-12-20T22:55:20Z, scan every 1s, mode dry-run, restart on (second mates only)
+# Firstmate watchdog - DESKTOP-80NN051
+updated 2026-12-20T22:55:20Z, scan every 1s, mode dry-run, restart on (second mates only)
+STALE IF NOT UPDATED BY 2026-12-20T23:00:23Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- second-mates: AGENT-GONE, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:15Z
+- second-mates-child: AGENT-GONE, last turn 0m ago via session-lock, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:15Z
+
+## Actions since last read (2026-12-20T21:55:20Z)
+- 22:55 second-mates-child restart agent-gone dry-run
+- 22:55 second-mates restart agent-gone refused
+
+## Open ga
+1797807316	wd17978073161aba50	{run-worktree}/.verify/second-mates-child	second-mates-child	agent-gone	restart	dry-run	would restart the dead lock holder
+1797807318	wd1797807318d22e36	{run-worktree}/.verify/second-mates	second-mates	agent-gone	restart	refused	restart-scope is second-mates; a primary is never restarted
+
+restart-scope=second-mate bin/fm-watchdog.sh once --dry-run
+exit 0
+updated 2026-12-20T22:55:21Z, scan every 1s, mode dry-run, restart on (unrecognized restart-scope; restarts refused); scan incomplete; completed worker checks 2; last complete none
+updated 2026-12-20T22:55:22Z, scan every 1s, mode dry-run, restart on (unrecognized restart-scope; restarts refused)
+# Firstmate watchdog - DESKTOP-80NN051
+updated 2026-12-20T22:55:22Z, scan every 1s, mode dry-run, restart on (unrecognized restart-scope; restarts refused)
+STALE IF NOT UPDATED BY 2026-12-20T23:00:25Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- second-mate: AGENT-GONE, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:20Z
+- second-mate-child: AGENT-GONE, last turn 0m ago via session-lock, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:20Z
+
+## Actions since last read (2026-12-20T21:55:22Z)
+- 22:55 second-mate-child restart agent-gone refused
+
+## Open gaps
+- no model configured
+exit 0
+updated 2026-12-20T22:55:22Z, scan every 1s, mode dry-run, restart on (unrecognized restart-scope; restarts refused)
+updated 2026-12-20T22:55:24Z, scan every 1s, mode dry-run, restart on (unrecognized restart-scope; restarts refused); scan incomplete; completed worker checks 1; last complete 2026-12-20T22:55:22Z
+updated 2026-12-20T22:55:25Z, scan every 1s, mode dry-run, restart on (unrecognized restart-scope; restarts refused)
+# Firstmate watchdog - DESKTOP-80NN051
+updated 2026-12-20T22:55:25Z, scan every 1s, mode dry-run, restart on (unrecognized restart-scope; restarts refused)
+STALE IF NOT UPDATED BY 2026-12-20T23:00:28Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- second-mate: AGENT-GONE, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:20Z
+- second-mate-child: AGENT-GONE, last turn 0m ago via session-lock, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:20Z
+
+## Actions since last read (2026-12-20T21:55:25Z)
+- 22:55 second-mate-child restart agent-gone refused
+- 22:55 second-mate restart agent-g
+1797807322	wd1797807322dfcfbb	{run-worktree}/.verify/second-mate-child	second-mate-child	agent-gone	restart	refused	restart-scope is 'second-mate' (unrecognized; expected all or second-mates); refusing
+1797807323	wd1797807323eed65a	{run-worktree}/.verify/second-mate	second-mate	agent-gone	restart	refused	restart-scope is 'second-mate' (unrecognized; expected all or second-mates); refusing
+
+restart-scope=all bin/fm-watchdog.sh once --dry-run
+exit 0
+updated 2026-12-20T22:55:26Z, scan every 1s, mode dry-run, restart on; scan incomplete; completed worker checks 1; last complete none
+updated 2026-12-20T22:55:27Z, scan every 1s, mode dry-run, restart on
+# Firstmate watchdog - DESKTOP-80NN051
+updated 2026-12-20T22:55:27Z, scan every 1s, mode dry-run, restart on
+STALE IF NOT UPDATED BY 2026-12-20T23:00:30Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- all: AGENT-GONE, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:25Z
+- all-child: AGENT-GONE, last turn 0m ago via session-lock, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:25Z
+
+## Actions since last read (2026-12-20T21:55:27Z)
+- 22:55 all-child restart agent-gone dry-run
+
+## Open gaps
+- all-child: no recorded terminal endpoint; the pane cannot be read or typed into
+- all: loc
+exit 0
+updated 2026-12-20T22:55:27Z, scan every 1s, mode dry-run, restart on
+updated 2026-12-20T22:55:29Z, scan every 1s, mode dry-run, restart on; scan incomplete; completed worker checks 1; last complete 2026-12-20T22:55:27Z
+updated 2026-12-20T22:55:30Z, scan every 1s, mode dry-run, restart on
+# Firstmate watchdog - DESKTOP-80NN051
+updated 2026-12-20T22:55:30Z, scan every 1s, mode dry-run, restart on
+STALE IF NOT UPDATED BY 2026-12-20T23:00:33Z (watchdog may be down)
+models: none; spent 24h $0 of $1.00
+
+## Homes
+- all: AGENT-GONE, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:25Z
+- all-child: AGENT-GONE, last turn 0m ago via session-lock, owed 0, ctx unknown; captain pid 99999999 dead on an unknown terminal, moved 2026-12-20T22:55:25Z
+
+## Actions since last read (2026-12-20T21:55:30Z)
+- 22:55 all-child restart agent-gone dry-run
+- 22:55 all restart agent-gone dry-run
+
+## Open gaps
+- all-child: no recorded terminal endpoint; the pane 
+1797807327	wd17978073274aaa6d	{run-worktree}/.verify/all-child	all-child	agent-gone	restart	dry-run	would restart the dead lock holder
+1797807329	wd1797807329429e32	{run-worktree}/.verify/all	all	agent-gone	restart	dry-run	would restart the dead lock holder
+
