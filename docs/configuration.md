@@ -2359,32 +2359,31 @@ Each relaunch installs a fresh worker extension with the home's current list, so
 
 ## Launch quota floor
 
-Firstmate never launches a Claude or Codex worker on an account whose weekly or 5-hour window has less than 15% left.
+The launch quota floor (15% remaining on the weekly or 5-hour window) reroutes a Claude or Codex launch whenever another eligible account passes the floor, and dispatches the strongest eligible account above 0% with explicit disclosure when every candidate fails the floor - never queueing or pausing work on a quota floor (`AGENTS.md` section 4).
 The floor is always on and has no setting.
-It applies to fresh ship and scout spawns, relaunches, and secondmate launches, including accounts named by `--account`, `config/claude-account`, or a per-secondmate pin.
-A spawn refuses before any worker endpoint, local copy, or task record exists, and `bin/fm-control.sh <id> relaunch` refuses before it stops the running worker.
+It applies to fresh ship and scout spawns, relaunches, unpinned raw Claude launches with a `CLAUDE_CONFIG_DIR` override, and secondmate launches, including accounts named by `--account`, `config/claude-account`, or a per-secondmate pin.
+When a launch must reroute or is exhausted at 0%, a spawn refuses before any worker endpoint, local copy, or task record exists, and `bin/fm-control.sh <id> relaunch` refuses before it stops the running worker.
 
-The floor reads only the account that launch would spend, through one bounded `quota-axi --json` read.
-A listed or pinned Claude root is read on its own with `--profile-only`, `ordinary` reads the default login, an unpinned Claude launch reads firstmate's own account, and Codex reads its `codex-home` lane.
-Exactly 15% passes.
+The floor reads the account that launch would spend through one bounded `quota-axi --json` read.
+A listed or pinned Claude root (or a static raw `CLAUDE_CONFIG_DIR` override on an unpinned Claude launch) is read on its own with `--profile-only`, `ordinary` reads the default login, an unpinned Claude launch without a raw override reads firstmate's own account, and Codex reads its `codex-home` lane (matching `codex-home` or `default` on schema-6 snapshots so unrelated Codex rows stay unknown).
+An unresolvable dynamic `CLAUDE_CONFIG_DIR` override in a raw Claude command refuses fail-closed when `quota-axi` is installed.
+Exactly 15% passes silently.
 A read that fails or reports no weekly or 5-hour window is unknown quota, which keeps the account eligible under `AGENTS.md` section 4: the launch proceeds and prints a notice.
 Without `quota-axi` installed the floor does nothing.
 Other runners have no account Firstmate selects, so the floor does not read them; `backend=t3code` is skipped because its provider instance owns the account.
 
-Refusing Codex below the floor also keeps a new launch from reaching the paid credits a Codex plan falls back to once its windows run out.
+When the target account is below 15% and above 0%:
 
-A refusal prints a `quota-floor: refused` line naming the window and its percentage, then `reroute:` lines:
+- If another eligible account is at or above 15% (or unmeasured) - another declared entry in `config/claude-accounts`, or the launching account when a raw `CLAUDE_CONFIG_DIR` override was passed - the floor prints `quota-floor: refused` naming the window and its percentage, then `reroute:` lines naming the eligible targets (`--account <entry>`, dropping the raw override, or `bin/fm-supervisor-failover.sh secondmate <id>` for a secondmate) and exits nonzero so the launch reroutes.
+- If all declared accounts are below 15% and another declared account has strictly greater remaining percentage above 0%, the floor refuses and names that highest-remaining account (`--account <entry>`).
+- When every candidate fails the floor and the target already has the greatest remaining percentage above 0% (including a single `config/claude-account` pin, an unpinned launch, or Codex above 0%), the launch proceeds on that strongest eligible account and prints an explicit `notice: quota-floor: breach` disclosure on stderr (plus an advisory `reroute:` hint, and for Codex a warning that windows at 0% fall back to paid credits).
 
-- Under `config/claude-accounts`, each other declared entry at or above the floor, and each one whose quota could not be measured, as `--account <entry>`.
-  Pass it to the spawn, or run `bin/fm-control.sh <id> relaunch --account <entry>`.
-- For a secondmate, `bin/fm-supervisor-failover.sh secondmate <id>`.
-- Otherwise, another runtime or account, which `bin/fm-quota-reroute.sh suggest` can name.
+An account at 0% remaining (exhausted, with no usable runway above 0%) always refuses before launch and prints `reroute:` lines; for Codex this keeps a new launch from immediately spending paid credits once its plan windows run out.
 
 A Claude worker whose local copy or account has Claude-specific tooling, such as hooks or MCP servers, cannot be relaunched onto another runner ([agent control](agent-control.md)).
-Moving it to another declared Claude account is not a runner change, so `--account` is how the floor reroutes it.
-When no declared account is at or above the floor, keep the work queued until a window resets.
+Moving it to another declared Claude account is not a runner change, so `--account` is how the floor reroutes it, and when all declared accounts are below 15% the strongest eligible account above 0% still launches with disclosure.
 
-[`bin/fm-quota-floor-lib.sh`](../bin/fm-quota-floor-lib.sh) owns the rule, the read, and the reroute lines.
+[`bin/fm-quota-floor-lib.sh`](../bin/fm-quota-floor-lib.sh) owns the rule, the read, the disclosure, and the reroute lines.
 
 ## Worker account pin (config/claude-account, config/pi-account)
 

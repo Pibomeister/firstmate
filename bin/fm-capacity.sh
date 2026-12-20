@@ -281,6 +281,119 @@ lane_read_meta() {
   fi
 }
 
+# Tri-state tmux target probe for a running server: prints `exists`, `gone`, or
+# nothing (unknown). Absence is reported only after the pane or window
+# inventory command itself succeeds (or tmux answers definitively that the
+# session is absent); a non-zero inventory exit stays unknown.
+lane_tmux_target_state() {  # <target>
+  local target=${1:-} inv session selector rows base pane_index window_id
+  local window_index panes rc=0
+  [ -n "$target" ] || return 0
+  case "$target" in
+    %*)
+      inv=$(tmux list-panes -a -F '#{pane_id}' 2>/dev/null) || return 0
+      if printf '%s\n' "$inv" | grep -Fqx -- "$target"; then
+        echo exists
+      else
+        echo gone
+      fi
+      ;;
+    @*)
+      inv=$(tmux list-windows -a -F '#{window_id}' 2>/dev/null) || return 0
+      if printf '%s\n' "$inv" | grep -Fqx -- "$target"; then
+        echo exists
+      else
+        echo gone
+      fi
+      ;;
+    *:*:*)
+      return 0
+      ;;
+    *:*)
+      session=${target%%:*}
+      selector=${target#*:}
+      case "$session" in =*) session=${session#=} ;; esac
+      case "$selector" in =*) selector=${selector#=} ;; esac
+      [ -n "$session" ] && [ -n "$selector" ] || return 0
+      inv=$(fm_backend_tmux_window_inventory "=$session") || rc=$?
+      if [ "$rc" -eq 2 ]; then
+        echo gone
+        return 0
+      elif [ "$rc" -ne 0 ]; then
+        return 0
+      fi
+      case "$selector" in
+        @*)
+          rows=$(LC_ALL=C tmux list-windows -t "=$session" \
+            -F '#{window_id}|#{window_index}|#{window_name}' 2>/dev/null) || return 0
+          while IFS='|' read -r window_id _ _; do
+            if [ "$window_id" = "$selector" ]; then
+              echo exists
+              return 0
+            fi
+          done <<EOF_WIN
+$rows
+EOF_WIN
+          echo gone
+          return 0
+          ;;
+        *[!0-9]*) ;;
+        *)
+          rows=$(LC_ALL=C tmux list-windows -t "=$session" \
+            -F '#{window_id}|#{window_index}|#{window_name}' 2>/dev/null) || return 0
+          while IFS='|' read -r _ window_index _; do
+            if [ "$window_index" = "$selector" ]; then
+              echo exists
+              return 0
+            fi
+          done <<EOF_WIN
+$rows
+EOF_WIN
+          echo gone
+          return 0
+          ;;
+      esac
+      if printf '%s\n' "$inv" | grep -Fqx -- "$selector"; then
+        echo exists
+        return 0
+      fi
+      case "$selector" in
+        *.*)
+          base=${selector%.*}
+          pane_index=${selector##*.}
+          [ -n "$base" ] && [ -n "$pane_index" ] || { echo gone; return 0; }
+          case "$base" in *[!0-9]*) echo gone; return 0 ;; esac
+          case "$pane_index" in *[!0-9]*) echo gone; return 0 ;; esac
+          rows=$(LC_ALL=C tmux list-windows -t "=$session" \
+            -F '#{window_id}|#{window_index}|#{window_name}' 2>/dev/null) || return 0
+          window_id=''
+          while IFS='|' read -r window_id window_index _; do
+            if [ "$window_index" = "$base" ]; then
+              break
+            fi
+            window_id=''
+          done <<EOF_WIN
+$rows
+EOF_WIN
+          if [ -z "$window_id" ]; then
+            echo gone
+            return 0
+          fi
+          panes=$(tmux list-panes -t "$window_id" -F '#{pane_index}' 2>/dev/null) || return 0
+          if printf '%s\n' "$panes" | grep -Fqx -- "$pane_index"; then
+            echo exists
+          else
+            echo gone
+          fi
+          ;;
+        *)
+          echo gone
+          ;;
+      esac
+      ;;
+  esac
+}
+
 # shellcheck disable=SC2329 # Invoked through fm_run_timed_fn.
 lane_terminal_batch() {  # <rows>: one `<id> <backend> <target> [tmux-socket]` per line
   local id backend target socket orca_ids='' orca_rows='' handle verdict session
@@ -297,11 +410,10 @@ lane_terminal_batch() {  # <rows>: one `<id> <backend> <target> [tmux-socket]` p
         continue
       fi
       if tmux list-sessions >/dev/null 2>&1; then
-        if fm_backend_tmux_target_exists "$target" >/dev/null 2>&1; then
-          echo "$id exists"
-        else
-          echo "$id gone"
-        fi
+        case "$(lane_tmux_target_state "$target")" in
+          exists) echo "$id exists" ;;
+          gone) echo "$id gone" ;;
+        esac
       elif [ -n "$socket" ]; then
         case "$(fm_backend_tmux_window_inventory "${target%%:*}" >/dev/null 2>&1; echo "$?")" in
           2) echo "$id gone" ;;

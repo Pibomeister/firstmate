@@ -662,10 +662,15 @@
 #   list, --account refuses and nothing else changes. docs/configuration.md
 #   "Several Claude accounts" owns the contract.
 # Launch quota floor:
-#   A Claude or Codex launch, including a relaunch and a secondmate, refuses
-#   before any endpoint, worktree, or record exists when the account it would
-#   spend has under 15% of its weekly or 5-hour window left, and names the
-#   reroute. bin/fm-quota-floor-lib.sh owns the rule; T3 Code is skipped.
+#   A Claude or Codex launch, including a relaunch, a raw CLAUDE_CONFIG_DIR
+#   override, and a secondmate, checks the account it would spend before any
+#   endpoint, worktree, or record exists: when under 15% of its weekly or 5-hour
+#   window, it reroutes to any eligible account at or above 15% (or with greater
+#   remaining runway above 0% when all declared accounts are under 15%), and
+#   when every candidate fails the floor dispatches the strongest eligible
+#   account above 0% with disclosure rather than pausing on a floor. An
+#   exhausted (0%) account refuses. bin/fm-quota-floor-lib.sh owns the rule;
+#   T3 Code is skipped.
 # Per-secondmate omp profile (config/secondmate-accounts/<id>/omp-profile):
 #   Opt-in, and read only for a local secondmate's own omp agent;
 #   bin/fm-omp-profile-lib.sh owns the file and its refusals. A pinned launch
@@ -4499,7 +4504,7 @@ fi
 # worktree, or record exists. T3's provider instance owns its account, so no
 # read here would measure the account that launch spends.
 if [ "$BACKEND" != t3code ]; then
-  fm_quota_floor_check "$HARNESS" "$WORKER_ACCOUNT_DECLARED" "$WORKER_ACCOUNT_ROOT" "$CONFIG" "$KIND" "$ID" || exit 1
+  fm_quota_floor_check "$HARNESS" "$WORKER_ACCOUNT_DECLARED" "$WORKER_ACCOUNT_ROOT" "$CONFIG" "$KIND" "$ID" "$RAW_COMMAND" || exit 1
 fi
 if [ -n "$WORKER_ACCOUNT" ] && [ "$HARNESS" = claude ]; then
   if [ -n "$WORKER_ACCOUNT_ROOT" ]; then

@@ -2028,6 +2028,34 @@ test_quota_floor_refuses_the_recorded_account_before_stop_and_reroutes_by_accoun
   pass "fm-control relaunch: the quota floor refuses an exhausted recorded account before stop, and --account reroutes a tooled Claude task"
 }
 
+
+test_quota_floor_relaunch_dispatches_strongest_eligible_when_all_accounts_below_floor() {
+  local dir out rc id=rl-floor-all-low
+  dir=$(new_case floor-all-low "$id")
+  add_listed_task "$dir" "$id" "$dir/first"
+  printf '%s\n' "$dir/first" "$dir/second" > "$dir/home/config/claude-accounts"
+  make_floor_quota_fake "$dir"
+  floor_quota "$dir/first" 4
+  floor_quota "$dir/second" 10
+  cp "$dir/home/state/$id.meta" "$dir/meta-before"
+
+  # All declared accounts are below 15%, but second (10%) has greater remaining above 0% than first (4%):
+  # refuse first before stop and point to --account second.
+  out=$(FM_QUOTA_FLOOR_BIN="$dir/fakebin/quota-axi" run_control "$dir" "$id" relaunch --note "all below floor"); rc=$?
+  expect_code 1 "$rc" "relaunch onto 4% when another declared account has 10% must refuse before stop: $out"
+  assert_contains "$out" "quota-floor: refused claude account $dir/first: seven_day at 4% (under 15%)" "refusal names window"
+  assert_contains "$out" "reroute: --account $dir/second" "refusal names strongest remaining declared account"
+  cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "refusal must leave task record untouched"
+
+  # Relaunching onto second (10%, greatest remaining above 0%) dispatches with explicit disclosure instead of blocking.
+  out=$(FM_QUOTA_FLOOR_BIN="$dir/fakebin/quota-axi" run_control "$dir" "$id" relaunch --account "$dir/second" --note "strongest below floor"); rc=$?
+  expect_code 0 "$rc" "relaunch onto strongest eligible account below 15% must dispatch with disclosure: $out"
+  assert_contains "$out" "notice: quota-floor: breach on claude account $dir/second: seven_day at 10% (under 15%)" \
+    "the floor breach must be disclosed"
+  [ "$(meta_field "$dir" "$id" account)" = "$dir/second" ] || fail "rerouted record should name second"
+  pass "fm-control relaunch: when all declared accounts are below 15%, relaunch reroutes to the greatest usable runway above 0% and dispatches it with disclosure"
+}
+
 test_account_list_relaunch_refusals_happen_before_stop() {
   local dir out rc id=rl-list-refuse case_name recorded flag needle
   for case_name in undeclared newline signed-out unrecorded removed wrong-harness; do
@@ -5411,6 +5439,7 @@ test_account_list_relaunch_reuses_the_recorded_account
 test_account_list_relaunch_moves_only_on_explicit_account
 test_account_list_relaunch_refusals_happen_before_stop
 test_quota_floor_refuses_the_recorded_account_before_stop_and_reroutes_by_account
+test_quota_floor_relaunch_dispatches_strongest_eligible_when_all_accounts_below_floor
 test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
 test_secondmate_provider_failover_moves_to_a_declared_account_for_one_launch
 test_pi_exclude_tools_follow_the_relaunch

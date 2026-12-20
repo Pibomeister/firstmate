@@ -854,6 +854,28 @@ SH
   pass "definite absence frees a lane; an unreadable or mismatched endpoint keeps it"
 }
 
+test_tmux_list_panes_failure_is_unknown_never_gone() {
+  local home fakebin out rc
+  home=$(make_home panefail 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-panefail" 0.50 60 8 20971520)
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-sessions) printf 'fm: 1 windows\n'; exit 0 ;;
+  list-panes) exit 42 ;;
+  *) exit 42 ;;
+esac
+SH
+  chmod +x "$fakebin/tmux"
+  printf '1\n' > "$home/config/lane-capacity"
+  write_lane "$home" ship-pane-err 10800 10800 'window=%2'
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a tmux lane whose list-panes exits 42 must keep its place: $out"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" ' not_live=0' "a non-zero list-panes exit must never mark a lane gone: $out"
+  pass "a failing tmux list-panes after a healthy list-sessions keeps the lane's place"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit 0
@@ -877,6 +899,7 @@ test_idle_and_gone_lanes_hold_no_place
 test_new_remote_or_unanswered_lanes_keep_their_place
 test_probe_failure_is_unknown_never_gone
 test_definite_absence_frees_but_identity_mismatch_keeps
+test_tmux_list_panes_failure_is_unknown_never_gone
 test_finished_lanes_release_their_place
 test_spawn_gate_uses_one_load_ceiling
 test_spawn_gate_follows_load_relief_levels

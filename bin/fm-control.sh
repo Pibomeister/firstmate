@@ -133,11 +133,15 @@
 #              Moving a Claude task onto another harness is refused when
 #              bin/fm-quota-reroute.sh claude-tooling reports a signal, and
 #              when that check cannot complete; there is no override.
-#              The launch quota floor (bin/fm-quota-floor-lib.sh) also refuses
-#              here, before the old agent stops, when the replacement's account
-#              has under 15% of its weekly or 5-hour window left. A tooled
-#              Claude task reroutes with --account <entry>, which is not a
-#              harness change.
+#              The launch quota floor (bin/fm-quota-floor-lib.sh) also checks
+#              the replacement's account here before the old agent stops: when
+#              under 15% of its weekly or 5-hour window, it refuses and names
+#              the reroute whenever an eligible account passes the floor (or has
+#              greater remaining runway above 0%), or when exhausted (0%); when
+#              all candidates are below 15% and the target has the greatest
+#              remaining above 0%, it dispatches with disclosure rather than
+#              blocking. A tooled Claude task reroutes with --account <entry>,
+#              which is not a harness change.
 #              A backlog item that cannot take a replacement worker also
 #              refuses before the old agent stops; a held In-flight item is
 #              admitted and keeps its hold (bin/fm-backlog-transition-lib.sh

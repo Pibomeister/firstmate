@@ -200,8 +200,8 @@ orca_pick_terminal() {  # <captain-json> -> handle\\tlastOutputAt\\tdraft; 2 = e
       (.result.terminals // .result.items // .terminals // .items // [])
       | if type=="array" then . else [] end;
     def row:
-      [(.id // .handle // .terminal // ""), (.title // .name // ""), (.lastOutputAt // .last_output_at // .updatedAt // ""), (.draft // "")] | @tsv;
-    (terms | if $h != "" then map(select((.id // .handle // .terminal) == $h)) else . end)
+      [(.handle // .id // .terminal // ""), (.title // .name // ""), (.lastOutputAt // .last_output_at // .updatedAt // ""), (.draft // "")] | @tsv;
+    (terms | if $h != "" then map(select(.handle == $h or .id == $h or .terminal == $h)) else . end)
     | if $t != "" and $h == "" then map(select((.title // .name // "") | test($t))) else . end
     | .[0] | if . then row else empty end
   '
@@ -501,7 +501,7 @@ target_is_live_owner() {  # <target>
   local row
   [ -n "${PASS_OWNER_HOME:-}" ] || return 0
   row=$(locate_captain "$PASS_OWNER_HOME")
-  [ "${row%%$'\t'*}" = held ] && [ "${row#*$'\t'}" = "$1" ]
+  [ "${row%%$'\t'*}" = held ] && [ "${row#*$'\t'}" = "${PASS_OWNER_HANDLE:-$1}" ]
 }
 
 # bin/fm-ready-pr-discovery.sh --json for the captain home. Fails when the
@@ -749,11 +749,13 @@ process_captain() {  # <captain-json> [force]
   # An Orca captain with a home is whoever holds that home's lock now, never
   # the configured handle or title: a successor often leaves the old pane open.
   PASS_OWNER_HOME=''
+  PASS_OWNER_HANDLE=''
   if [ "$backend" = orca ] && [ -n "$fmhome" ]; then
     row=$(locate_captain "$fmhome")
     if [ "${row%%$'\t'*}" = held ] && [ "${row#*$'\t'}" != none ]; then
       cap=$(printf '%s' "$cap" | jq -c --arg h "${row#*$'\t'}" '.handle = $h | del(.title)')
       PASS_OWNER_HOME=$fmhome
+      PASS_OWNER_HANDLE=${row#*$'\t'}
     else
       decision=$(jq -nc --arg s "${row%%$'\t'*}" \
         '{event:"captain_unknown",severity:"medium",reason:("captain home lock is " + $s + "; endpoint unknown, nothing typed"),should_send:false}')
@@ -995,7 +997,7 @@ process_captain() {  # <captain-json> [force]
 merge_ready_pass() {  # <id> <owner> <fm_home> <min> <dialog> <composer> <backend> <target> <session> <idle> <sent> <captain-json>
   local id=$1 owner=$2 home=$3 min=$4 dialog=$5 composer=$6 backend=$7 target=$8 session=$9
   local idle=${10} sent=${11} cap=${12}
-  local json rows old new now key pr entry first nudged due='' due_prs='' extra decision summary pre=''
+  local json rows old new now key pr entry first nudged due='' due_prs='' extra decision summary pre='' row='' obs_ok=1
   [ -n "$home" ] && [ "$min" -gt 0 ] || return 0
   json=$(ready_discovery_json "$home") || return 0
   printf '%s' "$json" | jq -e '.runs | type == "array"' >/dev/null 2>&1 || return 0
@@ -1032,8 +1034,42 @@ merge_ready_pass() {  # <id> <owner> <fm_home> <min> <dialog> <composer> <backen
 
   if [ -n "$due" ] && [ "$sent" != 1 ]; then
     summary="merge-ready $due_prs"
+    obs_ok=1
+    # Re-read and reclassify immediately before typing: ready-PR discovery can
+    # take up to 90s, during which a modal or user draft can appear.
+    if [ "$backend" != fixture ]; then
+      if ! observe_live "$cap" 0; then
+        obs_ok=0
+        if [ -n "${OBS_INCOMPLETE:-}" ]; then
+          decision=$(jq -nc '{event:"skip_enumeration_incomplete",severity:"medium",reason:"merge-ready prompt held: terminal list truncated; captain pane presence unknown",should_send:false}')
+        else
+          decision=$(jq -nc '{event:"skip_pane_missing",severity:"medium",reason:"merge-ready prompt held: captain pane not found",should_send:false}')
+        fi
+        due=''
+      elif [ -z "${OBS_SCREEN:-}" ]; then
+        obs_ok=0
+        decision=$(jq -nc '{event:"skip_read_failed",severity:"medium",reason:"merge-ready prompt held: pane read failed",should_send:false}')
+        due=''
+      else
+        target=${OBS_TARGET:-$target}
+        [ -z "${OBS_SESSION:-}" ] || session=$OBS_SESSION
+        dialog=${OBS_DIALOG:-}
+        composer=${OBS_COMPOSER:-}
+        if [ -z "$dialog" ] && [ -z "$composer" ]; then
+          row=$(classify_screen "${OBS_SCREEN:-}")
+          dialog=${row%%$'\t'*}
+          composer=${row#*$'\t'}
+        fi
+        if [ -n "${OBS_DRAFT:-}" ]; then
+          composer=pending
+        fi
+        [ -n "$composer" ] || composer=unknown
+      fi
+    fi
     extra=$(jq -nc --arg pr "$due_prs" --arg t "$target" --arg b "$backend" '{pr:$pr, target:$t, backend:$b}')
-    if [ -n "$dialog" ]; then
+    if [ "$obs_ok" = 0 ]; then
+      :
+    elif [ -n "$dialog" ]; then
       decision=$(jq -nc --arg d "$dialog" '{event:"blocker",severity:"medium",reason:("merge-ready prompt held: modal visible: " + $d),should_send:false}')
       due=''
     elif [ "$composer" = pending ]; then
@@ -1045,10 +1081,11 @@ merge_ready_pass() {  # <id> <owner> <fm_home> <min> <dialog> <composer> <backen
     else
       decision=$(jq -nc --argjson m "$min" '{event:"merge_ready_wait",severity:"info",reason:("merge-ready PR unmerged for " + ($m|tostring) + "m; asking to dispatch the merge or record why"),should_send:true,prompt:"merge"}')
       if cfg_mode_is_act; then
-        # Pre-send view, from this pass's reading: a settle that never sees
+        # Pre-send view, from this pass's fresh reading: a settle that never sees
         # past it leaves the merge prompt unacknowledged.
         pre=$(fm_nudge_fingerprint "$(last_output_sig "${OBS_SCREEN:-}" "${OBS_LAST_AT:-}")" "${OBS_HB:-}" "${OBS_COMMIT:-}")
         if send_fixed_prompt merge "$backend" "$target" "$session"; then
+          write_captain_state "$id" "$(jq -nc --argjson now "$(fm_nudge_now)" '{last_nudge_epoch:$now}')"
           store_post_send_fingerprint "$id" "$cap" "$pre"
         else
           decision=$(jq -nc '{event:"blocker",severity:"medium",reason:"merge-ready prompt send failed",should_send:false}')

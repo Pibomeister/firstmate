@@ -1134,6 +1134,157 @@ test_orca_nudges_idle_codex_0162() {
   pass "fm-captain-nudge: idle Codex 0.162.1 receives the fixed prompt and Enter"
 }
 
+test_once_merge_ready_rereads_composer_after_discovery() {
+  local home cap fm ready bin now=2000000000
+  fm="$TMP_ROOT/mr-reread-fm"
+  mkdir -p "$fm/state"
+  ready="$TMP_ROOT/mr-reread-ready.json"
+  bin="$TMP_ROOT/mr-reread-bin"
+  mkdir -p "$bin"
+  cat > "$bin/orca" <<SH
+#!/bin/sh
+case "\$1 \$2" in
+  "terminal list")
+    printf '%s\n' '{"result":{"terminals":[{"id":"term_mr","title":"captain-mr","lastOutputAt":'$(( (now - 10 * 60) * 1000 ))'}]}}'
+    ;;
+  "terminal read")
+    if [ -f "$TMP_ROOT/mr-reread-draft.flag" ]; then
+      printf '%s\n' '{"result":{"terminal":{"tail":"❯ ","draft":"hold on I am typing"}}}'
+    else
+      printf '%s\n' '{"result":{"terminal":{"tail":"❯ ","draft":""}}}'
+    fi
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$bin/orca"
+  cat > "$bin/locate" <<'SH'
+#!/bin/sh
+printf 'CAPTAIN v1 pid=4242 handle=term_mr state=held\n'
+SH
+  chmod +x "$bin/locate"
+  cat > "$bin/ready" <<SH
+#!/bin/sh
+[ -f "$TMP_ROOT/mr-reread-arm-draft" ] && : > "$TMP_ROOT/mr-reread-draft.flag"
+cat '$ready'
+SH
+  chmod +x "$bin/ready"
+  cap=$(jq -nc --arg fm "$fm" \
+    '{id:"alpha", owner:"firstmate", backend:"orca", handle:"term_mr", fm_home:$fm, idle_min:15, merge_ready_min:15, open_work:{repos:[]}}')
+  home=$(write_home mr-reread "[$cap]")
+  jq -nc '{schema:"fm-ready-pr-discovery.v1", runs:[{repo:"firstmate", branch:"fm/a", pr:"https://github.com/o/r/pull/99", head:"deadbeef", run_id:"run-99", kind:"ci-ready", gate:"-"}], unreadable:[]}' > "$ready"
+
+  # Pass 1: record first-seen timestamp for the merge-ready PR.
+  rm -f "$TMP_ROOT/mr-reread-arm-draft" "$TMP_ROOT/mr-reread-draft.flag"
+  PATH="$bin:$PATH" FM_ORCA_CLI_CACHE=0 FM_NUDGE_LOCATE_BIN="$bin/locate" FM_NUDGE_READY_PR_BIN="$bin/ready" \
+    FM_NUDGE_NOW=$now run_once "$home"
+  [ ! -s "$home/send.log" ] || fail "fresh merge-ready PR must not send yet: $(cat "$home/send.log")"
+
+  # Pass 2: 16 minutes later; composer starts empty, then a draft appears during discovery.
+  : > "$TMP_ROOT/mr-reread-arm-draft"
+  PATH="$bin:$PATH" FM_ORCA_CLI_CACHE=0 FM_NUDGE_LOCATE_BIN="$bin/locate" FM_NUDGE_READY_PR_BIN="$bin/ready" \
+    FM_NUDGE_NOW=$((now + 16 * 60)) run_once "$home"
+  assert_equals skipped_input_not_empty "$(last_event "$home")" \
+    "a draft appearing during ready-PR discovery must skip the merge prompt, not send over stale state"
+  [ ! -s "$home/send.log" ] || fail "merge prompt must not send when a draft appeared during discovery: $(cat "$home/send.log")"
+  jq -e '.merge_ready["run-99@deadbeef"].nudged == false' "$home/state/captains/alpha.json" >/dev/null \
+    || fail "a held merge prompt must not be marked nudged: $(cat "$home/state/captains/alpha.json")"
+  pass "fm-captain-nudge: merge-ready pass re-reads and reclassifies the composer after discovery"
+}
+
+test_once_merge_ready_first_wake_sets_last_nudge_epoch_for_enter_recovery() {
+  local home cap fm ready bin now=2000000000 st
+  fm="$TMP_ROOT/mr-enter-fm"
+  mkdir -p "$fm/state"
+  ready="$TMP_ROOT/mr-enter-ready.json"
+  bin="$TMP_ROOT/mr-enter-ready.sh"
+  printf '#!/bin/sh\ncat %s\n' "$ready" > "$bin"
+  chmod +x "$bin"
+  cap=$(fixture_captain 5 false "" empty "❯ " $((now - 5 * 60)) | jq -c --arg fm "$fm" '.fm_home=$fm | .merge_ready_min=15')
+  home=$(write_home mr-enter "[$cap]")
+  jq -nc '{schema:"fm-ready-pr-discovery.v1", runs:[{repo:"firstmate", branch:"fm/b", pr:"https://github.com/o/r/pull/55", head:"cafebabe", run_id:"run-55", kind:"ci-ready", gate:"-"}], unreadable:[]}' > "$ready"
+
+  FM_NUDGE_READY_PR_BIN="$bin" FM_NUDGE_NOW=$now run_once "$home"
+  [ ! -s "$home/send.log" ] || fail "fresh merge-ready PR must not send yet"
+
+  FM_NUDGE_READY_PR_BIN="$bin" FM_NUDGE_NOW=$((now + 16 * 60)) run_once "$home"
+  assert_equals merge_ready_wait "$(last_event "$home")" "overdue merge-ready PR sends first wake"
+  st=$(cat "$home/state/captains/alpha.json")
+  printf '%s' "$st" | jq -e --argjson t "$((now + 16 * 60))" '.last_nudge_epoch == $t' >/dev/null \
+    || fail "first-wake merge nudge must record last_nudge_epoch for Enter recovery: $st"
+
+  # Next pass: the merge prompt is still sitting unsent in the composer.
+  cap=$(fixture_captain 6 false "" pending "› $MERGE" $((now + 11 * 60)) | jq -c --arg fm "$fm" '.fm_home=$fm | .merge_ready_min=15')
+  write_home mr-enter "[$cap]" >/dev/null
+  : > "$home/send.log"
+  FM_NUDGE_READY_PR_BIN="$bin" FM_NUDGE_NOW=$((now + 17 * 60)) run_once "$home"
+  assert_equals nudge "$(last_event "$home")" "unsent first-wake merge prompt must trigger Enter-only recovery"
+  grep -q $'\t<Enter>$' "$home/send.log" || fail "Enter recovery must submit the unsent merge prompt: $(cat "$home/send.log")"
+  pass "fm-captain-nudge: first-wake merge nudge sets last_nudge_epoch so Enter recovery submits an unsent draft"
+}
+
+test_once_matches_held_owner_by_id_or_handle() {
+  local home now=2000000000 bin="$TMP_ROOT/id-handle-bin"
+  mkdir -p "$bin"
+  cat > "$bin/orca" <<SH
+#!/bin/sh
+case "\$1 \$2" in
+  "terminal list")
+    printf '%s\n' '{"result":{"terminals":[{"id":"id_stale","handle":"term_stale","title":"captain-a","lastOutputAt":$(( (now - 30 * 60) * 1000 ))},{"id":"id_live","handle":"term_live","title":"captain-a","lastOutputAt":$(( (now - 30 * 60) * 1000 ))}]}}'
+    ;;
+  "terminal read")
+    t=''
+    while [ "\$#" -gt 0 ]; do [ "\$1" = --terminal ] && t=\$2; shift; done
+    printf '%s\n' "\$t" >> "\$FAKE_ORCA_LOG"
+    if [ -n "\${FAKE_ORCA_DRAFT:-}" ]; then
+      printf '{"result":{"terminal":{"tail":"❯ ","draft":"%s"}}}\n' "\$FAKE_ORCA_DRAFT"
+    else
+      printf '%s\n' '{"result":{"terminal":{"tail":"❯ ","draft":""}}}'
+    fi
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$bin/orca"
+  write_locate_bin "$bin"
+
+  # Case 1: lock owner reports handle=term_live while Orca terminal has id=id_live, handle=term_live.
+  # When a user draft is present, the held owner must be matched and skipped (not skip_pane_missing).
+  home=$(orca_captain_home owner-by-handle-draft)
+  printf 'CAPTAIN v1 pid=4242 handle=term_live state=held\n' > "$home/locate.lines"
+  : > "$home/locate.count"
+  PATH="$bin:$PATH" FM_ORCA_CLI_CACHE=0 FM_NUDGE_LOCATE_BIN="$bin/locate" FM_NUDGE_READY_PR_BIN=/nonexistent \
+    FAKE_LOCATE_LINES="$home/locate.lines" FAKE_LOCATE_COUNT="$home/locate.count" FAKE_ORCA_LOG="$home/orca.log" \
+    FAKE_ORCA_DRAFT="user typing" FM_NUDGE_NOW=$now run_once "$home"
+  assert_equals skipped_input_not_empty "$(last_event "$home")" \
+    "held owner matched by handle (distinct from id) must be observed and skipped on draft, not skip_pane_missing"
+  [ "$(sort -u "$home/orca.log")" = term_live ] || fail "must observe term_live: $(cat "$home/orca.log")"
+  [ ! -s "$home/send.log" ] || fail "must not send over draft"
+
+  # Case 2: empty composer -> matched by handle and nudged cleanly, passing target_is_live_owner.
+  home=$(orca_captain_home owner-by-handle-send)
+  printf 'CAPTAIN v1 pid=4242 handle=term_live state=held\n' > "$home/locate.lines"
+  : > "$home/locate.count"
+  PATH="$bin:$PATH" FM_ORCA_CLI_CACHE=0 FM_NUDGE_LOCATE_BIN="$bin/locate" FM_NUDGE_READY_PR_BIN=/nonexistent \
+    FAKE_LOCATE_LINES="$home/locate.lines" FAKE_LOCATE_COUNT="$home/locate.count" FAKE_ORCA_LOG="$home/orca.log" \
+    FM_NUDGE_NOW=$now run_once "$home"
+  assert_equals nudge "$(last_event "$home")" \
+    "held owner matched by handle (distinct from id) must be nudged when idle and empty"
+  [ "$(cut -f2 "$home/send.log")" = term_live ] || fail "must send to term_live: $(cat "$home/send.log")"
+
+  # Case 3: lock owner reports handle=id_live (matches .id while .handle is term_live).
+  home=$(orca_captain_home owner-by-id-send)
+  printf 'CAPTAIN v1 pid=4242 handle=id_live state=held\n' > "$home/locate.lines"
+  : > "$home/locate.count"
+  PATH="$bin:$PATH" FM_ORCA_CLI_CACHE=0 FM_NUDGE_LOCATE_BIN="$bin/locate" FM_NUDGE_READY_PR_BIN=/nonexistent \
+    FAKE_LOCATE_LINES="$home/locate.lines" FAKE_LOCATE_COUNT="$home/locate.count" FAKE_ORCA_LOG="$home/orca.log" \
+    FM_NUDGE_NOW=$now run_once "$home"
+  assert_equals nudge "$(last_event "$home")" \
+    "held owner matched by id (distinct from handle) must be nudged and pass live-owner check"
+  [ "$(cut -f2 "$home/send.log")" = term_live ] || fail "must send using terminal handle term_live: $(cat "$home/send.log")"
+  pass "fm-captain-nudge: held Orca owner matches by terminal id or handle"
+}
+
 fm_test_run \
   test_help_and_usage \
   test_decide_nudge_happy_path \
@@ -1180,4 +1331,7 @@ fm_test_run \
   test_orca_nudges_idle_codex_0162 \
   test_herdr_dead_pin_follows_the_homes_live_captain_handle \
   test_a_forced_pane_read_failure_never_follows_the_live_handle \
-  test_orca_enter_only_survives_orca_14310_empty_text_refusal
+  test_orca_enter_only_survives_orca_14310_empty_text_refusal \
+  test_once_merge_ready_rereads_composer_after_discovery \
+  test_once_merge_ready_first_wake_sets_last_nudge_epoch_for_enter_recovery \
+  test_once_matches_held_owner_by_id_or_handle
