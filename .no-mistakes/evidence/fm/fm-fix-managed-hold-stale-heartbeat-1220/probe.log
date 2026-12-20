@@ -1,0 +1,9 @@
+before stop: lab pane ready
+private tmux server 740842 suspended
+capture exit=124 bytes=0
+declared waitawaiting externalexternalconfirm the wait still holds{run-worktree}/.test544/fm-lab.UqFik2/state/a.status
+state: unknown · source: none · backend unreachable (tmux endpoint probe timed out after 1s)
+elapsed 5 seconds
+after resume: lab pane ready
+state: unknown · source: pane · harness state unavailable (unknown missing)
+delayed exit after real crew output: bytes=0 elapsed=2s

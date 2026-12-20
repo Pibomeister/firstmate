@@ -1,0 +1,4 @@
+real tmux windows: fm-a
+none exit after 0s: relaunchable/missing kill=0
+delay exit after 2s: skipped/unreadable kill=0
+delaying return after backend wrote verdict

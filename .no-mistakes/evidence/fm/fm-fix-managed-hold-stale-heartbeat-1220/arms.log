@@ -1,0 +1,17 @@
+managed-hold-fresh-stale
+watcher: attached pid=740020 (beacon 10s)
+check: rearm-resurface
+1797800830	1	check	fixture-fresh-stale	check: fixture fresh-arm wake
+managed-hold-stale-beacon
+watcher: attached pid=734806 (beacon 0s)
+check: rearm-resurface
+1797800819	1	check	fixture-stale-beacon	check: fixture stale-beacon wake
+managed-hold-successor
+watcher: attached pid=746329 (beacon 0s)
+check: rearm-resurface
+1797800844	1	check	fixture-delivered	check: fixture delivered wake
+1797800847	2	check	fixture-newer	check: fixture newer wake
+managed-hold-unsequenced
+watcher: attached pid=741523 (beacon 0s)
+check: rearm-resurface
+truncated-row

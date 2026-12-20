@@ -1,0 +1,9 @@
+stale-refusal-ancient
+watcher: FAILED - watcher cycle exited 1 without an actionable reason
+stale-refusal-grok
+watcher: FAILED - watcher cycle exited 1 without an actionable reason
+watcher: attached pid=730650 (beacon 1s)
+check: rearm-resurface
+stale-refusal-missing
+watcher: already running pid 733046
+watcher: FAILED - cycle ended without an actionable reason
