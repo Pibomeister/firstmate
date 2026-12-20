@@ -715,21 +715,17 @@ if [ "$RELEASE" = 1 ] && { [ -n "$FORCE" ] || [ "$LEGACY_RECORD_GIVEN" = 1 ]; };
   echo "error: invalid teardown request: --release cannot be combined with --force or --legacy-record" >&2
   exit 2
 fi
-TEARDOWN_NO_KILL=0
 if [ "$NO_KILL_FLAG" = 1 ]; then
   TEARDOWN_NO_KILL=1
 else
-  case "${FM_TEARDOWN_NO_KILL:-}" in
-    ''|0) TEARDOWN_NO_KILL=0 ;;
+  case "${FM_TEARDOWN_NO_KILL-0}" in
+    0) TEARDOWN_NO_KILL=0 ;;
     1) TEARDOWN_NO_KILL=1 ;;
     *)
       echo "error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got \"${FM_TEARDOWN_NO_KILL}\"); pass --no-kill or set FM_TEARDOWN_NO_KILL=1 to spare leaked processes, or unset it for the default reap" >&2
       exit 2
       ;;
   esac
-fi
-if [ "$TEARDOWN_NO_KILL" = 1 ]; then
-  echo "teardown: no-kill mode enabled for $ID; leaked worktree/tasktmp processes will be reported but not signalled" >&2
 fi
 fm_backlog_directory_present "$STATE" "state directory" || {
   echo "error: teardown refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
