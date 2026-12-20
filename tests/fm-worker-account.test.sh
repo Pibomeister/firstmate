@@ -550,7 +550,7 @@ test_quota_floor_refuses_a_listed_account_under_15_percent_and_names_the_reroute
   assert_contains "$out" "reroute: --account $CASE/second (lowest weekly or 5-hour window 15%)" \
     "an account at exactly 15% is a reroute target"
   assert_contains "$out" "reroute: --account $CASE/fourth (quota not measured)" \
-    "an unmeasured account stays eligible and is named as such"
+    "an unmeasured account stays eligible and is named as an advisory hint"
   assert_not_contains "$out" "--account $CASE/third" "an account whose 5-hour window is under 15% is no reroute target"
   assert_grep "claude 1 $CASE/first unset" "$CASE/quota-reads" \
     "the floor must read the listed account's own root, with no stray snapshot answering for it"
@@ -588,6 +588,35 @@ test_quota_floor_dispatches_strongest_eligible_with_disclosure_when_all_accounts
   expect_code 1 "$rc" "an exhausted account (0% remaining, no usable runway above 0%) must refuse: $out"
   assert_refused_before_launch acct-floor-zero "$out" "quota-floor: refused claude account $CASE/first: seven_day at 0% (exhausted"
   pass "when all declared accounts are below 15%, the quota floor reroutes to the greatest usable runway above 0% and dispatches it with disclosure"
+}
+
+test_quota_floor_never_refuses_a_below_floor_launch_in_favor_of_an_unmeasured_account() {
+  local out rc
+  new_case quota-unmeasured-peer claude
+  make_quota_fake
+  signed_in_claude_root "$CASE/first"
+  signed_in_claude_root "$CASE/broken"
+  printf '%s\n' "$CASE/first" "$CASE/broken" > "$HOME_DIR/config/claude-accounts"
+  quota_snapshot claude 12 90 > "$CASE/first/quota.json"
+  out=$(floor_spawn_ship acct-floor-unmeasured-peer --account "$CASE/first"); rc=$?
+  expect_code 0 "$rc" "a 12% account must dispatch with disclosure when the only other account cannot be measured: $out"
+  assert_contains "$out" "notice: quota-floor: breach on claude account $CASE/first: seven_day at 12% (under 15%)" \
+    "the below-floor dispatch must disclose the breach"
+  assert_contains "$out" "reroute: --account $CASE/broken (quota not measured)" \
+    "the unmeasured account is named only as an advisory hint"
+  assert_contains "$out" "account=$CASE/first" "the launch should use the measured account"
+
+  new_case quota-unmeasured-ambient claude
+  make_quota_fake
+  signed_in_claude_root "$CASE/first"
+  quota_snapshot claude 12 90 > "$CASE/first/quota.json"
+  out=$(floor_spawn_ship acct-floor-unmeasured-raw --harness "CLAUDE_CONFIG_DIR=$CASE/first claude --print raw"); rc=$?
+  expect_code 0 "$rc" "a 12% raw override must dispatch with disclosure when the launching account cannot be measured: $out"
+  assert_contains "$out" "notice: quota-floor: breach on claude account $CASE/first: seven_day at 12% (under 15%)" \
+    "the raw below-floor dispatch must disclose the breach"
+  assert_contains "$out" "reroute: drop the raw CLAUDE_CONFIG_DIR override to use the launching account (quota not measured)" \
+    "the unmeasured launching account is named only as an advisory hint"
+  pass "an unmeasured account never blocks a known below-floor launch; it is only an advisory hint"
 }
 
 test_quota_floor_reads_the_5_hour_window_of_a_pinned_account() {
@@ -759,6 +788,7 @@ test_quota_floor_refuses_a_listed_account_under_15_percent_and_names_the_reroute
 test_quota_floor_dispatches_strongest_eligible_with_disclosure_when_all_accounts_below_floor
 test_quota_floor_reads_the_5_hour_window_of_a_pinned_account
 test_quota_floor_launches_when_quota_cannot_be_measured
+test_quota_floor_never_refuses_a_below_floor_launch_in_favor_of_an_unmeasured_account
 test_quota_floor_handles_codex_and_unpinned_claude_below_floor_and_exhausted
 test_quota_floor_judges_unpinned_raw_claude_config_dir_override
 test_quota_floor_ignores_unrelated_schema6_codex_row

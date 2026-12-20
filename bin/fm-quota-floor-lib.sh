@@ -4,8 +4,10 @@
 # Reroutes a Claude or Codex launch away from an account whose weekly or 5-hour
 # window has less than FM_QUOTA_FLOOR_PCT (15) percent left whenever another
 # eligible account passes the floor (or has strictly more usable runway above
-# 0% when all declared accounts are below the floor). When every eligible
-# account is below the floor (and the target has usable runway above 0%),
+# 0% when all declared accounts are below the floor). An unmeasured account
+# never passes the floor: it stays eligible when targeted directly and is only
+# named as an advisory hint. When every measured eligible account is below the
+# floor (and the target has usable runway above 0%),
 # launches the strongest eligible account with explicit disclosure on stderr -
 # never queueing or pausing work on a quota floor (AGENTS.md section 4).
 # An exhausted account (0% remaining, no usable runway above 0%) still refuses
@@ -36,9 +38,10 @@
 # only accountKey "codex-home" or "default" (matching bin/fm-quota-axi-lib.sh);
 # an unrelated schema-6 row returns unknown.
 #   >= 15%      ok (launch proceeds silently)
-#   0% < p < 15 below (reroute if another eligible account passes the floor or
-#               has greater remaining > 0%; otherwise dispatch with explicit
-#               floor-breach disclosure on stderr)
+#   0% < p < 15 below (reroute if another eligible account is measured at or
+#               above the floor or has greater measured remaining > 0%;
+#               otherwise dispatch with explicit floor-breach disclosure on
+#               stderr, naming unmeasured accounts only as advisory hints)
 #   <= 0%       exhausted (refuse; no usable runway above 0%)
 #   unmeasured  unknown (AGENTS.md section 4 keeps unknown eligible: proceed
 #               with a notice on stderr; missing quota-axi proceeds silently)
@@ -279,6 +282,7 @@ fm_quota_floor_measure() {
 fm_quota_floor_scan_listed() {
   local declared=$1 config=$2 target_pct=$3 listed entry root v pct
   FM_QF_ABOVE_LINES=
+  FM_QF_UNKNOWN_LINES=
   FM_QF_BEST_ENTRY=
   FM_QF_BEST_PCT=$target_pct
   listed=$(fm_worker_account_list claude "$config" 2>/dev/null) || listed=
@@ -293,7 +297,7 @@ fm_quota_floor_scan_listed() {
       FM_QF_ABOVE_LINES="${FM_QF_ABOVE_LINES}reroute: --account $entry (lowest weekly or 5-hour window ${v##* }%)"$'\n'
       ;;
     unknown\ *)
-      FM_QF_ABOVE_LINES="${FM_QF_ABOVE_LINES}reroute: --account $entry (quota not measured)"$'\n'
+      FM_QF_UNKNOWN_LINES="${FM_QF_UNKNOWN_LINES}reroute: --account $entry (quota not measured)"$'\n'
       ;;
     below\ *)
       pct=${v##* }
@@ -376,6 +380,9 @@ fm_quota_floor_check() {
         elif [ -n "$FM_QF_BEST_ENTRY" ]; then
           printf 'reroute: --account %s (lowest weekly or 5-hour window %s%%; all declared Claude accounts are under %s%%, greatest remaining above 0%%)\n' \
             "$FM_QF_BEST_ENTRY" "$FM_QF_BEST_PCT" "$FM_QUOTA_FLOOR_PCT"
+        fi
+        if [ -n "$FM_QF_ABOVE_LINES$FM_QF_BEST_ENTRY$FM_QF_UNKNOWN_LINES" ]; then
+          printf '%s' "$FM_QF_UNKNOWN_LINES"
         else
           printf 'reroute: no other declared Claude account has usable runway above 0%%; choose another runtime (bin/fm-quota-reroute.sh suggest names one)\n'
         fi
@@ -402,14 +409,6 @@ fm_quota_floor_check() {
         } >&2
         return 1
         ;;
-      unknown\ *)
-        {
-          printf 'quota-floor: refused claude account %s: %s at %s%% (under %s%%); not launching %s on it\n' \
-            "$label" "$win" "$pct" "$FM_QUOTA_FLOOR_PCT" "$id"
-          printf 'reroute: drop the raw CLAUDE_CONFIG_DIR override to use the launching account (quota not measured)\n'
-        } >&2
-        return 1
-        ;;
       below\ *)
         amb_pct=${amb_v##* }
         if fm_quota_floor_gt "$amb_pct" "$pct"; then
@@ -422,8 +421,13 @@ fm_quota_floor_check() {
         fi
         ;;
       esac
-      printf 'notice: quota-floor: breach on claude account %s: %s at %s%% (under %s%%); no known account is at or above %s%%, dispatching %s with disclosure (never pausing work on a quota floor)\n' \
-        "$label" "$win" "$pct" "$FM_QUOTA_FLOOR_PCT" "$FM_QUOTA_FLOOR_PCT" "$id" >&2
+      {
+        printf 'notice: quota-floor: breach on claude account %s: %s at %s%% (under %s%%); no known account is at or above %s%%, dispatching %s with disclosure (never pausing work on a quota floor)\n' \
+          "$label" "$win" "$pct" "$FM_QUOTA_FLOOR_PCT" "$FM_QUOTA_FLOOR_PCT" "$id"
+        case "$amb_v" in
+        unknown\ *) printf 'reroute: drop the raw CLAUDE_CONFIG_DIR override to use the launching account (quota not measured)\n' ;;
+        esac
+      } >&2
       return 0
     fi
 
@@ -433,7 +437,7 @@ fm_quota_floor_check() {
           printf 'quota-floor: refused claude account %s: %s at %s%% (under %s%%); not launching %s on it\n' \
             "$label" "$win" "$pct" "$FM_QUOTA_FLOOR_PCT" "$id"
           [ "$kind" != secondmate ] || printf 'reroute: bin/fm-supervisor-failover.sh secondmate %s (run with FM_HOME set to its owning home)\n' "$id"
-          printf '%s' "$FM_QF_ABOVE_LINES"
+          printf '%s' "$FM_QF_ABOVE_LINES" "$FM_QF_UNKNOWN_LINES"
         } >&2
         return 1
       fi
@@ -444,6 +448,7 @@ fm_quota_floor_check() {
           [ "$kind" != secondmate ] || printf 'reroute: bin/fm-supervisor-failover.sh secondmate %s (run with FM_HOME set to its owning home)\n' "$id"
           printf 'reroute: --account %s (lowest weekly or 5-hour window %s%%; all declared Claude accounts are under %s%%, greatest remaining above 0%%)\n' \
             "$FM_QF_BEST_ENTRY" "$FM_QF_BEST_PCT" "$FM_QUOTA_FLOOR_PCT"
+          printf '%s' "$FM_QF_UNKNOWN_LINES"
         } >&2
         return 1
       fi
@@ -451,6 +456,7 @@ fm_quota_floor_check() {
         printf 'notice: quota-floor: breach on claude account %s: %s at %s%% (under %s%%); all declared Claude accounts are below %s%%, dispatching %s on strongest eligible account with disclosure (never pausing work on a quota floor)\n' \
           "$label" "$win" "$pct" "$FM_QUOTA_FLOOR_PCT" "$FM_QUOTA_FLOOR_PCT" "$id"
         [ "$kind" != secondmate ] || printf 'reroute: bin/fm-supervisor-failover.sh secondmate %s (run with FM_HOME set to its owning home)\n' "$id"
+        printf '%s' "$FM_QF_UNKNOWN_LINES"
       } >&2
       return 0
     fi
