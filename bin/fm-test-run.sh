@@ -1873,6 +1873,9 @@ families_for_unmapped_bin() {
 families_for_changed_path() {
   local path=$1 fixture_ref capture_ref
   case "$path" in
+    .agents/skills/*|.claude/settings.json|.claude/skills|.claude/mods/firstmate-calm/*)
+      printf '%s\n' __script__:fm-quota-choose.test.sh
+      ;;
     bin/fm-remote*|bin/fm-secondmate*)
       printf '%s\n' "__script__:fm-remote-inherit-generation.test.sh"
       ;;
@@ -2181,17 +2184,7 @@ families_for_changed_path() {
       printf '%s\n' __script__:fm-pi-primary-types.test.sh
       printf '%s\n' live-harness-optin
       ;;
-    .claude/mods/firstmate-calm/*)
-      # A Claude seed prefix: the seed-catalog drift check in the quota
-      # chooser suite must re-run whenever a seeded Calm mod file changes,
-      # or bin/fm-claude-seed.manifest silently goes stale.
-      printf '%s\n' __script__:fm-calm-claude-mod.test.sh
-      printf '%s\n' __script__:fm-calm-pi-extension.test.sh
-      printf '%s\n' __script__:fm-pi-primary-types.test.sh
-      printf '%s\n' "__script__:fm-quota-choose.test.sh"
-      printf '%s\n' live-harness-optin
-      ;;
-    .pi/extensions/lib/fm-calm-working-ship.ts|\
+    .claude/mods/firstmate-calm/*|.pi/extensions/lib/fm-calm-working-ship.ts|\
     .pi/extensions/lib/fm-calm-working-ship-sprite.ts)
       # The Claude Code Calm mod and the sprite core it shares with the Pi Calm
       # extension: the portable Node checks, the Pi suites that draw the shared
@@ -2216,18 +2209,7 @@ families_for_changed_path() {
       printf '%s\n' pure-contract-unit
       printf '%s\n' live-harness-optin
       ;;
-    .claude/settings.json|.claude/skills)
-      # Claude seed files: keep the run-tier selections settings.json has
-      # always had, and re-run the seed-catalog drift check in the quota
-      # chooser suite so bin/fm-claude-seed.manifest cannot silently
-      # go stale when a seeded path changes.
-      printf '%s\n' __script__:fm-pi-windows-shell-invocation.test.sh
-      printf '%s\n' __script__:fm-pstack-verify-hook.test.sh
-      printf '%s\n' session-bootstrap
-      printf '%s\n' "__script__:fm-quota-choose.test.sh"
-      printf '%s\n' live-harness-optin
-      ;;
-    bin/fm-sessionstart-run.sh|.codex/hooks.json|\
+    bin/fm-sessionstart-run.sh|.claude/settings.json|.codex/hooks.json|\
     .pi/extensions/fm-primary-turnend-guard.ts)
       # The run tier's two harness-supplied facts (source vocabulary and
       # context-reset stdout injection) only show up against a real harness.
@@ -2378,27 +2360,17 @@ families_for_changed_path() {
       ;;
     .agents/skills/quota-array-dispatch/SKILL.md)
       printf '%s\n' pure-contract-unit
-      printf '%s\n' "__script__:fm-quota-choose.test.sh"
       printf '%s\n' live-harness-optin
       ;;
     .agents/skills/harness-adapters/SKILL.md|.agents/skills/harness-adapters/references/*)
       printf '%s\n' pure-contract-unit
-      printf '%s\n' "__script__:fm-quota-choose.test.sh"
       printf '%s\n' live-harness-optin
       ;;
     .agents/skills/*/SKILL.md)
-      # Every .agents/skills path is a Claude seed file, so the
-      # seed-catalog drift check in the quota chooser suite re-runs here;
-      # without it, a skill edit leaves bin/fm-claude-seed.manifest stale
-      # and no changed-test selection notices.
       printf '%s\n' pure-contract-unit
-      printf '%s\n' "__script__:fm-quota-choose.test.sh"
       ;;
-    .agents/skills/*)
-      # Non-SKILL.md seed files (assets, agent definitions, the calm
-      # symlink) carry the same drift risk as the arm above.
-      printf '%s\n' pure-contract-unit
-      printf '%s\n' "__script__:fm-quota-choose.test.sh"
+    .agents/skills/*|.claude/skills)
+      families_for_test_reference "$path" || true
       ;;
     .github/workflows/ci.yml|.no-mistakes.yaml)
       printf '%s\n' pure-contract-unit
@@ -2509,10 +2481,10 @@ select_changed() {
   # A listing that fails leaves its changes unclassified, so it stops the run
   # rather than letting the other listings decide it, for example as a
   # documentation-only change.
-  committed=$(git -C "$ROOT" diff --name-only "${base}...HEAD" 2>/dev/null) \
-    || die "cannot list the files changed since $base: git diff --name-only ${base}...HEAD failed"
-  uncommitted=$(git -C "$ROOT" diff --name-only HEAD 2>/dev/null) \
-    || die "cannot list the uncommitted changes: git diff --name-only HEAD failed"
+  committed=$(git -C "$ROOT" diff --name-only --no-renames "${base}...HEAD" 2>/dev/null) \
+    || die "cannot list the files changed since $base: git diff --name-only --no-renames ${base}...HEAD failed"
+  uncommitted=$(git -C "$ROOT" diff --name-only --no-renames HEAD 2>/dev/null) \
+    || die "cannot list the uncommitted changes: git diff --name-only --no-renames HEAD failed"
   untracked=$(git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null) \
     || die "cannot list the untracked files: git ls-files --others --exclude-standard failed"
 

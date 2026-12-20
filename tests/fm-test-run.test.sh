@@ -123,6 +123,9 @@ init_changed_fixture_repo() {
     fm-quota-choose.test.sh \
     fm-pi-watch-extension.test.sh \
     fm-pi-windows-shell-invocation.test.sh \
+    fm-pstack-verify-hook.test.sh \
+    fm-calm-claude-mod.test.sh \
+    fm-bearings-board-render.test.sh \
     fm-afk-return.test.sh \
     fm-bearings-snapshot.test.sh \
     fm-backend-cmux.test.sh \
@@ -172,9 +175,13 @@ init_changed_fixture_repo() {
   printf '# .pi/extensions/fm-primary-pi-watch.ts\n' >>"$repo/tests/fm-pi-watch-extension.test.sh"
   mkdir -p \
     "$repo/.agents/skills/example" \
+    "$repo/.agents/skills/bearings/assets" \
     "$repo/.agents/skills/harness-adapters/references/common" \
     "$repo/.claude" "$repo/.pi/extensions" "$repo/docs" "$repo/src"
   : >"$repo/.agents/skills/example/SKILL.md"
+  printf 'board template\n' >"$repo/.agents/skills/bearings/assets/board-template.html"
+  printf 'test -f .agents/skills/bearings/assets/board-template.html\n' >>"$repo/tests/fm-bearings-board-render.test.sh"
+  printf 'test -e .claude/skills\n' >>"$repo/tests/fm-calm-claude-mod.test.sh"
   : >"$repo/.agents/skills/harness-adapters/SKILL.md"
   : >"$repo/.agents/skills/harness-adapters/references/common/dispatch.md"
   : >"$repo/.claude/settings.json"
@@ -350,7 +357,7 @@ test_changed_remote_inheritance_selects_generation_contract() {
 }
 
 test_changed_dependency_selection_and_unmapped_failure() {
-  local tmp repo listed rc
+  local tmp repo listed rc seed_path
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-changed.XXXXXX")
   repo="$tmp/repo"
   init_changed_fixture_repo "$repo"
@@ -443,6 +450,7 @@ test_changed_dependency_selection_and_unmapped_failure() {
   # bin/fm-claude-seed.manifest honest when a seeded file changes.
   for seed_path in \
     .agents/skills/example/SKILL.md \
+    .agents/skills/bearings/assets/board-template.html \
     .agents/skills/harness-adapters/references/common/dispatch.md \
     .claude/settings.json \
     .claude/skills \
@@ -451,10 +459,32 @@ test_changed_dependency_selection_and_unmapped_failure() {
     listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
     assert_contains "$listed" "tests/fm-quota-choose.test.sh" \
       "seed file $seed_path selects seed-catalog drift coverage"
+    case "$seed_path" in
+      .agents/skills/bearings/assets/board-template.html)
+        assert_contains "$listed" "tests/fm-bearings-board-render.test.sh" "board edits retain render coverage"
+        ;;
+      .claude/skills)
+        assert_contains "$listed" "tests/fm-calm-claude-mod.test.sh" "skills edits retain Calm autoload coverage"
+        assert_not_contains "$listed" "tests/fm-pi-windows-shell-invocation.test.sh" "skills edits skip Windows shell coverage"
+        assert_not_contains "$listed" "tests/fm-session-start.test.sh" "skills edits skip session bootstrap"
+        ;;
+      .claude/settings.json)
+        assert_contains "$listed" "tests/fm-pi-windows-shell-invocation.test.sh" "settings retain Windows shell coverage"
+        assert_contains "$listed" "tests/fm-pstack-verify-hook.test.sh" "settings retain pstack coverage"
+        assert_contains "$listed" "tests/fm-session-start.test.sh" "settings retain session bootstrap"
+        ;;
+    esac
     git -C "$repo" add "$seed_path"
     git -C "$repo" -c user.name=test -c user.email=test@example.invalid \
       commit -qm "seed-file-change: $seed_path"
   done
+
+  git -C "$repo" mv .agents/skills/bearings/assets/board-template.html docs/board-template.html
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-quota-choose.test.sh" "staged move to docs removes a seed"
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm move-seed-to-docs
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD~1)
+  assert_contains "$listed" "tests/fm-quota-choose.test.sh" "committed move to docs removes a seed"
 
   printf '\n' >>"$repo/bin/fm-quota-axi-lib.sh"
   listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
@@ -1062,7 +1092,7 @@ esac
 exec "$REAL_GIT" "$@"
 SH
   chmod +x "$fake_bin/git"
-  for listing in 'diff --name-only HEAD~1...HEAD' 'diff --name-only HEAD' 'ls-files --others --exclude-standard'; do
+  for listing in 'diff --name-only --no-renames HEAD~1...HEAD' 'diff --name-only --no-renames HEAD' 'ls-files --others --exclude-standard'; do
     set +e
     (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" FAIL_GIT_LISTING="$listing" \
       FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD~1) >"$tmp/out" 2>"$tmp/err"
