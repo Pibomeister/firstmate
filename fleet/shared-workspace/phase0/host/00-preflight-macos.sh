@@ -3,7 +3,7 @@
 # Changes nothing: no start, install, mount or write outside stdout.
 # Inspects the existing Colima profile without starting or editing it.
 set -u
-ROOT="${FIXTURE_HOST_ROOT:-/Users/picazosmacmini/factory-vfs-pilot}"
+ROOT="${FIXTURE_HOST_ROOT:-$HOME/factory-vfs-pilot}"
 say() { printf '\n## %s\n' "$*"; }
 run() { printf '$ %s\n' "$*"; "$@" 2>&1 | sed 's/^/  /'; }
 

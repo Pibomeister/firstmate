@@ -5,7 +5,7 @@
 # Needs network (Colima VM image download). Free; no account or spend.
 # Undo: host/99-undo.sh colima
 set -euo pipefail
-ROOT="${FIXTURE_HOST_ROOT:-/Users/picazosmacmini/factory-vfs-pilot}"
+ROOT="${FIXTURE_HOST_ROOT:-$HOME/factory-vfs-pilot}"
 PROFILE=factory-vfs-pilot
 mkdir -p "$ROOT/evidence"
 colima list 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "$PROFILE" && { echo "profile $PROFILE already exists; inspect it first" >&2; exit 1; }

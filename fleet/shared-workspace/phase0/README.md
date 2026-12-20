@@ -35,7 +35,7 @@ host step is a runnable script plus a "host run request" in the report.
 
 - No deploys, no spend or paid tools, no secrets, no new servers, no installs
   on the authoring machine. Anything that needs one is listed under
-  "Needs Eduardo's named OK" and is not done.
+  "Needs named OK" and is not done.
 - Work stays on branch `fleet/vfs-phase0` under `fleet/shared-workspace/phase0/`.
   The PR stays a draft and is not merged.
 - Host steps request a minimal FUSE device/capability set (never an
@@ -76,7 +76,7 @@ host step is a runnable script plus a "host run request" in the report.
 - The revision-2 brief itself was not available to this worker; this branch follows the task's summary of it.
 - Evidence note: `evidence/wsl2-linux-x86_64/uname.txt` had the authoring machine hostname in commits 6ce6465b and 8a0fdfe3; it is replaced with `<host>` from the next commit on (history not rewritten).
 
-## Needs Eduardo's named OK
+## Needs named OK
 
 Nothing below has been done.
 

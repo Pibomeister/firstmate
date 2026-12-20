@@ -5,7 +5,7 @@
 # Undo: host/99-undo.sh native
 set -euo pipefail
 PHASE0="$(cd "$(dirname "$0")/.." && pwd)"
-ROOT="${FIXTURE_HOST_ROOT:-/Users/picazosmacmini/factory-vfs-pilot}"
+ROOT="${FIXTURE_HOST_ROOT:-$HOME/factory-vfs-pilot}"
 mkdir -p "$ROOT"/{bases,state,mount,outbox,artifacts,evidence} "$ROOT/bin"
 
 # Pin: download the darwin arm64 release asset, verify sha256, record version.

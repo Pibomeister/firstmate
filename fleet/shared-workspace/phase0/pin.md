@@ -24,7 +24,7 @@ The release binaries are what the pin uses. Their sha256 values are copied from 
 | x86_64-unknown-linux-gnu | WSL2 Ubuntu 26.04.1 on this Windows machine (kernel 6.18.58.1-microsoft-standard-WSL2) | `pin-vfs.sh release` (download, sha256 match `e1f945f6…`) | `59ad43e636758125f5c98132ba1a29a0f2087d349780acafc692781503184a57` | recorded |
 | aarch64-apple-darwin | Mac Mini, native | `pin-vfs.sh release` | | pending host run R1 |
 | aarch64-unknown-linux-gnu | Linux container on the Mac Mini | `pin-vfs.sh fetch` on the host, `pin-vfs.sh record` in the container | | pending host run R3 |
-| any | | `pin-vfs.sh source` (cargo build at the revision) | | not run: needs the Rust nightly toolchain installed (Needs Eduardo's named OK) |
+| any | | `pin-vfs.sh source` (cargo build at the revision) | | not run: needs the Rust nightly toolchain installed (Needs named OK) |
 
 `vfs version --json` from the recorded binary:
 

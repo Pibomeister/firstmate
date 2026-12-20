@@ -17,7 +17,7 @@
 set -euo pipefail
 TIER="${1:?usage: 30-container-receiver.sh tier0|tier1a|tier1b|tier1c}"
 PHASE0="$(cd "$(dirname "$0")/.." && pwd)"
-ROOT="${FIXTURE_HOST_ROOT:-/Users/picazosmacmini/factory-vfs-pilot}"
+ROOT="${FIXTURE_HOST_ROOT:-$HOME/factory-vfs-pilot}"
 CTX=colima-factory-vfs-pilot
 IMAGE=factory-vfs-pilot/receiver:phase0
 D="docker --context $CTX"

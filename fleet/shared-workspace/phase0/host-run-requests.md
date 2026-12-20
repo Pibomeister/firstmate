@@ -5,7 +5,7 @@ For the coordinator to relay through Hermes. Run them in order; each one needs t
 Common facts:
 
 - Checkout: the branch `fleet/vfs-phase0` of `Pibomeister/firstmate` (any path; below `$PHASE0` is its `fleet/shared-workspace/phase0` directory). Getting it there is the only step outside the staging root.
-- Staging root: `/Users/picazosmacmini/factory-vfs-pilot` (override with `FIXTURE_HOST_ROOT`). Every script writes only under it, except R2's Colima profile and R3's image, which live in Colima's own store.
+- Staging root: `$HOME/factory-vfs-pilot` (override with `FIXTURE_HOST_ROOT`). Every script writes only under it, except R2's Colima profile and R3's image, which live in Colima's own store.
 - Fixture size: the bundle is about 300 KiB; the whole root stays well under the 10 GiB cap.
 - Return to the coordinator: the `evidence/` directory under the staging root (it holds `checks.tsv`, logs and pin JSON per run).
 
@@ -32,7 +32,7 @@ bash "$PHASE0/host/00-preflight-macos.sh" | tee ~/factory-vfs-pilot-preflight.tx
 bash "$PHASE0/host/10-native-stopped.sh"
 ```
 
-- Access: creates `/Users/picazosmacmini/factory-vfs-pilot/{bases,state,mount,outbox,artifacts,evidence,bin}`; downloads `vfs-cli-aarch64-apple-darwin.tar.xz` from the GitHub v1.1.1 release (network, once) and refuses it unless sha256 is `2be3e2cf076671cedf9899cf92276755a95dfdd444faa26b5c0ded7874b3aadb`; runs vfs from that folder only (no install, no PATH change, no `~/.cargo`). Machine A and B are `state/home-a` and `state/home-b`; `vfs run` NFS-mounts under `state/home-*/.vfs/run/*/mnt` and unmounts on exit.
+- Access: creates `$HOME/factory-vfs-pilot/{bases,state,mount,outbox,artifacts,evidence,bin}`; downloads `vfs-cli-aarch64-apple-darwin.tar.xz` from the GitHub v1.1.1 release (network, once) and refuses it unless sha256 is `2be3e2cf076671cedf9899cf92276755a95dfdd444faa26b5c0ded7874b3aadb`; runs vfs from that folder only (no install, no PATH change, no `~/.cargo`). Machine A and B are `state/home-a` and `state/home-b`; `vfs run` NFS-mounts under `state/home-*/.vfs/run/*/mnt` and unmounts on exit.
 - Produces: `evidence/pin-darwin.json`, `evidence/checks.tsv`, and `outbox/p0-stopped-1` (the Mac-packed bundle R3 uses).
 - Undo: `bash "$PHASE0/host/99-undo.sh" native` (unmounts any leftover vfs mount under the root, then deletes the root).
 - Pass: exit 0 and no `FAIL` row in `evidence/checks.tsv`.
@@ -44,7 +44,7 @@ bash "$PHASE0/host/00-preflight-macos.sh"   # re-check the existing profile is u
 bash "$PHASE0/host/20-colima-profile.sh"
 ```
 
-- Access: creates a **new** Colima profile `factory-vfs-pilot` (arm64, vz, 2 CPU, 4 GiB RAM, 20 GiB disk, docker runtime). The existing profile is never started, stopped or edited. The VM mounts only the staging root (`--mount /Users/picazosmacmini/factory-vfs-pilot:w`). Colima switches the current docker context on start; the script restores the previous one and later steps use `--context colima-factory-vfs-pilot` explicitly. Network: VM image download.
+- Access: creates a **new** Colima profile `factory-vfs-pilot` (arm64, vz, 2 CPU, 4 GiB RAM, 20 GiB disk, docker runtime). The existing profile is never started, stopped or edited. The VM mounts only the staging root (`--mount "$HOME/factory-vfs-pilot:w"`). Colima switches the current docker context on start; the script restores the previous one and later steps use `--context colima-factory-vfs-pilot` explicitly. Network: VM image download.
 - Undo: `bash "$PHASE0/host/99-undo.sh" colima` (stops and deletes only `factory-vfs-pilot`, restores the recorded docker context).
 
 ## R3: Mac -> Linux container receiver

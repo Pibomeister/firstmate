@@ -826,6 +826,42 @@
       "audience": "operator-current"
     },
     {
+      "path": "fleet/shared-workspace/phase0/README.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "fleet/shared-workspace/phase0/evidence/wsl2-linux-x86_64/a-state.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "fleet/shared-workspace/phase0/evidence/wsl2-linux-x86_64/b-state.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "fleet/shared-workspace/phase0/evidence/wsl2-linux-x86_64/host-propagation.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "fleet/shared-workspace/phase0/evidence/wsl2-linux-x86_64/uname.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "fleet/shared-workspace/phase0/host-run-requests.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "fleet/shared-workspace/phase0/inventory.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "fleet/shared-workspace/phase0/pin.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "fleet/shared-workspace/phase0/qualification.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "skills/stow/SKILL.md",
       "audience": "public-product"
     },

@@ -8,7 +8,7 @@
 #   99-undo.sh all         container, colima, native in that order
 # The pre-existing Colima profile and everything outside ROOT are never touched.
 set -uo pipefail
-ROOT="${FIXTURE_HOST_ROOT:-/Users/picazosmacmini/factory-vfs-pilot}"
+ROOT="${FIXTURE_HOST_ROOT:-$HOME/factory-vfs-pilot}"
 PROFILE=factory-vfs-pilot
 undo_container() {
     for c in $(docker --context "colima-$PROFILE" ps -a --filter name=factory-vfs-pilot -q); do
@@ -23,7 +23,7 @@ undo_colima() {
 }
 undo_native() {
     mount | awk -v r="$ROOT" '$0 ~ r {print $3}' | while read -r m; do /sbin/umount "$m" || /sbin/umount -f "$m"; done
-    case "$ROOT" in /Users/*/factory-vfs-pilot) rm -rf "$ROOT" ;; *) echo "refusing to delete unexpected root $ROOT" >&2; return 1 ;; esac
+    case "$ROOT" in *..*) echo "refusing to delete unexpected root $ROOT" >&2; return 1 ;; /?*/factory-vfs-pilot) rm -rf "$ROOT" ;; *) echo "refusing to delete unexpected root $ROOT" >&2; return 1 ;; esac
 }
 case "${1:-}" in
     container) undo_container ;;
