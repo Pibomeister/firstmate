@@ -115,9 +115,15 @@ setup_case() { # <name> [harness] -> echoes case dir with home/state + t1 meta
   printf '%s\n' "$dir"
 }
 
-run_send() { # <case-dir> <err-file> [env...] -- <fm-send args...>
+run_send() {
   local dir=$1 err=$2
   shift 2
+  local runner=(env)
+  if [ "$1" = --timeout ]; then
+    declare -F fm_run_timed >/dev/null || . "$ROOT/bin/fm-timeout-lib.sh"
+    runner=(fm_run_timed "$2" env)
+    shift 2
+  fi
   local envs=()
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
     envs+=("$1")
@@ -125,7 +131,7 @@ run_send() { # <case-dir> <err-file> [env...] -- <fm-send args...>
   done
   shift
   : >"$dir/send.log"
-  env PATH="$dir/fakebin:$PATH" \
+  "${runner[@]}" PATH="$dir/fakebin:$PATH" \
     FM_ROOT_OVERRIDE="$dir/home" FM_HOME="$dir/home" FM_SEND_LOG="$dir/send.log" \
     FM_SEND_SETTLE=0 ${envs[@]+"${envs[@]}"} \
     "$SEND" "$@" >/dev/null 2>"$err"
@@ -139,26 +145,6 @@ assert_record_body() {
   local record=$1 expected=$2
   cmp <(printf '%s' "$expected") <(record_body _ "$record") ||
     fail "the decoded body of $record differs from the sent payload"
-}
-
-# run_send under bin/fm-timeout-lib.sh's hard bound: exit 124 means fm-send
-# did not finish inside <seconds> and was stopped, so a stall in the send
-# path itself fails the case instead of hanging the whole suite.
-run_send_timed() { # <case-dir> <err-file> <seconds> [env...] -- <fm-send args...>
-  local dir=$1 err=$2 seconds=$3
-  shift 3
-  declare -F fm_run_timed >/dev/null || . "$ROOT/bin/fm-timeout-lib.sh"
-  local envs=()
-  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
-    envs+=("$1")
-    shift
-  done
-  shift
-  : >"$dir/send.log"
-  fm_run_timed "$seconds" env PATH="$dir/fakebin:$PATH" \
-    FM_ROOT_OVERRIDE="$dir/home" FM_HOME="$dir/home" FM_SEND_LOG="$dir/send.log" \
-    FM_SEND_SETTLE=0 ${envs[@]+"${envs[@]}"} \
-    "$SEND" "$@" >/dev/null 2>"$err"
 }
 
 # Stdin-free payload builders for the large-steer cases: deterministic,
@@ -213,9 +199,7 @@ test_deep_home_doorbell_stays_short() {
   make_stubs "$deep" >/dev/null
   fm_write_meta "$home/state/t1.meta" "window=sess:fm-t1" "kind=ship" "harness=claude"
   err="$deep/send.err"
-  env PATH="$deep/fakebin:$PATH" \
-    FM_ROOT_OVERRIDE="$home" FM_HOME="$home" FM_SEND_LOG="$deep/send.log" \
-    FM_SEND_SETTLE=0 "$SEND" t1 "please continue" >/dev/null 2>"$err" ||
+  run_send "$deep" "$err" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" -- t1 "please continue" ||
     fail "the deep-home send failed: $(cat "$err")"
   [ -f "$home/state/t1.inbox/001.msg" ] || fail "the deep-home steer was not durably recorded"
   typed=$(cat "$deep/send.log")
@@ -601,7 +585,7 @@ test_large_steer_delivers_promptly() {
   err="$dir/send.err"
   large_text_payload payload 21000
   [ "${#payload}" -ge 20480 ] || fail "the fixture is below 20 KiB: ${#payload}"
-  run_send_timed "$dir" "$err" 20 -- t1 "$payload"
+  run_send "$dir" "$err" --timeout 20 -- t1 "$payload"
   rc=$?
   if fm_timed_out "$rc"; then
     fail "a 20 KiB steer did not finish within 20s; fm-send stalled before or during delivery"
@@ -626,13 +610,14 @@ test_large_idempotent_redelivery_stays_single() {
   dir=$(setup_case large-idempotent)
   err="$dir/send.err"
   large_text_payload payload 21000
-  run_send_timed "$dir" "$err" 20 FM_SEND_IDEMPOTENT=1 -- t1 "$payload"
+  run_send "$dir" "$err" --timeout 20 FM_SEND_IDEMPOTENT=1 -- t1 "$payload"
   rc=$?
   if fm_timed_out "$rc"; then
     fail "a 20 KiB idempotent steer did not finish within 20s; fm-send stalled before or during delivery"
   fi
   expect_code 0 "$rc" "the first idempotent large delivery should exit 0"
-  run_send_timed "$dir" "$err" 20 FM_SEND_IDEMPOTENT=1 -- t1 "$payload"
+  assert_record_body "$dir/home/state/t1.inbox/001.msg" "$payload"
+  run_send "$dir" "$err" --timeout 20 FM_SEND_IDEMPOTENT=1 -- t1 "$payload"
   rc=$?
   if fm_timed_out "$rc"; then
     fail "re-delivering a 20 KiB idempotent steer did not finish within 20s"
@@ -653,7 +638,7 @@ test_large_whitespace_only_refuses_promptly() {
   err="$dir/send.err"
   large_whitespace_payload payload 21000
   [ "${#payload}" -ge 20480 ] || fail "the whitespace fixture is below 20 KiB: ${#payload}"
-  run_send_timed "$dir" "$err" 20 -- t1 "$payload"
+  run_send "$dir" "$err" --timeout 20 -- t1 "$payload"
   rc=$?
   if fm_timed_out "$rc"; then
     fail "a 20 KiB whitespace-only message was not refused within 20s; the nonempty check stalled on its size"
