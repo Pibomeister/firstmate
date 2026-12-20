@@ -883,6 +883,7 @@ for pools in "$pools5" "$pools6"; do
         [ "$out" = "none" ] || fail "matching schemas returned $out"
         schema=5
         [ "$pools" != "$pools6" ] || schema=6
+        # shellcheck source=/dev/null
         (. "$BIN/fm-quota-axi-lib.sh" && fm_quota_toon_to_json < "$snap") |
           jq -e --argjson schema "$schema" '.schemaVersion == $schema' >/dev/null ||
           fail "zero quota lost schema $schema for $attention"
