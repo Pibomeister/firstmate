@@ -373,6 +373,85 @@ SH
   pass "a herdr server started by the backend survives a kill of its spawning process group"
 }
 
+test_watcher_capture_honors_its_bound() {
+  local dir state fb rc start elapsed
+  dir=$(make_case capture-bound)
+  state="$dir/state"
+  fb="$dir/hangbin"
+  mkdir -p "$fb"
+  cat > "$fb/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  capture-pane) exec sleep 600 ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$fb/tmux"
+  start=$(date +%s)
+  # shellcheck disable=SC2016 # expanded by the child shell
+  fm_run_timed 25 env PATH="$fb:$PATH" FM_STATE_OVERRIDE="$state" \
+    FM_WATCHER_CAPTURE_TIMEOUT=2 bash -c '
+      . "$1"
+      if watcher_capture tmux sess:fm-t1 40 fm-t1; then rc=0; else rc=$?; fi
+      printf "%s\n" "$rc" > "$2"
+      [ -z "$WATCHER_CAPTURE" ] || printf "%s" "$WATCHER_CAPTURE" > "$3"
+    ' _ "$ROOT/bin/fm-watch.sh" "$dir/capture.rc" "$dir/capture.out" >/dev/null 2>&1
+  elapsed=$(( $(date +%s) - start ))
+  [ -f "$dir/capture.rc" ] \
+    || fail "a hung pane capture never returned to the watcher (waited ${elapsed}s)"
+  rc=$(cat "$dir/capture.rc")
+  [ "$elapsed" -le 10 ] \
+    || fail "a hung pane capture took ${elapsed}s with a 2s bound (rc $rc)"
+  [ "$rc" = 124 ] \
+    || fail "a pane capture stopped at its bound must report 124, got $rc"
+  [ ! -s "$dir/capture.out" ] \
+    || fail "a pane capture stopped at its bound must leave no capture"
+  # The same bound from inside a subshell: the deadline signal must reach the
+  # shell running that wait, never the parent shell that spawned it.
+  start=$(date +%s)
+  # shellcheck disable=SC2016 # expanded by the child shell
+  fm_run_timed 25 env PATH="$fb:$PATH" FM_STATE_OVERRIDE="$state" \
+    FM_WATCHER_CAPTURE_TIMEOUT=2 bash -c '
+      . "$1"
+      ( if watcher_capture tmux sess:fm-t1 40 fm-t1; then rc=0; else rc=$?; fi
+        printf "%s\n" "$rc" > "$2" )
+      : > "$3"
+    ' _ "$ROOT/bin/fm-watch.sh" "$dir/capture-sub.rc" "$dir/capture-sub.done" >/dev/null 2>&1
+  elapsed=$(( $(date +%s) - start ))
+  [ -f "$dir/capture-sub.done" ] \
+    || fail "a hung pane capture in a subshell never returned (waited ${elapsed}s)"
+  [ "$elapsed" -le 10 ] \
+    || fail "a hung pane capture in a subshell took ${elapsed}s with a 2s bound"
+  [ "$(cat "$dir/capture-sub.rc")" = 124 ] \
+    || fail "a pane capture in a subshell stopped at its bound must report 124, got $(cat "$dir/capture-sub.rc")"
+  pass "a hung watcher pane capture returns 124 with no capture inside its bound"
+}
+
+test_crew_state_read_honors_its_default_bound() {
+  local dir stub start elapsed
+  dir=$(make_case crew-read-bound)
+  stub="$dir/hung-crew-state.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'exec sleep 600' > "$stub"
+  chmod +x "$stub"
+  start=$(date +%s)
+  # shellcheck disable=SC2016 # expanded by the child shell
+  fm_run_timed 25 env FM_CREW_STATE_BIN="$stub" FM_CREW_STATE_READ_TIMEOUT=2 \
+    bash -c '
+      . "$1"
+      line=$(crew_state_line fixture-task)
+      printf "%s" "$line" > "$2"
+      : > "$3"
+    ' _ "$ROOT/bin/fm-classify-lib.sh" "$dir/crew.line" "$dir/crew.done" >/dev/null 2>&1
+  elapsed=$(( $(date +%s) - start ))
+  [ -f "$dir/crew.done" ] \
+    || fail "a hung crew-state read never returned to its caller (waited ${elapsed}s)"
+  [ "$elapsed" -le 10 ] \
+    || fail "a hung crew-state read took ${elapsed}s with a 2s bound"
+  [ ! -s "$dir/crew.line" ] \
+    || fail "a crew-state read stopped at its bound must read as no verdict, got: $(cat "$dir/crew.line")"
+  pass "a hung crew-state read returns no verdict inside its default bound"
+}
+
 # FM_SUPERVISION_BOUNDS_ONLY=<test function> runs that one case, so each can be
 # shown failing on its own against an older revision.
 if [ -n "${FM_SUPERVISION_BOUNDS_ONLY:-}" ]; then
@@ -380,6 +459,8 @@ if [ -n "${FM_SUPERVISION_BOUNDS_ONLY:-}" ]; then
   exit $?
 fi
 
+test_watcher_capture_honors_its_bound
+test_crew_state_read_honors_its_default_bound
 test_hung_doorbell_returns_delivered_and_frees_the_lock
 test_recovery_send_bound_records_unknown_never_failed
 test_watcher_diagnostic_records_stay_complete_during_updates

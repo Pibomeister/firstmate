@@ -3825,16 +3825,17 @@ status_span_has_actionable() {  # <status-file> <start-offset>
 # The read and the decision are separate functions so a caller that needs more
 # than the token from the same sighting (crew_line_parked_gate below) pays for
 # one read: crew_state_line is the read, crew_line_absorb_class the pure decision.
-# A <bound> in seconds hard-limits the read through fm_run_timed, for a caller
-# that must not wait on a no-mistakes that stops answering; a read past it is
-# killed and reads as empty, exactly like an unreadable one.
+# Every read is hard-limited through fm_run_timed: an explicit <bound> wins,
+# else FM_CREW_STATE_READ_TIMEOUT (default 30, the bound bin/fm-watchdog.sh
+# already puts around the same reader), so a no-mistakes or backend that stops
+# answering can never hold a watcher poll - and with it the liveness beacon -
+# open indefinitely. A read past its bound is killed and reads as empty,
+# exactly like an unreadable one.
 crew_state_line() {  # <id> [<bound>] -> the fm-crew-state.sh line, empty when unreadable
+  local bound=${2:-${FM_CREW_STATE_READ_TIMEOUT:-30}}
   [ -n "${1:-}" ] || return 0
-  if [ -n "${2:-}" ]; then
-    fm_run_timed "$2" "$FM_CREW_STATE_BIN" "$1" 2>/dev/null || true
-  else
-    "$FM_CREW_STATE_BIN" "$1" 2>/dev/null || true
-  fi
+  case "$bound" in ''|*[!0-9]*|0) bound=30 ;; esac
+  fm_run_timed "$bound" "$FM_CREW_STATE_BIN" "$1" 2>/dev/null || true
 }
 
 crew_line_absorb_class() {  # <crew-state-line>
@@ -3947,7 +3948,7 @@ crew_gate_awaits_human_decision() {  # <id> -> <run-id> on stdout
 crew_run_is_validating() {  # <id> -> "<run-id> <step>" on stdout
   local id=$1 line state src rest part step='' run=''
   [ -n "$id" ] || return 1
-  line=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || true
+  line=$(crew_state_line "$id")
   case "$line" in state:*) ;; *) return 1 ;; esac
   state=${line#state: }; state=${state%% *}
   [ "$state" = working ] || return 1

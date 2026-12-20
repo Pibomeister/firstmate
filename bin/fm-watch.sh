@@ -662,6 +662,14 @@ case "$WATCH_LOCK_WAIT" in ''|*[!0-9]*|0) WATCH_LOCK_WAIT=10 ;; esac
 # for the cycle.
 WATCH_HELPER_BUDGET=${FM_WATCH_HELPER_BUDGET:-}
 case "$WATCH_HELPER_BUDGET" in ''|*[!0-9]*|0) WATCH_HELPER_BUDGET=120 ;; esac
+# Hard bound on one pane capture (watcher_capture) and on the direct backend
+# state probes beside it, matching the watchdog's 20s backend-call bound: a
+# backend CLI that stops answering costs the poll at most this long per read
+# instead of holding the cycle - and the liveness beacon - open until the
+# holder reads as stalled. A read stopped at the bound reports 124 and leaves
+# no capture, which every capture caller already treats as an unread pane.
+WATCHER_CAPTURE_BOUND=${FM_WATCHER_CAPTURE_TIMEOUT:-}
+case "$WATCHER_CAPTURE_BOUND" in ''|*[!0-9]*|0) WATCHER_CAPTURE_BOUND=20 ;; esac
 HUNG_LADDER_SAMPLE_SECS=${FM_HUNG_LADDER_SAMPLE_SECS:-}
 case "$HUNG_LADDER_SAMPLE_SECS" in ''|*[!0-9]*|0) HUNG_LADDER_SAMPLE_SECS=60 ;; esac
 FLEET_LEDGER_HEARTBEAT_SECS=${FM_FLEET_LEDGER_HEARTBEAT_SECS:-}
@@ -1212,7 +1220,9 @@ inbox_steer_check() {  # <window> <task>
       ;;
   esac
   window_backend_into backend "$w"
-  agent_state=$(fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)
+  # shellcheck source=bin/fm-timeout-lib.sh
+  command -v fm_run_timed_fn >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  agent_state=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)
   case "$agent_state" in
     dead|missing)
       if [ "$verb" = retry ]; then
@@ -1610,9 +1620,11 @@ secondmate_idle_ring_safe() {  # <window>
   secondmate_busy_class "$w"
   [ "$SECONDMATE_BUSY_CLASS" = idle ] || return 1
   window_backend_into backend "$w"
-  agent_state=$(fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)
+  # shellcheck source=bin/fm-timeout-lib.sh
+  command -v fm_run_timed_fn >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  agent_state=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)
   [ "$agent_state" = alive ] || return 1
-  cstate=$(fm_backend_composer_state "$backend" "$w" "$(window_label "$w")" 2>/dev/null) || cstate=unknown
+  cstate=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_composer_state "$backend" "$w" "$(window_label "$w")" 2>/dev/null) || cstate=unknown
   [ "$cstate" != pending ] || return 1
   return 0
 }
@@ -2964,7 +2976,9 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
   window_key_into key "$win"
   marker="$STATE/.dead-reported-$key"
   expected_gen=$(fm_meta_get "$STATE/$task.meta" spawn_gen 2>/dev/null || true)
-  agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
+  # shellcheck source=bin/fm-timeout-lib.sh
+  command -v fm_run_timed_fn >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  agent_state=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
   case "$agent_state" in
     dead) detail='the endpoint is still there with no agent running in it' ;;
     missing) detail='the recorded endpoint is gone' ;;
@@ -5584,21 +5598,60 @@ FM_CAPTURE_OUTPUT=
 WATCHER_CAPTURE=
 
 fm_capture_output_cleanup() {
-  [ -z "$FM_CAPTURE_OUTPUT" ] || rm -f -- "$FM_CAPTURE_OUTPUT"
+  [ -z "$FM_CAPTURE_OUTPUT" ] || rm -f -- "$FM_CAPTURE_OUTPUT" "$FM_CAPTURE_OUTPUT.bound"
   FM_CAPTURE_OUTPUT=
 }
 
-# watcher_waited: <command...> into WATCHER_CAPTURE with its exit status. The
-# command runs as a waited background process group rather than inside $(...),
-# so a stop is not held for a blocked read (watcher_stop_signals): pane reads
-# (watcher_capture) and the event wait that spans a whole POLL
-# (event_wait_or_sleep) both run here. The group is recorded like a check's, so
-# watcher_cleanup stops one still in flight. Its own setup failures return 2,
-# which the event wait reads as an unusable event path (sleep the budget).
-# A completed read empties its output file and keeps it for the next one; a
-# stopped or failed one removes it, so the next read starts a fresh file.
-watcher_waited() {  # <command...>
-  local rc pgid
+WATCHER_BOUND_WATCHDOG=
+WATCHER_BOUND_SIGNALLED=0
+
+# watcher_bound_watchdog <mark> <bound-seconds> <owner-pid>: runs beside a
+# bounded watcher_waited call, modeled on bin/fm-watch-arm.sh's stall
+# watchdog. After the bound it records the mark and sends the owner ALRM,
+# which interrupts the owner's wait; it signals nothing but the owner, and
+# the existing fm_active_check_stop retires the timed-out group.
+watcher_bound_watchdog() {
+  local mark=$1 bound=$2 owner=$3 nap=''
+  # No EXIT trap, and no inherited cleanup state: a subshell can run the
+  # watcher's EXIT cleanup with these paths and pids inherited (the ticker
+  # guard in watcher_cleanup documents the same inheritance), and blanking
+  # them keeps that cleanup from deleting the capture file the owner is
+  # about to read or stopping the read it is bounding.
+  trap - EXIT HUP INT ALRM
+  FM_CAPTURE_OUTPUT=
+  FM_CHECK_OUTPUT=
+  FM_CUSTOM_CHECK_SNAPSHOT=
+  WATCHER_WAIT_TMP=
+  FM_ACTIVE_CHECK_PID=
+  FM_ACTIVE_CHECK_PGID=
+  PR_POLL_CONTROL_LOCK=
+  PR_POLL_PUBLISH_LOCK=
+  trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM
+  sleep "$bound" &
+  nap=$!
+  wait "$nap"
+  nap=
+  printf '%s\n' 1 > "$mark" 2>/dev/null
+  kill -ALRM "$owner" 2>/dev/null
+  exit 0
+}
+
+watcher_bound_watchdog_stop() {
+  [ -n "$WATCHER_BOUND_WATCHDOG" ] || return 0
+  kill "$WATCHER_BOUND_WATCHDOG" 2>/dev/null || true
+  wait "$WATCHER_BOUND_WATCHDOG" 2>/dev/null || true
+  WATCHER_BOUND_WATCHDOG=
+}
+
+# watcher_waited_bounded <bound-seconds|0> <command...>: watcher_waited with
+# an optional hard bound (0 keeps the unbounded wait). At the bound the group
+# is stopped through fm_active_check_stop, the capture is discarded, and the
+# call reports 124. watcher_waited below keeps the
+# unbounded form for the event wait, whose budget is the POLL it spans.
+watcher_waited_bounded() {  # <bound-seconds> <command...>
+  local bound=$1 rc pgid mark owner
+  shift
+  case "$bound" in ''|*[!0-9]*) bound=0 ;; *) bound=$((10#$bound)) ;; esac
   WATCHER_CAPTURE=
   if [ -z "$FM_CAPTURE_OUTPUT" ] || [ -L "$FM_CAPTURE_OUTPUT" ] || [ ! -f "$FM_CAPTURE_OUTPUT" ] \
     || [ -s "$FM_CAPTURE_OUTPUT" ]; then
@@ -5623,8 +5676,56 @@ watcher_waited() {  # <command...>
     fm_capture_output_cleanup
     return 2
   fi
-  wait "$FM_ACTIVE_CHECK_PID"
-  rc=$?
+  if [ "$bound" -gt 0 ]; then
+    mark="$FM_CAPTURE_OUTPUT.bound"
+    rm -f "$mark"
+    # The shell that runs this wait, which may be a subshell: BASHPID where
+    # the shell provides it, else the PPID of a spawned sh (the same probe
+    # bin/fm-timeout-lib.sh uses), never $$, which names the main shell from
+    # inside a subshell and would deliver the ALRM to the wrong wait.
+    owner=${BASHPID:-}
+    [ -n "$owner" ] || owner=$(exec /bin/sh -c 'echo "$PPID"')
+    # Installed before the watchdog starts, so its ALRM can never find the
+    # default action (which would end the watcher).
+    trap 'WATCHER_BOUND_SIGNALLED=1' ALRM
+    watcher_bound_watchdog "$mark" "$bound" "$owner" &
+    WATCHER_BOUND_WATCHDOG=$!
+    while :; do
+      WATCHER_BOUND_SIGNALLED=0
+      rc=0
+      wait "$FM_ACTIVE_CHECK_PID" || rc=$?
+      # The watchdog writes its mark before it signals, so only the mark
+      # means the bound fired. Any other ALRM interrupts the wait without
+      # ending the read.
+      [ ! -s "$mark" ] || break
+      if [ "$WATCHER_BOUND_SIGNALLED" != 1 ] || [ "$rc" -le 128 ] \
+        || ! fm_pid_alive "$FM_ACTIVE_CHECK_PID"; then
+        break
+      fi
+    done
+    if [ -s "$mark" ]; then
+      watcher_bound_watchdog_stop
+      trap - ALRM
+      rm -f "$mark"
+      fm_active_check_stop || { fm_capture_output_cleanup; return 2; }
+      fm_capture_output_cleanup
+      return 124
+    fi
+    # Read the completed capture before stopping the watchdog: a subshell
+    # exiting in between can run the watcher's EXIT cleanup against this
+    # file, and the unbounded wait above gives that race no extra room.
+    FM_ACTIVE_CHECK_PID=
+    fm_active_check_stop || { watcher_bound_watchdog_stop; trap - ALRM; rm -f "$mark"; fm_capture_output_cleanup; return 2; }
+    watch_file_into WATCHER_CAPTURE "$FM_CAPTURE_OUTPUT" || true
+    { : > "$FM_CAPTURE_OUTPUT"; } 2>/dev/null || fm_capture_output_cleanup
+    watcher_bound_watchdog_stop
+    trap - ALRM
+    rm -f "$mark"
+    return "$rc"
+  else
+    wait "$FM_ACTIVE_CHECK_PID"
+    rc=$?
+  fi
   FM_ACTIVE_CHECK_PID=
   fm_active_check_stop || { fm_capture_output_cleanup; return 2; }
   watch_file_into WATCHER_CAPTURE "$FM_CAPTURE_OUTPUT" || true
@@ -5632,13 +5733,27 @@ watcher_waited() {  # <command...>
   return "$rc"
 }
 
-# watcher_capture: fm_backend_capture through watcher_waited. The backend's
+# watcher_waited: <command...> into WATCHER_CAPTURE with its exit status. The
+# command runs as a waited background process group rather than inside $(...),
+# so a stop is not held for a blocked read (watcher_stop_signals): pane reads
+# (watcher_capture) and the event wait that spans a whole POLL
+# (event_wait_or_sleep) both run here. The group is recorded like a check's, so
+# watcher_cleanup stops one still in flight. Its own setup failures return 2,
+# which the event wait reads as an unusable event path (sleep the budget).
+# A completed read empties its output file and keeps it for the next one; a
+# stopped or failed one removes it, so the next read starts a fresh file.
+watcher_waited() {  # <command...>
+  watcher_waited_bounded 0 "$@"
+}
+
+# watcher_capture: fm_backend_capture through the bounded waited read
+# (WATCHER_CAPTURE_BOUND). The backend's
 # adapter is loaded in this shell first (once; fm_backend_source keeps it
 # loaded), so the waited read inherits it instead of sourcing its libraries
 # again on every pane read. A load failure is left for the read to report.
 watcher_capture() {  # <backend> <target> <lines> [expected-label]
   fm_backend_source "$1" >/dev/null 2>&1 || true
-  watcher_waited fm_backend_capture "$@"
+  watcher_waited_bounded "$WATCHER_CAPTURE_BOUND" fm_backend_capture "$@"
 }
 
 # The event wait's scratch directory, given to it as TMPDIR. A stop kills the
@@ -5994,6 +6109,9 @@ watcher_cleanup() {
   # watcher is gone.
   if [ -n "${FLEET_HEARTBEAT_TICKER_PID:-}" ] && [ "${BASH_SUBSHELL:-0}" -eq 0 ]; then
     kill -TERM "$FLEET_HEARTBEAT_TICKER_PID" 2>/dev/null || true
+  fi
+  if [ -n "${WATCHER_BOUND_WATCHDOG:-}" ] && [ "${BASH_SUBSHELL:-0}" -eq 0 ]; then
+    kill -TERM "$WATCHER_BOUND_WATCHDOG" 2>/dev/null || true
   fi
   fm_check_output_cleanup
   fm_capture_output_cleanup

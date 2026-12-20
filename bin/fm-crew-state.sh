@@ -1686,7 +1686,12 @@ if [ "$PANE_RC" -ne 0 ]; then
   # report unverified, and tern's classifier is not promoted to recovery grade)
   # keep their historical capture-failure-means-gone reading.
   case "$TASK_BACKEND" in
-    tmux|herdr|rex|t3code) AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET") ;;
+    tmux|herdr|rex|t3code)
+      # Bounded like the pane probe above: a classifier that stops answering
+      # reads as no verdict (the unreachable arm below), never as a hang.
+      AGENT_STATE=$(fm_run_timed_fn "$PANE_TIMEOUT" \
+        fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET" 2>/dev/null) || AGENT_STATE=''
+      ;;
     *) AGENT_STATE=none ;;
   esac
   case "$TASK_BACKEND:$AGENT_STATE" in
