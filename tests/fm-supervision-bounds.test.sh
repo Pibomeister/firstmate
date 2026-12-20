@@ -373,6 +373,55 @@ SH
   pass "a herdr server started by the backend survives a kill of its spawning process group"
 }
 
+test_watcher_liveness_honors_capture_bound() {
+  local dir result
+  dir=$(make_case liveness-bound)
+  fm_write_meta "$dir/state/t1.meta" "window=sess:fm-t1" "backend=tmux"
+  printf 'paused: awaiting upstream release\n' > "$dir/state/t1.status"
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = list-windows ] || exit 1
+: > "$FM_STATE_OVERRIDE/inventory"
+exec sleep 30
+SH
+  chmod +x "$dir/fakebin/tmux"
+  # shellcheck disable=SC2016
+  result=$(fm_run_timed 10 env PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$dir/state" \
+    FM_WATCHER_CAPTURE_TIMEOUT=1 bash -c '. "$1"; wedge_wait_evidence t1' _ "$ROOT/bin/fm-watch.sh") \
+    || fail "a hung inventory must return wait evidence within the poll budget"
+  [ -e "$dir/state/inventory" ] || fail "the declared wait never probed tmux"
+  assert_contains "$result" 'declared wait' "an inventory timeout cannot prove a paused worker dead"
+  pass "a hung inventory preserves the declared wait within the capture bound"
+}
+
+test_watcher_capture_alarm_ownership() {
+  local dir result
+  dir=$(make_case capture-alarm)
+  # shellcheck disable=SC2016
+  result=$(fm_run_timed 10 env FM_STATE_OVERRIDE="$dir/state" FM_WATCHER_CAPTURE_TIMEOUT=2 bash -c '
+    . "$1"
+    fm_backend_capture() {
+      if [ "$2" = early ]; then
+        sleep 0.2
+        kill -ALRM "$$"
+        sleep 0.2
+        printf complete
+      else
+        sleep 0.2
+        ln -s "$STATE/absent/mark" "$FM_CAPTURE_OUTPUT.bound" || return 1
+        printf partial
+        sleep 30
+      fi
+    }
+    watcher_capture tmux early 40 || exit 1
+    printf "%s " "$WATCHER_CAPTURE"
+    watcher_capture tmux hung 40
+    printf "%s:%s" "$?" "$WATCHER_CAPTURE"
+  ' _ "$ROOT/bin/fm-watch.sh") || fail "a foreign alarm interrupted capture or the deadline was lost"
+  [ "$result" = "complete 124:" ] || fail "expected a complete read then timeout without partial output, got $result"
+  pass "a foreign alarm preserves the read and an unwritable marker cannot suppress timeout"
+}
+
 test_watcher_capture_honors_its_bound() {
   local dir state fb rc start elapsed
   dir=$(make_case capture-bound)
@@ -459,6 +508,8 @@ if [ -n "${FM_SUPERVISION_BOUNDS_ONLY:-}" ]; then
   exit $?
 fi
 
+test_watcher_liveness_honors_capture_bound
+test_watcher_capture_alarm_ownership
 test_watcher_capture_honors_its_bound
 test_crew_state_read_honors_its_default_bound
 test_hung_doorbell_returns_delivered_and_frees_the_lock

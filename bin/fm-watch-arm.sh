@@ -58,8 +58,8 @@
 #                                                        - this arm's own child stalled; the arm stopped
 #                                                          it and everything it started
 # It NEVER reports started/attached/healthy off a stale beacon or a dead/reused pid,
-# with one exception: a fresh arm may attach to a live, identity-matched holding
-# watcher (managed-hold, or Grok hold under continuity) whose beacon is stale
+# with one exception: a fresh arm may attach to a live, identity-matched
+# managed-hold watcher whose beacon is stale
 # but not stalled, because that holder never ends its cycle and the attached
 # arm itself enforces the stall bound and the queue report above; the attached
 # line still prints the real beacon age. Every other stale-beacon or dead-pid
@@ -510,9 +510,8 @@ report_attached() {
   echo "watcher: attached pid=$HEALTHY_PID (beacon ${age}s)"
 }
 
-# The stale-beacon counterpart of healthy_watcher for holding watchers only:
-# the lock names a live, identity-matched managed-hold watcher (or, under Grok
-# continuity, a Grok holding watcher) that has not reached the stall bound
+# The stale-beacon counterpart of healthy_watcher for managed holds only:
+# the lock names a live, identity-matched watcher below the stall bound
 # (fm_watcher_stalled owns that two-age proof). Such a holder never ends its
 # cycle on a wake, so freshness is the wrong attach gate for it - the arm that
 # attaches enforces the stall bound itself and reports queued work the holder
@@ -527,12 +526,11 @@ stale_holding_watcher() {
   [ "${FM_WATCH_MANAGED_HOLD:-}" != 1 ] || return 1
   pid=$(cat "$WATCH_LOCK/pid" 2>/dev/null || true)
   fm_pid_alive "$pid" || return 1
-  fm_managed_holding_watcher "$pid" || {
-    [ "${FM_WATCH_GROK_CONTINUITY:-}" = 1 ] && fm_grok_holding_watcher "$pid"
-  } || return 1
+  fm_managed_holding_watcher "$pid" || return 1
   fm_watcher_lock_matches_pid "$STATE" "$WATCH" "$pid" "$FM_HOME" || return 1
   identity=$FM_WATCHER_MATCHED_IDENTITY
   fm_watcher_stalled "$STATE" "$WATCH" "$pid" "$FM_HOME" 0 && return 1
+  [ -f "$BEAT" ] && [ "$FM_WATCHER_STALL_AGE" -lt "$STALL_BOUND" ] || return 1
   HEALTHY_PID=$pid
   HEALTHY_IDENTITY=$identity
 }
@@ -671,7 +669,7 @@ attached_holder_live() {
 # A stale beacon alone does not end the followed cycle: while the holder is alive
 # and the lock still names it under the same identity, it is a slow cycle, which
 # a started arm tolerates by waiting on its child, so this arm keeps following it
-# (still reporting queued work itself when the holder is a holding watcher).
+# (still reporting queued work itself for a managed hold).
 # Only at the stall bound, where the watcher's own re-arm evicts a live holder,
 # does it fail with the typed stalled-holder line so its owner's retry replaces it.
 # A Grok arm can report queued work without ending its tagged holding watcher.
@@ -686,15 +684,8 @@ attached_holder_live() {
 # runs on every attached poll, fresh beacon or stale-but-not-stalled alike:
 # gating it on freshness left the grace-to-stall-bound window with no reporter
 # at all, since a re-arm can neither attach there nor evict the holder.
-attached_holding_resurface() {  # <attached-pid> <actor> <managed-floor>
-  local attached_pid=$1 actor=$2 managed_floor=$3
-  if [ "${FM_WATCH_GROK_CONTINUITY:-}" = 1 ] && [ ! -e "$STATE/.afk" ] \
-    && fm_grok_holding_watcher "$attached_pid" \
-    && [ "$(fm_wake_actor_pending_count "$actor")" -gt 0 ]; then
-    cycle_log_append 0 none attached-delivered-wake "attached:$attached_pid"
-    printf '%s\n' 'check: rearm-resurface'
-    return 0
-  fi
+attached_managed_resurface() {
+  local attached_pid=$1 managed_floor=$2
   if [ "${FM_WATCH_MANAGED_HOLD:-}" != 1 ] && [ ! -e "$STATE/.afk" ] \
     && fm_managed_holding_watcher "$attached_pid" \
     && [ "$(fm_wake_actor_pending_count main)" -gt 0 ] \
@@ -732,14 +723,21 @@ attach_and_wait() {
         cycle_begin "$attached_pid" attached "$HEALTHY_IDENTITY"
         report_attached
       fi
-      attached_holding_resurface "$attached_pid" "$actor" "$managed_floor" && return 0
+      if [ "${FM_WATCH_GROK_CONTINUITY:-}" = 1 ] && [ ! -e "$STATE/.afk" ] \
+        && fm_grok_holding_watcher "$attached_pid" \
+        && [ "$(fm_wake_actor_pending_count "$actor")" -gt 0 ]; then
+        cycle_log_append 0 none attached-delivered-wake "attached:$attached_pid"
+        printf '%s\n' 'check: rearm-resurface'
+        return 0
+      fi
+      attached_managed_resurface "$attached_pid" "$managed_floor" && return 0
       sleep "$ATTACH_POLL"
       continue
     fi
     if attached_holder_live "$attached_pid"; then
       age=$(fm_path_age "$BEAT")
-      if [ "$age" -lt "$STALL_BOUND" ]; then
-        attached_holding_resurface "$attached_pid" "$actor" "$managed_floor" && return 0
+      if [ -f "$BEAT" ] && [ "$age" -lt "$STALL_BOUND" ]; then
+        attached_managed_resurface "$attached_pid" "$managed_floor" && return 0
         sleep "$ATTACH_POLL"
         continue
       fi

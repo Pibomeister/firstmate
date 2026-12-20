@@ -1267,12 +1267,12 @@ fm_busy_launch_prompt_parked() {  # <harness>
 # grok, rovo, and agy arms below take when the caller supplied no tail. When
 # the shared bounded runner is loaded (the watcher and fm-crew-state.sh load
 # it; bin/fm-timeout-lib.sh owns the mechanism) the read is hard-limited to
-# FM_BUSY_CAPTURE_TIMEOUT seconds (default 20, the supervision capture bound),
+# WATCHER_CAPTURE_BOUND or PANE_TIMEOUT seconds (default 20),
 # so a backend that stops answering reads as capture-failed instead of
 # holding its caller's poll open. A consumer that never loaded the runner
 # keeps the direct read it has today.
 fm_busy_capture_tail() {  # <backend> <target>
-  local bound=${FM_BUSY_CAPTURE_TIMEOUT:-20}
+  local bound=${WATCHER_CAPTURE_BOUND:-${PANE_TIMEOUT:-20}}
   if command -v fm_run_timed_fn >/dev/null 2>&1; then
     case "$bound" in ''|*[!0-9]*|0) bound=20 ;; esac
     fm_run_timed_fn "$bound" fm_backend_capture "$1" "$2" 40 2>/dev/null

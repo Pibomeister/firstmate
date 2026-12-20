@@ -990,6 +990,12 @@ window_backend_into() {  # <out-var> <window>
   printf -v "$1" '%s' "${__wb_value:-tmux}"
 }
 
+watcher_agent_alive() {
+  local verdict
+  verdict=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_alive "$(window_backend "$1")" "$1" 2>/dev/null) || verdict=unknown
+  printf '%s' "$verdict"
+}
+
 window_harness() {
   local __wh_harness
   window_harness_into __wh_harness "$1"
@@ -2520,7 +2526,7 @@ wedge_wait_evidence() {  # <task> -> one wait_record on stdout
     win=$(sed -n 's/^window=//p' "$STATE/$task.meta" 2>/dev/null | tail -1)
     agent_alive=unknown
     if [ -n "$win" ]; then
-      agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+      agent_alive=$(watcher_agent_alive "$win")
     fi
     if [ "$agent_alive" != dead ]; then
       wait_record 'declared wait' 'awaiting external' \
@@ -3884,7 +3890,7 @@ pause_state_class() {  # <window> <task>
   window_kind_into kind "$win"
   if [ -e "$STATE/.paused-$key" ] && age_younger_than "$recheck_file" "$STALE_ESCALATE_SECS"; then
     if [ "$kind" != secondmate ]; then
-      agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+      agent_alive=$(watcher_agent_alive "$win")
       PAUSE_AGENT_ALIVE=$agent_alive
       if [ "$agent_alive" != dead ]; then
         rm -f "$recheck_file"
@@ -3907,7 +3913,7 @@ pause_state_class() {  # <window> <task>
     return 0
   fi
   if [ "$kind" != secondmate ]; then
-    agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+    agent_alive=$(watcher_agent_alive "$win")
     PAUSE_AGENT_ALIVE=$agent_alive
     if [ "$agent_alive" != dead ]; then
       rm -f "$recheck_file"
@@ -4903,7 +4909,7 @@ worker_blocker_stale_bound() {  # <window> <window-key> <task>
   STALE_WAIT_DECLARATION=
   verb=$(status_worker_open_wait_verb "$STATE/$task.status") || return 1
   [ "$verb" = blocked ] || return 1
-  [ "$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null)" != dead ] || return 1
+  [ "$(watcher_agent_alive "$win")" != dead ] || return 1
   STALE_WAIT_DECLARATION="worker-blocked:$(fm_wake_signal_sig "$STATE/$task.status" || true)"
   stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION"
 }
@@ -5192,7 +5198,7 @@ unknown_alive_stale_bound() {  # <window> <task>
       "$task" "$STATE")
   fi
   [ "${verdict%% *}" = unknown ] || return 1
-  agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+  agent_alive=$(watcher_agent_alive "$win")
   [ "$agent_alive" = alive ] || return 1
   unknown_alive_progressing "$task" || return 1
   STALE_WAIT_DECLARATION="unknown-alive:$task:$(window_backend "$win"):$win:$verdict"
@@ -5631,7 +5637,7 @@ watcher_bound_watchdog() {
   nap=$!
   wait "$nap"
   nap=
-  printf '%s\n' 1 > "$mark" 2>/dev/null
+  printf '%s\n' 1 2>/dev/null > "$mark" || true
   kill -ALRM "$owner" 2>/dev/null
   exit 0
 }
@@ -5694,23 +5700,22 @@ watcher_waited_bounded() {  # <bound-seconds> <command...>
       WATCHER_BOUND_SIGNALLED=0
       rc=0
       wait "$FM_ACTIVE_CHECK_PID" || rc=$?
-      # The watchdog writes its mark before it signals, so only the mark
-      # means the bound fired. Any other ALRM interrupts the wait without
-      # ending the read.
-      [ ! -s "$mark" ] || break
-      if [ "$WATCHER_BOUND_SIGNALLED" != 1 ] || [ "$rc" -le 128 ] \
-        || ! fm_pid_alive "$FM_ACTIVE_CHECK_PID"; then
-        break
+      if [ ! -s "$mark" ]; then
+        [ "$WATCHER_BOUND_SIGNALLED" = 1 ] || break
+        case "$(command -p ps -o stat= -p "$WATCHER_BOUND_WATCHDOG" 2>/dev/null)" in
+          ''|*Z*) ;;
+          *)
+            [ "$rc" -gt 128 ] && fm_pid_alive "$FM_ACTIVE_CHECK_PID" || break
+            continue ;;
+        esac
       fi
-    done
-    if [ -s "$mark" ]; then
       watcher_bound_watchdog_stop
       trap - ALRM
       rm -f "$mark"
       fm_active_check_stop || { fm_capture_output_cleanup; return 2; }
       fm_capture_output_cleanup
       return 124
-    fi
+    done
     # Read the completed capture before stopping the watchdog: a subshell
     # exiting in between can run the watcher's EXIT cleanup against this
     # file, and the unbounded wait above gives that race no extra room.

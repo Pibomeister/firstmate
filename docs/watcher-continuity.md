@@ -424,7 +424,7 @@ It does this because it holds no handle on the watcher's stdout and cannot read 
 
 The watchdog's managed-hold watcher (`fm-watch.sh --managed-hold`, run by `bin/fm-monitor-watchdog.sh`) never ends its cycle on a wake, so an arm attached to it would follow it forever.
 Such an arm reports main's queued work itself: while the holder is managed-hold, away mode is off, and main has pending wake rows, it prints `check: rearm-resurface` and exits zero, which is how a Claude Stop hook parked on it rewakes the primary.
-That report does not wait for a fresh beacon: an attached arm keeps checking the queue while the live holder's beacon is stale past the guard grace but short of the stall bound, and a fresh arm attaches to such a holder under the same not-stalled proof instead of spawning a child its lock would only refuse.
+Only managed holds qualify for stale attachment and reporting. An attached arm keeps checking the queue while the live holder's beacon is past the guard grace but below the stall bound. A fresh arm can attach in that same window. A young lock alone cannot substitute for a missing or stalled beacon. Grok continuity still requires a fresh beacon to attach or report queued work.
 The watchdog's own arm (`FM_WATCH_MANAGED_HOLD=1`) never takes this branch.
 A handling successor (`FM_WATCH_PREDECESSOR_ARM_PID` set) reports only rows newer than the highest main row queued when it attached, because its predecessor already delivered those.
 
