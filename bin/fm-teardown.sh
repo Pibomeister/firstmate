@@ -2886,14 +2886,11 @@ EOF
 # the recheck. A terminal server (task_terminal_server), or a process it
 # cannot classify, is never signalled and does not block removal. Without lsof
 # no process can be identified, so the reap is skipped with a warning; an lsof
-# scan error refuses before destructive teardown. With TEARDOWN_NO_KILL=1
-# (--no-kill / FM_TEARDOWN_NO_KILL=1, see the Usage header) discovery still
-# runs and names what it found, but nothing is signalled and the survivors do
-# not refuse teardown.
-reap_task_worktree_processes() {  # <label> <dir>...
-  local label=$1 pids pid identity current_pids i pass=1 max_passes=3
+# scan error refuses before destructive teardown.
+reap_task_worktree_processes() {  # <label> <no-kill> <dir>...
+  local label=$1 no_kill=$2 pids pid identity current_pids i pass=1 max_passes=3
   local -a tracked_pids tracked_identities remaining_pids remaining_identities
-  shift
+  shift 2
   if ! command -v lsof >/dev/null 2>&1; then
     echo "warning: lsof is unavailable; skipping the leaked $label process reap for $ID because no process can be identified" >&2
     return 0
@@ -2905,7 +2902,7 @@ reap_task_worktree_processes() {  # <label> <dir>...
     fi
     pids=$TASK_PIDS
     [ -n "$pids" ] || return 0
-    if [ "$TEARDOWN_NO_KILL" = 1 ]; then
+    if [ "$no_kill" = 1 ]; then
       echo "teardown: no-kill mode: leaving leaked $label process(es) for $ID unsignalled: $(printf '%s' "$pids" | tr '\n' ' ')" >&2
       return 0
     fi
@@ -3539,7 +3536,7 @@ validate_retiring_worktrunk_project() {
 # home is quiet, and the home and its records are kept.
 t3code_secondmate_home_shutdown_barrier() {  # <home> <task-id>
   t3code_secondmate_lsof_check "$2" "$1" || return 1
-  reap_task_worktree_processes "secondmate home" "$1"
+  reap_task_worktree_processes "secondmate home" 0 "$1"
 }
 
 remove_firstmate_home() {  # <home> <label> <task-id> <backend> [owning home]
@@ -4253,7 +4250,7 @@ cleanup_firstmate_home_children() {
             || teardown_remove_artifacts "$STATE" -f "$child_wt/CLAUDE.local.md" || return 1
         fi
         if fm_worktrunk_managed_path "$child_wt"; then
-          reap_task_worktree_processes "child worktree" "$child_wt" || return 1
+          reap_task_worktree_processes "child worktree" 0 "$child_wt" || return 1
           validate_retiring_worktrunk_project "$home" "$child_proj" "$child_wt" "$child_id" || return 1
           fm_worktrunk_remove "$child_proj" "$child_wt" "$child_id" "$home" --force || return 1
         elif [ -n "$child_proj" ] && [ -d "$child_proj" ] && command -v treehouse >/dev/null 2>&1; then
@@ -4751,9 +4748,9 @@ if [ "$RELEASE" = 1 ]; then
   # A release stops nothing: a process that appeared since the preflight refuses.
   release_require_no_task_processes
 elif [ "$KIND" != secondmate ] && teardown_owns_worktree && [ "$ORCA_CLEANUP_RESUME" = 0 ]; then
-  reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
+  reap_task_worktree_processes worktree "$TEARDOWN_NO_KILL" "$WT" "$TASK_TMP"
 elif [ "$KIND" != secondmate ]; then
-  reap_task_worktree_processes tasktmp "$TASK_TMP"
+  reap_task_worktree_processes tasktmp "$TEARDOWN_NO_KILL" "$TASK_TMP"
 fi
 
 if [ "$KIND" != secondmate ] && teardown_owns_worktree && [ "$ORCA_CLEANUP_RESUME" = 0 ]; then
