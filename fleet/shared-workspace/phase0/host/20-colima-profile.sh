@@ -1,17 +1,32 @@
 #!/usr/bin/env bash
 # Host run request R2: a dedicated, new Colima profile for the Linux receiver.
 # Never starts, stops or edits an existing profile. Mounts only the staging
-# root into the VM. Records the previous docker context so undo restores it.
+# root into the VM. Records the previous docker context and a deterministic
+# ownership marker so undo deletes only a profile created by this script.
 # Needs network (Colima VM image download). Free; no account or spend.
 # Undo: host/99-undo.sh colima
 set -euo pipefail
 ROOT="${FIXTURE_HOST_ROOT:-$HOME/factory-vfs-pilot}"
+while [ "${ROOT%/}" != "$ROOT" ] && [ "$ROOT" != "/" ]; do
+    ROOT="${ROOT%/}"
+done
 PROFILE=factory-vfs-pilot
+OWNER_MARKER="$ROOT/evidence/colima-profile-owner.txt"
+
+if [ -e "$HOME/.colima/$PROFILE" ] || [ -L "$HOME/.colima/$PROFILE" ] || \
+    colima list 2>/dev/null | awk -v p="$PROFILE" 'NR>1 && $1 == p { found=1 } END { exit(found ? 0 : 1) }'; then
+    echo "profile $PROFILE already exists; inspect it first" >&2
+    exit 1
+fi
+
 mkdir -p "$ROOT/evidence"
-colima list 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "$PROFILE" && { echo "profile $PROFILE already exists; inspect it first" >&2; exit 1; }
 docker context show > "$ROOT/evidence/docker-context-before.txt" 2>/dev/null || echo default > "$ROOT/evidence/docker-context-before.txt"
 colima start --profile "$PROFILE" --arch aarch64 --vm-type vz --cpu 2 --memory 4 --disk 20 \
     --runtime docker --mount "$ROOT:w"
+marker_tmp="$OWNER_MARKER.tmp.$$"
+printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=%s\nroot=%s\n' \
+    "$PROFILE" "$ROOT" > "$marker_tmp"
+mv -f "$marker_tmp" "$OWNER_MARKER"
 # colima switches the current docker context; put the previous one back and
 # address the new VM only by explicit --context from here on.
 docker context use "$(cat "$ROOT/evidence/docker-context-before.txt")" > /dev/null || true
