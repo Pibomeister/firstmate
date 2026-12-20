@@ -226,8 +226,10 @@
 # only the script that names it. The curated map still selects whole
 # families for bin/ scripts that consume that path.
 # tests/lib.sh, tests/fixtures.sh, tests/*-helpers.sh, tests/*-common.sh and
-# tests/*-fixture.sh are shared files that map to the suites naming them; a
-# fixture under tests/fixtures/<dir>/ or a recorded capture under
+# tests/*-fixture.sh map to suites that name them, even after removal.
+# With no readers, --changed rejects a helper that still exists (including
+# a dangling symlink) but skips a removed path so a rename can retire it.
+# A fixture under tests/fixtures/<dir>/ or a recorded capture under
 # tests/captures/<dir>/ is mapped by that directory instead. Curated family
 # arms above those also name individual tests/ files explicitly.
 set -eu
