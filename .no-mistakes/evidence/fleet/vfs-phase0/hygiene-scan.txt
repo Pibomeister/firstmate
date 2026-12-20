@@ -1,0 +1,14 @@
+$ git grep -n -i -E "/Users/|picazos|macmini" HEAD -- fleet/shared-workspace/phase0 docs/documentation-audiences.json
+matches-exit=1 (1 = none)
+$ same scan on parent commit
+9
+--- README/pin/inventory diff ---
+-  "Needs Eduardo's named OK" and is not done.
++  "Needs named OK" and is not done.
+-## Needs Eduardo's named OK
++## Needs named OK
+-| Orca orchestration (Runs, tasks, dispatches, worker fencing) | **deployed on the Windows coordinator machine** | This task is Dispatch `ctx_abcd0ce627be` in Run `run_9cf589ce842b`. `orca status --json` reports runtime `ready`, app 1.4.278. |
++| Orca orchestration (Runs, tasks, dispatches, worker fencing) | **deployed on the Windows coordinator machine** | Verified live via an active orchestrated dispatch on this host. `orca status --json` reports runtime `ready`, app 1.4.278. |
+-| any | | `pin-vfs.sh source` (cargo build at the revision) | | not run: needs the Rust nightly toolchain installed (Needs Eduardo's named OK) |
++| any | | `pin-vfs.sh source` (cargo build at the revision) | | not run: needs the Rust nightly toolchain installed (Needs named OK) |
+id-scan exit=1

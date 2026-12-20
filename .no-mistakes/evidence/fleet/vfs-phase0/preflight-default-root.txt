@@ -1,0 +1,55 @@
+
+## OS
+$ sw_vers
+  fleet/shared-workspace/phase0/host/00-preflight-macos.sh: line 8: sw_vers: command not found
+$ uname -m
+  x86_64
+$ df -h <sandbox-home>
+  Filesystem      Size  Used Avail Use% Mounted on
+  tmpfs           6.8G   98M  6.7G   2% /tmp
+
+## Tools
+bash     /usr/bin/bash
+git      /usr/bin/git
+curl     /usr/bin/curl
+tar      /usr/bin/tar
+shasum   /usr/bin/shasum
+pgrep    /usr/bin/pgrep
+docker   MISSING
+colima   MISSING
+limactl  MISSING
+$ bash --version
+  GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu)
+  Copyright (C) 2025 Free Software Foundation, Inc.
+  License GPLv3+: GNU GPL version 3 or later <http://gnu.org/licenses/gpl.html>
+  
+  This is free software; you are free to change and redistribute it.
+  There is NO WARRANTY, to the extent permitted by law.
+
+## git resolution (Seatbelt reads /opt and /usr/local, not /Library/Developer)
+$ git --version
+  git version 2.53.0
+present: /usr/bin/git
+  xcode-select: fleet/shared-workspace/phase0/host/00-preflight-macos.sh: line 16: xcode-select: command not found
+
+## macOS vfs prerequisites
+MISSING /sbin/mount_nfs
+MISSING /usr/bin/sandbox-exec
+
+## Staging root
+absent (expected before R1): <sandbox-home>/factory-vfs-pilot
+
+## Existing NFS/FUSE mounts mentioning vfs
+C:\ on /mnt/c type 9p (rw,noatime,aname=drvfs;path=C:\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6)
+
+## Colima (inspect only)
+$ colima version
+  fleet/shared-workspace/phase0/host/00-preflight-macos.sh: line 8: colima: command not found
+$ colima list
+  fleet/shared-workspace/phase0/host/00-preflight-macos.sh: line 8: colima: command not found
+
+## Docker contexts
+$ docker context ls
+  fleet/shared-workspace/phase0/host/00-preflight-macos.sh: line 8: docker: command not found
+
+preflight done; nothing was changed

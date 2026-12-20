@@ -1,0 +1,22 @@
+## default ROOT under sandbox HOME=<sandbox>/home
+exit=0 root-exists=no
+## FIXTURE_HOST_ROOT=<sandbox>~
+refusing to delete unexpected root <sandbox>~
+exit=1 exists-after=yes
+## FIXTURE_HOST_ROOT=<sandbox>~/home/factory-vfs-pilot
+refusing to delete unexpected root <sandbox>~/home/factory-vfs-pilot
+exit=1 exists-after=yes
+## FIXTURE_HOST_ROOT=factory-vfs-pilot
+refusing to delete unexpected root factory-vfs-pilot
+exit=1 exists-after=yes
+## FIXTURE_HOST_ROOT=rel/factory-vfs-pilot
+refusing to delete unexpected root rel/factory-vfs-pilot
+exit=1 exists-after=yes
+## FIXTURE_HOST_ROOT=/factory-vfs-pilot
+refusing to delete unexpected root /factory-vfs-pilot
+exit=1 exists-after=no
+## FIXTURE_HOST_ROOT=<sandbox>~
+refusing to delete unexpected root <sandbox>~
+exit=1 exists-after=yes
+## explicit override ROOT=<sandbox>/alt/factory-vfs-pilot
+exit=0 exists-after=no

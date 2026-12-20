@@ -1,0 +1,11 @@
+$ bin/fm-doc-audience-check.sh
+fm-doc-audience-check: ok surfaces=373 local_links=2109
+exit=0
+
+$ git diff --check 7a1de464 HEAD
+exit=0
+
+--- baseline: audience check at parent commit (HEAD~1) ---
+fm-doc-audience-check: unclassified: fleet/shared-workspace/phase0/README.md, fleet/shared-workspace/phase0/evidence/wsl2-linux-x86_64/a-state.txt, fleet/shared-workspace/phase0/evidence/wsl2-linux-x86_64/b-state.txt, fleet/shared-workspace/phase0/evidence/wsl2-linux-x86_64/host-propagation.txt, fleet/shared-workspace/phase0/evidence/wsl2-linux-x86_64/uname.txt, fleet/shared-workspace/phase0/host-run-requests.md, fleet/shared-workspace/phase0/inventory.md, fleet/shared-workspace/phase0/pin.md, fleet/shared-workspace/phase0/qualification.md
+exit=1
+diff-check exit=2
