@@ -5990,10 +5990,8 @@ EOF
   pass "missing lsof skips the leaked-process reap and signals nothing"
 }
 
-# Opt-in no-kill mode (--no-kill / FM_TEARDOWN_NO_KILL=1) leaves leaked
-# worktree/tasktmp processes unsignalled while teardown still completes;
-# without the opt-in the reap is unchanged. A malformed opt-in value refuses
-# as an invalid request instead of guessing which way the operator meant.
+# These cases exercise Firstmate's worktree/tasktmp reap with a passive
+# Treehouse stub. A real pool return can terminate lingering processes.
 test_no_kill_flag_leaves_leaked_process_unsignalled() {
   local case_dir rc pid
   case_dir=$(make_case no-kill-flag)
@@ -6022,7 +6020,7 @@ test_no_kill_flag_leaves_leaked_process_unsignalled() {
     "no-kill-flag: teardown still reported force-killing under --no-kill"
   assert_absent "$case_dir/state/task-x1.meta" \
     "no-kill-flag: teardown did not complete"
-  pass "teardown with --no-kill leaves a leaked worktree process unsignalled and still completes"
+  pass "--no-kill makes Firstmate report the worktree sleeper without signalling it"
 }
 
 test_no_kill_env_leaves_leaked_process_unsignalled() {
@@ -6053,7 +6051,7 @@ test_no_kill_env_leaves_leaked_process_unsignalled() {
     "no-kill-env: teardown still reported reaping under FM_TEARDOWN_NO_KILL=1"
   assert_absent "$case_dir/state/task-x1.meta" \
     "no-kill-env: teardown did not complete"
-  pass "teardown with FM_TEARDOWN_NO_KILL=1 leaves a leaked tasktmp process unsignalled and still completes"
+  pass "FM_TEARDOWN_NO_KILL=1 makes Firstmate report the tasktmp sleeper without signalling it"
 }
 
 test_no_kill_env_zero_still_reaps() {

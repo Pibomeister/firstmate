@@ -269,17 +269,15 @@
 #   --expect-spawn-gen refuses, with nothing changed, unless the record read
 #   under the control and metadata locks still carries that spawn_gen, so a
 #   caller that decided on one launch never removes a later one.
-#   --no-kill (or FM_TEARDOWN_NO_KILL=1) leaves the leaked worktree/tasktmp
-#   processes Fix 2 would reap unsignalled: the reap still finds them and
-#   reports each one, then teardown completes without sending TERM or KILL
-#   and without refusing because they remain. The flag wins over the
-#   variable; FM_TEARDOWN_NO_KILL=0 or unset keeps the default reap, and any
-#   other value refuses as an invalid request rather than guessing. The
-#   opt-in covers only that reap: the recorded endpoint is still closed
-#   through bin/fm-backend.sh, and the remote-job sweep (Fix 3) still runs.
-#   Combine with --force only when discarding the work and sparing its
-#   processes are both intended. --release already signals nothing, so the
-#   opt-in changes nothing there.
+#   --no-kill or FM_TEARDOWN_NO_KILL=1 changes only Firstmate's reap of
+#   leaked processes under the task worktree or tasktmp (Fix 2). It reports
+#   discovered PIDs, sends no TERM or KILL and allows survivors at this step.
+#   Pooled worktrees still go through treehouse return. Treehouse has no
+#   no-kill option. It terminates lingering processes and checks that no
+#   foreign process remains. A failed return still aborts teardown.
+#   The flag overrides the variable. Zero or unset keeps the default reap.
+#   Any value other than 0 or 1 is invalid. Endpoint closure, the remote-job
+#   sweep (Fix 3), secondmate retirement and --release are unchanged.
 #   --release is the guarded release of a ship or scout task on the Orca
 #   runtime: it retires the task record and removes the task's Orca worktree
 #   without --force and without stopping, killing, or closing anything, and it
@@ -390,8 +388,8 @@
 #     because a tmux server keeps the directory of the client that first
 #     started it and hosts every lane's panes. Without lsof nothing can be
 #     identified, so the reap is skipped with a warning and signals nothing.
-#     Under --no-kill (see Usage) the same discovery runs and reports what
-#     it found, but nothing is signalled and survivors never refuse teardown.
+#     Under --no-kill this reap only reports PIDs. Treehouse can still
+#     terminate processes during pool return (see Usage).
 #     Idempotent: nothing left to find is a silent no-op.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
@@ -722,7 +720,7 @@ else
     0) TEARDOWN_NO_KILL=0 ;;
     1) TEARDOWN_NO_KILL=1 ;;
     *)
-      echo "error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got \"${FM_TEARDOWN_NO_KILL}\"); pass --no-kill or set FM_TEARDOWN_NO_KILL=1 to spare leaked processes, or unset it for the default reap" >&2
+      echo "error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got \"${FM_TEARDOWN_NO_KILL}\")" >&2
       exit 2
       ;;
   esac
@@ -2903,7 +2901,7 @@ reap_task_worktree_processes() {  # <label> <no-kill> <dir>...
     pids=$TASK_PIDS
     [ -n "$pids" ] || return 0
     if [ "$no_kill" = 1 ]; then
-      echo "teardown: no-kill mode: leaving leaked $label process(es) for $ID unsignalled: $(printf '%s' "$pids" | tr '\n' ' ')" >&2
+      echo "teardown: Firstmate no-kill mode: leaving leaked $label process(es) for $ID unsignalled: $(printf '%s' "$pids" | tr '\n' ' ')" >&2
       return 0
     fi
     tracked_pids=()
