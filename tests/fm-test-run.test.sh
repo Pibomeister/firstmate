@@ -1912,6 +1912,28 @@ test_changed_shared_fixture_selects_its_readers() {
   git -C "$repo" add tests/shared-probe-fixture.sh
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm fixture-change
 
+  git -C "$repo" mv tests/shared-probe-fixture.sh tests/renamed-probe-helpers.sh
+  rc=0
+  (cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD) >"$tmp/out" 2>"$tmp/err" || rc=$?
+  [ "$rc" -eq 2 ] || fail "unread new helper returned $rc"
+  grep -Fq 'no changed-test mapping for source path: tests/renamed-probe-helpers.sh' "$tmp/err" \
+    || fail "expected refusal for the new helper: $(cat "$tmp/err")"
+  for script in fm-pr-merge.test.sh fm-secondmate-safety.test.sh; do
+    printf '#!/usr/bin/env bash\n. tests/lib.sh\n. tests/renamed-probe-helpers.sh\n' >"$repo/tests/$script"
+  done
+  git -C "$repo" add tests
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD) || fail "staged helper rename refused"
+  assert_contains "$listed" "tests/fm-pr-merge.test.sh" "staged rename selects the pr-forge reader"
+  assert_contains "$listed" "tests/fm-secondmate-safety.test.sh" "staged rename selects the secondmate reader"
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm rename-helper
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD~1) || fail "committed helper rename refused"
+  assert_contains "$listed" "tests/fm-pr-merge.test.sh" "committed rename selects the pr-forge reader"
+  assert_contains "$listed" "tests/fm-secondmate-safety.test.sh" "committed rename selects the secondmate reader"
+  rm "$repo/tests/renamed-probe-helpers.sh"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD) || fail "removed helper refused"
+  assert_contains "$listed" "tests/fm-pr-merge.test.sh" "removed helper still selects remaining readers"
+  git -C "$repo" checkout -q -- tests/renamed-probe-helpers.sh
+
   printf '\n' >>"$repo/tests/unread-thing.sh"
   set +e
   (cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD) >"$tmp/out" 2>"$tmp/err"

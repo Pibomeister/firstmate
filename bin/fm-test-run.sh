@@ -1869,6 +1869,14 @@ families_for_unmapped_bin() {
   [ "$found" -eq 1 ]
 }
 
+families_for_shared_helper() {
+  local path=$1
+  shift
+  if ! families_for_test_reference "${path##*/}" "$@" && { [ -e "$path" ] || [ -L "$path" ]; }; then
+    printf '%s\n' "__unmapped__:$path"
+  fi
+}
+
 # Conservative path → family map. Over-selects rather than under-selects.
 # Never expands to the complete suite.
 families_for_changed_path() {
@@ -1978,8 +1986,7 @@ families_for_changed_path() {
       families_for_unmapped_bin "$path" || true
       ;;
     tests/t3-fake-*)
-      families_for_test_reference "$(basename "$path")" t3-fake-lib.sh \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path" t3-fake-lib.sh
       ;;
     bin/fm-backend.sh|bin/fm-backend-hometag-lib.sh)
       printf '%s\n' backend-dispatch
@@ -2395,13 +2402,11 @@ families_for_changed_path() {
     tests/git-config-helpers.sh)
       # The reference scan is not transitive, so match the two helpers that
       # source this one as well: most suites inherit it only through them.
-      families_for_test_reference git-config-helpers.sh lib.sh herdr-test-safety.sh \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path" lib.sh herdr-test-safety.sh
       ;;
     tests/wake-helpers.sh)
       # Both supervision suites inherit wake fixtures through their helper.
-      families_for_test_reference wake-helpers.sh supervision-host-helpers.sh \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path" supervision-host-helpers.sh
       ;;
     tests/fixtures/*/*)
       # A fixture belongs to whichever suite reads its directory, found by the
@@ -2431,8 +2436,7 @@ families_for_changed_path() {
       # tests/*-fixture.sh would otherwise swallow a nested
       # tests/fixtures/<dir>/<name>-fixture.sh and scan for its basename
       # instead of the fixture directory its readers actually name.
-      families_for_test_reference "$(basename "$path")" \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path"
       ;;
     bin/*)
       # A deleted script has no consuming suite left to select, the same rule
