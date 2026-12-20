@@ -1,0 +1,94 @@
+=== valid ===
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,83,0.83,through_reset,high,weekly,2030-01-03T00:00:00Z
+  codex,all_models,64,0.64,through_reset,high,weekly,2030-01-03T00:00:00Z
+  claude,all_models,34,0.34,through_reset,high,weekly,2030-01-03T00:00:00Z
+modelPools[1]{provider,scope,models,observed}:
+  cursor,pool:auto,composer-*,2026-12-12
+exhaustion[0]:
+attention[0]:
+fm-quota-choose.sh --snapshot local.toon --candidate codex:default
+codex default
+chooser exit=0
+fm-quota-alloc.sh recommend --snapshot local.toon
+seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high why=switch-to-scenario stale=false
+seat=worker scenario=gemini-fresh action=stay from=- to=- why=unknown-current stale=false
+seat=helper scenario=gemini-fresh action=stay from=- to=- why=unknown-current stale=false
+fm-quota-guard.sh check --snapshot local.toon --json
+[{"provider":"codex","account":"default","scope":"all_models","verdict":"HEALTHY","percent_remaining":64,"runway":"through_reset","usable_runway_secs":null,"members":["primary"],"detail":""}]
+fm_quota_toon_to_json schemaVersion
+5
+=== empty5 ===
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[1]{provider,scope,models,observed}:
+  cursor,pool:auto,composer-*,2026-12-12
+exhaustion[0]:
+attention[0]:
+fm-quota-choose.sh --snapshot local.toon --candidate codex:default
+none
+chooser exit=1
+fm-quota-alloc.sh recommend --snapshot local.toon
+seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=unknown-scenario stale=false
+seat=worker scenario=unknown action=stay from=- to=- why=unknown-current stale=false
+seat=helper scenario=unknown action=stay from=- to=- why=unknown-current stale=false
+fm-quota-guard.sh check --snapshot local.toon --json
+[{"provider":"codex","account":"codex-home","scope":"all_models","verdict":"unknown","percent_remaining":null,"runway":"unknown","usable_runway_secs":null,"members":["primary"],"detail":"pool absent from quota"}]
+fm_quota_toon_to_json schemaVersion
+5
+=== empty6 ===
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[1]{provider,accountKey,scope,models,observed}:
+  cursor,default,"pool:auto",composer-*,2026-12-12
+exhaustion[0]:
+attention[0]:
+fm-quota-choose.sh --snapshot local.toon --candidate codex:default
+none
+chooser exit=1
+fm-quota-alloc.sh recommend --snapshot local.toon
+seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=unknown-scenario stale=false
+seat=worker scenario=unknown action=stay from=- to=- why=unknown-current stale=false
+seat=helper scenario=unknown action=stay from=- to=- why=unknown-current stale=false
+fm-quota-guard.sh check --snapshot local.toon --json
+[{"provider":"codex","account":"codex-home","scope":"all_models","verdict":"unknown","percent_remaining":null,"runway":"unknown","usable_runway_secs":null,"members":["primary"],"detail":"pool absent from quota"}]
+fm_quota_toon_to_json schemaVersion
+6
+=== mixed ===
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[1]{provider,accountKey,scope,models,observed}:
+  cursor,default,"pool:auto",composer-*,2026-12-12
+exhaustion[0]:
+attention[1]{provider,scope,kind,detail,remedy}:
+  cursor,pool:auto,unknown,missing,retry
+fm-quota-choose.sh --snapshot local.toon --candidate codex:default
+error: invalid quota-axi snapshot
+chooser exit=2
+fm-quota-alloc.sh recommend --snapshot local.toon
+seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=- to=- why=malformed stale=true
+seat=helper scenario=unknown action=stay from=- to=- why=malformed stale=true
+=== short ===
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,83,0.83,through_reset,high,weekly,2030-01-03T00:00:00Z
+  codex,all_models,64,0.64,through_reset,high,weekly,2030-01-03T00:00:00Z
+  claude,all_models,34,0.34,through_reset,high,weekly,2030-01-03T00:00:00Z
+modelPools[2]{provider,scope,models,observed}:
+  cursor,pool:auto,composer-*,2026-12-12
+exhaustion[0]:
+attention[0]:
+fm-quota-choose.sh --snapshot local.toon --candidate codex:default
+error: invalid quota-axi snapshot
+chooser exit=2
+fm-quota-alloc.sh recommend --snapshot local.toon
+seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=- to=- why=malformed stale=true
+seat=helper scenario=unknown action=stay from=- to=- why=malformed stale=true

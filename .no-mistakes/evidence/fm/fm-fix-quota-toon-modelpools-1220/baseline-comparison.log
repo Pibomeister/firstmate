@@ -1,0 +1,16 @@
+c0282f60 choose exit 1
+ok - an unknown worktree or broken pin never names the pinned Claude account
+error: Claude-specific tooling present (worktree .agents/skills/ask-user-authority/SKILL.md); queue until reset rather than moving off Claude
+not ok - a Claude secondmate on an unchanged firstmate home should be able to leave Claude, got 'none'
+998a9d9a choose exit 1
+ok - an unknown worktree or broken pin never names the pinned Claude account
+error: Claude-specific tooling present (worktree .agents/skills/ask-user-authority/SKILL.md); queue until reset rather than moving off Claude
+not ok - a Claude secondmate on an unchanged firstmate home should be able to leave Claude, got 'none'
+c0282f60 guard exit 1
+not ok - a Codex primary whose lock pid exited is live through its recorded session (missing: 'pool: codex:codex-home status=exhausted runway=0 supervisors=primary')
+--- output ---
+quota-guard: unknown trigger=manual window=28800s pools=0 ok=0 unknown=0 short=0 exhausted=0 steer=0 failover=0
+998a9d9a guard exit 1
+not ok - a Codex primary whose lock pid exited is live through its recorded session (missing: 'pool: codex:codex-home status=exhausted runway=0 supervisors=primary')
+--- output ---
+quota-guard: unknown trigger=manual window=28800s pools=0 ok=0 unknown=0 short=0 exhausted=0 steer=0 failover=0

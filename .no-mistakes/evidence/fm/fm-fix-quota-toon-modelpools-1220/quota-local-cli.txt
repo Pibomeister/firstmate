@@ -1,0 +1,60 @@
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[1]{provider,scope,models,observed}:
+  claude,all_models,opus,2026-12-18
+exhaustion[0]:
+attention[0]:
+Dynamic source and fm_quota_toon_to_json
+{
+  "schemaVersion": 5,
+  "providers": [],
+  "attention": [],
+  "exhaustion": []
+}
+choose claude:default -> none (exit 1)
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[1]{provider,accountKey,scope,models,observed}:
+  claude,default,all_models,opus,2026-12-18
+exhaustion[0]:
+attention[0]:
+Dynamic source and fm_quota_toon_to_json
+{
+  "schemaVersion": 6,
+  "providers": [],
+  "attention": [],
+  "exhaustion": []
+}
+choose claude:default -> none (exit 1)
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,81,0.81,through_reset,high,weekly,2030-01-02T00:00:00Z
+  claude,all_models,38,0.38,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,60,0.60,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[1]{provider,scope,models,observed}:
+  claude,all_models,opus,2026-12-18
+exhaustion[0]:
+attention[0]:
+choose claude:default -> claude default (exit 0)
+recommend (clock 2030-01-01 UTC)
+seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high why=switch-to-scenario stale=false
+seat=worker scenario=gemini-fresh action=switch from=codex:gpt-5.5 to=codex:gpt-6.2-sol why=switch-to-scenario stale=false
+seat=helper scenario=gemini-fresh action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=already-on-scenario stale=false
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,81,0.81,through_reset,high,weekly,2030-01-02T00:00:00Z
+  claude,all_models,38,0.38,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,60,0.60,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[2]{provider,scope,models,observed}:
+  claude,all_models,opus,2026-12-18
+exhaustion[0]:
+attention[0]:
+choose claude:default -> error: invalid quota-axi snapshot (exit 2)
+recommend (clock 2030-01-01 UTC)
+seat=captain scenario=unknown action=stay from=claude:opus to=claude:opus why=malformed stale=true
+seat=worker scenario=unknown action=stay from=codex:gpt-5.5 to=codex:gpt-5.5 why=malformed stale=true
+seat=helper scenario=unknown action=stay from=droid:glm-5.3-flash to=droid:glm-5.3-flash why=malformed stale=true
