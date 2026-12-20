@@ -235,7 +235,7 @@
 # leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
-# Usage: fm-teardown.sh <task-id> [--force | --release] [--legacy-record] [--expect-spawn-gen <gen>]
+# Usage: fm-teardown.sh <task-id> [--force | --release] [--legacy-record] [--expect-spawn-gen <gen>] [--no-kill]
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks and closes the scout as discarded with no report recorded, and
 #   discards secondmate child work for kind=secondmate. Only use it when the
@@ -269,6 +269,17 @@
 #   --expect-spawn-gen refuses, with nothing changed, unless the record read
 #   under the control and metadata locks still carries that spawn_gen, so a
 #   caller that decided on one launch never removes a later one.
+#   --no-kill (or FM_TEARDOWN_NO_KILL=1) leaves the leaked worktree/tasktmp
+#   processes Fix 2 would reap unsignalled: the reap still finds them and
+#   reports each one, then teardown completes without sending TERM or KILL
+#   and without refusing because they remain. The flag wins over the
+#   variable; FM_TEARDOWN_NO_KILL=0 or unset keeps the default reap, and any
+#   other value refuses as an invalid request rather than guessing. The
+#   opt-in covers only that reap: the recorded endpoint is still closed
+#   through bin/fm-backend.sh, and the remote-job sweep (Fix 3) still runs.
+#   Combine with --force only when discarding the work and sparing its
+#   processes are both intended. --release already signals nothing, so the
+#   opt-in changes nothing there.
 #   --release is the guarded release of a ship or scout task on the Orca
 #   runtime: it retires the task record and removes the task's Orca worktree
 #   without --force and without stopping, killing, or closing anything, and it
@@ -379,6 +390,8 @@
 #     because a tmux server keeps the directory of the client that first
 #     started it and hosts every lane's panes. Without lsof nothing can be
 #     identified, so the reap is skipped with a warning and signals nothing.
+#     Under --no-kill (see Usage) the same discovery runs and reports what
+#     it found, but nothing is signalled and survivors never refuse teardown.
 #     Idempotent: nothing left to find is a silent no-op.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
@@ -674,11 +687,13 @@ LEGACY_RECORD_GIVEN=0
 EXPECT_SPAWN_GEN=
 EXPECT_SPAWN_GEN_GIVEN=0
 RELEASE=0
+NO_KILL_FLAG=0
 shift
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --force) FORCE=--force ;;
     --release) RELEASE=1 ;;
+    --no-kill) NO_KILL_FLAG=1 ;;
     --legacy-record) LEGACY_RECORD_GIVEN=1 ;;
     --expect-spawn-gen)
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then
@@ -699,6 +714,22 @@ done
 if [ "$RELEASE" = 1 ] && { [ -n "$FORCE" ] || [ "$LEGACY_RECORD_GIVEN" = 1 ]; }; then
   echo "error: invalid teardown request: --release cannot be combined with --force or --legacy-record" >&2
   exit 2
+fi
+TEARDOWN_NO_KILL=0
+if [ "$NO_KILL_FLAG" = 1 ]; then
+  TEARDOWN_NO_KILL=1
+else
+  case "${FM_TEARDOWN_NO_KILL:-}" in
+    ''|0) TEARDOWN_NO_KILL=0 ;;
+    1) TEARDOWN_NO_KILL=1 ;;
+    *)
+      echo "error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got \"${FM_TEARDOWN_NO_KILL}\"); pass --no-kill or set FM_TEARDOWN_NO_KILL=1 to spare leaked processes, or unset it for the default reap" >&2
+      exit 2
+      ;;
+  esac
+fi
+if [ "$TEARDOWN_NO_KILL" = 1 ]; then
+  echo "teardown: no-kill mode enabled for $ID; leaked worktree/tasktmp processes will be reported but not signalled" >&2
 fi
 fm_backlog_directory_present "$STATE" "state directory" || {
   echo "error: teardown refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
@@ -2859,7 +2890,10 @@ EOF
 # the recheck. A terminal server (task_terminal_server), or a process it
 # cannot classify, is never signalled and does not block removal. Without lsof
 # no process can be identified, so the reap is skipped with a warning; an lsof
-# scan error refuses before destructive teardown.
+# scan error refuses before destructive teardown. With TEARDOWN_NO_KILL=1
+# (--no-kill / FM_TEARDOWN_NO_KILL=1, see the Usage header) discovery still
+# runs and names what it found, but nothing is signalled and the survivors do
+# not refuse teardown.
 reap_task_worktree_processes() {  # <label> <dir>...
   local label=$1 pids pid identity current_pids i pass=1 max_passes=3
   local -a tracked_pids tracked_identities remaining_pids remaining_identities
@@ -2875,6 +2909,10 @@ reap_task_worktree_processes() {  # <label> <dir>...
     fi
     pids=$TASK_PIDS
     [ -n "$pids" ] || return 0
+    if [ "$TEARDOWN_NO_KILL" = 1 ]; then
+      echo "teardown: no-kill mode: leaving leaked $label process(es) for $ID unsignalled: $(printf '%s' "$pids" | tr '\n' ' ')" >&2
+      return 0
+    fi
     tracked_pids=()
     tracked_identities=()
     while IFS= read -r pid; do
