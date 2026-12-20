@@ -1165,10 +1165,8 @@ SH
     # Like the other deferrals, the consult resets the idle timer and leaves
     # the escalation count to the next transcript change.
     assert_absent "$state/.wake-queue" "a running T3 session must not queue a wake"
-    # Stop the still-running fixture within the bounded grace. On a watcher
-    # that ignores the stop, clear the recorded pid and fail here so neither
-    # the wait below nor the exit trap can wait on it with no bound.
     if ! t3_bounded_stop "$WATCH_PID"; then
+      t3_stop_and_reap "$WATCH_PID"
       WATCH_PID=
       fail "the fixture watcher ignored the stop"
     fi
@@ -1176,11 +1174,8 @@ SH
     # A stopped or failed session is a dead agent: the shared dead-record probe
     # reports it once instead of aging it on the wedge ladder.
     assert_contains "$(cat "$out")" 'agent dead' "a stopped or failed T3 session must be reported as a dead agent"
-    # The report was delivered. Stop this fixture the way the absorb branch
-    # does. A watcher that ignores that stop fails here, inside 10s, instead
-    # of holding the script. On that failure the recorded pid is cleared so
-    # the exit trap cannot wait on the same watcher with no bound.
     if ! t3_bounded_stop "$WATCH_PID"; then
+      t3_stop_and_reap "$WATCH_PID"
       WATCH_PID=
       fail "the fixture watcher ignored the stop after the dead-agent report"
     fi
@@ -1189,6 +1184,7 @@ SH
     # The escalation was delivered. Stop the fixture before waiting on it,
     # as the absorb and dead branches do, with the same bounded grace.
     if ! t3_bounded_stop "$WATCH_PID"; then
+      t3_stop_and_reap "$WATCH_PID"
       WATCH_PID=
       fail "the fixture watcher ignored the stop after the escalation"
     fi
