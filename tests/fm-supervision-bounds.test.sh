@@ -394,6 +394,85 @@ SH
   pass "a hung inventory preserves the declared wait within the capture bound"
 }
 
+test_secondmate_poll_deadlines() {
+  local dir result
+  dir=$(make_case secondmate-bound)
+  fm_write_meta "$dir/state/local.meta" kind=secondmate harness=claude window=sess:fm-local backend=tmux
+  fm_write_meta "$dir/state/peer.meta" kind=secondmate harness=claude window=remote:peer remote_host=fixture
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = list-windows ] || exit 1
+[ -e "$FM_STATE_OVERRIDE/.control-local.lock" ] || exit 0
+: > "$FM_STATE_OVERRIDE/rechecked"
+exec sleep 30
+SH
+  cat > "$dir/fakebin/fm-on.sh" <<'SH'
+#!/usr/bin/env bash
+[ "$FM_BLIP_READ" = 1 ] && [ "$3" = state ] || exit 1
+echo dead
+exec sleep 30
+SH
+  chmod +x "$dir/fakebin/tmux" "$dir/fakebin/fm-on.sh"
+  # shellcheck disable=SC2016
+  result=$(fm_run_timed 16 env PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$dir/state" \
+    FM_WATCHER_CAPTURE_TIMEOUT=1 bash -c '
+      . "$1"
+      FM_SM_LIVE_LIB_DIR=$2
+      FM_ROOT=$STATE
+      fm_secondmate_liveness_lock local || exit 1
+      fm_secondmate_liveness_probe "$STATE/local.meta" local poll
+      echo "$FM_SM_LIVE_STATUS/$FM_SM_LIVE_STATE"
+      fm_secondmate_liveness_relaunch "$STATE/local.meta" local 5 && exit 1
+      fm_secondmate_liveness_unlock local
+      echo "$FM_SM_LIVE_STATUS/$FM_SM_LIVE_STATE/$FM_SM_LIVE_KILL"
+      fm_secondmate_liveness_probe "$STATE/peer.meta" peer poll
+      echo "$FM_SM_LIVE_STATUS/$FM_SM_LIVE_STATE/$FM_SM_LIVE_KILL"
+    ' _ "$ROOT/bin/fm-watch.sh" "$dir/fakebin") || fail "secondmate poll or locked recheck exceeded its budget"
+  [ "$result" = "relaunchable/missing
+deferred/unreadable/0
+skipped/unreadable/0" ] || fail "secondmate recovery trusted an incomplete probe: $result"
+  [ -f "$dir/state/rechecked" ] && [ ! -e "$dir/state/.secondmate-relaunch-local" ] \
+    || fail "a hung locked recheck must defer before recording an attempt"
+  pass "local rechecks and remote polls time out without authorizing recovery"
+}
+
+test_signal_batch_progress() {
+  local dir task
+  dir=$(make_case signal-progress)
+  mkdir -p "$dir/config"
+  : > "$dir/config/turnend-churn-absorb"
+  for task in a b; do
+    fm_write_meta "$dir/state/$task.meta" "window=sess:fm-$task" kind=ship harness=claude
+    : > "$dir/state/$task.turn-ended"
+  done
+  cat > "$dir/fakebin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+beat="$FM_STATE_OVERRIDE/.last-watcher-beat"
+if [ "$1" = b ] && [ ! -f "$beat" ]; then : > "$FM_STATE_OVERRIDE/missed-beat"; fi
+rm -f "$beat"
+echo "state: $FM_TEST_VERDICT · source: pane · fixture"
+SH
+  # shellcheck disable=SC2016
+  fm_run_timed 20 env FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" bash -c '
+      . "$1"
+      export FM_TEST_VERDICT=working
+      signal_crew_provably_working "$STATE"/*.turn-ended || exit 1
+      export FM_TEST_VERDICT=unknown
+      for task in a b; do
+        printf "%032d" 0 > "$STATE/.hash-$(window_key "sess:fm-$task")"
+      done
+      fm_backend_capture() {
+        [ -f "$STATE/.last-watcher-beat" ] || return 1
+        rm -f "$STATE/.last-watcher-beat"
+        printf changed
+      }
+      signal_turnend_panes_churned "$STATE"/*.turn-ended
+    ' _ "$ROOT/bin/fm-watch.sh" || fail "coalesced reads must renew the beacon between crew verdicts and pane captures"
+  [ ! -e "$dir/state/missed-beat" ] || fail "the second crew read began without a progress beat"
+  pass "completed signal records refresh the beacon before the next read"
+}
+
 test_busy_reads_honor_caller_bounds() {
   local dir result
   dir=$(make_case native-bound)
@@ -567,6 +646,8 @@ if [ -n "${FM_SUPERVISION_BOUNDS_ONLY:-}" ]; then
 fi
 
 test_watcher_liveness_honors_capture_bound
+test_secondmate_poll_deadlines
+test_signal_batch_progress
 test_busy_reads_honor_caller_bounds
 test_supervision_deadlines_require_positive_seconds
 test_watcher_capture_alarm_ownership

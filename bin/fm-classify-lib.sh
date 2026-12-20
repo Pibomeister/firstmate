@@ -4125,6 +4125,7 @@ signal_crew_provably_working() {  # <file> ...
     case " $seen " in *" $task "*) continue ;; esac
     seen="$seen $task"
     crew_is_provably_working "$task" || return 1
+    if declare -F watch_record_progress_beat >/dev/null; then watch_record_progress_beat; fi
   done
   [ -n "$seen" ] || return 1
   return 0

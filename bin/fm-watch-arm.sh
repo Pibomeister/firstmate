@@ -1072,22 +1072,7 @@ if [ "$mode" = take-over ]; then
   fi
 fi
 
-# If a genuinely live+fresh watcher already holds the lock, do not start a second
-# one - attach to that cycle and wait until it ends so the harness notify fires
-# then, not as an immediate empty wake. (--restart skips this: it just stopped
-# this home's watcher and wants a fresh one.)
-if [ "$mode" = arm ] && healthy_watcher; then
-  cycle_mark_predecessor_successor "attached:$HEALTHY_PID"
-  cycle_begin "$HEALTHY_PID" attached "$HEALTHY_IDENTITY"
-  report_attached
-  attach_and_wait "$HEALTHY_PID"
-  exit $?
-fi
-
-# The same attach for a holding watcher whose beacon is already stale but not
-# stalled (stale_holding_watcher): spawning a child here would only be refused
-# by that live holder, leaving queued work with no reporter until eviction.
-if [ "$mode" = arm ] && stale_holding_watcher; then
+if [ "$mode" = arm ] && { healthy_watcher || stale_holding_watcher; }; then
   cycle_mark_predecessor_successor "attached:$HEALTHY_PID"
   cycle_begin "$HEALTHY_PID" attached "$HEALTHY_IDENTITY"
   report_attached
