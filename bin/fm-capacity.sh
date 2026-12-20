@@ -285,6 +285,7 @@ lane_read_meta() {
 # nothing (unknown). Absence is reported only after the pane or window
 # inventory command itself succeeds (or tmux answers definitively that the
 # session is absent); a non-zero inventory exit stays unknown.
+# shellcheck disable=SC2329 # Called by lane_terminal_batch through fm_run_timed_fn.
 lane_tmux_target_state() {  # <target>
   local target=${1:-} inv session selector rows base pane_index window_id
   local window_index panes rc=0
