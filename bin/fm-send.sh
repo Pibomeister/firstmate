@@ -961,10 +961,16 @@ if [ "${1:-}" = "--key" ]; then
   fm_send_record_interrupt "$semantic_key" || exit 1
 else
   MESSAGE=$*
-  if [ -z "${MESSAGE//[[:space:]]/}" ]; then
+  # Match for one non-space byte instead of stripping every space byte into a
+  # copy: ${MESSAGE//[[:space:]]/} rescans quadratically, which reads as an
+  # indefinite hang on the multi-kilobyte payloads the inbox plane carries.
+  case "$MESSAGE" in
+  *[![:space:]]*) ;;
+  *)
     echo "error: a text steer requires a nonempty message; nothing was sent (an empty marked request would deliver only marker and correlation bytes and leave the parent waiting on a reply to nothing)" >&2
     exit 1
-  fi
+    ;;
+  esac
   if [ "$TARGET_BACKEND" = remote ]; then
     FM_SEND_REMOTE_BUDGET=${FM_SEND_REMOTE_BUDGET:-30}
     case "$FM_SEND_REMOTE_BUDGET" in

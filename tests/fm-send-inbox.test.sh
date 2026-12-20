@@ -31,6 +31,11 @@
 #      carries the holds-in-force block after the steer, a lifted hold stops
 #      travelling, and a typed slash command carries no block. A typed send
 #      to an explicit backend target carries the block on one line.
+#  12. A large steer (>= 20 KiB, promotion's ship-instructions class) is
+#      delivered promptly and byte-exact, an idempotent re-delivery of it
+#      stays a single record, and a large whitespace-only message is refused
+#      as promptly. Each send runs under a hard time bound, so a stall in
+#      fm-send's own pre-send handling fails instead of hanging the suite.
 # Every case below that passes a literal `$...` message quotes it on purpose
 # (the point is sending an unexpanded `$` line), so SC2016 is disabled.
 # shellcheck disable=SC2016
@@ -128,6 +133,45 @@ run_send() { # <case-dir> <err-file> [env...] -- <fm-send args...>
 
 record_body() { # <record>
   bash -c '. "$1"; fm_task_inbox_body "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$2"
+}
+
+# run_send under bin/fm-timeout-lib.sh's hard bound: exit 124 means fm-send
+# did not finish inside <seconds> and was stopped, so a stall in the send
+# path itself fails the case instead of hanging the whole suite.
+run_send_timed() { # <case-dir> <err-file> <seconds> [env...] -- <fm-send args...>
+  local dir=$1 err=$2 seconds=$3
+  shift 3
+  declare -F fm_run_timed >/dev/null || . "$ROOT/bin/fm-timeout-lib.sh"
+  local envs=()
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+    envs+=("$1")
+    shift
+  done
+  shift
+  : >"$dir/send.log"
+  fm_run_timed "$seconds" env PATH="$dir/fakebin:$PATH" \
+    FM_ROOT_OVERRIDE="$dir/home" FM_HOME="$dir/home" FM_SEND_LOG="$dir/send.log" \
+    FM_SEND_SETTLE=0 ${envs[@]+"${envs[@]}"} \
+    "$SEND" "$@" >/dev/null 2>"$err"
+}
+
+# Stdin-free payload builders for the large-steer cases: deterministic,
+# multi-line, and a little over <bytes> characters (ASCII, so bytes too).
+large_text_payload() { # <out-var> <bytes>
+  local p='Your scout task has been promoted to a ship task, mode=no-mistakes.'
+  while [ "${#p}" -lt "$2" ]; do
+    p="$p
+The mode-specific Definition of done below is the current delivery contract for this task."
+  done
+  printf -v "$1" '%s' "$p"
+}
+
+large_whitespace_payload() { # <out-var> <bytes>
+  local p='' chunk=$' \t \n'
+  while [ "${#p}" -lt "$2" ]; do
+    p="$p$chunk"
+  done
+  printf -v "$1" '%s' "$p"
 }
 
 test_text_steer_rides_inbox() {
@@ -544,6 +588,82 @@ test_empty_message_refused() {
   pass "fm-send: an empty or whitespace-only text steer refuses before marking, recording, or typing"
 }
 
+# The inbox plane exists to move payloads a terminal cannot carry, and
+# promotion's ship instructions are exactly that class (well over 20 KiB).
+# A steer that big must land promptly and byte-exact; the hard bound turns
+# any stall in fm-send's pre-send handling into a failure, not a hang.
+test_large_steer_delivers_promptly() {
+  local dir err rc payload rec body size
+  dir=$(setup_case large-steer)
+  err="$dir/send.err"
+  large_text_payload payload 21000
+  [ "${#payload}" -ge 20480 ] || fail "the fixture is below 20 KiB: ${#payload}"
+  run_send_timed "$dir" "$err" 20 -- t1 "$payload"
+  rc=$?
+  if fm_timed_out "$rc"; then
+    fail "a 20 KiB steer did not finish within 20s; fm-send stalled before or during delivery"
+  fi
+  expect_code 0 "$rc" "a large inbox-plane steer should exit 0 at enqueue"
+  rec="$dir/home/state/t1.inbox/001.msg"
+  [ -f "$rec" ] || fail "the large steer was not durably recorded at $rec"
+  size=$(wc -c <"$rec" | tr -d ' ')
+  [ "$size" -ge 20480 ] || fail "the recorded steer is smaller than the payload: $size bytes"
+  body=$(record_body _ "$rec")
+  [ "$body" = "$payload" ] || fail "the large body did not round-trip byte-exact"
+  case "$(cat "$dir/send.log")" in
+  *"Definition of done below is the current"*) fail "a large payload line leaked onto the typed channel" ;;
+  esac
+  pass "fm-send inbox: a steer over 20 KiB is recorded promptly, byte-exact, and never typed"
+}
+
+# bin/fm-promote.sh delivers ship instructions with FM_SEND_IDEMPOTENT=1 and
+# retries by re-running the same delivery. That exact shape, at that size,
+# must stay one record no matter how many times it runs.
+test_large_idempotent_redelivery_stays_single() {
+  local dir err rc payload count body
+  dir=$(setup_case large-idempotent)
+  err="$dir/send.err"
+  large_text_payload payload 21000
+  run_send_timed "$dir" "$err" 20 FM_SEND_IDEMPOTENT=1 -- t1 "$payload"
+  rc=$?
+  if fm_timed_out "$rc"; then
+    fail "a 20 KiB idempotent steer did not finish within 20s; fm-send stalled before or during delivery"
+  fi
+  expect_code 0 "$rc" "the first idempotent large delivery should exit 0"
+  run_send_timed "$dir" "$err" 20 FM_SEND_IDEMPOTENT=1 -- t1 "$payload"
+  rc=$?
+  if fm_timed_out "$rc"; then
+    fail "re-delivering a 20 KiB idempotent steer did not finish within 20s"
+  fi
+  expect_code 0 "$rc" "a retried idempotent large delivery should exit 0"
+  count=$(find "$dir/home/state/t1.inbox" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')
+  [ "$count" = 1 ] || fail "an idempotent re-delivery must reuse its record, found $count records"
+  body=$(record_body _ "$dir/home/state/t1.inbox/001.msg")
+  [ "$body" = "$payload" ] || fail "the reused record's body is not the delivered payload"
+  pass "fm-send inbox: a retried 20 KiB idempotent delivery (promotion's shape) stays a single record"
+}
+
+# The nonempty-message gate judges the whole message, so its cost must stay
+# flat at the payload sizes the inbox plane carries: a large whitespace-only
+# message refuses promptly, exactly like a short one.
+test_large_whitespace_only_refuses_promptly() {
+  local dir err rc payload
+  dir=$(setup_case large-whitespace)
+  err="$dir/send.err"
+  large_whitespace_payload payload 21000
+  [ "${#payload}" -ge 20480 ] || fail "the whitespace fixture is below 20 KiB: ${#payload}"
+  run_send_timed "$dir" "$err" 20 -- t1 "$payload"
+  rc=$?
+  if fm_timed_out "$rc"; then
+    fail "a 20 KiB whitespace-only message was not refused within 20s; the nonempty check stalled on its size"
+  fi
+  [ "$rc" -ne 0 ] || fail "a large whitespace-only message should refuse"
+  assert_contains "$(cat "$err")" "nonempty message" \
+    "the large whitespace-only refusal should be explicit"
+  [ ! -d "$dir/home/state/t1.inbox" ] || fail "a refused large whitespace-only steer still wrote an inbox record"
+  pass "fm-send: a whitespace-only message over 20 KiB refuses promptly, before recording"
+}
+
 test_standing_holds_travel_with_the_steer() {
   local dir err hold body
   dir=$(setup_case holds)
@@ -670,6 +790,9 @@ test_post_enqueue_bookkeeping_failure_is_not_retryable
 test_meta_lock_contention_fails_bounded
 test_unwritable_inbox_fails_loudly
 test_empty_message_refused
+test_large_steer_delivers_promptly
+test_large_idempotent_redelivery_stays_single
+test_large_whitespace_only_refuses_promptly
 test_standing_holds_travel_with_the_steer
 test_standing_holds_travel_to_an_explicit_target
 test_holds_read_failure_leaves_reused_correlation_resendable
