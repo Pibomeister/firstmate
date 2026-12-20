@@ -54,7 +54,7 @@ host step is a runnable script plus a "host run request" in the report.
 | `pin.md`, `pin.json` | Pinned revision, release asset digests, recorded builds. |
 | `scripts/pin-vfs.sh` | `release` / `fetch` / `source` / `record` the pinned vfs. |
 | `fixture/` | Stopped-session fixture (`machine-a-pack.sh`, `transfer.sh`, `machine-b-adopt.sh`, `receiver-policy.env`), refinement checks (`negative-checks.sh`, `crash-recovery.sh`, `backup-barrier.sh`), Linux live leg (`live-checkpoint.sh`), one-host driver (`run-local-pair.sh`), container receiver (`container/`). |
-| `host/` | Mac Mini scripts for the host run requests, plus `99-undo.sh`. |
+| `host/` | Mac Mini scripts for the host run requests, plus `99-undo.sh` and its offline stubbed guard tests (`test-host-guards.sh`). |
 | `host-run-requests.md` | R0-R3: exact commands, access scope, undo. |
 | `qualification.md` | The six refinements as a checklist with status. |
 | `inventory.md` | Assignment store / Spynel / Orca adapter inventory with evidence. |

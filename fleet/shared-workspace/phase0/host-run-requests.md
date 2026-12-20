@@ -68,7 +68,7 @@ bash "$PHASE0/host/30-container-receiver.sh" tier1c
   - `--cap-add SYS_ADMIN` (mounting FUSE, the user and mount namespaces `vfs run` creates, and `mount --make-rshared /` inside the container's own mount namespace, which `vfs run` requires). `SYS_ADMIN` is broad; it is confined here by `--network none`, no host paths beyond the four listed, tmpfs working tree, and a throwaway container.
   - `tier1a` keeps every other capability dropped. `tier1b` restores Docker's default set. `tier1c` additionally sets `apparmor=unconfined`.
   Tier 1 also runs the Linux live-checkpoint leg.
-- Undo: `bash "$PHASE0/host/99-undo.sh" container` (the container is already `--rm`; this removes the image; it refuses when the profile ownership marker is missing or mismatched).
+- Undo: `bash "$PHASE0/host/99-undo.sh" container` (the container is already `--rm`; this removes any leftover receiver container and the image; it refuses when the profile exists without a matching ownership marker, and does nothing when neither exists).
 - Pass: exit 0 and no `FAIL` row in `evidence/container-<tier>/checks.tsv`; `tier0` must show `B-resume-state SKIP`, tier 1 must show it `PASS`.
 
 ## Full undo
