@@ -29,6 +29,26 @@ export PATH="$FAKEBIN:$PATH"
 t3_fake_start "$TMP_ROOT/server"
 WATCH_PID=
 PROVIDER_PID=
+# t3_bounded_stop <pid>: TERM with a 10s grace, the fixture stop pattern from
+# the dead-agent watcher case. Returns 0 once the process is gone or a zombie
+# the caller's wait can reap, and 1 when it is still running after the grace,
+# so no fixture wait on it can hold the script without a bound.
+t3_bounded_stop() {
+  local pid=$1 i=0
+  [ -n "$pid" ] || return 0
+  kill -0 "$pid" 2>/dev/null || return 0
+  case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in Z*) return 0 ;; esac
+  kill "$pid" 2>/dev/null || true
+  while [ "$i" -lt 100 ]; do
+    kill -0 "$pid" 2>/dev/null || return 0
+    case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in Z*) return 0 ;; esac
+    sleep 0.1
+    i=$((i + 1))
+  done
+  kill -0 "$pid" 2>/dev/null || return 0
+  case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in Z*) return 0 ;; esac
+  return 1
+}
 # fm-spawn.sh creates each task's /tmp/fm-<id> outside TMP_ROOT, so every id a
 # case spawns is recorded (t3_task_id) and its directory removed on exit.
 T3_TASK_IDS="$TMP_ROOT/task-ids"
@@ -36,8 +56,11 @@ cleanup() {
   local pid id
   for pid in "$WATCH_PID" "$PROVIDER_PID"; do
     [ -n "$pid" ] || continue
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
+    # Bounded like every fixture stop: a process still running after the
+    # grace is left unwaited rather than holding exit without a bound.
+    if t3_bounded_stop "$pid"; then
+      wait "$pid" 2>/dev/null || true
+    fi
   done
   if [ -f "$T3_TASK_IDS" ]; then
     while IFS= read -r id; do
@@ -1107,7 +1130,7 @@ test_housekeeping_preserves_unknown_stale_recheck() {
 test_t3_stale_watcher() {  # <thread-status> <absorb|surface|dead> [harness] [fresh] [turn]
   local session=$1 expected=$2 harness=${3:-codex} state fb hash out _
   local fresh=${4:-} turn=${5:-} busy_bound=3600 turn_at
-  local thread=mcp:6a0e1f2b-3c4d-4a5b-8c6d-0123456789ab key i
+  local thread=mcp:6a0e1f2b-3c4d-4a5b-8c6d-0123456789ab key
   # The watcher's per-window marker key turns `:` into `_` (window_key in bin/fm-classify-lib.sh).
   key=${thread//:/_}
   t3_case "watch-$session-$harness-$fresh-$turn" "$session"
@@ -1167,7 +1190,13 @@ SH
     # Like the other deferrals, the consult resets the idle timer and leaves
     # the escalation count to the next transcript change.
     assert_absent "$state/.wake-queue" "a running T3 session must not queue a wake"
-    kill "$WATCH_PID" 2>/dev/null || true
+    # Stop the still-running fixture within the bounded grace. On a watcher
+    # that ignores the stop, clear the recorded pid and fail here so neither
+    # the wait below nor the exit trap can wait on it with no bound.
+    if ! t3_bounded_stop "$WATCH_PID"; then
+      WATCH_PID=
+      fail "the fixture watcher ignored the stop"
+    fi
   elif [ "$expected" = dead ]; then
     # A stopped or failed session is a dead agent: the shared dead-record probe
     # reports it once instead of aging it on the wedge ladder.
@@ -1176,29 +1205,20 @@ SH
     # does. A watcher that ignores that stop fails here, inside 10s, instead
     # of holding the script. On that failure the recorded pid is cleared so
     # the exit trap cannot wait on the same watcher with no bound.
-    kill "$WATCH_PID" 2>/dev/null || true
-    i=0
-    while [ "$i" -lt 100 ]; do
-      kill -0 "$WATCH_PID" 2>/dev/null || break
-      case "$(ps -p "$WATCH_PID" -o stat= 2>/dev/null || true)" in
-        Z*) break ;;
-      esac
-      sleep 0.1
-      i=$((i + 1))
-    done
-    if kill -0 "$WATCH_PID" 2>/dev/null; then
-      case "$(ps -p "$WATCH_PID" -o stat= 2>/dev/null || true)" in
-        Z*) ;;
-        *)
-          WATCH_PID=
-          fail "the fixture watcher ignored the stop after the dead-agent report"
-          ;;
-      esac
+    if ! t3_bounded_stop "$WATCH_PID"; then
+      WATCH_PID=
+      fail "the fixture watcher ignored the stop after the dead-agent report"
     fi
   else
     assert_contains "$(cat "$out")" 'demand-deep-inspection' "a T3 thread that is not running must still escalate"
+    # The escalation was delivered. Stop the fixture before waiting on it,
+    # as the absorb and dead branches do, with the same bounded grace.
+    if ! t3_bounded_stop "$WATCH_PID"; then
+      WATCH_PID=
+      fail "the fixture watcher ignored the stop after the escalation"
+    fi
   fi
-  wait "$WATCH_PID" 2>/dev/null || true
+  [ -z "$WATCH_PID" ] || wait "$WATCH_PID" 2>/dev/null || true
   WATCH_PID=
   pass "T3 stale watcher: harness=$harness status=$session turn=${turn:-fresh} -> $expected"
 }
@@ -1573,8 +1593,8 @@ test_spawn_leases_slot_creates_thread_and_starts_launch_turn() {
   assert_contains "$(t3_request "$turn" 'r.arguments.message')" "Verify the T3 lifecycle behavior under test." "the first message must carry the brief body"
   assert_present "$wt/.claude/settings.local.json" "spawn must still arm the Claude busy hooks in the worktree before the launch turn"
   local settings="$wt/.claude/settings.local.json"
-  [ "$(t3_json_field "$settings" 'Object.keys(d.hooks).sort().join(" ")')" = "SessionEnd Stop StopFailure UserPromptSubmit" ] \
-    || fail "the env merge must keep the busy hooks, got hooks '$(t3_json_field "$settings" 'Object.keys(d.hooks || {})')'"
+  [ "$(t3_json_field "$settings" 'Object.keys(d.hooks).sort().join(" ")')" = "PermissionRequest PostToolUse PostToolUseFailure SessionEnd Stop StopFailure UserPromptSubmit" ] \
+    || fail "the env merge must keep the busy and permission-route hooks, got hooks '$(t3_json_field "$settings" 'Object.keys(d.hooks || {})')'"
   [ "$(t3_json_field "$settings" 'd.env.GOTMPDIR')" = "/tmp/fm-$id/gotmp" ] || fail "settings env must carry GOTMPDIR, got '$(t3_json_field "$settings" 'd.env')'"
   [ "$(t3_json_field "$settings" 'd.env.FM_TASK_ID')" = "$id" ] || fail "a ship worker's settings env must carry FM_TASK_ID"
   [ "$(t3_json_field "$settings" 'd.env.FM_TASK_INBOX')" = "$state/$id.inbox" ] || fail "a ship worker's settings env must carry its steering inbox"
