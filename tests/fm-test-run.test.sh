@@ -11,6 +11,10 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 RUNNER="$ROOT/bin/fm-test-run.sh"
+BOARD_ASSETS=".agents/skills/bearings/assets"
+BOARD_TEMPLATE="$BOARD_ASSETS/board-template.html"
+CLAUDE_DIR=".claude"
+CLAUDE_SKILLS="$CLAUDE_DIR/skills"
 
 # This file often runs inside a served machine-wide queue ticket. Fixture runs
 # model a direct run unless a case passes its own FM_TEST_QUEUE_HELD, so the
@@ -175,17 +179,17 @@ init_changed_fixture_repo() {
   printf '# .pi/extensions/fm-primary-pi-watch.ts\n' >>"$repo/tests/fm-pi-watch-extension.test.sh"
   mkdir -p \
     "$repo/.agents/skills/example" \
-    "$repo/.agents/skills/bearings/assets" \
+    "$repo/$BOARD_ASSETS" \
     "$repo/.agents/skills/harness-adapters/references/common" \
-    "$repo/.claude" "$repo/.pi/extensions" "$repo/docs" "$repo/src"
+    "$repo/$CLAUDE_DIR" "$repo/.pi/extensions" "$repo/docs" "$repo/src"
   : >"$repo/.agents/skills/example/SKILL.md"
-  printf 'board template\n' >"$repo/.agents/skills/bearings/assets/board-template.html"
-  printf 'test -f .agents/skills/bearings/assets/board-template.html\n' >>"$repo/tests/fm-bearings-board-render.test.sh"
-  printf 'test -e .claude/skills\n' >>"$repo/tests/fm-calm-claude-mod.test.sh"
+  printf 'board template\n' >"$repo/$BOARD_TEMPLATE"
+  printf 'test -f %s\n' "$BOARD_TEMPLATE" >>"$repo/tests/fm-bearings-board-render.test.sh"
+  printf 'test -e %s\n' "$CLAUDE_SKILLS" >>"$repo/tests/fm-calm-claude-mod.test.sh"
   : >"$repo/.agents/skills/harness-adapters/SKILL.md"
   : >"$repo/.agents/skills/harness-adapters/references/common/dispatch.md"
   : >"$repo/.claude/settings.json"
-  : >"$repo/.claude/skills"
+  : >"$repo/$CLAUDE_SKILLS"
   mkdir -p "$repo/.claude/mods/firstmate-calm/hooks"
   : >"$repo/.claude/mods/firstmate-calm/hooks/hooks.json"
   : >"$repo/.pi/extensions/fm-primary-pi-watch.ts"
@@ -450,20 +454,21 @@ test_changed_dependency_selection_and_unmapped_failure() {
   # bin/fm-claude-seed.manifest honest when a seeded file changes.
   for seed_path in \
     .agents/skills/example/SKILL.md \
-    .agents/skills/bearings/assets/board-template.html \
+    "$BOARD_TEMPLATE" \
     .agents/skills/harness-adapters/references/common/dispatch.md \
     .claude/settings.json \
-    .claude/skills \
+    "$CLAUDE_SKILLS" \
     .claude/mods/firstmate-calm/hooks/hooks.json; do
     printf '\n' >>"$repo/$seed_path"
     listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
     assert_contains "$listed" "tests/fm-quota-choose.test.sh" \
       "seed file $seed_path selects seed-catalog drift coverage"
     case "$seed_path" in
-      .agents/skills/bearings/assets/board-template.html)
+      "$BOARD_TEMPLATE")
         assert_contains "$listed" "tests/fm-bearings-board-render.test.sh" "board edits retain render coverage"
+        assert_not_contains "$listed" "tests/fm-test-run.test.sh" "board edits skip the runner suite"
         ;;
-      .claude/skills)
+      "$CLAUDE_SKILLS")
         assert_contains "$listed" "tests/fm-calm-claude-mod.test.sh" "skills edits retain Calm autoload coverage"
         assert_not_contains "$listed" "tests/fm-pi-windows-shell-invocation.test.sh" "skills edits skip Windows shell coverage"
         assert_not_contains "$listed" "tests/fm-session-start.test.sh" "skills edits skip session bootstrap"
@@ -479,7 +484,7 @@ test_changed_dependency_selection_and_unmapped_failure() {
       commit -qm "seed-file-change: $seed_path"
   done
 
-  git -C "$repo" mv .agents/skills/bearings/assets/board-template.html docs/board-template.html
+  git -C "$repo" mv "$BOARD_TEMPLATE" docs/board-template.html
   listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
   assert_contains "$listed" "tests/fm-quota-choose.test.sh" "staged move to docs removes a seed"
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm move-seed-to-docs
