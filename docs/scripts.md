@@ -15,7 +15,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-startup-network.sh`  | Run session start's network checks and inactive-outcome scan off its blocking path, retaining reports and durable findings |
 | `fm-unpushed-reconcile.sh` | Flag unpublished task branches with ledger, PR and blocker evidence during deferred startup recovery, skipping heads proven landed |
 | `fm-fleet-sync.sh`       | Refresh project clones with safe fast-forwards, self-heals, `STUCK:` reports, branch pruning, and bounded recovery from an orphaned `.git/packed-refs.lock` |
-| `fm-fleet-snapshot.sh`   | Print structured fleet snapshot JSON and refresh only its parent-side remote-ledger cache (schema `fm-fleet-snapshot.v1`) |
+| [`fm-fleet-snapshot.sh`](../bin/fm-fleet-snapshot.sh) | Print structured fleet snapshot JSON (schema `fm-fleet-snapshot.v1`) |
 | [`fm-goal-digest.sh`](../bin/fm-goal-digest.sh) | Collect recurring read-only goal digests from configured pull requests, status sources and review records ([setup](configuration.md#goal-digest-configgoal-digest)) |
 | `fm-heartbeat.sh`        | Atomically publish the bounded self-watching ledger `state/heartbeat.json` (schema `fm-heartbeat.v1`); unread fields report unknown, including weekly model allowance when quota-axi cannot be read |
 | [`fm-delegated.sh`](../bin/fm-delegated.sh) | Manage the [delegated-agent progress contract](watchdog.md#delegated-agent-progress-contract) |
