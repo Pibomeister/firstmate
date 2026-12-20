@@ -1,0 +1,26 @@
+untracked
+ M tests/fm-ci-select.test.sh
+?? ".agents/skills/afk/caf\303\251\"guide\\notes.md"
+tests/fm-ci-select.test.sh
+tests/fm-quota-choose.test.sh
+staged
+A  ".agents/skills/afk/caf\303\251\"guide\\notes.md"
+M  tests/fm-ci-select.test.sh
+tests/fm-ci-select.test.sh
+tests/fm-quota-choose.test.sh
+committed
+tests/fm-ci-select.test.sh
+tests/fm-quota-choose.test.sh
+move out of seed tree
+tests/fm-quota-choose.test.sh
+ab862a2b21316521a19c0ae12b44de1d5a6b8586	.agents/skills/afk/café"guide\notes.md
+matching
+quota chooser exit 0
+ok - the Firstmate seed catalog matches the owned prefixes and no other .claude path
+edited
+ M ".agents/skills/afk/caf\303\251\"guide\\notes.md"
+quota chooser exit 1
+ok - an unknown worktree drops only the moves off Claude
+ok - an unknown worktree or broken pin never names the pinned Claude account
+error: Claude-specific tooling present (worktree .agents/skills/afk/café"guide\notes.md); queue until reset rather than moving off Claude
+not ok - a Claude secondmate on an unchanged firstmate home should be able to leave Claude, got 'none'
