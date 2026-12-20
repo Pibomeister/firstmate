@@ -92,7 +92,7 @@
 # local-only projects additionally accept work merged into the local default
 # branch (firstmate performs that merge after configured approval) as a fallback
 # for the common case where there is no remote at all.
-# Safety is proved again after task processes are reaped, before backlog-close
+# Safety is proved again after the task process check, before backlog-close
 # publication, branch deletion, or worktree return.
 # Scout tasks (kind=scout in meta) carve out of that check: their worktree is
 # declared scratch and the report at data/<task-id>/report.md is the work
@@ -378,7 +378,7 @@
 #     already removed it). reap_task_worktree_processes finds every process
 #     whose CURRENT WORKING DIRECTORY is this task's own worktree or tasktmp
 #     root via `lsof -a -d cwd` (cheap: bounded by process count, not by
-#     walking the worktree's file tree) and sends TERM, then KILL after a short
+#     walking the worktree's file tree). By default it sends TERM, then KILL after a short
 #     grace period to any survivor whose process identity still matches. Both
 #     roots are unique per task and never
 #     shared, so this can never reach another task's or the primary's
@@ -2877,11 +2877,9 @@ EOF
   TASK_PIDS=$(printf '%s\n' "$kept" | grep -E '^[0-9]+$' || true)
 }
 
-# Reap every process rooted (by cwd) under this task's own worktree or tasktmp
-# - both unique per task and never shared - before either is removed. TERM
-# first, then KILL after a short grace period for anything still alive; a
-# process that exits on its own between the two passes is simply absent from
-# the recheck. A terminal server (task_terminal_server), or a process it
+# Only the task worktree and tasktmp callers may request reporting alone.
+# Secondmate shutdown and child retirement require the default reap.
+# A terminal server (task_terminal_server), or a process it
 # cannot classify, is never signalled and does not block removal. Without lsof
 # no process can be identified, so the reap is skipped with a warning; an lsof
 # scan error refuses before destructive teardown.
