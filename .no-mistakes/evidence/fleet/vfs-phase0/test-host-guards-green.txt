@@ -1,0 +1,10 @@
+PASS: colima-preexisting-non-owned
+PASS: colima-owned-create-and-undo
+PASS: colima-failed-start-no-marker
+PASS: native-sibling-mount-excluded
+PASS: native-root-validated-before-unmount
+PASS: native-failed-unmount-preserves-root
+PASS: container-undo-ownership
+PASS: all-nothing-to-undo
+PASS: native-preserves-marker
+summary: passed=9 failed=0

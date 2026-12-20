@@ -1,0 +1,60 @@
+== S1 foreign profile exists, pre-existing hand-written marker: create refuses, marker untouched
+$ bash {run-worktree}/fleet/shared-workspace/phase0/host/20-colima-profile.sh
+profile factory-vfs-pilot already exists; inspect it first
+[exit 1]
+marker now: foreign
+0
+== S2 mismatched marker: undo colima refuses, no stop/delete
+$ bash {run-worktree}/fleet/shared-workspace/phase0/host/99-undo.sh colima
+refusing to touch profile of colima profile factory-vfs-pilot: missing or mismatched ownership marker (/tmp/tmp.VCRk3mJgK0/factory-vfs-pilot/evidence/colima-profile-owner.txt), or profile state unknown
+[exit 1]
+no stop/delete calls
+== S3 symlinked marker with correct content: refused
+$ bash {run-worktree}/fleet/shared-workspace/phase0/host/99-undo.sh colima
+refusing to touch profile of colima profile factory-vfs-pilot: missing or mismatched ownership marker (/tmp/tmp.VCRk3mJgK0/factory-vfs-pilot/evidence/colima-profile-owner.txt), or profile state unknown
+[exit 1]
+no stop/delete calls
+== S4 fresh create writes marker; undo colima deletes
+marker:
+owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh
+profile=factory-vfs-pilot
+root=/tmp/tmp.VCRk3mJgK0/factory-vfs-pilot
+$ bash {run-worktree}/fleet/shared-workspace/phase0/host/99-undo.sh colima
+[exit 0]
+colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+marker removed
+== S5 native: exact mounts only, sibling -backup untouched
+$ bash {run-worktree}/fleet/shared-workspace/phase0/host/99-undo.sh native
+[exit 0]
+umount /tmp/tmp.VCRk3mJgK0/factory-vfs-pilot/a
+umount /tmp/tmp.VCRk3mJgK0/factory-vfs-pilot
+root deleted
+== S6 bad roots refused before mount inspection/unmount
+$ bash {run-worktree}/fleet/shared-workspace/phase0/host/99-undo.sh native
+refusing unexpected root /etc
+[exit 1]
+no umount
+$ bash {run-worktree}/fleet/shared-workspace/phase0/host/99-undo.sh native
+refusing unexpected root /tmp/tmp.VCRk3mJgK0/x/../factory-vfs-pilot
+[exit 1]
+no umount
+$ bash {run-worktree}/fleet/shared-workspace/phase0/host/99-undo.sh native
+refusing unexpected root /tmp/tmp.VCRk3mJgK0/other
+[exit 1]
+no umount
+$ bash {run-worktree}/fleet/shared-workspace/phase0/host/99-undo.sh native
+[exit 0]
+UNEXPECTED umount: umount /tmp/tmp.VCRk3mJgK0/factory-vfs-pilot/a
+umount /tmp/tmp.VCRk3mJgK0/factory-vfs-pilot
+== S7 symlink root refused
+$ bash {run-worktree}/fleet/shared-workspace/phase0/host/99-undo.sh native
+refusing symlink root /tmp/tmp.VCRk3mJgK0/s/factory-vfs-pilot
+[exit 1]
+target preserved
+no umount
+
+NOTE (tester): the 4th S6 case ("" root) is a harness artifact - the test helper's ${FR:-$ROOT}
+substituted the valid fixture root for the empty value, so that run exercised the valid root
+(umounts of the exact root and child are expected). The script itself also defaults an empty
+FIXTURE_HOST_ROOT to $HOME/factory-vfs-pilot by design. Not a product defect.

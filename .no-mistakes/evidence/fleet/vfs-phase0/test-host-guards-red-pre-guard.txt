@@ -1,0 +1,125 @@
+  99-undo.sh colima called stop/delete with mismatched marker: colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+  99-undo.sh colima called stop/delete with absent marker: colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+  99-undo.sh colima accepted symlink marker (rc=1, log=colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force)
+FAIL: colima-preexisting-non-owned
+  expected regular ownership marker at /tmp/phase0-host-guards.aGsGjM/colima-owned-create-and-undo/factory-vfs-pilot/evidence/colima-profile-owner.txt
+  repeat 99-undo.sh colima should succeed without calling colima stop/delete (rc=0, log=colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force)
+FAIL: colima-owned-create-and-undo
+PASS: colima-failed-start-no-marker
+  unexpected stderr/stdout from 99-undo.sh native: /tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+  expected umount for owned mount A (/tmp/phase0-host-guards.aGsGjM/native-sibling-mount-excluded/factory-vfs-pilot/state/home-a/.vfs/run/p0-stopped-1/mnt); log:
+
+  expected fallback umount -f for busy owned mount B (/tmp/phase0-host-guards.aGsGjM/native-sibling-mount-excluded/factory-vfs-pilot/state/home-b/.vfs/run/p0-stopped-1/mnt); log:
+
+FAIL: native-sibling-mount-excluded
+  mount/umount ran before root validation for /tmp/phase0-host-guards.aGsGjM/native-root-validated-before-unmount/unexpected-root: mount called
+  /sbin/umount attempted before root validation for /tmp/phase0-host-guards.aGsGjM/native-root-validated-before-unmount/unexpected-root: /tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+refusing to delete unexpected root /tmp/phase0-host-guards.aGsGjM/native-root-validated-before-unmount/unexpected-root
+  mount/umount ran before root validation for /tmp/phase0-host-guards.aGsGjM/native-root-validated-before-unmount/sub/../factory-vfs-pilot: mount called
+  mount/umount ran before root validation for /: mount called
+  /sbin/umount attempted before root validation for /: /tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+/tmp/tmp.9QAnOxZSQ0/99-undo.sh: line 25: /sbin/umount: No such file or directory
+refusing to delete unexpected root /
+  mount/umount ran before root validation for /factory-vfs-pilot: mount called
+  expected refusal for invalid root /tmp/phase0-host-guards.aGsGjM/native-root-validated-before-unmount//factory-vfs-pilot
+  mount/umount ran before root validation for /tmp/phase0-host-guards.aGsGjM/native-root-validated-before-unmount//factory-vfs-pilot: mount called
+  expected refusal for invalid root /tmp/phase0-host-guards.aGsGjM/native-root-validated-before-unmount/link-parent/factory-vfs-pilot
+  mount/umount ran before root validation for /tmp/phase0-host-guards.aGsGjM/native-root-validated-before-unmount/link-parent/factory-vfs-pilot: mount called
+FAIL: native-root-validated-before-unmount
+  failed unmount must exit nonzero and preserve root (rc=0)
+FAIL: native-failed-unmount-preserves-root
+  99-undo.sh container must refuse with listed-no-marker (out=)
+  99-undo.sh container gave no refusal message with listed-no-marker: 
+  99-undo.sh container mutated docker/colima with listed-no-marker: docker --context colima-factory-vfs-pilot ps -a --filter name=factory-vfs-pilot -q
+docker --context colima-factory-vfs-pilot rm -f abc123
+docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0 
+  99-undo.sh container must refuse with dir-no-marker (out=)
+  99-undo.sh container gave no refusal message with dir-no-marker: 
+  99-undo.sh container mutated docker/colima with dir-no-marker: docker --context colima-factory-vfs-pilot ps -a --filter name=factory-vfs-pilot -q
+docker --context colima-factory-vfs-pilot rm -f abc123
+docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0 
+  99-undo.sh container must refuse with foreign-marker (out=)
+  99-undo.sh container gave no refusal message with foreign-marker: 
+  99-undo.sh container mutated docker/colima with foreign-marker: docker --context colima-factory-vfs-pilot ps -a --filter name=factory-vfs-pilot -q
+docker --context colima-factory-vfs-pilot rm -f abc123
+docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0 
+  99-undo.sh container must refuse with list-fails (out=)
+  99-undo.sh container gave no refusal message with list-fails: 
+  99-undo.sh container mutated docker/colima with list-fails: docker --context colima-factory-vfs-pilot ps -a --filter name=factory-vfs-pilot -q
+docker --context colima-factory-vfs-pilot rm -f abc123
+docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0 
+  99-undo.sh colima gave no refusal message with listed-no-marker: 
+  99-undo.sh colima mutated docker/colima with listed-no-marker:  colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+  99-undo.sh colima gave no refusal message with dir-no-marker: 
+  99-undo.sh colima mutated docker/colima with dir-no-marker:  colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+  99-undo.sh colima gave no refusal message with foreign-marker: 
+  99-undo.sh colima mutated docker/colima with foreign-marker:  colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+  99-undo.sh colima gave no refusal message with list-fails: 
+  99-undo.sh colima mutated docker/colima with list-fails:  colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+  99-undo.sh all must refuse with listed-no-marker (out=)
+  99-undo.sh all gave no refusal message with listed-no-marker: 
+  99-undo.sh all mutated docker/colima with listed-no-marker: docker --context colima-factory-vfs-pilot ps -a --filter name=factory-vfs-pilot -q
+docker --context colima-factory-vfs-pilot rm -f abc123
+docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0 colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+  99-undo.sh all must refuse with dir-no-marker (out=)
+  99-undo.sh all gave no refusal message with dir-no-marker: 
+  99-undo.sh all mutated docker/colima with dir-no-marker: docker --context colima-factory-vfs-pilot ps -a --filter name=factory-vfs-pilot -q
+docker --context colima-factory-vfs-pilot rm -f abc123
+docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0 colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+  99-undo.sh all must refuse with foreign-marker (out=)
+  99-undo.sh all gave no refusal message with foreign-marker: 
+  99-undo.sh all mutated docker/colima with foreign-marker: docker --context colima-factory-vfs-pilot ps -a --filter name=factory-vfs-pilot -q
+docker --context colima-factory-vfs-pilot rm -f abc123
+docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0 colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+  99-undo.sh all must refuse with list-fails (out=)
+  99-undo.sh all gave no refusal message with list-fails: 
+  99-undo.sh all mutated docker/colima with list-fails: docker --context colima-factory-vfs-pilot ps -a --filter name=factory-vfs-pilot -q
+docker --context colima-factory-vfs-pilot rm -f abc123
+docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0 colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+FAIL: container-undo-ownership
+  nothing-to-undo run mutated docker/colima: docker --context colima-factory-vfs-pilot ps -a --filter name=factory-vfs-pilot -q
+docker --context colima-factory-vfs-pilot rm -f abc123
+docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0
+docker --context colima-factory-vfs-pilot ps -a --filter name=factory-vfs-pilot -q
+docker --context colima-factory-vfs-pilot rm -f abc123
+docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0 colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+colima stop --profile factory-vfs-pilot
+colima delete --profile factory-vfs-pilot --force
+FAIL: all-nothing-to-undo
+  99-undo.sh native must fail while the ownership marker remains (out=)
+  99-undo.sh native deleted the ownership marker (out=)
+  99-undo.sh all must fail while the ownership marker remains (out=)
+  99-undo.sh all deleted the ownership marker (out=)
+FAIL: native-preserves-marker
+summary: passed=1 failed=8
