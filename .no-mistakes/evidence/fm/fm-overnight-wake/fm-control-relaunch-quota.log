@@ -1,0 +1,3 @@
+ok - fm-control relaunch: the quota floor refuses an exhausted recorded account before stop, and --account reroutes a tooled Claude task
+ok - fm-control relaunch: when all declared accounts are below 15%, relaunch reroutes to the greatest usable runway above 0% and dispatches it with disclosure
+EXIT=0

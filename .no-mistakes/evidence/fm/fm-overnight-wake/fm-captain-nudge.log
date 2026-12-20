@@ -1,4 +1,4 @@
-1..46
+1..49
 ok - fm-captain-nudge: help and usage plumbing
 ok - fm-captain-nudge: decide nudges when idle with open work and empty composer
 ok - fm-captain-nudge: decide skips when idle is below threshold
@@ -47,4 +47,8 @@ ok - fm-captain-nudge: idle Codex 0.162.1 receives the fixed prompt and Enter
 ok - fm-captain-nudge: a dead pinned herdr pane follows the home's live captain handle, a real Claude pane's empty composer reads empty, a title selector never follows it, and a handle whose session ended is ignored
 ok - fm-captain-nudge: an explicitly forced pane fails its own read and never follows the live captain handle
 ok - fm-captain-nudge: orca Enter-only survives Orca 1.4.310 empty --text refusal
+ok - fm-captain-nudge: merge-ready pass re-reads and reclassifies the composer after discovery
+ok - fm-captain-nudge: first-wake merge nudge sets last_nudge_epoch so Enter recovery submits an unsent draft
+ok - fm-captain-nudge: held Orca owner matches by terminal id or handle
 FM_TEST_COMPLETE
+EXIT=0

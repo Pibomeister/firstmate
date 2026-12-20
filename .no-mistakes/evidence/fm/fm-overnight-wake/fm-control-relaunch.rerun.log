@@ -40,5 +40,23 @@ ok - fm-control relaunch: moving off Claude refuses when Claude-specific tooling
 ok - fm-control relaunch: an unreadable claude-account pin refuses the move off Claude
 ok - fm-control relaunch: a claude-tooling exit 2 refuses the move off Claude
 ok - fm-control relaunch: production ignores FM_QUOTA_REROUTE and uses the shipped helper
+Note: switching to '2a094d7161f6c055ed17447fa4c123aa2fa344d5'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
 not ok - an unchanged seeded home must be allowed to leave Claude
 error: Claude-specific tooling present (worktree .agents/skills/ask-user-authority/SKILL.md); refusing to move rl-seed1 off Claude: expected exit 0, got 1
+exit=1

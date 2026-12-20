@@ -16,6 +16,7 @@ ok - only a lane idle for two hours with a gone terminal holds no place under th
 ok - a new, remote, or unanswered lane keeps its place
 ok - a failed endpoint probe is unknown, never gone
 ok - definite absence frees a lane; an unreadable or mismatched endpoint keeps it
+ok - a failing tmux list-panes after a healthy list-sessions keeps the lane's place
 ok - finished lanes release their place while a live lane still holds one
 ok - the spawn gate holds only on the lane cap and one load ceiling, and never counts the spawner's own record
 ok - the spawn gate uses the load-relief ceiling, holds at the resume level while a worker is paused, and refuses a malformed or zero level
@@ -26,3 +27,4 @@ ok - captain presence and quota runway publish derived words only, unknown when 
 ok - the watcher publishes lane facts only for an opted-in home
 ok - real host probes produce a well-formed report
 # all fm-capacity tests passed
+EXIT=0

@@ -1,7 +1,46 @@
---- harness=claude verdict: ok seven_day 24
-check rc=0
---- harness=codex verdict: below weekly 0
-quota-floor: refused codex account the launching account: weekly at 0% (under 15%); not launching qf-demo-codex on it
+### S1 A=10% B=60%: launch on A refuses and names B
+quota-floor: refused claude account /tmp/fmqf.Rzak/A: seven_day at 10% (under 15%); not launching t1 on it
+reroute: --account /tmp/fmqf.Rzak/B (lowest weekly or 5-hour window 60%)
+=> exit 1
+
+### S2 all below floor, A=10% strongest: dispatch A with disclosure
+notice: quota-floor: breach on claude account /tmp/fmqf.Rzak/A: seven_day at 10% (under 15%); all declared Claude accounts are below 15%, dispatching t2 on strongest eligible account with disclosure (never pausing work on a quota floor)
+=> exit 0
+
+### S3 all below floor, B=4% weaker: refuse, reroute to A
+quota-floor: refused claude account /tmp/fmqf.Rzak/B: seven_day at 4% (under 15%); not launching t3 on it
+reroute: --account /tmp/fmqf.Rzak/A (lowest weekly or 5-hour window 10%; all declared Claude accounts are under 15%, greatest remaining above 0%)
+=> exit 1
+
+### S4 A exhausted 0%: refuse
+quota-floor: refused claude account /tmp/fmqf.Rzak/A: seven_day at 0% (exhausted; no usable runway above 0%); not launching t4 on it
+reroute: --account /tmp/fmqf.Rzak/B (lowest weekly or 5-hour window 4%; all declared Claude accounts are under 15%, greatest remaining above 0%)
+=> exit 1
+
+### S5 A=12%, B unmeasured: dispatch A with disclosure (unknown is advisory only)
+notice: quota-floor: breach on claude account /tmp/fmqf.Rzak/A: seven_day at 12% (under 15%); all declared Claude accounts are below 15%, dispatching t5 on strongest eligible account with disclosure (never pausing work on a quota floor)
+reroute: --account /tmp/fmqf.Rzak/B (quota not measured)
+=> exit 0
+
+### S6 A exactly 15%: passes silently
+=> exit 0
+
+### S7 unpinned raw CLAUDE_CONFIG_DIR=A (3%) vs ambient 80%: refuse
+quota-floor: refused claude account /tmp/fmqf.Rzak/A: seven_day at 3% (under 15%); not launching t7 on it
+reroute: drop the raw CLAUDE_CONFIG_DIR override to use the launching account (lowest weekly or 5-hour window 80%)
+=> exit 1
+
+### S8 raw dynamic override: refuse
+quota-floor: refused claude raw launch for t8: CLAUDE_CONFIG_DIR override cannot be resolved statically for the quota check
+=> exit 1
+
+### S9 codex schema-6 unrelated row: unknown, proceeds with notice (not exhausted)
+notice: quota floor: could not measure codex quota for account the launching account (no codex quota row); launching t9 anyway
+=> exit 0
+
+### S10 codex schema-6 codex-home row at 0%: refuse
+quota-floor: refused codex account the launching account: weekly at 0% (exhausted; no usable runway above 0%); not launching t10 on it
 quota-floor: Firstmate never spends Codex credits, which a Codex plan falls back to once its windows run out
-reroute: choose another runtime or account with at least 15% left (bin/fm-quota-reroute.sh suggest names one), or keep the work queued until a window resets
-check rc=1
+reroute: choose another runtime or account with usable quota left (bin/fm-quota-reroute.sh suggest names one)
+=> exit 1
+

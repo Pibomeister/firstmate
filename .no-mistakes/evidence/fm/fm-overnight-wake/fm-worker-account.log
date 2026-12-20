@@ -25,8 +25,14 @@ ok - a pinned home refuses a raw Claude command that overrides the account
 ok - an unpinned home keeps a raw Claude account override
 ok - a local secondmate reads the launching home's pin and its own home's file is never inherited over
 ok - the quota floor refuses a listed account under 15%, passes exactly 15%, and names the declared accounts to move to
-ok - the quota floor reads a pinned account's 5-hour window, for templated and raw Claude launches
+ok - when all declared accounts are below 15%, the quota floor reroutes to the greatest usable runway above 0% and dispatches it with disclosure
+ok - the quota floor reads a pinned account's 5-hour window, discloses and dispatches while above 0%, and refuses at 0%
 ok - unknown quota is disclosed and the launch proceeds
-ok - the quota floor refuses Codex and an unpinned Claude account under 15% and leaves other runners alone
-ok - a secondmate refused by the quota floor is pointed at its failover
+ok - an unmeasured account never blocks a known below-floor launch; it is only an advisory hint
+ok - the quota floor discloses and dispatches Codex and unpinned Claude above 0%, refuses at 0%, and leaves other runners alone
+ok - the quota floor evaluates unpinned raw CLAUDE_CONFIG_DIR overrides and blocks a 3% override from slipping past an 80% ambient account
+ok - schema-6 Codex snapshots lacking codex-home/default return unknown rather than judging an unrelated row
+warning: re-init: ignored --initial-branch=main
+ok - a secondmate reroutes to failover when an above-floor account exists and dispatches with disclosure when all accounts are below floor
 # all fm-worker-account tests passed
+EXIT=0

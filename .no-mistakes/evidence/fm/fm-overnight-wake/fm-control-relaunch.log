@@ -40,10 +40,11 @@ ok - fm-control relaunch: moving off Claude refuses when Claude-specific tooling
 ok - fm-control relaunch: an unreadable claude-account pin refuses the move off Claude
 ok - fm-control relaunch: a claude-tooling exit 2 refuses the move off Claude
 ok - fm-control relaunch: production ignores FM_QUOTA_REROUTE and uses the shipped helper
-fatal: failed to create link '/tmp/fm-control-relaunch.A5KuGA/seed-allow-25870/smhome/.git/objects/pack/pack-82cfb915e2de135fef6c01ed4e945e608f324c55.idx': Invalid cross-device link
+fatal: failed to create link '/tmp/fm-control-relaunch.80MopB/seed-allow-582/smhome/.git/objects/28/db88e398cea5ec615432208419e00edc974d00': Invalid cross-device link
 not ok - could not clone a firstmate home for rl-seed1
 mkdir: Permission denied
 mkdir: Permission denied
 tests/fm-control-relaunch.test.sh: line 378: /user-home/Library/Keychains/login.keychain-db: No such file or directory
 not ok - an unchanged seeded home must be allowed to leave Claude
 error: state dir '~' is missing; fm-control cannot resolve tasks for FM_HOME '/home': expected exit 0, got 1
+exit=1
