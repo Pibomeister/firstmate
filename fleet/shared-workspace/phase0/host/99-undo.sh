@@ -5,7 +5,9 @@
 #   99-undo.sh colima      stop and delete ONLY the factory-vfs-pilot profile
 #                          when its ownership marker matches, then restore the
 #                          previous docker context
-#   99-undo.sh native      validate the staging root, unmount exact mounts
+#   container and colima succeed as no-ops when neither profile nor marker exist
+#   99-undo.sh native      validate the staging root, refuse while the colima
+#                          ownership marker remains, unmount exact mounts
 #                          under it, then delete the staging root
 #   99-undo.sh all         container, colima, native in that order
 # The pre-existing Colima profile and everything outside ROOT are never touched.
@@ -47,11 +49,33 @@ root=$ROOT
 EOF
 }
 
-undo_container() {
-    if ! colima_profile_owned; then
-        echo "refusing to touch containers in colima profile $PROFILE: missing or mismatched ownership marker ($OWNER_MARKER)" >&2
+colima_profile_absent() {
+    local listing=""
+    if [ -e "$HOME/.colima/$PROFILE" ] || [ -L "$HOME/.colima/$PROFILE" ]; then
         return 1
     fi
+    listing="$(colima list 2>/dev/null)" || return 1
+    ! printf '%s\n' "$listing" | awk -v p="$PROFILE" 'NR>1 && $1 == p { found=1 } END { exit(found ? 0 : 1) }'
+}
+
+# Returns 0 when the profile is ours, 2 when there is no profile and no marker
+# (nothing to undo), and 1 (refuse) otherwise.
+profile_gate() {
+    if colima_profile_owned; then
+        return 0
+    fi
+    if [ ! -e "$OWNER_MARKER" ] && [ ! -L "$OWNER_MARKER" ] && colima_profile_absent; then
+        echo "no colima profile $PROFILE and no ownership marker; nothing to undo for $1"
+        return 2
+    fi
+    echo "refusing to touch $1 of colima profile $PROFILE: missing or mismatched ownership marker ($OWNER_MARKER), or profile state unknown" >&2
+    return 1
+}
+
+undo_container() {
+    local rc=0
+    profile_gate containers || rc=$?
+    [ "$rc" -eq 0 ] || return $(( rc == 2 ? 0 : 1 ))
     for c in $(docker --context "colima-$PROFILE" ps -a --filter name=factory-vfs-pilot -q); do
         docker --context "colima-$PROFILE" rm -f "$c"
     done
@@ -59,10 +83,9 @@ undo_container() {
 }
 
 undo_colima() {
-    if ! colima_profile_owned; then
-        echo "refusing to touch colima profile $PROFILE: missing or mismatched ownership marker ($OWNER_MARKER)" >&2
-        return 1
-    fi
+    local rc=0
+    profile_gate profile || rc=$?
+    [ "$rc" -eq 0 ] || return $(( rc == 2 ? 0 : 1 ))
     colima stop --profile "$PROFILE" 2>/dev/null || true
     colima delete --profile "$PROFILE" --force || return 1
     rm -f "$OWNER_MARKER"
@@ -74,6 +97,10 @@ undo_colima() {
 undo_native() {
     local real_root="" mounts="" umount_cmd="" m=""
     validate_root "$ROOT" || return 1
+    if [ -f "$OWNER_MARKER" ] && [ ! -L "$OWNER_MARKER" ]; then
+        echo "refusing to delete $ROOT while colima ownership marker $OWNER_MARKER exists; run 99-undo.sh colima first" >&2
+        return 1
+    fi
     if [ -d "$ROOT" ]; then
         real_root="$(cd -P "$ROOT" && pwd -P)" || return 1
         validate_root "$real_root" || return 1
@@ -119,5 +146,5 @@ case "${1:-}" in
         undo_native || rc=1
         exit "$rc"
         ;;
-    *) sed -n '2,11p' "$0"; exit 2 ;;
+    *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

@@ -239,15 +239,15 @@ EOF
         ok=0
     fi
 
-    # Repeat undo after marker removal must refuse and not call stop/delete again.
+    # Repeat undo after marker removal, with the profile gone, is a no-op success.
     : > "$colima_log"
     set +e
     out="$(PATH="$stub_bin:$PATH" HOME="$home_dir" FIXTURE_HOST_ROOT="$root_dir" \
         bash "$HOST_DIR/99-undo.sh" colima 2>&1)"
     rc=$?
     set -e
-    if [ "$rc" -eq 0 ] || [ -s "$colima_log" ]; then
-        printf '  repeat 99-undo.sh colima should refuse without calling colima (rc=%s, log=%s)\n' "$rc" "$(cat "$colima_log")" >&2
+    if [ "$rc" -ne 0 ] || [ -s "$colima_log" ]; then
+        printf '  repeat 99-undo.sh colima should succeed without calling colima stop/delete (rc=%s, log=%s)\n' "$rc" "$(cat "$colima_log")" >&2
         ok=0
     fi
 
@@ -468,22 +468,29 @@ EOF
     if [ "$ok" -eq 1 ]; then pass "$name"; else fail "$name"; fi
 }
 
-# 7. Container undo (alone and via all) refuses on an unowned profile without
-#    touching docker containers/images or colima, and works on an owned one.
-test_container_undo_ownership() {
-    local name="container-undo-ownership"
-    local cdir="$TMP_BASE/$name"
-    local stub_bin="$cdir/bin"
-    local root_dir="$cdir/factory-vfs-pilot"
-    local marker="$root_dir/evidence/colima-profile-owner.txt"
-    local colima_log="$cdir/colima.log"
-    local docker_log="$cdir/docker.log"
-    local scope out rc ok=1
-
+# Shared stubs for scope tests: colima list reflects $LIST_MODE (profile,
+# empty, fail); colima delete fails when $DELETE_FAILS=1. Mutating calls are
+# logged; list is not.
+make_scope_stubs() {
+    local stub_bin="$1" colima_log="$2" docker_log="$3"
     mkdir -p "$stub_bin"
     make_stub "$stub_bin/colima" <<EOF
 #!/usr/bin/env bash
+if [ "\${1:-}" = "list" ]; then
+    case "\${LIST_MODE:-empty}" in
+        fail) exit 1 ;;
+        profile)
+            printf 'PROFILE              STATUS\n'
+            printf 'factory-vfs-pilot    Running\n'
+            ;;
+        *) printf 'PROFILE    STATUS\n' ;;
+    esac
+    exit 0
+fi
 printf 'colima %s\n' "\$*" >> "$colima_log"
+if [ "\${1:-}" = "delete" ] && [ "\${DELETE_FAILS:-0}" = "1" ]; then
+    exit 1
+fi
 exit 0
 EOF
     make_stub "$stub_bin/docker" <<EOF
@@ -498,47 +505,67 @@ EOF
 #!/usr/bin/env bash
 exit 0
 EOF
+}
 
-    for scope in container all; do
-        for state in absent foreign; do
-            rm -rf "$root_dir"
-            mkdir -p "$root_dir/evidence"
-            if [ "$state" = "foreign" ]; then
-                printf 'owner=foreign-tool\nprofile=factory-vfs-pilot\n' > "$marker"
-            fi
+write_owned_marker() {
+    mkdir -p "$1/evidence"
+    printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=factory-vfs-pilot\nroot=%s\n' "$1" > "$1/evidence/colima-profile-owner.txt"
+}
+
+# 7. Container and colima undo (alone and via all) refuse on an unowned or
+#    unknown profile without any docker/colima mutation; owned container undo works.
+test_container_undo_ownership() {
+    local name="container-undo-ownership"
+    local cdir="$TMP_BASE/$name"
+    local stub_bin="$cdir/bin"
+    local home_dir="$cdir/home"
+    local root_dir="$cdir/factory-vfs-pilot"
+    local marker="$root_dir/evidence/colima-profile-owner.txt"
+    local colima_log="$cdir/colima.log"
+    local docker_log="$cdir/docker.log"
+    local scope state out rc ok=1
+
+    make_scope_stubs "$stub_bin" "$colima_log" "$docker_log"
+
+    for scope in container colima all; do
+        for state in listed-no-marker dir-no-marker foreign-marker list-fails; do
+            rm -rf "$root_dir" "$home_dir"
+            mkdir -p "$root_dir/evidence" "$home_dir"
+            local list_mode=profile
+            case "$state" in
+                dir-no-marker) list_mode=empty; mkdir -p "$home_dir/.colima/factory-vfs-pilot" ;;
+                foreign-marker) printf 'owner=foreign-tool\nprofile=factory-vfs-pilot\n' > "$marker" ;;
+                list-fails) list_mode=fail ;;
+            esac
             : > "$colima_log"
             : > "$docker_log"
             set +e
-            out="$(PATH="$stub_bin:$PATH" FIXTURE_HOST_ROOT="$root_dir" \
-                bash "$HOST_DIR/99-undo.sh" "$scope" 2>&1)"
+            out="$(PATH="$stub_bin:$PATH" HOME="$home_dir" LIST_MODE="$list_mode" \
+                FIXTURE_HOST_ROOT="$root_dir" bash "$HOST_DIR/99-undo.sh" "$scope" 2>&1)"
             rc=$?
             set -e
             if [ "$rc" -eq 0 ]; then
-                printf '  99-undo.sh %s must refuse with %s marker (out=%s)\n' "$scope" "$state" "$out" >&2
+                printf '  99-undo.sh %s must refuse with %s (out=%s)\n' "$scope" "$state" "$out" >&2
                 ok=0
             fi
-            if ! printf '%s\n' "$out" | grep -q 'refusing to touch containers'; then
-                printf '  99-undo.sh %s gave no container refusal message with %s marker: %s\n' "$scope" "$state" "$out" >&2
+            if ! printf '%s\n' "$out" | grep -q 'refusing to touch'; then
+                printf '  99-undo.sh %s gave no refusal message with %s: %s\n' "$scope" "$state" "$out" >&2
                 ok=0
             fi
-            if [ -s "$docker_log" ]; then
-                printf '  99-undo.sh %s called docker with %s marker: %s\n' "$scope" "$state" "$(cat "$docker_log")" >&2
-                ok=0
-            fi
-            if [ -s "$colima_log" ]; then
-                printf '  99-undo.sh %s called colima with %s marker: %s\n' "$scope" "$state" "$(cat "$colima_log")" >&2
+            if [ -s "$docker_log" ] || [ -s "$colima_log" ]; then
+                printf '  99-undo.sh %s mutated docker/colima with %s: %s %s\n' "$scope" "$state" "$(cat "$docker_log")" "$(cat "$colima_log")" >&2
                 ok=0
             fi
         done
     done
 
-    rm -rf "$root_dir"
-    mkdir -p "$root_dir/evidence"
-    printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=factory-vfs-pilot\nroot=%s\n' "$root_dir" > "$marker"
+    rm -rf "$root_dir" "$home_dir"
+    mkdir -p "$home_dir"
+    write_owned_marker "$root_dir"
     : > "$colima_log"
     : > "$docker_log"
     set +e
-    out="$(PATH="$stub_bin:$PATH" FIXTURE_HOST_ROOT="$root_dir" \
+    out="$(PATH="$stub_bin:$PATH" HOME="$home_dir" LIST_MODE=profile FIXTURE_HOST_ROOT="$root_dir" \
         bash "$HOST_DIR/99-undo.sh" container 2>&1)"
     rc=$?
     set -e
@@ -559,6 +586,81 @@ EOF
     if [ "$ok" -eq 1 ]; then pass "$name"; else fail "$name"; fi
 }
 
+# 8. Full undo is an idempotent success when no profile and no marker exist
+#    (R2 never ran, or a previous full undo already succeeded).
+test_all_nothing_to_undo() {
+    local name="all-nothing-to-undo"
+    local cdir="$TMP_BASE/$name"
+    local stub_bin="$cdir/bin"
+    local home_dir="$cdir/home"
+    local root_dir="$cdir/factory-vfs-pilot"
+    local colima_log="$cdir/colima.log"
+    local docker_log="$cdir/docker.log"
+    local run out rc ok=1
+
+    make_scope_stubs "$stub_bin" "$colima_log" "$docker_log"
+    mkdir -p "$home_dir" "$root_dir/evidence"
+    : > "$colima_log"
+    : > "$docker_log"
+    for run in first repeat; do
+        set +e
+        out="$(PATH="$stub_bin:$PATH" HOME="$home_dir" LIST_MODE=empty FIXTURE_HOST_ROOT="$root_dir" \
+            bash "$HOST_DIR/99-undo.sh" all 2>&1)"
+        rc=$?
+        set -e
+        if [ "$rc" -ne 0 ]; then
+            printf '  %s 99-undo.sh all should succeed with nothing to undo (rc=%s, out=%s)\n' "$run" "$rc" "$out" >&2
+            ok=0
+        fi
+    done
+    if [ -s "$docker_log" ] || [ -s "$colima_log" ]; then
+        printf '  nothing-to-undo run mutated docker/colima: %s %s\n' "$(cat "$docker_log")" "$(cat "$colima_log")" >&2
+        ok=0
+    fi
+    if [ -e "$root_dir" ]; then
+        printf '  staging root should be removed when nothing else needs undoing\n' >&2
+        ok=0
+    fi
+
+    if [ "$ok" -eq 1 ]; then pass "$name"; else fail "$name"; fi
+}
+
+# 9. Native undo never deletes the root (and thus the ownership marker) while
+#    the marker remains: standalone, and in all after a failed colima delete.
+test_native_preserves_marker() {
+    local name="native-preserves-marker"
+    local cdir="$TMP_BASE/$name"
+    local stub_bin="$cdir/bin"
+    local home_dir="$cdir/home"
+    local root_dir="$cdir/factory-vfs-pilot"
+    local marker="$root_dir/evidence/colima-profile-owner.txt"
+    local colima_log="$cdir/colima.log"
+    local docker_log="$cdir/docker.log"
+    local scope out rc ok=1
+
+    make_scope_stubs "$stub_bin" "$colima_log" "$docker_log"
+    mkdir -p "$home_dir"
+    for scope in native all; do
+        rm -rf "$root_dir"
+        write_owned_marker "$root_dir"
+        set +e
+        out="$(PATH="$stub_bin:$PATH" HOME="$home_dir" LIST_MODE=profile DELETE_FAILS=1 \
+            FIXTURE_HOST_ROOT="$root_dir" bash "$HOST_DIR/99-undo.sh" "$scope" 2>&1)"
+        rc=$?
+        set -e
+        if [ "$rc" -eq 0 ]; then
+            printf '  99-undo.sh %s must fail while the ownership marker remains (out=%s)\n' "$scope" "$out" >&2
+            ok=0
+        fi
+        if [ ! -f "$marker" ]; then
+            printf '  99-undo.sh %s deleted the ownership marker (out=%s)\n' "$scope" "$out" >&2
+            ok=0
+        fi
+    done
+
+    if [ "$ok" -eq 1 ]; then pass "$name"; else fail "$name"; fi
+}
+
 test_colima_preexisting_non_owned
 test_colima_owned_create_and_undo
 test_colima_failed_start_no_marker
@@ -566,6 +668,8 @@ test_native_sibling_mount_excluded
 test_native_root_validated_before_unmount
 test_native_failed_unmount_preserves_root
 test_container_undo_ownership
+test_all_nothing_to_undo
+test_native_preserves_marker
 
 printf 'summary: passed=%d failed=%d\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]

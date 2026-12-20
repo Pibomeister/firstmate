@@ -34,7 +34,7 @@ bash "$PHASE0/host/10-native-stopped.sh"
 
 - Access: creates `$HOME/factory-vfs-pilot/{bases,state,mount,outbox,artifacts,evidence,bin}`; downloads `vfs-cli-aarch64-apple-darwin.tar.xz` from the GitHub v1.1.1 release (network, once) and refuses it unless sha256 is `2be3e2cf076671cedf9899cf92276755a95dfdd444faa26b5c0ded7874b3aadb`; runs vfs from that folder only (no install, no PATH change, no `~/.cargo`). Machine A and B are `state/home-a` and `state/home-b`; `vfs run` NFS-mounts under `state/home-*/.vfs/run/*/mnt` and unmounts on exit.
 - Produces: `evidence/pin-darwin.json`, `evidence/checks.tsv`, and `outbox/p0-stopped-1` (the Mac-packed bundle R3 uses).
-- Undo: `bash "$PHASE0/host/99-undo.sh" native` (unmounts any leftover vfs mount under the root, then deletes the root).
+- Undo: `bash "$PHASE0/host/99-undo.sh" native` (unmounts any leftover vfs mount under the root, then deletes the root; after R2 it refuses until `99-undo.sh colima` has removed the profile and its ownership marker).
 - Pass: exit 0 and no `FAIL` row in `evidence/checks.tsv`.
 
 ## R2: dedicated Colima profile (review: new VM)
