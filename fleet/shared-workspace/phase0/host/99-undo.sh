@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Undo for the Phase 0 host run requests. Each scope is independent.
-#   99-undo.sh container   remove the receiver image (containers are --rm)
+# Undo for the Phase 0 host run requests.
+#   99-undo.sh container   remove receiver containers and image, only when the
+#                          colima profile ownership marker matches
 #   99-undo.sh colima      stop and delete ONLY the factory-vfs-pilot profile
 #                          when its ownership marker matches, then restore the
 #                          previous docker context
@@ -47,6 +48,10 @@ EOF
 }
 
 undo_container() {
+    if ! colima_profile_owned; then
+        echo "refusing to touch containers in colima profile $PROFILE: missing or mismatched ownership marker ($OWNER_MARKER)" >&2
+        return 1
+    fi
     for c in $(docker --context "colima-$PROFILE" ps -a --filter name=factory-vfs-pilot -q); do
         docker --context "colima-$PROFILE" rm -f "$c"
     done
@@ -114,5 +119,5 @@ case "${1:-}" in
         undo_native || rc=1
         exit "$rc"
         ;;
-    *) sed -n '2,10p' "$0"; exit 2 ;;
+    *) sed -n '2,11p' "$0"; exit 2 ;;
 esac

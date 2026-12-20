@@ -468,12 +468,104 @@ EOF
     if [ "$ok" -eq 1 ]; then pass "$name"; else fail "$name"; fi
 }
 
+# 7. Container undo (alone and via all) refuses on an unowned profile without
+#    touching docker containers/images or colima, and works on an owned one.
+test_container_undo_ownership() {
+    local name="container-undo-ownership"
+    local cdir="$TMP_BASE/$name"
+    local stub_bin="$cdir/bin"
+    local root_dir="$cdir/factory-vfs-pilot"
+    local marker="$root_dir/evidence/colima-profile-owner.txt"
+    local colima_log="$cdir/colima.log"
+    local docker_log="$cdir/docker.log"
+    local scope out rc ok=1
+
+    mkdir -p "$stub_bin"
+    make_stub "$stub_bin/colima" <<EOF
+#!/usr/bin/env bash
+printf 'colima %s\n' "\$*" >> "$colima_log"
+exit 0
+EOF
+    make_stub "$stub_bin/docker" <<EOF
+#!/usr/bin/env bash
+printf 'docker %s\n' "\$*" >> "$docker_log"
+if [ "\${3:-}" = "ps" ]; then
+    printf 'abc123\n'
+fi
+exit 0
+EOF
+    make_stub "$stub_bin/mount" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+
+    for scope in container all; do
+        for state in absent foreign; do
+            rm -rf "$root_dir"
+            mkdir -p "$root_dir/evidence"
+            if [ "$state" = "foreign" ]; then
+                printf 'owner=foreign-tool\nprofile=factory-vfs-pilot\n' > "$marker"
+            fi
+            : > "$colima_log"
+            : > "$docker_log"
+            set +e
+            out="$(PATH="$stub_bin:$PATH" FIXTURE_HOST_ROOT="$root_dir" \
+                bash "$HOST_DIR/99-undo.sh" "$scope" 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then
+                printf '  99-undo.sh %s must refuse with %s marker (out=%s)\n' "$scope" "$state" "$out" >&2
+                ok=0
+            fi
+            if ! printf '%s\n' "$out" | grep -q 'refusing to touch containers'; then
+                printf '  99-undo.sh %s gave no container refusal message with %s marker: %s\n' "$scope" "$state" "$out" >&2
+                ok=0
+            fi
+            if [ -s "$docker_log" ]; then
+                printf '  99-undo.sh %s called docker with %s marker: %s\n' "$scope" "$state" "$(cat "$docker_log")" >&2
+                ok=0
+            fi
+            if [ -s "$colima_log" ]; then
+                printf '  99-undo.sh %s called colima with %s marker: %s\n' "$scope" "$state" "$(cat "$colima_log")" >&2
+                ok=0
+            fi
+        done
+    done
+
+    rm -rf "$root_dir"
+    mkdir -p "$root_dir/evidence"
+    printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=factory-vfs-pilot\nroot=%s\n' "$root_dir" > "$marker"
+    : > "$colima_log"
+    : > "$docker_log"
+    set +e
+    out="$(PATH="$stub_bin:$PATH" FIXTURE_HOST_ROOT="$root_dir" \
+        bash "$HOST_DIR/99-undo.sh" container 2>&1)"
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        printf '  99-undo.sh container failed on owned profile (rc=%s, out=%s)\n' "$rc" "$out" >&2
+        ok=0
+    fi
+    if ! grep -qx 'docker --context colima-factory-vfs-pilot rm -f abc123' "$docker_log" \
+        || ! grep -qx 'docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0' "$docker_log"; then
+        printf '  owned container undo missing expected docker calls: %s\n' "$(cat "$docker_log")" >&2
+        ok=0
+    fi
+    if [ -s "$colima_log" ] || [ ! -f "$marker" ]; then
+        printf '  owned container undo touched colima or the marker\n' >&2
+        ok=0
+    fi
+
+    if [ "$ok" -eq 1 ]; then pass "$name"; else fail "$name"; fi
+}
+
 test_colima_preexisting_non_owned
 test_colima_owned_create_and_undo
 test_colima_failed_start_no_marker
 test_native_sibling_mount_excluded
 test_native_root_validated_before_unmount
 test_native_failed_unmount_preserves_root
+test_container_undo_ownership
 
 printf 'summary: passed=%d failed=%d\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]
