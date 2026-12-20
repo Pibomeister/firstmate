@@ -2477,7 +2477,7 @@ families_for_changed_path() {
 
 select_changed() {
   local base=$1 path entry fam script_name s path_is_docs changed_paths=0 docs_paths=0
-  local committed uncommitted untracked
+  local paths=$2
   local -a wanted_families=()
   local -a wanted_scripts=()
 
@@ -2488,15 +2488,14 @@ select_changed() {
   # A listing that fails leaves its changes unclassified, so it stops the run
   # rather than letting the other listings decide it, for example as a
   # documentation-only change.
-  committed=$(git -C "$ROOT" -c core.quotePath=false diff --name-only --no-renames "${base}...HEAD" 2>/dev/null) \
-    || die "cannot list the files changed since $base: git diff --name-only --no-renames ${base}...HEAD failed"
-  uncommitted=$(git -C "$ROOT" -c core.quotePath=false diff --name-only --no-renames HEAD 2>/dev/null) \
-    || die "cannot list the uncommitted changes: git diff --name-only --no-renames HEAD failed"
-  untracked=$(git -C "$ROOT" -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null) \
-    || die "cannot list the untracked files: git ls-files --others --exclude-standard failed"
+  git -C "$ROOT" diff -z --name-only --no-renames "${base}...HEAD" >"$paths" 2>/dev/null \
+    || die "cannot list the files changed since $base: git diff -z --name-only --no-renames ${base}...HEAD failed"
+  git -C "$ROOT" diff -z --name-only --no-renames HEAD >>"$paths" 2>/dev/null \
+    || die "cannot list the uncommitted changes: git diff -z --name-only --no-renames HEAD failed"
+  git -C "$ROOT" ls-files -z --others --exclude-standard >>"$paths" 2>/dev/null \
+    || die "cannot list the untracked files: git ls-files -z --others --exclude-standard failed"
 
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
+  while IFS= read -r -d '' path; do
     changed_paths=$((changed_paths + 1))
     path_is_docs=0
     while IFS= read -r entry; do
@@ -2518,7 +2517,7 @@ select_changed() {
       esac
     done < <(families_for_changed_path "$path")
     [ "$path_is_docs" -eq 0 ] || docs_paths=$((docs_paths + 1))
-  done < <(printf '%s\n' "$committed" "$uncommitted" "$untracked")
+  done <"$paths"
 
   # Dedup families
   local f seen_f
@@ -2598,7 +2597,7 @@ select_changed_within_suite_bound() {  # <base>
 select_changed_into() {  # <base> <file>
   local s
   refuse_primary_checkout_for_task
-  select_changed "$1"
+  select_changed "$1" "$2"
   : >"$2"
   for s in "${SCRIPTS[@]+"${SCRIPTS[@]}"}"; do
     printf '%s\n' "$s" >>"$2"
@@ -3024,7 +3023,12 @@ case "${MODE:-}" in
     if [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ]; then
       select_changed_within_suite_bound "$BASE_REF"
     else
-      select_changed "$BASE_REF"
+      selection_paths=$(mktemp "${TMPDIR:-/tmp}/fm-test-run-selection.XXXXXX") \
+        || die "cannot create a temporary file for the changed-file selection"
+      trap 'rm -f "$selection_paths"' EXIT
+      select_changed "$BASE_REF" "$selection_paths"
+      rm -f "$selection_paths"
+      trap - EXIT
     fi
     SELECTION_DESC="changed:base=$BASE_REF"
     ;;

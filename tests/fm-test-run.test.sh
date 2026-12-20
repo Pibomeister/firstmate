@@ -371,13 +371,23 @@ test_changed_non_ascii_seed() {
   (fm_git_identity && git -C "$repo" commit -qm classifier)
 
   printf '\n' >>"$repo/tests/fm-ci-select.test.sh"
-  seed_path=.agents/skills/afk/café.md
+  case "$(uname -s)" in
+    MINGW*|MSYS*) seed_path=.agents/skills/afk/café.md ;;
+    *) seed_path='.agents/skills/afk/café"guide.md' ;;
+  esac
   mkdir -p "$repo/.agents/skills/afk"
   printf 'seed\n' >"$repo/$seed_path"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-quota-choose.test.sh" \
+    "an untracked quoted seed selects drift coverage alongside a test edit"
   git -C "$repo" add "$seed_path" tests/fm-ci-select.test.sh
   listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
   assert_contains "$listed" "tests/fm-quota-choose.test.sh" \
     "a staged non-ASCII seed selects drift coverage alongside a test edit"
+  (fm_git_identity && git -C "$repo" commit -qm seed)
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD~1)
+  assert_contains "$listed" "tests/fm-quota-choose.test.sh" \
+    "a committed quoted seed selects drift coverage alongside a test edit"
   rm -rf "$tmp"
   pass "Git path quoting preserves non-ASCII seed coverage"
 }
@@ -1119,7 +1129,7 @@ esac
 exec "$REAL_GIT" "$@"
 SH
   chmod +x "$fake_bin/git"
-  for listing in 'diff --name-only --no-renames HEAD~1...HEAD' 'diff --name-only --no-renames HEAD' 'ls-files --others --exclude-standard'; do
+  for listing in 'diff -z --name-only --no-renames HEAD~1...HEAD' 'diff -z --name-only --no-renames HEAD' 'ls-files -z --others --exclude-standard'; do
     set +e
     (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" FAIL_GIT_LISTING="$listing" \
       FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD~1) >"$tmp/out" 2>"$tmp/err"
