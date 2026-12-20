@@ -1,0 +1,10 @@
+Idle synthetic worker assigned pane %1, capacity 1
+keep %0
+worker %1
+Worker present
+{"lanes":{"count":1,"pr_ready":0,"ids":["worker"],"not_live":0,"not_live_ids":[]},"verdict":{"admit":false,"free_lanes":0,"reasons":["full: 1 of 1 lanes"]}}
+keep %0
+Worker closed, server responding
+{"lanes":{"count":1,"pr_ready":0,"ids":["worker"],"not_live":1,"not_live_ids":[{"id":"worker","why":"gone"}]},"verdict":{"admit":true,"free_lanes":1,"reasons":[]}}
+Server stopped, no socket recorded in metadata
+{"lanes":{"count":1,"pr_ready":0,"ids":["worker"],"not_live":0,"not_live_ids":[]},"verdict":{"admit":false,"free_lanes":0,"reasons":["full: 1 of 1 lanes"]}}
