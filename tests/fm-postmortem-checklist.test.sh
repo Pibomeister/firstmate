@@ -462,7 +462,7 @@ home = os.environ["POSTMORTEM_READ_HOME"]
 def record(event, args):
     if event == "open" and isinstance(args[0], str) and (args[1] == "r" or (args[1] is None and isinstance(args[2], int) and (args[2] & os.O_ACCMODE) == os.O_RDONLY)):
         path = args[0]
-        if path == home + "/state/postmortem-checklist.tsv" or (path.startswith(home + "/state/inbox/") and path.endswith(".note")):
+        if path == home + "/state/postmortem-checklist.tsv" or ("/" not in path and path.endswith(".note")):
             log.write(path + "\n")
             log.flush()
 sys.addaudithook(record)
@@ -501,10 +501,10 @@ import sys
 from pathlib import Path
 
 home, log = map(Path, sys.argv[1:])
-notes = set((home / "state/inbox").glob("*.note")) | set((home / "state/inbox/handled").glob("*.note"))
+notes = {path.name for path in (home / "state/inbox").glob("*.note")} | {path.name for path in (home / "state/inbox/handled").glob("*.note")}
 assert len(notes) == 12
-expected = notes | {home / "state/postmortem-checklist.tsv"}
-reads = collections.Counter(map(Path, log.read_text().splitlines()))
+expected = notes | {str(home / "state/postmortem-checklist.tsv")}
+reads = collections.Counter(log.read_text().splitlines())
 assert set(reads) == expected, (set(reads), expected)
 assert all(reads[path] == 1 for path in expected), reads
 PYCHECK
@@ -542,8 +542,11 @@ exec "$POSTMORTEM_REAL_PYTHON" -c '
 import os, sys
 pending = os.environ["POSTMORTEM_ACK_PENDING"]
 handled = os.environ["POSTMORTEM_ACK_HANDLED"]
+moved = False
 def acknowledge(event, args):
-    if event == "open" and args[0] == pending and (args[1] == "r" or (args[1] is None and isinstance(args[2], int) and (args[2] & os.O_ACCMODE) == os.O_RDONLY)):
+    global moved
+    if not moved and event == "open" and args[0] == os.path.basename(pending) and (args[1] == "r" or (args[1] is None and isinstance(args[2], int) and (args[2] & os.O_ACCMODE) == os.O_RDONLY)):
+        moved = True
         os.replace(pending, handled)
 sys.addaudithook(acknowledge)
 if sys.argv[1] == "-":
@@ -853,6 +856,59 @@ PYUTF8
   pass "state reads and appends refuse FIFOs, symlinks, open-time swaps, and oversized byte inputs without hanging"
 }
 
+test_inbox_swapped_for_symlink_mid_scan_reads_only_the_verified_directory() {
+  local h artifact hash out rc old_path
+  old_path=$PATH
+  h=$(make_home inbox-dir-swap)
+  printf 'local\n' > "$h/config/postmortem-machines"
+  install_clock "$h"
+  POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,8).timestamp()))')
+  checklist "$h" start >/dev/null || fail "could not start checklist"
+  artifact=$(seed_artifact "$h" local)
+  hash=$(sha_of "$artifact")
+  inbox_receipt "$h" "$POSTMORTEM_TEST_EPOCH" local '' local "$artifact" "$(printf '%064d' 0)"
+  mkdir -p "$h/foreign"
+  printf 'id=%s-local\n--\npostmortem-receipt\t%s\tlocal\t%s\t%s\n' \
+    "$POSTMORTEM_TEST_EPOCH" "$NIGHT" "$artifact" "$hash" > "$h/foreign/$POSTMORTEM_TEST_EPOCH-local.note"
+  export POSTMORTEM_SWAP_INBOX="$h/state/inbox" POSTMORTEM_SWAP_FOREIGN="$h/foreign"
+  export POSTMORTEM_SWAP_NOTE="$POSTMORTEM_TEST_EPOCH-local.note" POSTMORTEM_REAL_PYTHON
+  POSTMORTEM_REAL_PYTHON=$(command -v python3)
+  cat > "$h/fakebin/python3" <<'SH'
+#!/bin/bash
+exec "$POSTMORTEM_REAL_PYTHON" -c '
+import os, sys
+swap_inbox = os.environ["POSTMORTEM_SWAP_INBOX"]
+swap_foreign = os.environ["POSTMORTEM_SWAP_FOREIGN"]
+swap_note = os.environ["POSTMORTEM_SWAP_NOTE"]
+swap_done = False
+def hook(event, args):
+    global swap_done
+    if not swap_done and event == "open" and isinstance(args[0], str) and os.path.basename(args[0]) == swap_note:
+        swap_done = True
+        os.rename(swap_inbox, swap_inbox + ".orig")
+        os.symlink(swap_foreign, swap_inbox)
+sys.addaudithook(hook)
+if sys.argv[1] == "-":
+    code = sys.stdin.read()
+    sys.argv = sys.argv[1:]
+else:
+    assert sys.argv[1] == "-c"
+    code = sys.argv[2]
+    sys.argv = ["-c", *sys.argv[3:]]
+exec(compile(code, "<inbox-dir-swap>", "exec"))
+' "$@"
+SH
+  chmod +x "$h/fakebin/python3"
+  if out=$(checklist "$h" check 2>&1); then rc=0; else rc=$?; fi
+  export PATH="$old_path"
+  unset POSTMORTEM_SWAP_INBOX POSTMORTEM_SWAP_FOREIGN POSTMORTEM_SWAP_NOTE POSTMORTEM_REAL_PYTHON POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH
+  [ -L "$h/state/inbox" ] || fail "the inbox directory swap was not exercised: $out"
+  assert_not_contains "$out" Traceback "inbox swap aborted the scan: $out"
+  assert_equals 1 "$rc" "check closed a row from a foreign directory: $out"
+  assert_contains "$out" $'local\topen\tartifact hash mismatch' "a receipt was read through the swapped inbox: $out"
+  pass "an inbox swapped for a symlink mid-scan reads notes only from the verified directory"
+}
+
 test_configurable_host_roster_via_env_and_config() {
   local h out rc artifact machine
   # Default unconfigured home falls back to neutral local only.
@@ -911,6 +967,7 @@ test_configurable_host_roster_via_env_and_config() {
 test_path_blocklist_refuses_normalized_and_symlink_proc_targets
 test_state_reads_and_appends_refuse_fifos_symlinks_and_races
 test_configurable_host_roster_via_env_and_config
+test_inbox_swapped_for_symlink_mid_scan_reads_only_the_verified_directory
 test_security_and_since_bounds_are_enforced
 test_acknowledgement_during_receipt_read_preserves_other_rows
 test_calendar_dates_are_validated_and_invalid_history_is_isolated

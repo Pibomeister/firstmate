@@ -396,10 +396,10 @@ inbox = Path(sys.argv[2])
 max_bytes = int(sys.argv[3])
 
 
-def read_bounded_regular(path, ignore_missing):
+def read_bounded_regular(path, ignore_missing, dir_fd=None):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(str(path), flags)
+        fd = os.open(str(path), flags, dir_fd=dir_fd)
     except OSError as exc:
         if exc.errno == errno.ENOENT and ignore_missing:
             return None
@@ -425,7 +425,7 @@ def read_bounded_regular(path, ignore_missing):
     return b"".join(chunks).decode("utf-8", errors="replace")
 
 
-def list_safe_dir(directory):
+def open_safe_dir(directory, dir_fd=None):
     flags = (
         os.O_RDONLY
         | getattr(os, "O_DIRECTORY", 0)
@@ -433,20 +433,41 @@ def list_safe_dir(directory):
         | getattr(os, "O_NONBLOCK", 0)
     )
     try:
-        dfd = os.open(str(directory), flags)
+        dfd = os.open(str(directory), flags, dir_fd=dir_fd)
     except OSError as exc:
         if exc.errno == errno.ENOENT:
             return None
         sys.exit(1)
     try:
-        dst = os.fstat(dfd)
-        if not stat.S_ISDIR(dst.st_mode):
+        if not stat.S_ISDIR(os.fstat(dfd).st_mode):
             sys.exit(1)
-        return sorted(os.listdir(dfd))
     except OSError:
         sys.exit(1)
-    finally:
-        os.close(dfd)
+    return dfd
+
+
+def scan_notes(dfd):
+    try:
+        names = sorted(os.listdir(dfd))
+    except OSError:
+        sys.exit(1)
+    for name in names:
+        if not name.endswith(".note"):
+            continue
+        epoch = name.split("-", 1)[0]
+        if not epoch.isascii() or not epoch.isdecimal() or not (1 <= len(epoch) <= 15):
+            continue
+        text = read_bounded_regular(name, ignore_missing=True, dir_fd=dfd)
+        if text is None:
+            continue
+        body = False
+        for line in split_lf(text):
+            if line == "--":
+                body = True
+                continue
+            fields = line.split("\t")
+            if body and len(fields) == 5 and fields[0] == "postmortem-receipt":
+                print("\t".join((fields[1], fields[2], "inbox-receipt", fields[3], fields[4], epoch)))
 
 
 def split_lf(text):
@@ -463,27 +484,18 @@ if ledger_text is not None:
     for line in split_lf(ledger_text):
         print(line)
 
-for directory in (inbox, inbox / "handled"):
-    names = list_safe_dir(directory)
-    if names is None:
-        continue
-    for name in names:
-        if not name.endswith(".note"):
-            continue
-        epoch = name.split("-", 1)[0]
-        if not epoch.isascii() or not epoch.isdecimal() or not (1 <= len(epoch) <= 15):
-            continue
-        text = read_bounded_regular(directory / name, ignore_missing=True)
-        if text is None:
-            continue
-        body = False
-        for line in split_lf(text):
-            if line == "--":
-                body = True
-                continue
-            fields = line.split("\t")
-            if body and len(fields) == 5 and fields[0] == "postmortem-receipt":
-                print("\t".join((fields[1], fields[2], "inbox-receipt", fields[3], fields[4], epoch)))
+inbox_fd = open_safe_dir(inbox)
+if inbox_fd is not None:
+    try:
+        scan_notes(inbox_fd)
+        handled_fd = open_safe_dir("handled", dir_fd=inbox_fd)
+        if handled_fd is not None:
+            try:
+                scan_notes(handled_fd)
+            finally:
+                os.close(handled_fd)
+    finally:
+        os.close(inbox_fd)
 PYRECEIPTS
   ) || return 1
   RECEIPTS_READABLE=1
