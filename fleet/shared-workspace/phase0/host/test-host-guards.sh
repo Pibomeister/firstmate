@@ -185,7 +185,7 @@ if [ "\${1:-}" = "context" ] && [ "\${2:-}" = "show" ]; then
     printf 'prev-context\n'
     exit 0
 fi
-if [ "\${1:-}" = "--context" ] && [ "\${3:-}" = "info" ]; then
+if [ "\${1:-}" = "-H" ] && [ "\${3:-}" = "info" ]; then
     printf 'linux aarch64 6.12.0\n'
     exit 0
 fi
@@ -210,6 +210,11 @@ EOF
             printf '  unexpected marker contents: %s\n' "$(cat "$marker")" >&2
             ok=0
         fi
+    fi
+
+    if ! grep -q "^docker -H unix://$(cd "$home_dir/.colima" && pwd -P)/factory-vfs-pilot/docker.sock info " "$docker_log"; then
+        printf '  docker info did not target the owned profile socket: %s\n' "$(cat "$docker_log")" >&2
+        ok=0
     fi
 
     : > "$colima_log"
@@ -579,8 +584,10 @@ test_container_undo_ownership() {
         printf '  99-undo.sh container failed on owned profile (rc=%s, out=%s)\n' "$rc" "$out" >&2
         ok=0
     fi
-    if ! grep -qx 'docker --context colima-factory-vfs-pilot rm -f abc123' "$docker_log" \
-        || ! grep -qx 'docker --context colima-factory-vfs-pilot image rm -f factory-vfs-pilot/receiver:phase0' "$docker_log"; then
+    local owned_host
+    owned_host="unix://$(cd "$home_dir/.colima" && pwd -P)/factory-vfs-pilot/docker.sock"
+    if ! grep -qx "docker -H $owned_host rm -f abc123" "$docker_log" \
+        || ! grep -qx "docker -H $owned_host image rm -f factory-vfs-pilot/receiver:phase0" "$docker_log"; then
         printf '  owned container undo missing expected docker calls: %s\n' "$(cat "$docker_log")" >&2
         ok=0
     fi
@@ -731,7 +738,48 @@ test_colima_list_failure() {
     done
 }
 
+# 11. The global colima-factory-vfs-pilot docker context can point at a
+#     same-name profile in another store; container cleanup must only target
+#     the socket of the marker-verified profile, never the shared context.
+test_container_undo_ignores_foreign_context() {
+    local cdir="$TMP_BASE/foreign-context"
+    local root="$cdir/factory-vfs-pilot" home_a="$cdir/a" home_b="$cdir/b"
+    local log="$cdir/docker.log" owned foreign scope rc
+    mkdir -p "$cdir/bin" "$home_b/.colima/factory-vfs-pilot"
+    make_scope_stubs "$cdir/bin" "$cdir/colima.log" "$cdir/unused.log"
+    owned="unix://$(mkdir -p "$home_a/.colima" && cd "$home_a/.colima" && pwd -P)/factory-vfs-pilot/docker.sock"
+    foreign="unix://$(cd "$home_b/.colima" && pwd -P)/factory-vfs-pilot/docker.sock"
+    make_stub "$cdir/bin/docker" <<EOF
+#!/usr/bin/env bash
+target=default
+case "\${1:-}" in
+    --context) [ "\$2" = colima-factory-vfs-pilot ] && target="$foreign" || target="\$2"; shift 2 ;;
+    -H) target="\$2"; shift 2 ;;
+esac
+printf '%s %s\n' "\$target" "\$*" >> "$log"
+[ "\${1:-}" != ps ] || printf 'abc123\n'
+exit 0
+EOF
+    for scope in container all; do
+        rm -rf "$root"
+        write_owned_marker "$root" "$home_a"
+        : > "$log"
+        rc=0
+        PATH="$cdir/bin:$PATH" HOME="$home_a" LIST_MODE=profile FIXTURE_HOST_ROOT="$root" \
+            bash "$HOST_DIR/99-undo.sh" "$scope" >/dev/null 2>&1 || rc=$?
+        if [ "$rc" -eq 0 ] && ! grep -q "^$foreign " "$log" &&
+            grep -qx "$owned rm -f abc123" "$log" &&
+            grep -qx "$owned image rm -f factory-vfs-pilot/receiver:phase0" "$log"; then
+            pass "foreign-context $scope"
+        else
+            cat "$log" >&2
+            fail "foreign-context $scope"
+        fi
+    done
+}
+
 test_colima_cross_store
+test_container_undo_ignores_foreign_context
 test_colima_list_failure
 test_colima_preexisting_non_owned
 test_colima_owned_create_and_undo

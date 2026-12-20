@@ -19,6 +19,7 @@ done
 PROFILE=factory-vfs-pilot
 STORE="${COLIMA_HOME:-$HOME/.colima}"
 OWNER_MARKER="$ROOT/evidence/colima-profile-owner.txt"
+OWNED_PROFILE_PATH=""
 
 validate_root() {
     local candidate="$1"
@@ -45,12 +46,13 @@ colima_profile_owned() {
     [ -f "$OWNER_MARKER" ] && [ ! -L "$OWNER_MARKER" ] || return 1
     local profile_path
     profile_path="$(CDPATH='' cd -P -- "$STORE" && printf '%s/%s' "${PWD%/}" "$PROFILE")" || return 1
-    cmp -s "$OWNER_MARKER" - <<EOF
+    cmp -s "$OWNER_MARKER" - <<EOF || return 1
 owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh
 profile=$PROFILE
 root=$ROOT
 store=$profile_path
 EOF
+    OWNED_PROFILE_PATH="$profile_path"
 }
 
 colima_profile_absent() {
@@ -80,10 +82,11 @@ undo_container() {
     local rc=0
     profile_gate containers || rc=$?
     [ "$rc" -eq 0 ] || return $(( rc == 2 ? 0 : 1 ))
-    for c in $(docker --context "colima-$PROFILE" ps -a --filter name=factory-vfs-pilot -q); do
-        docker --context "colima-$PROFILE" rm -f "$c"
+    local host="unix://$OWNED_PROFILE_PATH/docker.sock"
+    for c in $(docker -H "$host" ps -a --filter name=factory-vfs-pilot -q); do
+        docker -H "$host" rm -f "$c"
     done
-    docker --context "colima-$PROFILE" image rm -f factory-vfs-pilot/receiver:phase0 2>/dev/null || true
+    docker -H "$host" image rm -f factory-vfs-pilot/receiver:phase0 2>/dev/null || true
 }
 
 undo_colima() {

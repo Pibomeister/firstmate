@@ -34,7 +34,7 @@ printf 'owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh\nprofile=%
     "$PROFILE" "$ROOT" "$profile_path" > "$marker_tmp"
 mv -f "$marker_tmp" "$OWNER_MARKER"
 # colima switches the current docker context; put the previous one back and
-# address the new VM only by explicit --context from here on.
+# address the new VM only by its store-bound socket from here on.
 docker context use "$(cat "$ROOT/evidence/docker-context-before.txt")" > /dev/null || true
-docker --context "colima-$PROFILE" info --format '{{.OSType}} {{.Architecture}} {{.KernelVersion}}' | tee "$ROOT/evidence/colima-docker-info.txt"
+docker -H "unix://$profile_path/docker.sock" info --format '{{.OSType}} {{.Architecture}} {{.KernelVersion}}' | tee "$ROOT/evidence/colima-docker-info.txt"
 colima ssh --profile "$PROFILE" -- sh -c 'uname -a; ls -l /dev/fuse; cat /sys/kernel/security/lsm 2>/dev/null' | tee "$ROOT/evidence/colima-vm-facts.txt"
