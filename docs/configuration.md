@@ -23,6 +23,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Host identity, credential, and reachability probes for an outside watchdog | [Host-health probe](#host-health-probe) |
 | Recommend-only quota setup for each seat | [Quota allocation](#quota-allocation-configquota-allocjson) |
 | Machine-wide heavy test admission | [`fm-test-queue.sh` header](../bin/fm-test-queue.sh) |
+| Machines expected to file an overnight postmortem receipt (`config/postmortem-machines`, `FM_POSTMORTEM_MACHINES`) | [`fm-postmortem-checklist.sh` header](../bin/fm-postmortem-checklist.sh) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Two-model review before a merge | [Merge review](#merge-review-configmerge-review) |
 | Private bug-bot merge entrypoint | [Bug-bot merge gate](#bug-bot-merge-gate) |
