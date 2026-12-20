@@ -12,7 +12,7 @@
 # It never executes, sources, evaluates, or expands the submitted command.
 # See docs/arm-pretool-check.md for the complete contract and validation record.
 #
-# A Codex payload (stdin mode, no --claude or --cursor) first passes the
+# A Codex payload (stdin without --claude, --cursor, or --agy) first passes the
 # secondmate steering-inbox guard, whose policy bin/fm-secondmate-inbox-guard.sh
 # owns: it rides this already-trusted registration because a new
 # .codex/hooks.json entry makes codex ask for hook-trust review at launch. Its
