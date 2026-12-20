@@ -1,0 +1,11 @@
+## 7c. Restore real inbox; ledger gamma epochs vs inbox epoch
+last ledger gamma epoch: 1797781631
+1797781631-g.note
+handled
+$ {run-worktree}/bin/fm-postmortem-checklist.sh collect --since 1797778042
+[rc=0]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh check --night 2026-12-20
+alpha	closed	/tmp/tmp.SOa4ZuGLhb/alpha.md
+beta	closed	/tmp/tmp.SOa4ZuGLhb/beta.md
+gamma	closed	/tmp/tmp.SOa4ZuGLhb/gamma.md
+[rc=0]

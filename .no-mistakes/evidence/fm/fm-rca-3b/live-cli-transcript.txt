@@ -1,0 +1,79 @@
+## 1. Default roster = local
+$ {run-worktree}/bin/fm-postmortem-checklist.sh start --night 2026-12-20
+night=2026-12-20 machines=local
+[rc=0]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh check --night 2026-12-20
+local	open	no artifact receipt recorded
+[rc=1]
+
+## 2. Config-file roster
+$ {run-worktree}/bin/fm-postmortem-checklist.sh check --night 2026-12-20
+alpha	open	no artifact receipt recorded
+beta	open	no artifact receipt recorded
+gamma	open	no artifact receipt recorded
+[rc=1]
+
+## 3. Env overrides config
+$ FM_POSTMORTEM_MACHINES='delta epsilon' check
+delta	open	no artifact receipt recorded
+epsilon	open	no artifact receipt recorded
+[rc=1]
+
+## 4. Good receipt closes row; bad hash stays open
+$ {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine alpha --path /tmp/tmp.SOa4ZuGLhb/alpha.md --hash 8df491b8c80b7e13008df3c3a06b71a97e32e9b250ba914563ea1122d7e18c22 --night 2026-12-20
+alpha	closed	/tmp/tmp.SOa4ZuGLhb/alpha.md
+[rc=0]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine beta --path /tmp/tmp.SOa4ZuGLhb/beta.md --hash 0000000000000000000000000000000000000000000000000000000000000000 --night 2026-12-20
+beta	open	artifact hash mismatch for /tmp/tmp.SOa4ZuGLhb/beta.md
+[rc=0]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh check --night 2026-12-20
+alpha	closed	/tmp/tmp.SOa4ZuGLhb/alpha.md
+beta	open	artifact hash mismatch for /tmp/tmp.SOa4ZuGLhb/beta.md
+gamma	open	no artifact receipt recorded
+[rc=1]
+
+## 5. Blocklist: normalized /proc path, symlink to /proc, parent symlink to /sys, symlink final component
+$ {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine gamma --path /tmp/../proc/self/status --hash aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --night 2026-12-20
+fm-postmortem-checklist: artifact path must not contain .. segments
+[rc=2]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh check --night 2026-12-20
+alpha	closed	/tmp/tmp.SOa4ZuGLhb/alpha.md
+beta	open	artifact hash mismatch for /tmp/tmp.SOa4ZuGLhb/beta.md
+gamma	open	no artifact receipt recorded
+[rc=1]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine gamma --path /tmp/tmp.SOa4ZuGLhb/link-status --hash aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --night 2026-12-20
+gamma	open	invalid artifact target (symlink, unsafe path, or oversized file): /tmp/tmp.SOa4ZuGLhb/link-status
+[rc=0]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine gamma --path /tmp/tmp.SOa4ZuGLhb/sysdir/osrelease --hash --night 2026-12-20
+fm-postmortem-checklist: unknown argument: 2026-12-20
+[rc=2]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine gamma --path /tmp/tmp.SOa4ZuGLhb/alpha-link --hash 8df491b8c80b7e13008df3c3a06b71a97e32e9b250ba914563ea1122d7e18c22 --night 2026-12-20
+gamma	open	invalid artifact target (symlink, unsafe path, or oversized file): /tmp/tmp.SOa4ZuGLhb/alpha-link
+[rc=0]
+$ timeout 10 {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine gamma --path /tmp/tmp.SOa4ZuGLhb/fifo --hash aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --night 2026-12-20
+gamma	open	invalid artifact target (symlink, unsafe path, or oversized file): /tmp/tmp.SOa4ZuGLhb/fifo
+[rc=0]
+
+## 6. Symlinked ledger refused (no follow), FIFO config does not hang
+$ timeout 10 {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine alpha --path /tmp/tmp.SOa4ZuGLhb/alpha.md --hash 8df491b8c80b7e13008df3c3a06b71a97e32e9b250ba914563ea1122d7e18c22 --night 2026-12-20
+fm-postmortem-checklist: cannot append to /tmp/tmp.SOa4ZuGLhb/home/state/postmortem-checklist.tsv
+[rc=1]
+$ timeout 10 {run-worktree}/bin/fm-postmortem-checklist.sh check --night 2026-12-20
+alpha	open	artifact receipt could not be verified
+beta	open	artifact receipt could not be verified
+gamma	open	artifact receipt could not be verified
+[rc=1]
+real-ledger lines unchanged: 6 vs backup 6
+$ timeout 10 {run-worktree}/bin/fm-postmortem-checklist.sh check --night 2026-12-20
+fm-postmortem-checklist: unsafe or oversized roster config /tmp/tmp.SOa4ZuGLhb/home/config/postmortem-machines
+[rc=1]
+$ timeout 10 {run-worktree}/bin/fm-postmortem-checklist.sh check --night 2026-12-20
+alpha	open	artifact receipt could not be verified
+beta	open	artifact receipt could not be verified
+gamma	open	artifact receipt could not be verified
+[rc=1]
+$ timeout 10 {run-worktree}/bin/fm-postmortem-checklist.sh start --night 2026-12-21
+fm-postmortem-checklist: refusing invalid or unreadable ledger: /tmp/tmp.SOa4ZuGLhb/home/state/postmortem-checklist.tsv
+[rc=1]
+
+## 7. Inbox receipt via collect closes a row

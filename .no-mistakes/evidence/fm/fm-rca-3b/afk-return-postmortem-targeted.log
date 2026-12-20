@@ -1,0 +1,6 @@
+1..4
+ok - the return collects receipts across midnight and names missing and bad-hash machines at the morning cutoff
+ok - the return brief lists open human-only steps until cleared, across a Friday-to-Monday weekend, and a worker's human-only step never holds the gate
+ok - the return brief points at the drain for branch outcomes on a host home and leaves the read cursor to it, and a Pi home's brief is unchanged
+ok - the return brief renders health, the words with the session account, waiting, could-not-fix, handled, and cost from durable records, and the gate shrinks to what the away session could not fix
+FM_TEST_COMPLETE

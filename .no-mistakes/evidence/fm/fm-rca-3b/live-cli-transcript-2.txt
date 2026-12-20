@@ -1,0 +1,39 @@
+## 5b. Parent dir symlink into /sys and /proc with correct content hash stays open
+real hash of /sys/kernel/address_bits: 913f5d1da2feaf4deeccc9e55cbb350a20f12b3f507e87be85dbb77fdd3cb9bc
+$ {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine gamma --path /tmp/tmp.SOa4ZuGLhb/sysdir/address_bits --hash 913f5d1da2feaf4deeccc9e55cbb350a20f12b3f507e87be85dbb77fdd3cb9bc --night 2026-12-20
+gamma	open	invalid artifact target (symlink, unsafe path, or oversized file): /tmp/tmp.SOa4ZuGLhb/sysdir/address_bits
+[rc=0]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine gamma --path /tmp/tmp.SOa4ZuGLhb/procroot/version --hash 399babd477de6927d407fe1f468115d9d57a4a781306625ad5b1f9ab61b91b68 --night 2026-12-20
+gamma	open	invalid artifact target (symlink, unsafe path, or oversized file): /tmp/tmp.SOa4ZuGLhb/procroot/version
+[rc=0]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine gamma --path /proc/version --hash 399babd477de6927d407fe1f468115d9d57a4a781306625ad5b1f9ab61b91b68 --night 2026-12-20
+gamma	open	invalid artifact target (symlink, unsafe path, or oversized file): /proc/version
+[rc=0]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine gamma --path /dev/null --hash e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 --night 2026-12-20
+gamma	open	invalid artifact target (symlink, unsafe path, or oversized file): /dev/null
+[rc=0]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh receipt --machine gamma --path //proc/./version --hash 399babd477de6927d407fe1f468115d9d57a4a781306625ad5b1f9ab61b91b68 --night 2026-12-20
+gamma	open	invalid artifact target (symlink, unsafe path, or oversized file): //proc/./version
+[rc=0]
+
+## 7. Inbox receipt (pending + handled) closes rows via collect
+$ {run-worktree}/bin/fm-postmortem-checklist.sh collect --since 1797778031
+gamma	open	2026-12-20: artifact receipt could not be verified
+[rc=0]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh check --night 2026-12-20
+alpha	closed	/tmp/tmp.SOa4ZuGLhb/alpha.md
+beta	closed	/tmp/tmp.SOa4ZuGLhb/beta.md
+gamma	open	artifact receipt could not be verified
+[rc=1]
+
+## 7b. Inbox dir replaced by symlink to foreign dir: foreign note not read
+$ {run-worktree}/bin/fm-postmortem-checklist.sh check --night 2026-12-20
+alpha	open	artifact receipt could not be verified
+beta	open	artifact receipt could not be verified
+gamma	open	artifact receipt could not be verified
+[rc=1]
+$ {run-worktree}/bin/fm-postmortem-checklist.sh collect --since 1797778031
+alpha	open	artifact receipt could not be verified
+beta	open	artifact receipt could not be verified
+gamma	open	artifact receipt could not be verified
+[rc=1]
