@@ -1,0 +1,15 @@
+Bash 3.2.57(1)-release private tmux pid 81658
+holder 82008 beacon age 450s, empty queue stayed attached
+away guard held with pending main work
+attached exit 0 watcher: attached pid=82008 (beacon 1s)
+check: rearm-resurface
+fresh exit 0 watcher: attached pid=82008 (beacon 456s)
+check: rearm-resurface
+successor suppressed pending row until newer wake
+successor exit 0 watcher: attached pid=82008 (beacon 459s)
+check: rearm-resurface
+1797790916	1	check	first	check: first
+1797790927	2	check	second	check: second
+overbound exit 1 watcher: lock held by live pid 82008 but heartbeat is stale for 956s (>300s); inspect or stop that watcher before re-arming.
+watcher: FAILED - no live watcher with a fresh beacon
+cleanup pid 82008 exit -15
