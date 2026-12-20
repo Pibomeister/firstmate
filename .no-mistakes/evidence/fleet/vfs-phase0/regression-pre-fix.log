@@ -1,0 +1,14 @@
+FAIL: cross-store home container
+FAIL: cross-store home colima
+FAIL: cross-store home all
+FAIL: cross-store override create
+FAIL: cross-store override container
+FAIL: cross-store override colima
+FAIL: cross-store override all
+FAIL: foreign-context container
+FAIL: foreign-context all
+FAIL: colima-list-fail
+FAIL: colima-list-fail-profile
+FAIL: colima-owned-create-and-undo
+FAIL: container-undo-ownership
+summary: passed=9 failed=13

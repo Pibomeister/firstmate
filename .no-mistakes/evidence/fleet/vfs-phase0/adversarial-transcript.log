@@ -1,0 +1,31 @@
+== S1 partial colima list output + nonzero exit -> create refused
+boom
+colima list failed; refusing to start factory-vfs-pilot
+rc=1 marker=
+calls:
+== S2 owned create in store A
+rc=0
+owner=fleet/shared-workspace/phase0/host/20-colima-profile.sh
+profile=factory-vfs-pilot
+root=<tmp>/factory-vfs-pilot
+store=<tmp>/a/.colima/factory-vfs-pilot
+== S3 foreign same-name profile in store B; undo all with COLIMA_HOME=B
+refusing to touch containers of colima profile factory-vfs-pilot: missing or mismatched ownership marker (<tmp>/factory-vfs-pilot/evidence/colima-profile-owner.txt), or profile state unknown
+refusing to touch profile of colima profile factory-vfs-pilot: missing or mismatched ownership marker (<tmp>/factory-vfs-pilot/evidence/colima-profile-owner.txt), or profile state unknown
+refusing to delete <tmp>/factory-vfs-pilot while colima ownership marker <tmp>/factory-vfs-pilot/evidence/colima-profile-owner.txt exists; run 99-undo.sh colima first
+rc=1
+calls:
+store B profile still present: <tmp>/b/.colima/factory-vfs-pilot
+== S4 undo container from store A targets only owned socket
+rc=0
+docker -H unix://<tmp>/a/.colima/factory-vfs-pilot/docker.sock ps -a --filter name=factory-vfs-pilot -q
+docker -H unix://<tmp>/a/.colima/factory-vfs-pilot/docker.sock rm -f cid1
+docker -H unix://<tmp>/a/.colima/factory-vfs-pilot/docker.sock image rm -f factory-vfs-pilot/receiver:phase0
+== S5 undo colima from store A deletes owned profile
+rc=0
+colima stop --profile factory-vfs-pilot COLIMA_HOME=
+colima delete --profile factory-vfs-pilot --force COLIMA_HOME=
+docker context use default
+marker after: colima-docker-info.txt
+colima-vm-facts.txt
+docker-context-before.txt

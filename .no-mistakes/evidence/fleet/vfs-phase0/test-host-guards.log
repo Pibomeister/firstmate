@@ -1,0 +1,23 @@
+PASS: same-store alias
+PASS: cross-store home create
+PASS: cross-store home container
+PASS: cross-store home colima
+PASS: cross-store home all
+PASS: cross-store override create
+PASS: cross-store override container
+PASS: cross-store override colima
+PASS: cross-store override all
+PASS: foreign-context container
+PASS: foreign-context all
+PASS: colima-list-fail
+PASS: colima-list-fail-profile
+PASS: colima-preexisting-non-owned
+PASS: colima-owned-create-and-undo
+PASS: colima-failed-start-no-marker
+PASS: native-sibling-mount-excluded
+PASS: native-root-validated-before-unmount
+PASS: native-failed-unmount-preserves-root
+PASS: container-undo-ownership
+PASS: all-nothing-to-undo
+PASS: native-preserves-marker
+summary: passed=22 failed=0
