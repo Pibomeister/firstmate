@@ -1,0 +1,43 @@
+195542abc70c953a75e40286f97a6cc4cac11b99 | Bash 3.2.57 | disposable local lab
+fm-promote.sh demo --mode no-mistakes --yolo off --scope-file <synthetic scope>
+First run (8.560s, exit 0)
+promoted demo to ship mode=no-mistakes yolo=off (teardown protection restored)
+Retry (7.065s, exit 0)
+task demo is already promoted to ship mode=no-mistakes yolo=off; the task record is unchanged
+delivered ship instructions to demo through its steering inbox (a re-run does not deliver them again)
+kind=ship
+
+Generated instructions after retry, excluding final shell-trimmed newline
+state/demo.inbox/001.msg
+schema=fm-task-inbox.v1
+at=2026-12-20T17:33:28Z
+body-terminator=1
+1 record, 30923 payload bytes
+Input SHA256  e12818b956e019d5f0346f2844521140eb24e1aedd252b7eac7f67b70c8b8dc3
+Stored SHA256 e12818b956e019d5f0346f2844521140eb24e1aedd252b7eac7f67b70c8b8dc3
+
+fm-send.sh long (4.650s, exit 0), mixed whitespace and final X
+state/long.inbox/001.msg
+schema=fm-task-inbox.v1
+at=2026-12-20T17:33:39Z
+body-terminator=1
+1 record, 21001 payload bytes
+Input SHA256  e4f7ae1a16944d14ccbae6cbfcbe872532ec0f1f5fff134298605f138bd5f054
+Stored SHA256 e4f7ae1a16944d14ccbae6cbfcbe872532ec0f1f5fff134298605f138bd5f054
+
+fm-remote-secondmate-control.sh send-stdin rsm (1.981s, exit 0), local receiver with offline Rex endpoint
+state/parent-route/rsm.inbox/001.msg
+schema=fm-task-inbox.v1
+at=2026-12-20T17:34:20Z
+body-terminator=1
+1 record, 46015 payload bytes
+Input SHA256  6c633c4d5f2314890b99b2a6a554dc923cee0dcc3d0b3bf77cdc3fa57651735e
+Stored SHA256 6c633c4d5f2314890b99b2a6a554dc923cee0dcc3d0b3bf77cdc3fa57651735e
+
+fm-send.sh blank (21000 whitespace bytes, 1.481s, exit 1)
+error: a text steer requires a nonempty message; nothing was sent (an empty marked request would deliver only marker and correlation bytes and leave the parent waiting on a reply to nothing)
+No inbox created. Private tmux capture unchanged.
+
+fm-remote-secondmate-control.sh send-stdin rsm (21000 whitespace bytes, 0.308s, exit 1)
+error: remote steer message must be nonempty
+No inbox created before the subsequent valid send.
