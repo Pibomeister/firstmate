@@ -2488,11 +2488,11 @@ select_changed() {
   # A listing that fails leaves its changes unclassified, so it stops the run
   # rather than letting the other listings decide it, for example as a
   # documentation-only change.
-  committed=$(git -C "$ROOT" diff --name-only --no-renames "${base}...HEAD" 2>/dev/null) \
+  committed=$(git -C "$ROOT" -c core.quotePath=false diff --name-only --no-renames "${base}...HEAD" 2>/dev/null) \
     || die "cannot list the files changed since $base: git diff --name-only --no-renames ${base}...HEAD failed"
-  uncommitted=$(git -C "$ROOT" diff --name-only --no-renames HEAD 2>/dev/null) \
+  uncommitted=$(git -C "$ROOT" -c core.quotePath=false diff --name-only --no-renames HEAD 2>/dev/null) \
     || die "cannot list the uncommitted changes: git diff --name-only --no-renames HEAD failed"
-  untracked=$(git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null) \
+  untracked=$(git -C "$ROOT" -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null) \
     || die "cannot list the untracked files: git ls-files --others --exclude-standard failed"
 
   while IFS= read -r path; do

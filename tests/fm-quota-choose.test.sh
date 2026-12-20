@@ -1530,9 +1530,9 @@ expected=$(
   set -o pipefail
   {
     printf 'fm-claude-seed.v1\n'
-    git -C "$FM_ROOT" ls-files -- .claude/settings.json .claude/skills \
+    git -C "$FM_ROOT" ls-files -z -- .claude/settings.json .claude/skills \
       .claude/mods/firstmate-calm .agents/skills \
-      | while IFS= read -r path; do
+      | while IFS= read -r -d '' path; do
           f="$FM_ROOT/$path"
           if [ -L "$f" ]; then
             raw=$(readlink -n "$f" && printf x) || exit 1

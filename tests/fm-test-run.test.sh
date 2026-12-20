@@ -360,6 +360,28 @@ test_changed_remote_inheritance_selects_generation_contract() {
   pass "changed inheritance sender, receiver and counter select the focused generation contract"
 }
 
+test_changed_non_ascii_seed() {
+  local tmp repo listed seed_path
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-non-ascii.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo"
+  git -C "$repo" config core.quotePath true
+  printf '#!/usr/bin/env bash\n' >"$repo/tests/fm-ci-select.test.sh"
+  git -C "$repo" add tests/fm-ci-select.test.sh
+  (fm_git_identity && git -C "$repo" commit -qm classifier)
+
+  printf '\n' >>"$repo/tests/fm-ci-select.test.sh"
+  seed_path=.agents/skills/afk/café.md
+  mkdir -p "$repo/.agents/skills/afk"
+  printf 'seed\n' >"$repo/$seed_path"
+  git -C "$repo" add "$seed_path" tests/fm-ci-select.test.sh
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-quota-choose.test.sh" \
+    "a staged non-ASCII seed selects drift coverage alongside a test edit"
+  rm -rf "$tmp"
+  pass "Git path quoting preserves non-ASCII seed coverage"
+}
+
 test_changed_dependency_selection_and_unmapped_failure() {
   local tmp repo listed rc seed_path
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-changed.XXXXXX")
@@ -3468,6 +3490,7 @@ test_task_marker_refuses_the_primary_checkout
 test_changed_runner_surfaces_select_their_family
 test_shell_line_ending_policy_selects_runner_contract
 test_changed_remote_inheritance_selects_generation_contract
+test_changed_non_ascii_seed
 test_changed_dependency_selection_and_unmapped_failure
 test_changed_cursor_overlay_mapping_is_narrow
 test_changed_ci_select_selects_its_contract_tests
