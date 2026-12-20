@@ -3832,10 +3832,11 @@ status_span_has_actionable() {  # <status-file> <start-offset>
 # open indefinitely. A read past its bound is killed and reads as empty,
 # exactly like an unreadable one.
 crew_state_line() {  # <id> [<bound>] -> the fm-crew-state.sh line, empty when unreadable
-  local bound=${2:-${FM_CREW_STATE_READ_TIMEOUT:-30}}
+  local bound line
   [ -n "${1:-}" ] || return 0
-  case "$bound" in ''|*[!0-9]*|0) bound=30 ;; esac
-  fm_run_timed "$bound" "$FM_CREW_STATE_BIN" "$1" 2>/dev/null || true
+  fm_positive_seconds_or bound "${2:-${FM_CREW_STATE_READ_TIMEOUT:-}}" 30
+  line=$(fm_run_timed "$bound" "$FM_CREW_STATE_BIN" "$1" 2>/dev/null) || return 0
+  printf '%s\n' "$line"
 }
 
 crew_line_absorb_class() {  # <crew-state-line>

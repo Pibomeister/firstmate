@@ -240,7 +240,7 @@ fm_busy_codex_native_turn_state() {  # <backend> <target> <state-dir> <id>
   case "$backend" in
     herdr|rex|tern)
       if command -v fm_backend_busy_state >/dev/null 2>&1; then
-        native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
+        native=$(fm_busy_backend_read fm_backend_busy_state "$backend" "$target") || native=unknown
       fi
       ;;
   esac
@@ -1263,21 +1263,13 @@ fm_busy_launch_prompt_parked() {  # <harness>
   esac
 }
 
-# fm_busy_capture_tail <backend> <target>: the 40-row fallback capture the
-# grok, rovo, and agy arms below take when the caller supplied no tail. When
-# the shared bounded runner is loaded (the watcher and fm-crew-state.sh load
-# it; bin/fm-timeout-lib.sh owns the mechanism) the read is hard-limited to
-# WATCHER_CAPTURE_BOUND or PANE_TIMEOUT seconds (default 20),
-# so a backend that stops answering reads as capture-failed instead of
-# holding its caller's poll open. A consumer that never loaded the runner
-# keeps the direct read it has today.
-fm_busy_capture_tail() {  # <backend> <target>
-  local bound=${WATCHER_CAPTURE_BOUND:-${PANE_TIMEOUT:-20}}
+fm_busy_backend_read() {
+  local bound
   if command -v fm_run_timed_fn >/dev/null 2>&1; then
-    case "$bound" in ''|*[!0-9]*|0) bound=20 ;; esac
-    fm_run_timed_fn "$bound" fm_backend_capture "$1" "$2" 40 2>/dev/null
+    fm_positive_seconds_or bound "${WATCHER_CAPTURE_BOUND:-${PANE_TIMEOUT:-}}" 20
+    fm_run_timed_fn "$bound" "$@" 2>/dev/null
   else
-    fm_backend_capture "$1" "$2" 40 2>/dev/null
+    "$@" 2>/dev/null
   fi
 }
 
@@ -1297,7 +1289,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
   # codex alike. Native uncertainty must not fall through to a stale idle
   # record or a harness-specific fallback.
   if [ "$backend" = t3code ] && command -v fm_backend_busy_state >/dev/null 2>&1; then
-    native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
+    native=$(fm_busy_backend_read fm_backend_busy_state "$backend" "$target") || native=unknown
     case "$native" in
       busy|idle|unknown)
         printf '%s t3code-native' "$native"
@@ -1368,7 +1360,10 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
   case "$backend" in
     herdr|rex|tern)
       if command -v fm_backend_busy_state >/dev/null 2>&1; then
-        native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
+        native=$(fm_busy_backend_read fm_backend_busy_state "$backend" "$target") || {
+          printf 'unknown %s-native' "$backend"
+          return 0
+        }
         if [ "$native" = busy ]; then
           printf 'busy %s-native' "$backend"
           return 0
@@ -1396,7 +1391,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
     grok*)
       if [ -z "$tail40" ]; then
         if command -v fm_backend_capture >/dev/null 2>&1; then
-          tail40=$(fm_busy_capture_tail "$backend" "$target") || {
+          tail40=$(fm_busy_backend_read fm_backend_capture "$backend" "$target" 40) || {
             printf 'unknown capture-failed'
             return 0
           }
@@ -1415,7 +1410,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
     rovo*)
       if [ -z "$tail40" ]; then
         if command -v fm_backend_capture >/dev/null 2>&1; then
-          tail40=$(fm_busy_capture_tail "$backend" "$target") || {
+          tail40=$(fm_busy_backend_read fm_backend_capture "$backend" "$target" 40) || {
             printf 'unknown capture-failed'
             return 0
           }
@@ -1437,7 +1432,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
     agy)
       if [ -z "$tail40" ]; then
         if command -v fm_backend_capture >/dev/null 2>&1; then
-          tail40=$(fm_busy_capture_tail "$backend" "$target") || {
+          tail40=$(fm_busy_backend_read fm_backend_capture "$backend" "$target" 40) || {
             printf 'unknown capture-failed'
             return 0
           }

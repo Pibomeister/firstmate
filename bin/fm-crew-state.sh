@@ -288,13 +288,11 @@ case ${FM_CREW_STATE_STATUS_OVERRIDE:-} in
   "$ID.status"|*/"$ID.status") LOG=$FM_CREW_STATE_STATUS_OVERRIDE ;;
   *) LOG=$STATE/$ID.status ;;
 esac
-NM_TIMEOUT=${FM_CREW_STATE_NM_TIMEOUT:-10}
-case "$NM_TIMEOUT" in ''|*[!0-9]*) NM_TIMEOUT=10 ;; esac
+fm_positive_seconds_or NM_TIMEOUT "${FM_CREW_STATE_NM_TIMEOUT:-}" 10
 # Each backend pane read (the readability probe and the busy-state tail) is
 # bounded: a backend CLI that hangs on a stale recorded handle, such as an Orca
 # terminal from before a restart, reports unknown instead of stalling this read.
-PANE_TIMEOUT=${FM_CREW_STATE_PANE_TIMEOUT:-3}
-case "$PANE_TIMEOUT" in ''|*[!0-9]*|0) PANE_TIMEOUT=3 ;; esac
+fm_positive_seconds_or PANE_TIMEOUT "${FM_CREW_STATE_PANE_TIMEOUT:-}" 3
 # How many of the most recent `no-mistakes runs` rows each ledger read
 # (fm_nm_runs_status_for_worktree in bin/fm-nm-run-lib.sh) scans for the legacy
 # fallback or an unfetched-head continuation (docs/configuration.md owns the

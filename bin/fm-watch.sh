@@ -571,12 +571,6 @@ CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}     # seconds allowed per *.check.sh
 # no idle due exceeds the interval. Cheap liveness (the watcher beat) and
 # event delivery keep the poll period. The collection scheduling sections below
 # own how the load policy modifies each cadence.
-watch_secs_or() {  # <output-variable> <value> <default>: a whole positive count, else the default
-  case "$2" in
-    ''|*[!0-9]*) printf -v "$1" '%s' "$3" ;;
-    *) if [ $((10#$2)) -gt 0 ]; then printf -v "$1" '%s' $((10#$2)); else printf -v "$1" '%s' "$3"; fi ;;
-  esac
-}
 watch_jitter_or() {  # <output-variable> <value> <default> <interval>: 0..interval-1
   case "$2" in
     ''|*[!0-9]*) printf -v "$1" '%s' "$3" ;;
@@ -587,9 +581,9 @@ watch_jitter_or() {  # <output-variable> <value> <default> <interval>: 0..interv
 watch_idle_due() {  # <output-variable> <from-epoch> <interval> <jitter>
   printf -v "$1" '%s' $(($2 + $3 - RANDOM % ($4 + 1)))
 }
-watch_secs_or HOME_SUMMARY_INTERVAL "${FM_HOME_SUMMARY_INTERVAL:-}" 300
+fm_positive_seconds_or HOME_SUMMARY_INTERVAL "${FM_HOME_SUMMARY_INTERVAL:-}" 300
 watch_jitter_or HOME_SUMMARY_JITTER "${FM_HOME_SUMMARY_JITTER:-}" 60 "$HOME_SUMMARY_INTERVAL"
-watch_secs_or HEARTBEAT_LEDGER_IDLE "${FM_HEARTBEAT_LEDGER_IDLE_SECS:-}" 300
+fm_positive_seconds_or HEARTBEAT_LEDGER_IDLE "${FM_HEARTBEAT_LEDGER_IDLE_SECS:-}" 300
 watch_jitter_or HEARTBEAT_LEDGER_JITTER "${FM_HEARTBEAT_LEDGER_JITTER:-}" 120 "$HEARTBEAT_LEDGER_IDLE"
 case "${FM_HEARTBEAT_LEDGER_MIN_GAP_SECS:-}" in
   ''|*[!0-9]*) HEARTBEAT_LEDGER_MIN_GAP=120 ;;
@@ -668,8 +662,7 @@ case "$WATCH_HELPER_BUDGET" in ''|*[!0-9]*|0) WATCH_HELPER_BUDGET=120 ;; esac
 # instead of holding the cycle - and the liveness beacon - open until the
 # holder reads as stalled. A read stopped at the bound reports 124 and leaves
 # no capture, which every capture caller already treats as an unread pane.
-WATCHER_CAPTURE_BOUND=${FM_WATCHER_CAPTURE_TIMEOUT:-}
-case "$WATCHER_CAPTURE_BOUND" in ''|*[!0-9]*|0) WATCHER_CAPTURE_BOUND=20 ;; esac
+fm_positive_seconds_or WATCHER_CAPTURE_BOUND "${FM_WATCHER_CAPTURE_TIMEOUT:-}" 20
 HUNG_LADDER_SAMPLE_SECS=${FM_HUNG_LADDER_SAMPLE_SECS:-}
 case "$HUNG_LADDER_SAMPLE_SECS" in ''|*[!0-9]*|0) HUNG_LADDER_SAMPLE_SECS=60 ;; esac
 FLEET_LEDGER_HEARTBEAT_SECS=${FM_FLEET_LEDGER_HEARTBEAT_SECS:-}
@@ -5604,20 +5597,14 @@ FM_CAPTURE_OUTPUT=
 WATCHER_CAPTURE=
 
 fm_capture_output_cleanup() {
-  [ -z "$FM_CAPTURE_OUTPUT" ] || rm -f -- "$FM_CAPTURE_OUTPUT" "$FM_CAPTURE_OUTPUT.bound"
+  [ -z "$FM_CAPTURE_OUTPUT" ] || rm -f -- "$FM_CAPTURE_OUTPUT"
   FM_CAPTURE_OUTPUT=
 }
 
 WATCHER_BOUND_WATCHDOG=
-WATCHER_BOUND_SIGNALLED=0
 
-# watcher_bound_watchdog <mark> <bound-seconds> <owner-pid>: runs beside a
-# bounded watcher_waited call, modeled on bin/fm-watch-arm.sh's stall
-# watchdog. After the bound it records the mark and sends the owner ALRM,
-# which interrupts the owner's wait; it signals nothing but the owner, and
-# the existing fm_active_check_stop retires the timed-out group.
 watcher_bound_watchdog() {
-  local mark=$1 bound=$2 owner=$3 nap=''
+  local bound=$1 group=$2 nap=''
   # No EXIT trap, and no inherited cleanup state: a subshell can run the
   # watcher's EXIT cleanup with these paths and pids inherited (the ticker
   # guard in watcher_cleanup documents the same inheritance), and blanking
@@ -5633,20 +5620,21 @@ watcher_bound_watchdog() {
   PR_POLL_CONTROL_LOCK=
   PR_POLL_PUBLISH_LOCK=
   trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM
-  sleep "$bound" &
+  command -p sleep "$bound" &
   nap=$!
   wait "$nap"
-  nap=
-  printf '%s\n' 1 2>/dev/null > "$mark" || true
-  kill -ALRM "$owner" 2>/dev/null
-  exit 0
+  trap 'exit 124' TERM
+  FM_ACTIVE_CHECK_PID=$group FM_ACTIVE_CHECK_PGID=$group fm_active_check_stop || true
+  exit 124
 }
 
 watcher_bound_watchdog_stop() {
+  local status=0
   [ -n "$WATCHER_BOUND_WATCHDOG" ] || return 0
   kill "$WATCHER_BOUND_WATCHDOG" 2>/dev/null || true
-  wait "$WATCHER_BOUND_WATCHDOG" 2>/dev/null || true
+  wait "$WATCHER_BOUND_WATCHDOG" 2>/dev/null || status=$?
   WATCHER_BOUND_WATCHDOG=
+  [ "$status" != 124 ]
 }
 
 # watcher_waited_bounded <bound-seconds|0> <command...>: watcher_waited with
@@ -5655,9 +5643,8 @@ watcher_bound_watchdog_stop() {
 # call reports 124. watcher_waited below keeps the
 # unbounded form for the event wait, whose budget is the POLL it spans.
 watcher_waited_bounded() {  # <bound-seconds> <command...>
-  local bound=$1 rc pgid mark owner
+  local bound=$1 rc pgid
   shift
-  case "$bound" in ''|*[!0-9]*) bound=0 ;; *) bound=$((10#$bound)) ;; esac
   WATCHER_CAPTURE=
   if [ -z "$FM_CAPTURE_OUTPUT" ] || [ -L "$FM_CAPTURE_OUTPUT" ] || [ ! -f "$FM_CAPTURE_OUTPUT" ] \
     || [ -s "$FM_CAPTURE_OUTPUT" ]; then
@@ -5683,56 +5670,22 @@ watcher_waited_bounded() {  # <bound-seconds> <command...>
     return 2
   fi
   if [ "$bound" -gt 0 ]; then
-    mark="$FM_CAPTURE_OUTPUT.bound"
-    rm -f "$mark"
-    # The shell that runs this wait, which may be a subshell: BASHPID where
-    # the shell provides it, else the PPID of a spawned sh (the same probe
-    # bin/fm-timeout-lib.sh uses), never $$, which names the main shell from
-    # inside a subshell and would deliver the ALRM to the wrong wait.
-    owner=${BASHPID:-}
-    [ -n "$owner" ] || owner=$(exec /bin/sh -c 'echo "$PPID"')
-    # Installed before the watchdog starts, so its ALRM can never find the
-    # default action (which would end the watcher).
-    trap 'WATCHER_BOUND_SIGNALLED=1' ALRM
-    watcher_bound_watchdog "$mark" "$bound" "$owner" &
+    trap '' ALRM
+    watcher_bound_watchdog "$bound" "$FM_ACTIVE_CHECK_PGID" &
     WATCHER_BOUND_WATCHDOG=$!
-    while :; do
-      WATCHER_BOUND_SIGNALLED=0
-      rc=0
-      wait "$FM_ACTIVE_CHECK_PID" || rc=$?
-      if [ ! -s "$mark" ]; then
-        [ "$WATCHER_BOUND_SIGNALLED" = 1 ] || break
-        case "$(command -p ps -o stat= -p "$WATCHER_BOUND_WATCHDOG" 2>/dev/null)" in
-          ''|*Z*) ;;
-          *)
-            [ "$rc" -gt 128 ] && fm_pid_alive "$FM_ACTIVE_CHECK_PID" || break
-            continue ;;
-        esac
-      fi
-      watcher_bound_watchdog_stop
-      trap - ALRM
-      rm -f "$mark"
-      fm_active_check_stop || { fm_capture_output_cleanup; return 2; }
-      fm_capture_output_cleanup
-      return 124
-    done
-    # Read the completed capture before stopping the watchdog: a subshell
-    # exiting in between can run the watcher's EXIT cleanup against this
-    # file, and the unbounded wait above gives that race no extra room.
-    FM_ACTIVE_CHECK_PID=
-    fm_active_check_stop || { watcher_bound_watchdog_stop; trap - ALRM; rm -f "$mark"; fm_capture_output_cleanup; return 2; }
-    watch_file_into WATCHER_CAPTURE "$FM_CAPTURE_OUTPUT" || true
-    { : > "$FM_CAPTURE_OUTPUT"; } 2>/dev/null || fm_capture_output_cleanup
-    watcher_bound_watchdog_stop
-    trap - ALRM
-    rm -f "$mark"
-    return "$rc"
-  else
-    wait "$FM_ACTIVE_CHECK_PID"
-    rc=$?
   fi
+  rc=0
+  wait "$FM_ACTIVE_CHECK_PID" 2>/dev/null || rc=$?
   FM_ACTIVE_CHECK_PID=
+  if [ "$bound" -gt 0 ]; then
+    watcher_bound_watchdog_stop || rc=124
+    trap - ALRM
+  fi
   fm_active_check_stop || { fm_capture_output_cleanup; return 2; }
+  if [ "$bound" -gt 0 ] && [ "$rc" = 124 ]; then
+    fm_capture_output_cleanup
+    return 124
+  fi
   watch_file_into WATCHER_CAPTURE "$FM_CAPTURE_OUTPUT" || true
   { : > "$FM_CAPTURE_OUTPUT"; } 2>/dev/null || fm_capture_output_cleanup
   return "$rc"
@@ -6107,6 +6060,9 @@ watcher_cleanup() {
   fi
   # Quietly: a stop usually lands inside the waited event wait, and bash would
   # report the group it kills here as a "Terminated" job line on stderr.
+  if [ "${BASH_SUBSHELL:-0}" -eq 0 ]; then
+    watcher_bound_watchdog_stop || true
+  fi
   fm_active_check_stop 2>/dev/null || cleanup_status=1
   # The heartbeat ticker stops with this watcher (fleet_heartbeat_publish_detached).
   # A subshell can run this cleanup with the ticker's pid inherited, so only the
@@ -6114,9 +6070,6 @@ watcher_cleanup() {
   # watcher is gone.
   if [ -n "${FLEET_HEARTBEAT_TICKER_PID:-}" ] && [ "${BASH_SUBSHELL:-0}" -eq 0 ]; then
     kill -TERM "$FLEET_HEARTBEAT_TICKER_PID" 2>/dev/null || true
-  fi
-  if [ -n "${WATCHER_BOUND_WATCHDOG:-}" ] && [ "${BASH_SUBSHELL:-0}" -eq 0 ]; then
-    kill -TERM "$WATCHER_BOUND_WATCHDOG" 2>/dev/null || true
   fi
   fm_check_output_cleanup
   fm_capture_output_cleanup

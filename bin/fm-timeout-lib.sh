@@ -150,6 +150,13 @@ fm_timeout_mechanism() {
   fi
 }
 
+fm_positive_seconds_or() {
+  local _fm_seconds=0
+  case "$2" in ''|*[!0-9]*) ;; *) _fm_seconds=$((10#$2)) ;; esac
+  [ "$_fm_seconds" -gt 0 ] || _fm_seconds=$3
+  printf -v "$1" '%s' "$_fm_seconds"
+}
+
 # True when stdin is a pipe or file. A terminal is not a redirected payload,
 # and a closed stdin cannot be duplicated.
 fm_timeout_stdin_is_redirected() {

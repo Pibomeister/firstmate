@@ -394,11 +394,63 @@ SH
   pass "a hung inventory preserves the declared wait within the capture bound"
 }
 
+test_busy_reads_honor_caller_bounds() {
+  local dir result
+  dir=$(make_case native-bound)
+  # shellcheck disable=SC2016
+  result=$(fm_run_timed 18 env FM_STATE_OVERRIDE="$dir/state" FM_WATCHER_CAPTURE_TIMEOUT=01 bash -c '
+    . "$1"
+    fm_backend_busy_state() {
+      printf busy
+      [ "$2" = fast ] || sleep 30
+    }
+    PANE_TIMEOUT=30
+    fm_busy_classify herdr fast claude t1 "$STATE"
+    echo
+    fm_busy_classify herdr slow codex t1 "$STATE"
+    echo
+    fm_busy_classify t3code slow claude t1 "$STATE"
+    echo
+    unset WATCHER_CAPTURE_BOUND
+    PANE_TIMEOUT=01
+    fm_busy_classify herdr slow claude t1 "$STATE" "captured pane"
+  ' _ "$ROOT/bin/fm-watch.sh") || fail "native busy reads exceeded their caller deadlines"
+  [ "$result" = "busy herdr-native
+unknown codex-unverified
+unknown t3code-native
+unknown herdr-native" ] || fail "native busy classification trusted a partial verdict or lost a complete one: $result"
+  pass "watcher and crew deadlines discard partial native busy verdicts"
+}
+
+test_supervision_deadlines_require_positive_seconds() {
+  local dir result
+  dir=$(make_case positive-bounds)
+  # shellcheck disable=SC2016
+  result=$(FM_STATE_OVERRIDE="$dir/state" FM_WATCHER_CAPTURE_TIMEOUT=00 FM_CREW_STATE_READ_TIMEOUT=000 bash -c '
+    . "$1"
+    echo "$WATCHER_CAPTURE_BOUND"
+    fm_run_timed() { echo "$1"; }
+    fm_run_timed_fn() { echo "$1"; }
+    crew_state_line t1
+    crew_state_line t1 00
+    crew_state_line t1 08
+    WATCHER_CAPTURE_BOUND=00 fm_busy_backend_read fm_backend_capture tmux pane 40
+    WATCHER_CAPTURE_BOUND= PANE_TIMEOUT=03 fm_busy_backend_read fm_backend_busy_state herdr pane
+  ' _ "$ROOT/bin/fm-watch.sh") || fail "could not resolve supervision deadlines"
+  [ "$result" = "20
+30
+30
+8
+20
+3" ] || fail "zero must restore the configured defaults and padded seconds must be decimal: $result"
+  pass "all-zero deadlines use supervision defaults and padded positives remain decimal"
+}
+
 test_watcher_capture_alarm_ownership() {
   local dir result
   dir=$(make_case capture-alarm)
   # shellcheck disable=SC2016
-  result=$(fm_run_timed 10 env FM_STATE_OVERRIDE="$dir/state" FM_WATCHER_CAPTURE_TIMEOUT=2 bash -c '
+  result=$(fm_run_timed 16 env FM_STATE_OVERRIDE="$dir/state" FM_WATCHER_CAPTURE_TIMEOUT=2 bash -c '
     . "$1"
     fm_backend_capture() {
       if [ "$2" = early ]; then
@@ -407,17 +459,23 @@ test_watcher_capture_alarm_ownership() {
         sleep 0.2
         printf complete
       else
-        sleep 0.2
+        sleep 0.5
         ln -s "$STATE/absent/mark" "$FM_CAPTURE_OUTPUT.bound" || return 1
         printf partial
-        sleep 30
+        kill -STOP "$$"
+        sleep 4
+        : > "$STATE/late"
       fi
     }
     watcher_capture tmux early 40 || exit 1
     printf "%s " "$WATCHER_CAPTURE"
+    ( sleep 6; kill -CONT "$$" ) &
+    resume=$!
     watcher_capture tmux hung 40
     printf "%s:%s" "$?" "$WATCHER_CAPTURE"
+    wait "$resume"
   ' _ "$ROOT/bin/fm-watch.sh") || fail "a foreign alarm interrupted capture or the deadline was lost"
+  [ ! -e "$dir/state/late" ] || fail "the capture kept running past its deadline while the watcher was suspended"
   [ "$result" = "complete 124:" ] || fail "expected a complete read then timeout without partial output, got $result"
   pass "a foreign alarm preserves the read and an unwritable marker cannot suppress timeout"
 }
@@ -480,7 +538,7 @@ test_crew_state_read_honors_its_default_bound() {
   local dir stub start elapsed
   dir=$(make_case crew-read-bound)
   stub="$dir/hung-crew-state.sh"
-  printf '%s\n' '#!/usr/bin/env bash' 'exec sleep 600' > "$stub"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "state: working | source: pane"' 'exec sleep 600' > "$stub"
   chmod +x "$stub"
   start=$(date +%s)
   # shellcheck disable=SC2016 # expanded by the child shell
@@ -509,6 +567,8 @@ if [ -n "${FM_SUPERVISION_BOUNDS_ONLY:-}" ]; then
 fi
 
 test_watcher_liveness_honors_capture_bound
+test_busy_reads_honor_caller_bounds
+test_supervision_deadlines_require_positive_seconds
 test_watcher_capture_alarm_ownership
 test_watcher_capture_honors_its_bound
 test_crew_state_read_honors_its_default_bound
