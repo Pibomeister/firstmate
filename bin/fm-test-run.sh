@@ -1243,6 +1243,7 @@ tests/fm-usage-limit-pane-live.test.sh 90
 tests/fm-usage-limit-pane-pending.test.sh 4000
 tests/fm-watchdog-herdr-path.test.sh 1937
 tests/fm-watchdog-live.test.sh 89
+tests/fm-watchdog-publication.test.sh 212000
 tests/fm-watchdog.test.sh 527813
 tests/fm-watcher-lock.test.sh 73024
 tests/fm-watcher-readiness.test.sh 41841
