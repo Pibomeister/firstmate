@@ -1,0 +1,183 @@
+
+ base custom-close
+'needs-decision [key=map]: choose\ndonehere [key=map]: chosen\n'
+{'FM_CLASSIFY_RESOLVE_VERB': 'donehere'} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '60' exit 0 
+{} status_presentation_snapshot "$1" => 'route\t60\tstrong:16777230:2048382751:1797860514.180487887' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => '' exit 0 
+{'FM_CLASSIFY_RESOLVE_VERB': 'donehere'} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '60' exit 0 
+
+ base stock-close
+'needs-decision [key=map]: choose\nresolved [key=map]: chosen\n'
+{'FM_CLASSIFY_RESOLVE_VERB': 'donehere'} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '60' exit 0 
+{} status_presentation_snapshot "$1" => 'route\t60\tstrong:16777230:2048382813:1797860514.211338181' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => 'route\tmap\tneeds-decision\tchoose' exit 0 
+{'FM_CLASSIFY_RESOLVE_VERB': 'donehere'} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '60' exit 0 
+
+ base transfer
+'needs-decision [key=map]: choose\ntransfer [key=map]: moved\n'
+{'FM_CLASSIFY_CAPTAIN_HELD_VERB': 'transfer'} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '59' exit 0 
+{} status_presentation_snapshot "$1" => 'route\t59\tstrong:16777230:2048382780:1797860514.195714661' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => '' exit 0 
+{'FM_CLASSIFY_CAPTAIN_HELD_VERB': 'transfer'} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '59' exit 0 
+
+ base prefix
+'blocked [key=pending-reply-abc]: pending\n'
+{'FM_CLASSIFY_RESERVED_KEY_PREFIXES': 'local-'} status_open_decisions_incremental "$1" "$2" => 'pending-reply-abc\tblocked\tpending' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '41' exit 0 
+{} status_presentation_snapshot "$1" => 'route\t41\tstrong:16777230:2048382769:1797860514.191915405' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => 'route\tpending-reply-abc\tblocked\tpending' exit 0 
+{'FM_CLASSIFY_RESERVED_KEY_PREFIXES': 'local-'} status_open_decisions_incremental "$1" "$2" => 'pending-reply-abc\tblocked\tpending' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => 'pending-reply-abc\tblocked\tpending' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '41' exit 0 
+
+ base torn
+'needs-dec'
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+persisted 'version=12:ship\noffset=9\nident=strong:16777230:2048382804:1797860514.206778599\n'
+'needs-decision [key=map]: choose\n'
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+
+ base partial-close
+'needs-decision [key=map]: choose\nresolved [key=map]: chosen'
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+persisted 'version=12:ship\noffset=59\nident=strong:16777230:2048382794:1797860514.203882168\n'
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '60' exit 0 
+
+ base bad-offset
+{} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+persisted 'version=12:ship\noffset=9\nident=strong:16777230:2048382731:1797860514.164567411\n'
+{} status_open_decisions_cursor_offset "$1" => '9' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+persisted 'version=12:ship\noffset=9\nident=strong:16777230:2048382731:1797860514.164567411\n'
+{} status_presentation_snapshot "$1" => 'route\t33\tstrong:16777230:2048382731:1797860514.164567411' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => '' exit 0 
+persisted 'version=12:ship\noffset=32\nident=strong:16777230:2048382731:1797860514.164567411\n'
+{} status_presentation_snapshot "$1" => 'route\t32\tstrong:16777230:2048382731:1797860514.164567411' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => '' exit 0 
+
+ base older-capture
+{} status_presentation_snapshot "$1" => 'route\t1120\tstrong:16777230:2048382760:1797860514.188501354' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '1148' exit 0 
+persisted 'version=12:ship\noffset=1148\nident=strong:16777230:2048382760:1797860514.188501354\n'
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => '' exit 0 
+{'FM_OPEN_DECISIONS_READ_PROBE': '{run-worktree}/.cursor-test-local/redo/base/older-capture/state/probe'} scan_open_decisions_snapshot "$1" "$2" => '' exit 0 
+
+ target custom-close
+'needs-decision [key=map]: choose\ndonehere [key=map]: chosen\n'
+{'FM_CLASSIFY_RESOLVE_VERB': 'donehere'} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '0' exit 0 
+{} status_presentation_snapshot "$1" => 'route\t60\tstrong:16777230:2048383700:1797860517.367133392' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => 'route\tmap\tneeds-decision\tchoose' exit 0 
+{'FM_CLASSIFY_RESOLVE_VERB': 'donehere'} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '60' exit 0 
+{'FM_CLASSIFY_RESOLVE_VERB': 'donehere'} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+fm-wake-drain.sh exit 0 STATUS OUTCOME BACKSTOP (newest captain-facing task event has no covering branch outcome):
+route donehere [key=map]: chosen
+OPEN DECISIONS (still open, folded from the durable status logs - not just the latest line):
+route [key=map] needs-decision: choose
+OPEN DECISIONS: close one by answering it: bin/fm-send.sh <task> --resolve-key <key> '<answer>'
+OPEN DECISIONS: <key> is the [key=...] printed before the verb; a token inside a note is prose, not a key.
+ ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+ target stock-close
+'needs-decision [key=map]: choose\nresolved [key=map]: chosen\n'
+{'FM_CLASSIFY_RESOLVE_VERB': 'donehere'} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '0' exit 0 
+{} status_presentation_snapshot "$1" => 'route\t60\tstrong:16777230:2048390023:1797860526.667078968' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => '' exit 0 
+{'FM_CLASSIFY_RESOLVE_VERB': 'donehere'} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '60' exit 0 
+
+ target transfer
+'needs-decision [key=map]: choose\ntransfer [key=map]: moved\n'
+{'FM_CLASSIFY_CAPTAIN_HELD_VERB': 'transfer'} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '0' exit 0 
+{} status_presentation_snapshot "$1" => 'route\t59\tstrong:16777230:2048390402:1797860527.444203111' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => 'route\tmap\tneeds-decision\tchoose' exit 0 
+{'FM_CLASSIFY_CAPTAIN_HELD_VERB': 'transfer'} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '59' exit 0 
+
+ target prefix
+'blocked [key=pending-reply-abc]: pending\n'
+{'FM_CLASSIFY_RESERVED_KEY_PREFIXES': 'local-'} status_open_decisions_incremental "$1" "$2" => 'pending-reply-abc\tblocked\tpending' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '0' exit 0 
+{} status_presentation_snapshot "$1" => 'route\t41\tstrong:16777230:2048390586:1797860528.240773113' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => '' exit 0 
+{'FM_CLASSIFY_RESERVED_KEY_PREFIXES': 'local-'} status_open_decisions_incremental "$1" "$2" => 'pending-reply-abc\tblocked\tpending' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '41' exit 0 
+
+ target torn
+'needs-dec'
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+persisted 'version=13:ship:7265736f6c766564006361707461696e2d68656c640070656e64696e672d7265706c792d20636c61696d2d726566757465642d\noffset=0\nident=strong:16777230:2048390776:1797860528.993135113\n'
+'needs-decision [key=map]: choose\n'
+{} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+fm-wake-drain.sh exit 0 OPEN DECISIONS (still open, folded from the durable status logs - not just the latest line):
+route [key=map] needs-decision: choose
+OPEN DECISIONS: close one by answering it: bin/fm-send.sh <task> --resolve-key <key> '<answer>'
+OPEN DECISIONS: <key> is the [key=...] printed before the verb; a token inside a note is prose, not a key.
+ ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+ target partial-close
+'needs-decision [key=map]: choose\nresolved [key=map]: chosen'
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+persisted 'version=13:ship:7265736f6c766564006361707461696e2d68656c640070656e64696e672d7265706c792d20636c61696d2d726566757465642d\noffset=33\nident=strong:16777230:2048392020:1797860531.799371429\nmap\tneeds-decision\tchoose'
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '60' exit 0 
+persisted 'version=13:ship:7265736f6c766564006361707461696e2d68656c640070656e64696e672d7265706c792d20636c61696d2d726566757465642d\noffset=60\nident=strong:16777230:2048392020:1797860531.799371429\n'
+
+ target bad-offset
+{} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+persisted 'version=13:ship:7265736f6c766564006361707461696e2d68656c640070656e64696e672d7265706c792d20636c61696d2d726566757465642d\noffset=9\nident=strong:16777230:2048392089:1797860532.214026923\n'
+{} status_open_decisions_cursor_offset "$1" => '0' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+persisted 'version=13:ship:7265736f6c766564006361707461696e2d68656c640070656e64696e672d7265706c792d20636c61696d2d726566757465642d\noffset=9\nident=strong:16777230:2048392089:1797860532.214026923\n'
+{} status_presentation_snapshot "$1" => 'route\t33\tstrong:16777230:2048392089:1797860532.214026923' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => 'route\tmap\tneeds-decision\tchoose' exit 0 
+persisted 'version=13:ship:7265736f6c766564006361707461696e2d68656c640070656e64696e672d7265706c792d20636c61696d2d726566757465642d\noffset=32\nident=strong:16777230:2048392089:1797860532.214026923\n'
+{} status_presentation_snapshot "$1" => 'route\t32\tstrong:16777230:2048392089:1797860532.214026923' exit 0 
+{} scan_open_decisions_snapshot "$1" "$2" => 'route\tmap\tneeds-decision\tchoose' exit 0 
+
+ target older-capture
+{} status_presentation_snapshot "$1" => 'route\t1120\tstrong:16777230:2048392274:1797860533.079878569' exit 0 
+{} status_open_decisions_incremental "$1" "$2" => '' exit 0 
+{} status_open_decisions_cursor_offset "$1" => '1148' exit 0 
+persisted 'version=13:ship:7265736f6c766564006361707461696e2d68656c640070656e64696e672d7265706c792d20636c61696d2d726566757465642d\noffset=1148\nident=strong:16777230:2048392274:1797860533.079878569\n'
+{} status_open_decisions_incremental "$1" "$2" => 'map\tneeds-decision\tchoose' exit 0 
+persisted 'version=13:ship:7265736f6c766564006361707461696e2d68656c640070656e64696e672d7265706c792d20636c61696d2d726566757465642d\noffset=1148\nident=strong:16777230:2048392274:1797860533.079878569\n'
+{} scan_open_decisions_snapshot "$1" "$2" => 'route\tmap\tneeds-decision\tchoose' exit 0 
+persisted 'version=13:ship:7265736f6c766564006361707461696e2d68656c640070656e64696e672d7265706c792d20636c61696d2d726566757465642d\noffset=1148\nident=strong:16777230:2048392274:1797860533.079878569\n'
+{'FM_OPEN_DECISIONS_READ_PROBE': '{run-worktree}/.cursor-test-local/redo/target/older-capture/state/probe'} scan_open_decisions_snapshot "$1" "$2" => 'route\tmap\tneeds-decision\tchoose' exit 0 
+persisted 'version=13:ship:7265736f6c766564006361707461696e2d68656c640070656e64696e672d7265706c792d20636c61696d2d726566757465642d\noffset=1148\nident=strong:16777230:2048392274:1797860533.079878569\n'
