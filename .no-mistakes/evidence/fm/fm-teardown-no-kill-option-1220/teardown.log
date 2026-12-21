@@ -1,0 +1,111 @@
+
+=== flag ===
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/demo-9ba438/1/demo. Run 'treehouse return ~/pool/.treehouse/demo-9ba438/1/demo' to release it.
+worktree PID 31904 tasktmp PID 31919 windows ['keep', 'fm-lab545']
+FM_TEARDOWN_NO_KILL '' bin/fm-teardown.sh lab545
+error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got "")
+ exit 2 process statuses (None means alive) [None, None] windows ['keep', 'fm-lab545'] metadata exists True
+FM_TEARDOWN_NO_KILL 'yes' bin/fm-teardown.sh lab545
+error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got "yes")
+ exit 2 process statuses (None means alive) [None, None] windows ['keep', 'fm-lab545'] metadata exists True
+FM_TEARDOWN_NO_KILL '01' bin/fm-teardown.sh lab545
+error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got "01")
+ exit 2 process statuses (None means alive) [None, None] windows ['keep', 'fm-lab545'] metadata exists True
+FM_TEARDOWN_NO_KILL '1 ' bin/fm-teardown.sh lab545
+error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got "1 ")
+ exit 2 process statuses (None means alive) [None, None] windows ['keep', 'fm-lab545'] metadata exists True
+state files byte-identical after refusals
+FM_TEARDOWN_NO_KILL '1' bin/fm-teardown.sh lab545 --no-kill --retire
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation545/tmpn1hod47o
+REFUSED: retire of task lab545: the task record has no single non-empty pr= URL; nothing was changed
+ exit 1 process statuses (None means alive) [None, None] windows ['keep', 'fm-lab545'] metadata exists True
+FM_TEARDOWN_NO_KILL 'bad' bin/fm-teardown.sh lab545 --no-kill
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation545/tmpn1hod47o
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 17s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: Firstmate no-kill mode: leaving leaked worktree process(es) for lab545 unsignalled: 31904 31919
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Terminated lingering processes: sleep (31904)
+🌳 Worktree returned to pool.
+teardown lab545 complete (window firstmate:fm-lab545, worktree {run-worktree}/.validation545/tmpn1hod47o/pool/.treehouse/demo-9ba438/1/demo)
+Backlog: lab545 just finished (config/backlog-backend selects manual editing). Update {run-worktree}/.validation545/tmpn1hod47o/data/backlog.md - move lab545 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+ exit 0 process statuses (None means alive) [-15, None] windows ['keep'] metadata exists False
+
+=== env ===
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/demo-536f28/1/demo. Run 'treehouse return ~/pool/.treehouse/demo-536f28/1/demo' to release it.
+worktree PID 35977 tasktmp PID 35992 windows ['keep', 'fm-lab545']
+FM_TEARDOWN_NO_KILL '1' bin/fm-teardown.sh lab545
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation545/tmppjpq18bb
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 8s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 2s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: Firstmate no-kill mode: leaving leaked worktree process(es) for lab545 unsignalled: 35977 35992 48716
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Terminated lingering processes: sleep (35977)
+🌳 Worktree returned to pool.
+teardown lab545 complete (window firstmate:fm-lab545, worktree {run-worktree}/.validation545/tmppjpq18bb/pool/.treehouse/demo-536f28/1/demo)
+Backlog: lab545 just finished (config/backlog-backend selects manual editing). Update {run-worktree}/.validation545/tmppjpq18bb/data/backlog.md - move lab545 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+ exit 0 process statuses (None means alive) [-15, None] windows ['keep'] metadata exists False
+
+=== zero ===
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/demo-000731/1/demo. Run 'treehouse return ~/pool/.treehouse/demo-000731/1/demo' to release it.
+worktree PID 89116 tasktmp PID 89127 windows ['keep', 'fm-lab545']
+FM_TEARDOWN_NO_KILL '0' bin/fm-teardown.sh lab545
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation545/tmpnof1fw_8
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 4s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: reaping leaked worktree process(es) for lab545: 89116 89127 98396
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Worktree returned to pool.
+teardown lab545 complete (window firstmate:fm-lab545, worktree {run-worktree}/.validation545/tmpnof1fw_8/pool/.treehouse/demo-000731/1/demo)
+Backlog: lab545 just finished (config/backlog-backend selects manual editing). Update {run-worktree}/.validation545/tmpnof1fw_8/data/backlog.md - move lab545 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+ exit 0 process statuses (None means alive) [-15, -15] windows ['keep'] metadata exists False
+
+=== default ===
+🌳 Setting up worktree...
+🌳 Leased worktree at ~/pool/.treehouse/demo-c10423/1/demo. Run 'treehouse return ~/pool/.treehouse/demo-c10423/1/demo' to release it.
+worktree PID 66258 tasktmp PID 66268 windows ['keep', 'fm-lab545']
+FM_TEARDOWN_NO_KILL None bin/fm-teardown.sh lab545
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation545/tmpg_v6bb3r
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 3s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown: reaping leaked worktree process(es) for lab545: 66258 66268 73430
+A new version of treehouse is available: v3.1.1 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Worktree returned to pool.
+teardown lab545 complete (window firstmate:fm-lab545, worktree {run-worktree}/.validation545/tmpg_v6bb3r/pool/.treehouse/demo-c10423/1/demo)
+Backlog: lab545 just finished (config/backlog-backend selects manual editing). Update {run-worktree}/.validation545/tmpg_v6bb3r/data/backlog.md - move lab545 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+ exit 0 process statuses (None means alive) [-15, -15] windows ['keep'] metadata exists False

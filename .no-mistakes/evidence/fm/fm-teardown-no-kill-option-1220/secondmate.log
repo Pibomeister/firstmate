@@ -1,0 +1,20 @@
+  PID COMMAND
+81215 /bin/bash {run-worktree}/.validation545/home.WJ2JS6/pruned/bin/fm-remote-job-worker.sh --serve
+Local T3 emulator. Provider PID 81207. Synthetic worker PID 81215.
+FM_TEARDOWN_NO_KILL=1 bin/fm-teardown.sh labsm545 --force --no-kill
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation545/home.WJ2JS6
+warning: T3 telemetry at http://127.0.0.1:55491 is on; run the server that hosts Firstmate workers with T3CODE_TELEMETRY_ENABLED=false (docs/t3code-backend.md)
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 10s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+reaped abandoned remote job worker 81215 (pruned code root {run-worktree}/.validation545/home.WJ2JS6/pruned)
+teardown: reaping leaked secondmate home process(es) for labsm545: 81207
+teardown labsm545 complete (window mcp:1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b, worktree {run-worktree}/.validation545/home.WJ2JS6-sm)
+.validation545/second.sh: line 51: 81207 Terminated: 15          ( cd "$home/state" && exec sleep 300 )
+.validation545/second.sh: line 51: 81215 Terminated: 15          python3 -c 'import os,sys;os.setsid();os.execv("/bin/bash",["/bin/bash",sys.argv[1],"--serve"])' "$LAB/pruned/bin/fm-remote-job-worker.sh"
+Secondmate home and record removed, provider gone
