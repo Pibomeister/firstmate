@@ -214,11 +214,11 @@ check_cross_host() {  # <home> <target> <head> <pr-body> <commit-sha> <commit-na
     fi' _ "$ROOT" "$2" "$3" "$4" "$5" "$6" "$7" "${8-}" "${9-}"
 }
 
-make_author_block() {  # <head> <tool> <model> <seat> <commit-name> <commit-email> [host] [task-id]
+make_author_block() {  # <head> <tool> <model> <seat> <commit-name> <commit-email>
   bash -c '
     . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
-    fm_author_record_format "$2" "$3" "$4" "$5" "$6" "$7" "${8-}" "${9-}"' \
-    _ "$ROOT" "$1" "$2" "$3" "$4" "$5" "$6" "${7-}" "${8-}"
+    fm_author_record_format "$2" "$3" "$4" "$5" "$6" "$7"' \
+    _ "$ROOT" "$1" "$2" "$3" "$4" "$5" "$6"
 }
 
 expect_cross_host_refused() {  # <label> <pattern> <check_cross_host args...>
@@ -240,7 +240,7 @@ test_cross_host_three_way_proof_passes_without_local_meta() {
   local home="$TMP_ROOT/cross-host-ok" block body crlf_body
   mkdir -p "$home/data"
   block=$(make_author_block "$HEAD_A" agy gemini-neon-high agy:default \
-    "Alex Example" "alex@example.invalid" host-a fm-author-record-1218) \
+    "Alex Example" "alex@example.invalid") \
     || fail 'cross-host-ok: fm_author_record_format failed'
   body=$'## Summary\nCross-host PR.\n\n'"$block"
   fm_test_review_file "$home" "$URL" "$HEAD_A" \
@@ -487,6 +487,242 @@ test_cross_host_cannot_override_local_meta_and_upsert_is_idempotent() {
   pass 'cross-host proof never overrides a local task author and body upsert is idempotent'
 }
 
+preflight_cross_host() {  # <home> <target> <head> [meta]
+  FM_HOME="$1" bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    if fm_review_file_preflight_cross_host "$2" "$3" "${4-}"; then
+      printf "ok %s\n" "$FM_REVIEW_FILE_PROOF"
+    else
+      printf "refused %s\n" "$FM_REVIEW_FILE_REFUSAL"
+      exit 1
+    fi' _ "$ROOT" "$2" "$3" "${4-}"
+}
+
+test_public_seat_redaction_aliasing_and_backward_compat() {
+  local home="$TMP_ROOT/seat-redaction" fake_home="$TMP_ROOT/seat-fake-home"
+  local pub_path pub_path2 pub_ord pub_named block out rc=0
+  mkdir -p "$home/state" "$home/data" "$home/config" "$fake_home/.claude"
+
+  # R4: raw local path hashes deterministically to claude:acct-<12hex>, never leaking path or username.
+  pub_path=$(FM_HOME="$home" bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    fm_review_file_seat_public "claude:/Users/private-user/.claude-work"' _ "$ROOT") \
+    || fail 'seat-redaction: fm_review_file_seat_public failed'
+  pub_path2=$(FM_HOME="$home" bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    fm_review_file_seat_public "claude:/Users/private-user/.claude-work/"' _ "$ROOT") \
+    || fail 'seat-redaction: trailing slash normalization failed'
+  assert_equals "$pub_path" "$pub_path2" "trailing slash should hash to same canonical seat"
+  case "$pub_path" in
+    claude:acct-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) fail "seat-redaction: expected claude:acct-<12hex>, got $pub_path" ;;
+  esac
+  case "$pub_path" in
+    *private-user*|*claude-work*|*/*) fail "seat-redaction: leaked local path in $pub_path" ;;
+  esac
+
+  # R4: declared ordinary / named alias in config/claude-accounts resolves cleanly.
+  printf 'ordinary\nwork-alias=/accounts/work-secret\n/accounts/unnamed-dir\n' > "$home/config/claude-accounts"
+  pub_ord=$(HOME="$fake_home" FM_HOME="$home" bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    fm_review_file_seat_public "claude:$HOME/.claude"' _ "$ROOT") \
+    || fail 'seat-redaction: ordinary alias resolution failed'
+  assert_equals "claude:ordinary" "$pub_ord" "HOME/.claude with ordinary declared should map to claude:ordinary"
+
+  pub_named=$(FM_HOME="$home" bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    fm_review_file_seat_public "claude:/accounts/work-secret"' _ "$ROOT") \
+    || fail 'seat-redaction: named alias resolution failed'
+  assert_equals "claude:work-alias" "$pub_named" "declared named alias should map to claude:work-alias"
+
+  # R4: local meta with account=/Users/private-user/.claude-work matches BOTH
+  # legacy review file holding the raw path AND new review file holding claude:acct-<12hex>,
+  # while refusing same-seat reviewer even when reviewer mixes raw path and hash!
+  fm_write_meta "$home/state/task-r.meta" kind=ship harness=claude model=claude-opus \
+    account=/Users/private-user/.claude-work
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:default \
+    author_tool=claude author_model=claude-opus "author_seat=$pub_path" >/dev/null
+  expect_ok redacted-review-matches-local-path-meta "$home" "$URL" "$HEAD_A"
+
+  # Reviewer using the raw local path when author seat is redacted (or vice versa) MUST refuse as same seat.
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=claude model=claude-sonnet seat=claude:/Users/private-user/.claude-work \
+    author_tool=claude author_model=claude-opus "author_seat=$pub_path" >/dev/null
+  expect_refused mixed-raw-vs-hash-same-seat "is the author's seat" "$home" "$URL" "$HEAD_A"
+
+  # Cross-host PR body with canonical public seat matches local meta with raw path!
+  block=$(make_author_block "$HEAD_A" claude claude-opus "$pub_path" \
+    "Alex Example" "alex@example.invalid") \
+    || fail 'seat-redaction: format with canonical seat failed'
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:default \
+    author_tool=claude author_model=claude-opus "author_seat=$pub_path" \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  expect_cross_host_ok cross-host-redacted-seat-matches-meta \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Alex Example" "alex@example.invalid" "" "$home/state/task-r.meta"
+
+  # R4: fm_author_record_format and fm_author_record_parse_body MUST refuse raw paths (/, ~, \).
+  for bad_seat in 'claude:/Users/private-user/.claude' 'claude:~/.claude' 'claude:C:\Users\alice\.claude'; do
+    rc=0
+    out=$(bash -c '
+      . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+      fm_author_record_format "$2" claude claude-opus "$3" "Alex Example" "alex@example.invalid" \
+        || { printf "%s\n" "$FM_AUTHOR_RECORD_ERROR"; exit 1; }' _ "$ROOT" "$HEAD_A" "$bad_seat") || rc=$?
+    expect_code 1 "$rc" "format must refuse raw path seat $bad_seat"
+    assert_contains "$out" "must not contain a local path" "format error did not cite local path for $bad_seat"
+  done
+
+  # R10: fm_author_record_format emits neither host= nor task_id= and rejects >6 args.
+  case "$block" in
+    *host=*|*task_id=*) fail "R10: block unexpectedly contained host= or task_id=: $block" ;;
+  esac
+  rc=0
+  out=$(bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    fm_author_record_format "$2" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid" extra-host \
+      || { printf "%s\n" "$FM_AUTHOR_RECORD_ERROR"; exit 1; }' _ "$ROOT" "$HEAD_A") || rc=$?
+  expect_code 1 "$rc" "R10: fm_author_record_format must reject extra host/task_id arguments"
+
+  pass 'public seat redaction/aliasing, path refusal, backward compatibility, and R10 field removal hold'
+}
+
+test_unnamed_local_model_enforces_three_way_concrete_body_model() {
+  local home="$TMP_ROOT/r1-unnamed-local" block out rc=0
+  mkdir -p "$home/state" "$home/data"
+  fm_write_meta "$home/state/task-unnamed.meta" kind=ship harness=claude model=default
+  block=$(make_author_block "$HEAD_A" claude claude-haiku claude:default \
+    "Alex Example" "alex@example.invalid")
+
+  # R1a: different-tool reviewer whose author_model disagrees with concrete PR body model MUST refuse.
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=claude author_model=claude-sonnet author_seat=claude:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  expect_cross_host_refused r1-body-vs-review-mismatch 'but the cross-host PR author record names claude-haiku' \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Alex Example" "alex@example.invalid" "" "$home/state/task-unnamed.meta"
+
+  # R1b: different-tool reviewer running the SAME concrete model as PR body MUST refuse in BOTH preflight AND final check!
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=pi model=claude-haiku seat=pi:other \
+    author_tool=claude author_model=claude-haiku author_seat=claude:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  rc=0
+  out=$(preflight_cross_host "$home" "$URL" "$HEAD_A" "$home/state/task-unnamed.meta") || rc=$?
+  expect_code 1 "$rc" "R1 preflight must refuse different-tool reviewer using same concrete model: $out"
+  assert_contains "$out" "is the author's model" "R1 preflight refusal did not cite same model"
+
+  expect_cross_host_refused r1-diff-tool-same-model "is the author's model" \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Alex Example" "alex@example.invalid" "" "$home/state/task-unnamed.meta"
+
+  # R1c: same-tool reviewer with different model STILL refuses in preflight AND final check!
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=claude model=claude-opus seat=claude:other \
+    author_tool=claude author_model=claude-haiku author_seat=claude:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  rc=0
+  out=$(preflight_cross_host "$home" "$URL" "$HEAD_A" "$home/state/task-unnamed.meta") || rc=$?
+  expect_code 1 "$rc" "R1 preflight must refuse same-tool reviewer when local meta model=default: $out"
+  assert_contains "$out" "must review, not claude" "R1 preflight refusal did not cite different-tool rule"
+
+  # R1d: different tool, different model, different seat, matching concrete author_model passes both!
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=claude author_model=claude-haiku author_seat=claude:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  rc=0
+  out=$(preflight_cross_host "$home" "$URL" "$HEAD_A" "$home/state/task-unnamed.meta") || rc=$?
+  expect_code 0 "$rc" "R1 preflight should accept valid cross-host review: $out"
+  expect_cross_host_ok r1-valid-diff-tool-and-model \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Alex Example" "alex@example.invalid" "" "$home/state/task-unnamed.meta"
+
+  pass 'unnamed local model preserves different-tool rule while enforcing three-way concrete model agreement'
+}
+
+test_explicit_missing_or_unreadable_meta_fails_closed() {
+  local home="$TMP_ROOT/r5-meta-fail-closed" block out rc=0
+  mkdir -p "$home/state" "$home/data"
+  block=$(make_author_block "$HEAD_A" agy gemini-neon-high agy:default \
+    "Alex Example" "alex@example.invalid")
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+
+  # Missing explicit meta fails closed in both preflight and final verification.
+  rc=0
+  out=$(preflight_cross_host "$home" "$URL" "$HEAD_A" "$home/state/does-not-exist.meta") || rc=$?
+  expect_code 1 "$rc" "R5 preflight must fail closed on missing explicit meta"
+  assert_contains "$out" "is missing or not a readable regular file" "R5 preflight refusal mismatch"
+  expect_cross_host_refused r5-missing-meta "is missing or not a readable regular file" \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Alex Example" "alex@example.invalid" "" "$home/state/does-not-exist.meta"
+
+  # Symlink explicit meta fails closed.
+  fm_write_meta "$home/state/real.meta" kind=ship mode=no-mistakes
+  ln -s "$home/state/real.meta" "$home/state/link.meta"
+  expect_cross_host_refused r5-symlink-meta "is missing or not a readable regular file" \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Alex Example" "alex@example.invalid" "" "$home/state/link.meta"
+
+  # Unreadable explicit meta fails closed (skip only if running as root).
+  if [ "$(id -u)" -ne 0 ]; then
+    fm_write_meta "$home/state/unreadable.meta" kind=ship harness=agy
+    chmod 000 "$home/state/unreadable.meta"
+    expect_cross_host_refused r5-unreadable-meta "is missing or not a readable regular file" \
+      "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Alex Example" "alex@example.invalid" "" "$home/state/unreadable.meta"
+    chmod 600 "$home/state/unreadable.meta"
+  fi
+
+  # Readable tracking meta without harness= still succeeds cleanly.
+  expect_cross_host_ok r5-readable-tracking-meta \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Alex Example" "alex@example.invalid" "" "$home/state/real.meta"
+
+  pass 'explicit missing, symlink, or unreadable meta fails closed while readable tracking meta defers'
+}
+
+test_trailer_scan_scoped_to_trailer_section_and_local_whitespace_commit_author() {
+  local home="$TMP_ROOT/r7-r9" block msg
+  mkdir -p "$home/state" "$home/data"
+  block=$(make_author_block "$HEAD_A" codex gpt-5.4 codex:default \
+    "Alex Example" "alex@example.invalid")
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=claude model=claude-opus seat=claude:default \
+    author_tool=codex author_model=gpt-5.4 author_seat=codex:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+
+  # R7: prose in an earlier body paragraph mentioning FM-Author-Tool / Co-Authored-By
+  # must NOT trigger false trailer rejection when the final paragraph has no contradiction.
+  msg=$'fix: explain trailers\n\nEarlier body paragraph discusses:\nFM-Author-Tool: claude\nCo-Authored-By: Claude <noreply@anthropic.com>\n\nSigned-off-by: Alex Example <alex@example.invalid>'
+  expect_cross_host_ok r7-body-prose-ignored "$home" "$URL" "$HEAD_A" "$block" \
+    "$HEAD_A" "Alex Example" "alex@example.invalid" "$msg"
+
+  # R7: single-paragraph subject mentioning FM-Author-Tool is not a trailer block.
+  msg='FM-Author-Tool: claude'
+  expect_cross_host_ok r7-subject-ignored "$home" "$URL" "$HEAD_A" "$block" \
+    "$HEAD_A" "Alex Example" "alex@example.invalid" "$msg"
+
+  # R7: actual trailing trailer paragraph (even with trailing blank lines) STILL catches contradiction.
+  msg=$'fix: real trailer\n\nBody text.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n\n'
+  expect_cross_host_refused r7-real-trailer-caught 'co-author trailer identifies tool "claude", contradicting' \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Alex Example" "alex@example.invalid" "$msg"
+
+  # R9: local (non-cross-host) review file with whitespace-only commit_author_* is ignored,
+  # while cross-host verification still refuses it.
+  home=$(make_home r9-local)
+  fm_test_review_file "$home" "$URL" "$HEAD_A" "commit_author_name=   " "commit_author_email=   " >/dev/null
+  expect_ok r9-local-ignores-blank-commit-author "$home" "$URL" "$HEAD_A"
+
+  home="$TMP_ROOT/r9-cross"
+  mkdir -p "$home/data"
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=claude model=claude-opus seat=claude:default \
+    author_tool=codex author_model=gpt-5.4 author_seat=codex:default \
+    "commit_author_name=   " "commit_author_email=alex@example.invalid" >/dev/null
+  expect_cross_host_refused r9-cross-refuses-blank-commit-author 'names an empty commit_author_name' \
+    "$home" "$URL" "$HEAD_A" "$block" "$HEAD_A" "Alex Example" "alex@example.invalid"
+
+  pass 'trailer scanning stays scoped to the commit trailer section and blank commit_author_* fails cross-host only'
+}
+
 fm_test_run test_approving_non_author_file_passes test_missing_file_refuses \
   test_other_head_refuses test_same_model_or_seat_refuses \
   test_author_fields_must_match_the_task_record test_block_and_malformed_files_refuse \
@@ -496,4 +732,8 @@ fm_test_run test_approving_non_author_file_passes test_missing_file_refuses \
   test_cross_host_never_trusts_pr_body_alone \
   test_cross_host_rejects_spoofed_pr_body_and_commit_mismatches \
   test_cross_host_rejects_commit_ai_identity_and_trailer_contradictions \
-  test_cross_host_cannot_override_local_meta_and_upsert_is_idempotent
+  test_cross_host_cannot_override_local_meta_and_upsert_is_idempotent \
+  test_public_seat_redaction_aliasing_and_backward_compat \
+  test_unnamed_local_model_enforces_three_way_concrete_body_model \
+  test_explicit_missing_or_unreadable_meta_fails_closed \
+  test_trailer_scan_scoped_to_trailer_section_and_local_whitespace_commit_author

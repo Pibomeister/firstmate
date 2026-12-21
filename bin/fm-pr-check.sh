@@ -293,6 +293,8 @@ if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
 fi
 
 META_TMP=
+PR_URL_LOCK=
+PR_URL_LOCK_HELD=0
 META_LOCK=
 META_LOCK_HELD=0
 PR_POLL_PUBLISH_LOCK=
@@ -308,12 +310,21 @@ pr_check_cleanup() {
     fm_lock_release "$META_LOCK" || true
     META_LOCK_HELD=0
   fi
+  if [ "$PR_URL_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$PR_URL_LOCK" || true
+    PR_URL_LOCK_HELD=0
+  fi
 }
 trap pr_check_cleanup EXIT
 trap 'exit 1' HUP INT TERM
 fm_pr_poll_prepare "$STATE" "$ID" "$PROVIDER" "$URL" "$HOST" "$PROJECT_PATH" "$NUMBER" "$SCRIPT_DIR/fm-pr-poll.sh" \
   || { echo "error: could not prepare PR poll" >&2; exit 1; }
 
+# Serialize pr= registration with task-less --cross-host merges of the same URL
+# (always acquired before META_LOCK, matching fm-pr-merge.sh lock order).
+PR_URL_LOCK=$(fm_pr_cross_host_lock_path "$STATE" "$URL") || exit 1
+fm_lock_acquire_wait "$PR_URL_LOCK"
+PR_URL_LOCK_HELD=1
 META_LOCK=$(fm_meta_lock_path "$META") || exit 1
 fm_lock_acquire_wait "$META_LOCK"
 META_LOCK_HELD=1
@@ -353,6 +364,8 @@ fm_pr_metadata_identity_parse "$META" || exit 1
   && [ "$FM_PR_META_NUMBER" = "$NUMBER" ] || exit 1
 fm_lock_release "$META_LOCK"
 META_LOCK_HELD=0
+fm_lock_release "$PR_URL_LOCK"
+PR_URL_LOCK_HELD=0
 
 PR_POLL_PUBLISH_LOCK="$STATE/.pr-poll-publish-$ID.lock"
 fm_lock_acquire_wait "$PR_POLL_PUBLISH_LOCK"

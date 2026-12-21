@@ -74,8 +74,7 @@ test_format_from_meta_and_worktree() {
   head=$(git -C "$wt" rev-parse HEAD)
   fm_write_meta "$dir/state/task-1.meta" kind=ship harness=agy model=gemini-neon-high account=default
 
-  out=$(bash "$PR_AUTHOR" format --meta "$dir/state/task-1.meta" --worktree "$wt" \
-    --host host-a --task-id fm-author-record-1218 2>&1) || rc=$?
+  out=$(bash "$PR_AUTHOR" format --meta "$dir/state/task-1.meta" --worktree "$wt" 2>&1) || rc=$?
   expect_code 0 "$rc" "format from meta+worktree should succeed: $out"
   assert_contains "$out" "format=fm-author-record-v1" "missing format line"
   assert_contains "$out" "head=$head" "missing head sha"
@@ -84,6 +83,9 @@ test_format_from_meta_and_worktree() {
   assert_contains "$out" "author_seat=agy:default" "missing author_seat"
   assert_contains "$out" "commit_author_name=Alex Example" "missing commit_author_name"
   assert_contains "$out" "commit_author_email=alex@example.invalid" "missing commit_author_email"
+  case "$out" in
+    *host=*|*task_id=*) fail "format output must not contain host= or task_id=: $out" ;;
+  esac
 
   # Supplying a conflicting --commit-author-email against the worktree commit refuses.
   rc=0
@@ -130,7 +132,7 @@ test_github_record_and_verify_roundtrip_and_spoofing_rejection() {
   # Record stamps the PR body on GitHub.
   out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_DIR="$dir" FM_MOCK_BODY="$body_file" \
     bash "$PR_AUTHOR" record "$URL" \
-    --tool agy --model gemini-neon-high --seat agy:default --host host-a 2>&1) || rc=$?
+    --tool agy --model gemini-neon-high --seat agy:default 2>&1) || rc=$?
   expect_code 0 "$rc" "record should succeed: $out"
   assert_contains "$out" "recorded: fm-author-record-v1 on $URL" "record confirmation missing"
   assert_grep "Built on host-a." "$body_file" "record dropped human PR body prose"
@@ -273,7 +275,116 @@ SH
   pass 'fm-pr-author record and verify work across GitLab and Forgejo too'
 }
 
+test_seat_redaction_path_rejection_removed_flags_meta_fail_closed_and_record_file() {
+  local dir="$TMP_ROOT/r4-r5-r8-r10" home fake_home wt head body_file rec_file out rc=0
+  home="$dir/home"
+  fake_home="$dir/fake-home"
+  wt="$dir/wt"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$fake_home/.claude"
+  fm_git_init_commit "$wt"
+  head=$(git -C "$wt" rev-parse HEAD)
+  body_file="$dir/pr-body.md"
+  printf '## Summary\nPrivacy check.\n' > "$body_file"
+  setup_github_mock "$dir" "$head" "$body_file" "Alex Example" "alex@example.invalid"
+
+  # R4: --meta with local path account redacts to claude:acct-<12hex> in format and record,
+  # never leaking path or username into PR body or stdout, and verify --meta matches it!
+  fm_write_meta "$home/state/task-path.meta" kind=ship harness=claude model=claude-opus \
+    account=/Users/private-user/.claude-work
+  out=$(FM_HOME="$home" bash "$PR_AUTHOR" format --meta "$home/state/task-path.meta" --worktree "$wt" 2>&1) || rc=$?
+  expect_code 0 "$rc" "R4 format from path-account meta should succeed: $out"
+  case "$out" in
+    *private-user*|*claude-work*|*"author_seat=claude:/"*) fail "R4: format leaked local path: $out" ;;
+  esac
+  assert_contains "$out" "author_seat=claude:acct-" "R4: format did not redact path seat to acct-<12hex>"
+
+  rc=0
+  out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_DIR="$dir" FM_MOCK_BODY="$body_file" \
+    bash "$PR_AUTHOR" record "$URL" --meta "$home/state/task-path.meta" 2>&1) || rc=$?
+  expect_code 0 "$rc" "R4 record from path-account meta should succeed: $out"
+  assert_no_grep 'private-user' "$body_file" "R4: PR body leaked private username"
+  assert_no_grep 'claude-work' "$body_file" "R4: PR body leaked private dir name"
+  grep -qE '^author_seat=claude:acct-[0-9a-f]{12}$' "$body_file" || fail "R4: PR body missing redacted seat"
+
+  rc=0
+  out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_DIR="$dir" FM_MOCK_BODY="$body_file" \
+    bash "$PR_AUTHOR" verify "$URL" --expected-head "$head" --meta "$home/state/task-path.meta" 2>&1) || rc=$?
+  expect_code 0 "$rc" "R4 verify --meta should match local path meta against redacted PR body seat: $out"
+
+  # R4: declared ordinary alias in config/claude-accounts maps $HOME/.claude to claude:ordinary.
+  printf 'ordinary\n' > "$home/config/claude-accounts"
+  fm_write_meta "$home/state/task-ord.meta" kind=ship harness=claude model=claude-opus \
+    "account=$fake_home/.claude"
+  rc=0
+  out=$(HOME="$fake_home" FM_HOME="$home" bash "$PR_AUTHOR" format --meta "$home/state/task-ord.meta" --worktree "$wt" 2>&1) || rc=$?
+  expect_code 0 "$rc" "R4 format with ordinary alias should succeed: $out"
+  assert_contains "$out" "author_seat=claude:ordinary" "R4: expected claude:ordinary alias"
+
+  # R4: explicit raw paths (/, ~, \) in --seat are refused by format and record before any forge call.
+  for bad_seat in 'claude:/Users/private-user/.claude' 'claude:~/.claude' 'claude:C:\Users\alice\.claude'; do
+    rc=0
+    out=$(bash "$PR_AUTHOR" format --head "$head" --tool claude --model claude-opus --seat "$bad_seat" \
+      --commit-author-name "Alex Example" --commit-author-email "alex@example.invalid" 2>&1) || rc=$?
+    expect_code 1 "$rc" "R4 format must reject raw path --seat $bad_seat"
+    assert_contains "$out" "must not contain a local path" "R4 format refusal did not name local path"
+
+    : > "$dir/gh.log"
+    rc=0
+    out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_DIR="$dir" FM_MOCK_BODY="$body_file" \
+      bash "$PR_AUTHOR" record "$URL" --tool claude --model claude-opus --seat "$bad_seat" 2>&1) || rc=$?
+    expect_code 1 "$rc" "R4 record must reject raw path --seat $bad_seat"
+    [ ! -s "$dir/gh.log" ] || fail "R4 record called gh despite raw path --seat $bad_seat"
+  done
+
+  # R10: --host and --task-id are rejected with exit 2.
+  for dropped_flag in --host --task-id; do
+    rc=0
+    out=$(bash "$PR_AUTHOR" format --head "$head" --tool agy --model gemini-neon-high --seat agy:default \
+      --commit-author-name "Alex Example" --commit-author-email "alex@example.invalid" \
+      "$dropped_flag" some-val 2>&1) || rc=$?
+    expect_code 2 "$rc" "R10 format must reject dropped flag $dropped_flag"
+    assert_contains "$out" "unexpected argument: $dropped_flag" "R10 refusal did not name $dropped_flag"
+  done
+
+  # R5: verify --meta <missing/symlink/unreadable> fails closed before any forge call.
+  : > "$dir/gh.log"
+  rc=0
+  out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_DIR="$dir" FM_MOCK_BODY="$body_file" \
+    bash "$PR_AUTHOR" verify "$URL" --meta "$home/state/missing.meta" 2>&1) || rc=$?
+  expect_code 1 "$rc" "R5 verify must fail closed on missing --meta"
+  assert_contains "$out" "is missing or not a readable regular file" "R5 refusal mismatch"
+  [ ! -s "$dir/gh.log" ] || fail "R5 verify called gh despite missing --meta"
+
+  ln -s "$home/state/task-path.meta" "$home/state/symlink.meta"
+  : > "$dir/gh.log"
+  rc=0
+  out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_DIR="$dir" FM_MOCK_BODY="$body_file" \
+    bash "$PR_AUTHOR" verify "$URL" --meta "$home/state/symlink.meta" 2>&1) || rc=$?
+  expect_code 1 "$rc" "R5 verify must fail closed on symlink --meta"
+  [ ! -s "$dir/gh.log" ] || fail "R5 verify called gh despite symlink --meta"
+
+  # R8: upsert-body --record-file accepts a standalone record and rejects stray prose outside the block.
+  rec_file="$dir/standalone.rec"
+  bash "$PR_AUTHOR" format --head "$head" --tool agy --model gemini-neon-high --seat agy:default \
+    --commit-author-name "Alex Example" --commit-author-email "alex@example.invalid" > "$rec_file"
+  rc=0
+  out=$(bash "$PR_AUTHOR" upsert-body "$body_file" --record-file "$rec_file" 2>&1) || rc=$?
+  expect_code 0 "$rc" "R8 standalone --record-file should succeed: $out"
+  assert_grep 'author_tool=agy' "$body_file" "R8 standalone --record-file did not upsert block"
+
+  printf 'Stray prose outside block\n' > "$dir/dirty.rec"
+  cat "$rec_file" >> "$dir/dirty.rec"
+  rc=0
+  out=$(bash "$PR_AUTHOR" upsert-body "$body_file" --record-file "$dir/dirty.rec" 2>&1) || rc=$?
+  expect_code 1 "$rc" "R8 --record-file with stray prose outside block must refuse"
+  assert_contains "$out" "must contain only a standalone" "R8 refusal did not explain standalone requirement"
+  assert_no_grep 'Stray prose outside block' "$body_file" "R8 dirty record file mutated body"
+
+  pass 'fm-pr-author enforces R4 seat redaction/path rejection, R10 flag removal, R5 fail-closed meta, and R8 standalone record-file'
+}
+
 fm_test_run test_format_from_meta_and_worktree \
   test_upsert_body_appends_and_replaces_idempotently \
   test_github_record_and_verify_roundtrip_and_spoofing_rejection \
-  test_gitlab_and_forgejo_record_and_verify
+  test_gitlab_and_forgejo_record_and_verify \
+  test_seat_redaction_path_rejection_removed_flags_meta_fail_closed_and_record_file

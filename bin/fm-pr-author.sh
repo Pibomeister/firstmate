@@ -10,19 +10,17 @@
 #
 # Usage:
 #   fm-pr-author.sh format
-#     (--meta <meta-file> | --tool <harness> --model <model> --seat <harness:account>)
+#     (--meta <meta-file> | --tool <harness> --model <model> --seat <harness:alias>)
 #     (--worktree <git-dir> [--head <full-sha>]
 #      | --head <full-sha> --commit-author-name <name> --commit-author-email <email>)
-#     [--host <host>] [--task-id <id>]
 #
 #   fm-pr-author.sh upsert-body <body-file>
 #     (--record-file <path> | <format flags above>)
 #
 #   fm-pr-author.sh record <pr-url>
-#     (--meta <meta-file> | --tool <harness> --model <model> --seat <harness:account>)
+#     (--meta <meta-file> | --tool <harness> --model <model> --seat <harness:alias>)
 #     [--worktree <git-dir>] [--head <full-sha>]
 #     [--commit-author-name <name> --commit-author-email <email>]
-#     [--host <host>] [--task-id <id>]
 #
 #   fm-pr-author.sh verify <pr-url>
 #     [--expected-head <full-sha>] [--check-review] [--meta <meta-file>]
@@ -87,8 +85,6 @@ OPT_WORKTREE=
 OPT_HEAD=
 OPT_COMMIT_NAME=
 OPT_COMMIT_EMAIL=
-OPT_HOST=
-OPT_TASK_ID=
 OPT_RECORD_FILE=
 OPT_EXPECTED_HEAD=
 OPT_CHECK_REVIEW=false
@@ -122,12 +118,6 @@ parse_author_opts() {
       --commit-author-email)
         [ -n "${2:-}" ] || die_usage "--commit-author-email requires a value"
         OPT_COMMIT_EMAIL=$2; shift 2 ;;
-      --host)
-        [ -n "${2:-}" ] || die_usage "--host requires a value"
-        OPT_HOST=$2; shift 2 ;;
-      --task-id)
-        [ -n "${2:-}" ] || die_usage "--task-id requires a value"
-        OPT_TASK_ID=$2; shift 2 ;;
       --record-file)
         [ "$allow_record_file" = true ] || die_usage "unexpected option: $1"
         [ -n "${2:-}" ] || die_usage "--record-file requires a path"
@@ -151,7 +141,37 @@ resolve_author_identity() {
   else
     [ -n "$OPT_TOOL" ] && [ -n "$OPT_MODEL" ] && [ -n "$OPT_SEAT" ] \
       || die_usage "specify --meta <file> or all of --tool, --model, and --seat"
+    if _fm_rf_seat_has_private_path "$OPT_SEAT"; then
+      die "author_seat \"$OPT_SEAT\" must not contain a local path (/, ~, or \\); use an alias or derive it via --meta"
+    fi
   fi
+}
+
+# Verify a --record-file contains only one standalone fm-author-record-v1 block
+# with no non-whitespace text outside it, so upsert-body never injects stray
+# prose that subsequent upserts would duplicate.
+validate_standalone_record_file() {  # <file>
+  local file=$1 line trimmed in_block=0 block_count=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    trimmed=$(_fm_rf_trim "$line")
+    if [ "$in_block" -eq 0 ]; then
+      [ -n "$trimmed" ] || continue
+      if [ "$trimmed" = "<!-- $FM_AUTHOR_RECORD_FORMAT" ]; then
+        block_count=$((block_count + 1))
+        [ "$block_count" -eq 1 ] || die "record file $file contains multiple $FM_AUTHOR_RECORD_FORMAT blocks"
+        in_block=1
+        continue
+      fi
+      die "record file $file must contain only a standalone $FM_AUTHOR_RECORD_FORMAT block"
+    else
+      if [ "$trimmed" = '-->' ]; then
+        in_block=0
+      fi
+    fi
+  done < "$file"
+  [ "$block_count" -eq 1 ] && [ "$in_block" -eq 0 ] \
+    || die "record file $file must contain one closed $FM_AUTHOR_RECORD_FORMAT block"
 }
 
 resolve_worktree_commit() {
@@ -306,7 +326,7 @@ case "$SUBCMD" in
     [ -n "$OPT_HEAD" ] && [ -n "$OPT_COMMIT_NAME" ] && [ -n "$OPT_COMMIT_EMAIL" ] \
       || die_usage "specify --worktree <git-dir> or all of --head, --commit-author-name, and --commit-author-email"
     fm_author_record_format "$OPT_HEAD" "$OPT_TOOL" "$OPT_MODEL" "$OPT_SEAT" \
-      "$OPT_COMMIT_NAME" "$OPT_COMMIT_EMAIL" "$OPT_HOST" "$OPT_TASK_ID" \
+      "$OPT_COMMIT_NAME" "$OPT_COMMIT_EMAIL" \
       || die "$FM_AUTHOR_RECORD_ERROR"
     ;;
 
@@ -318,15 +338,20 @@ case "$SUBCMD" in
     if [ -n "$OPT_RECORD_FILE" ]; then
       [ ! -L "$OPT_RECORD_FILE" ] && [ -f "$OPT_RECORD_FILE" ] && [ -r "$OPT_RECORD_FILE" ] \
         || die "record file is not a readable regular file: $OPT_RECORD_FILE"
+      validate_standalone_record_file "$OPT_RECORD_FILE"
       RECORD_BLOCK=$(cat "$OPT_RECORD_FILE")
       fm_author_record_parse_body "$RECORD_BLOCK" || die "$FM_AUTHOR_RECORD_ERROR"
+      RECORD_BLOCK=$(fm_author_record_format "$FM_AUTHOR_RECORD_HEAD" "$FM_AUTHOR_RECORD_TOOL" \
+        "$FM_AUTHOR_RECORD_MODEL" "$FM_AUTHOR_RECORD_SEAT" \
+        "$FM_AUTHOR_RECORD_COMMIT_AUTHOR_NAME" "$FM_AUTHOR_RECORD_COMMIT_AUTHOR_EMAIL") \
+        || die "$FM_AUTHOR_RECORD_ERROR"
     else
       resolve_author_identity
       resolve_worktree_commit
       [ -n "$OPT_HEAD" ] && [ -n "$OPT_COMMIT_NAME" ] && [ -n "$OPT_COMMIT_EMAIL" ] \
         || die_usage "specify --record-file <path>, --worktree <git-dir>, or --head with --commit-author-name and --commit-author-email"
       RECORD_BLOCK=$(fm_author_record_format "$OPT_HEAD" "$OPT_TOOL" "$OPT_MODEL" "$OPT_SEAT" \
-        "$OPT_COMMIT_NAME" "$OPT_COMMIT_EMAIL" "$OPT_HOST" "$OPT_TASK_ID") \
+        "$OPT_COMMIT_NAME" "$OPT_COMMIT_EMAIL") \
         || die "$FM_AUTHOR_RECORD_ERROR"
     fi
     [ ! -L "$BODY_FILE" ] && [ -f "$BODY_FILE" ] && [ -r "$BODY_FILE" ] \
@@ -365,7 +390,7 @@ case "$SUBCMD" in
     OPT_COMMIT_NAME=$LIVE_COMMIT_NAME
     OPT_COMMIT_EMAIL=$LIVE_COMMIT_EMAIL
     RECORD_BLOCK=$(fm_author_record_format "$OPT_HEAD" "$OPT_TOOL" "$OPT_MODEL" "$OPT_SEAT" \
-      "$OPT_COMMIT_NAME" "$OPT_COMMIT_EMAIL" "$OPT_HOST" "$OPT_TASK_ID") \
+      "$OPT_COMMIT_NAME" "$OPT_COMMIT_EMAIL") \
       || die "$FM_AUTHOR_RECORD_ERROR"
     TMP_CUR=$(mktemp "${TMPDIR:-/tmp}/fm-pr-author-cur.XXXXXX") || die "could not create temporary file"
     TMP_NEW=$(mktemp "${TMPDIR:-/tmp}/fm-pr-author-new.XXXXXX") || { rm -f -- "$TMP_CUR"; die "could not create temporary file"; }
@@ -406,6 +431,10 @@ case "$SUBCMD" in
     done
     if [ -n "$OPT_EXPECTED_HEAD" ] && ! fm_pr_head_valid "$OPT_EXPECTED_HEAD"; then
       die_usage "--expected-head requires a full lowercase commit sha"
+    fi
+    if [ -n "$OPT_META" ]; then
+      [ ! -L "$OPT_META" ] && [ -f "$OPT_META" ] && [ -r "$OPT_META" ] \
+        || die "the local task record $OPT_META is missing or not a readable regular file"
     fi
     forge_read_pr_and_commit
     if [ -n "$OPT_EXPECTED_HEAD" ] && [ "$LIVE_HEAD" != "$OPT_EXPECTED_HEAD" ]; then

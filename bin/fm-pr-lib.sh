@@ -1643,3 +1643,29 @@ fm_pr_poll_merge_notified_remove() {  # <state> <id>
   [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
   rm -f -- "$marker"
 }
+
+# Shared per-URL control lock path used by both bin/fm-pr-merge.sh (--cross-host)
+# and bin/fm-pr-check.sh when registering pr=, so a task-less cross-host merge
+# and a concurrent local PR registration serialize on the same canonical target.
+fm_pr_cross_host_lock_path() {  # <state> <url>
+  local state=$1 url=$2 key digest=''
+  [ -n "$state" ] || return 1
+  key=$(
+    fm_pr_url_parse "$url" || exit 1
+    if [ "$FM_PR_PROVIDER" = github ] || [ "$FM_PR_PROVIDER" = gitlab ] || [ "$FM_PR_PROVIDER" = forgejo ]; then
+      printf '%s' "$FM_PR_URL" | LC_ALL=C tr '[:upper:]' '[:lower:]'
+    else
+      printf '%s' "$FM_PR_URL"
+    fi
+  ) || return 1
+  if command -v shasum >/dev/null 2>&1; then
+    digest=$(printf '%s' "$key" | shasum -a 256 2>/dev/null | awk '{print $1}')
+  elif command -v sha256sum >/dev/null 2>&1; then
+    digest=$(printf '%s' "$key" | sha256sum 2>/dev/null | awk '{print $1}')
+  elif command -v openssl >/dev/null 2>&1; then
+    digest=$(printf '%s' "$key" | openssl dgst -sha256 2>/dev/null | awk '{print $NF}')
+  fi
+  digest=$(printf '%s' "$digest" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s/.control-cross-host-%s.lock\n' "$state" "$digest"
+}

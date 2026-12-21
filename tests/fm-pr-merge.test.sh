@@ -457,6 +457,9 @@ case "${1:-} ${2:-}" in
         ;;
       *" repos/"*"/commits/"*)
         view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
+        if [ -x "$view_dir/on-forge-commit-read.sh" ]; then
+          "$view_dir/on-forge-commit-read.sh"
+        fi
         if [ -f "$view_dir/github-commit-fail" ]; then
           exit 1
         fi
@@ -576,6 +579,9 @@ case_dir=$(dirname "$FM_TEST_GLAB_JSON")
 case "${1:-} ${2:-}" in
   "mr view")
     [ ! -e "$case_dir/glab-view-fails" ] || exit 1
+    if [ -e "$case_dir/glab-merge-called" ] && [ -e "$case_dir/glab-post-view-fails" ]; then
+      exit 1
+    fi
     if [ -e "$case_dir/glab-merge-called" ] && [ ! -e "$case_dir/glab-stays-open" ]; then
       cat "$case_dir/mr-post.json"
     else
@@ -588,6 +594,9 @@ case "${1:-} ${2:-}" in
     exit 0
     ;;
   "api projects/"*)
+    if [ -x "$case_dir/on-forge-commit-read.sh" ]; then
+      "$case_dir/on-forge-commit-read.sh"
+    fi
     [ ! -e "$case_dir/glab-commit-fail" ] || exit 1
     if [ -f "$case_dir/glab-commit.json" ]; then
       cat "$case_dir/glab-commit.json"
@@ -732,6 +741,9 @@ case "$endpoint" in
     fi
     ;;
   */git/commits/*)
+    if [ -x "$log_dir/on-forge-commit-read.sh" ]; then
+      "$log_dir/on-forge-commit-read.sh"
+    fi
     [ ! -e "$log_dir/tea-commit-fail" ] || exit 1
     if [ -f "$log_dir/tea-commit.json" ]; then
       cat "$log_dir/tea-commit.json"
@@ -6392,6 +6404,265 @@ test_cross_host_gitlab_and_forgejo_merges_verify_commit_author() {
   pass "fm-pr-merge --cross-host verifies PR author provenance and live commits on GitLab and Forgejo"
 }
 
+test_cross_host_gitlab_taskless_confirmation_refuses_without_poll_claim() {
+  local case_dir rc block
+
+  # R6a: task-less GitLab merge where post-merge view still reads state=opened
+  # must exit non-zero and must NOT claim a merge poll remains armed.
+  case_dir=$(make_case cross-host-gitlab-still-open)
+  rm -f "$case_dir/state/task-x1.meta"
+  add_glab_mock "$case_dir"
+  block=$(format_test_author_block "$MR_HEAD" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
+  write_mr_json "$case_dir/mr.json"
+  jq --arg desc "$block" '. + {description: $desc}' "$case_dir/mr.json" > "$case_dir/mr.tmp"
+  mv "$case_dir/mr.tmp" "$case_dir/mr.json"
+  : > "$case_dir/glab-stays-open"
+  fm_test_review_file "$case_dir/home" "$MR_URL" "$MR_HEAD" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$MR_URL" --expected-head "$MR_HEAD" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "R6a: task-less GitLab merge still opened must exit 1"
+  assert_grep 'no merge poll is armed' "$case_dir/stderr" \
+    "R6a: stderr did not report that no merge poll is armed"
+  assert_no_grep 'poll remains armed' "$case_dir/stderr" \
+    "R6a: stderr falsely claimed a merge poll remains armed"
+
+  # R6b: task-less GitLab merge where post-merge confirmation read fails
+  # must exit non-zero and must NOT claim a merge poll remains armed.
+  case_dir=$(make_case cross-host-gitlab-confirm-fail)
+  rm -f "$case_dir/state/task-x1.meta"
+  add_glab_mock "$case_dir"
+  write_mr_json "$case_dir/mr.json"
+  jq --arg desc "$block" '. + {description: $desc}' "$case_dir/mr.json" > "$case_dir/mr.tmp"
+  mv "$case_dir/mr.tmp" "$case_dir/mr.json"
+  : > "$case_dir/glab-post-view-fails"
+  fm_test_review_file "$case_dir/home" "$MR_URL" "$MR_HEAD" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$MR_URL" --expected-head "$MR_HEAD" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "R6b: task-less GitLab merge with failed confirmation must exit 1"
+  assert_grep 'no merge poll is armed' "$case_dir/stderr" \
+    "R6b: stderr did not report that no merge poll is armed"
+  assert_no_grep 'poll remains armed' "$case_dir/stderr" \
+    "R6b: stderr falsely claimed a merge poll remains armed"
+
+  pass "task-less GitLab --cross-host merge exits non-zero without claiming an armed poll when unconfirmed"
+}
+
+test_cross_host_concurrent_pr_registration_caught_under_lock_on_all_forges() {
+  local case_dir rc url=https://github.com/example/repo/pull/534
+  local head=4444444444444444444444444444444444444444
+  local block lock_path bg_pid
+
+  # R2a: GitHub task-less --cross-host catches concurrent pr= registration during forge reads before merge.
+  case_dir=$(make_case r2-github-race)
+  rm -f "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" "$head"
+  block=$(format_test_author_block "$head" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
+  write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Alex Example" "alex@example.invalid"
+  fm_test_review_file "$case_dir/home" "$url" "$head" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  cat > "$case_dir/on-forge-commit-read.sh" <<SH
+#!/usr/bin/env bash
+printf 'kind=ship\nharness=claude\npr=%s\n' "$url" > "$case_dir/state/task-raced.meta"
+SH
+  chmod +x "$case_dir/on-forge-commit-read.sh"
+  : > "$case_dir/gh.log"
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "R2a GitHub: concurrent pr= registration during forge reads must refuse"
+  assert_grep "local task task-raced already tracks this pull request; re-run with task-raced $url --cross-host" "$case_dir/stderr" \
+    "R2a GitHub: refusal did not name raced local task and preserve --cross-host"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "R2a GitHub: merged despite concurrent pr= registration"
+
+  # R2b: GitLab task-less --cross-host catches concurrent pr= registration during forge reads before merge.
+  case_dir=$(make_case r2-gitlab-race)
+  rm -f "$case_dir/state/task-x1.meta"
+  add_glab_mock "$case_dir"
+  block=$(format_test_author_block "$MR_HEAD" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
+  write_mr_json "$case_dir/mr.json"
+  jq --arg desc "$block" '. + {description: $desc}' "$case_dir/mr.json" > "$case_dir/mr.tmp"
+  mv "$case_dir/mr.tmp" "$case_dir/mr.json"
+  write_mr_json "$case_dir/mr-post.json" state=merged
+  fm_test_review_file "$case_dir/home" "$MR_URL" "$MR_HEAD" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  cat > "$case_dir/on-forge-commit-read.sh" <<SH
+#!/usr/bin/env bash
+printf 'kind=ship\nharness=claude\npr=%s\n' "$MR_URL" > "$case_dir/state/task-raced-gl.meta"
+SH
+  chmod +x "$case_dir/on-forge-commit-read.sh"
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$MR_URL" --expected-head "$MR_HEAD" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "R2b GitLab: concurrent pr= registration during forge reads must refuse"
+  assert_grep 'local task task-raced-gl already tracks this pull request' "$case_dir/stderr" \
+    "R2b GitLab: refusal did not name raced local task"
+  [ ! -e "$case_dir/glab-merge-called" ] || fail "R2b GitLab: glab mr merge ran despite concurrent pr= registration"
+
+  # R2c: Forgejo task-less --cross-host catches concurrent pr= registration during forge reads before merge.
+  case_dir=$(make_forgejo_case r2-forgejo-race)
+  rm -f "$case_dir/state/task-x1.meta"
+  block=$(format_test_author_block "$FJ_HEAD" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
+  jq --arg body "$block" '. + {body: $body}' "$case_dir/pr.json" > "$case_dir/pr.tmp"
+  mv "$case_dir/pr.tmp" "$case_dir/pr.json"
+  fm_test_review_file "$case_dir/home" "$FJ_URL" "$FJ_HEAD" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  cat > "$case_dir/on-forge-commit-read.sh" <<SH
+#!/usr/bin/env bash
+printf 'kind=ship\nharness=claude\npr=%s\n' "$FJ_URL" > "$case_dir/state/task-raced-fj.meta"
+SH
+  chmod +x "$case_dir/on-forge-commit-read.sh"
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$FJ_URL" --expected-head "$FJ_HEAD" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "R2c Forgejo: concurrent pr= registration during forge reads must refuse"
+  assert_grep 'local task task-raced-fj already tracks this pull request' "$case_dir/stderr" \
+    "R2c Forgejo: refusal did not name raced local task"
+  [ ! -e "$case_dir/tea-merge-called" ] || fail "R2c Forgejo: tea merge ran despite concurrent pr= registration"
+
+  # R2d: Shared URL lock blocks task-less --cross-host while pr= is being registered;
+  # once released, merge refuses immediately under the lock with ZERO forge calls!
+  case_dir=$(make_case r2-shared-lock-wait)
+  rm -f "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" "$head"
+  block=$(format_test_author_block "$head" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
+  write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Alex Example" "alex@example.invalid"
+  fm_test_review_file "$case_dir/home" "$url" "$head" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  lock_path=$(bash -c '. "$1/bin/fm-pr-lib.sh" && fm_pr_cross_host_lock_path "$2" "$3"' \
+    _ "$ROOT" "$case_dir/state" "$url") || fail "R2d: could not derive shared cross-host lock path"
+  mkdir -p "$lock_path"
+  printf '%s\n' "$$" > "$lock_path/pid"
+  : > "$case_dir/gh.log"
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" &
+  bg_pid=$!
+  sleep 0.2
+  printf 'kind=ship\nharness=claude\npr=%s\n' "$url" > "$case_dir/state/task-locked.meta"
+  rm -rf "$lock_path"
+  rc=0
+  wait "$bg_pid" || rc=$?
+  expect_code 1 "$rc" "R2d: task-less --cross-host waiting on shared lock must refuse once pr= is written"
+  assert_grep 'local task task-locked already tracks this pull request' "$case_dir/stderr" \
+    "R2d: refusal did not name local task registered under lock"
+  [ ! -s "$case_dir/gh.log" ] || fail "R2d: forge was called despite local task registered before lock handoff"
+
+  pass "local tracked-PR and captain-hold guards run under the shared lock boundary across GitHub, GitLab, and Forgejo"
+}
+
+test_cross_host_r1_r3_r4_regressions() {
+  local case_dir rc url=https://github.com/example/repo/pull/535
+  local head=5555555555555555555555555555555555555555
+  local pub_seat block
+
+  # R4: task-backed --cross-host merge with local account=/accounts/work-a matches redacted PR body seat!
+  case_dir=$(make_case r4-redacted-seat-merge)
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "harness=claude" \
+    "model=claude-opus" \
+    "account=/accounts/work-a"
+  add_gh_mocks "$case_dir" "$head"
+  pub_seat=$(FM_HOME="$case_dir/home" bash -c '
+    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
+    fm_review_file_seat_public "claude:/accounts/work-a"' _ "$ROOT") \
+    || fail "R4 merge: could not derive public seat"
+  block=$(format_test_author_block "$head" claude claude-opus "$pub_seat" "Alex Example" "alex@example.invalid")
+  write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Alex Example" "alex@example.invalid"
+  fm_test_review_file "$case_dir/home" "$url" "$head" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=claude author_model=claude-opus "author_seat=$pub_seat" \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --cross-host --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "R4 merge: redacted PR seat must match local path account: $(cat "$case_dir/stderr")"
+
+  # R1a: local meta model=default + concrete PR body model MUST refuse different-tool same-model reviewer at preflight!
+  case_dir=$(make_case r1-preflight-same-model)
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "harness=claude" \
+    "model=default"
+  add_gh_mocks "$case_dir" "$head"
+  block=$(format_test_author_block "$head" claude claude-haiku claude:default "Alex Example" "alex@example.invalid")
+  write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Alex Example" "alex@example.invalid"
+  fm_test_review_file "$case_dir/home" "$url" "$head" \
+    tool=pi model=claude-haiku seat=pi:other \
+    author_tool=claude author_model=claude-haiku author_seat=claude:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  : > "$case_dir/gh.log"
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --cross-host --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "R1a: preflight must refuse different-tool same-model reviewer when local meta has model=default"
+  assert_grep "is the author's model" "$case_dir/stderr" "R1a: refusal did not name same-model rule"
+  [ ! -s "$case_dir/gh.log" ] || fail "R1a: forge was called despite preflight refusal"
+
+  # R1b: local meta model=default + concrete PR body model MUST refuse body-vs-review model disagreement at final check!
+  fm_test_review_file "$case_dir/home" "$url" "$head" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=claude author_model=claude-sonnet author_seat=claude:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  : > "$case_dir/gh.log"
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --cross-host --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "R1b: final check must refuse body-vs-review author_model mismatch when local meta has model=default"
+  assert_grep 'but the cross-host PR author record names claude-haiku' "$case_dir/stderr" \
+    "R1b: refusal did not report PR body vs review model disagreement"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "R1b: merged despite body-vs-review model mismatch"
+
+  # R3: task-backed --cross-host GitHub merge-queue retry preserves --cross-host!
+  case_dir=$(make_case r3-task-backed-queue-retry)
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" \
+    "worktree=$case_dir/wt" \
+    "project=$case_dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_outcome "$case_dir" OPEN false false main
+  printf 'merge_method=SQUASH\n' > "$case_dir/github-rules"
+  block=$(format_test_author_block "$head" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
+  write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Alex Example" "alex@example.invalid"
+  fm_test_review_file "$case_dir/home" "$url" "$head" \
+    tool=codex model=gpt-5.4 seat=codex:m4 \
+    author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
+    "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --cross-host --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "R3: unmerged queue-required PR must exit 1"
+  assert_grep "task-x1 $url --cross-host --attended-override -- --auto --squash" "$case_dir/stderr" \
+    "R3: task-backed --cross-host merge-queue retry omitted --cross-host"
+
+  pass "fm-pr-merge enforces R4 seat canonicalization, R1 three-way model checks, and R3 --cross-host retry guidance"
+}
+
 test_gitlab_head_override_args_refuse_before_recording
 test_secondmate_merge_reports_upward_once
 test_secondmate_merge_reports_on_the_local_route
@@ -6473,3 +6744,6 @@ test_merge_needs_an_exact_head_non_author_review
 test_cross_host_github_merge_without_local_meta_and_spoofing_rejection
 test_cross_host_with_local_meta_respects_local_harness_and_supports_tracking_meta
 test_cross_host_gitlab_and_forgejo_merges_verify_commit_author
+test_cross_host_gitlab_taskless_confirmation_refuses_without_poll_claim
+test_cross_host_concurrent_pr_registration_caught_under_lock_on_all_forges
+test_cross_host_r1_r3_r4_regressions

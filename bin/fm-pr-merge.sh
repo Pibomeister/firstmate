@@ -244,8 +244,10 @@
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--cross-host] ... | fm-pr-merge.sh --cross-host <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
-# an auto-merge-queued or unconfirmed request leaves the poll armed and records
-# no landed outcome. bin/fm-merge-outcome-lib.sh owns a confirmed merge's
+# with a task, an auto-merge-queued or unconfirmed request leaves the poll armed
+# and records no landed outcome, while a task-less --cross-host merge arms no
+# poll and exits nonzero when the merge is not confirmed.
+# bin/fm-merge-outcome-lib.sh owns a confirmed merge's
 # destination, normal-case deduplication, and at-least-once recovery.
 # A landed merge whose outcome cannot be written is reported loudly rather than
 # misreported as a failed merge.
@@ -694,45 +696,12 @@ refuse_cross_host_if_local_task_tracks_pr() {
     if [ "$meta_key" = "$target_key" ]; then
       local_id=${meta_file##*/}
       local_id=${local_id%.meta}
-      printf 'error: refusing to merge %s in task-less --cross-host mode: local task %s already tracks this pull request; re-run with %s %s\n' \
+      printf 'error: refusing to merge %s in task-less --cross-host mode: local task %s already tracks this pull request; re-run with %s %s --cross-host\n' \
         "$URL" "$local_id" "$local_id" "$URL" >&2
       return 1
     fi
   done
   return 0
-}
-
-if [ "$HAS_TASK" = false ]; then
-  refuse_cross_host_if_local_task_tracks_pr || exit 1
-fi
-
-# A pinned head is checked for its exact-head non-author review before any
-# forge read or write; every merge is checked again at its live head.
-if [ -n "$EXPECTED_HEAD" ]; then
-  if [ "$CROSS_HOST" = true ]; then
-    if ! fm_review_file_preflight_cross_host "$URL" "$EXPECTED_HEAD" "$META"; then
-      printf 'error: refusing to merge %s: %s\n' "$URL" "$FM_REVIEW_FILE_REFUSAL" >&2
-      exit 1
-    fi
-  else
-    verify_review_file "$EXPECTED_HEAD" || exit 1
-  fi
-fi
-
-cross_host_lock_key() {  # <url>
-  local digest
-  if command -v shasum >/dev/null 2>&1; then
-    digest=$(printf '%s' "$1" | shasum -a 256 2>/dev/null | awk '{print $1}')
-  elif command -v sha256sum >/dev/null 2>&1; then
-    digest=$(printf '%s' "$1" | sha256sum 2>/dev/null | awk '{print $1}')
-  else
-    digest=
-  fi
-  if [ -n "$digest" ]; then
-    printf '%s' "$digest"
-  else
-    printf '%s-%s' "$PROVIDER" "$PR_NUMBER"
-  fi
 }
 
 MERGE_CONTROL_LOCK=
@@ -746,7 +715,10 @@ trap merge_control_cleanup EXIT
 if [ "$HAS_TASK" = true ]; then
   MERGE_CONTROL_LOCK="$STATE/.control-$ID.lock"
 else
-  MERGE_CONTROL_LOCK="$STATE/.control-cross-host-$(cross_host_lock_key "$URL").lock"
+  MERGE_CONTROL_LOCK=$(fm_pr_cross_host_lock_path "$STATE" "$URL") || {
+    echo "error: could not derive cross-host control lock for $URL" >&2
+    exit 1
+  }
 fi
 fm_lock_acquire_wait "$MERGE_CONTROL_LOCK"
 if [ "$HAS_TASK" = true ]; then
@@ -757,6 +729,21 @@ if [ "$HAS_TASK" = true ]; then
   if [ "$FM_BACKLOG_META_SPAWN_GEN" != "$MERGE_EXPECTED_SPAWN_GEN" ]; then
     echo "error: task $ID changed incarnation while waiting to merge; refusing" >&2
     exit 1
+  fi
+else
+  refuse_cross_host_if_local_task_tracks_pr || exit 1
+fi
+
+# A pinned head is checked for its exact-head non-author review under the lock
+# and before any forge read or write; every merge is checked again at its live head.
+if [ -n "$EXPECTED_HEAD" ]; then
+  if [ "$CROSS_HOST" = true ]; then
+    if ! fm_review_file_preflight_cross_host "$URL" "$EXPECTED_HEAD" "$META"; then
+      printf 'error: refusing to merge %s: %s\n' "$URL" "$FM_REVIEW_FILE_REFUSAL" >&2
+      exit 1
+    fi
+  else
+    verify_review_file "$EXPECTED_HEAD" || exit 1
   fi
 fi
 
@@ -1633,11 +1620,13 @@ github_read_outcome_with_gh_axi() {
 }
 
 github_read_outcome() {
+  local tail="PR metadata and merge poll remain recorded"
+  [ "$HAS_TASK" = true ] || tail="no task PR metadata or merge poll is recorded"
   if ! command -v gh >/dev/null 2>&1; then
     if github_read_outcome_with_gh_axi && [ "$FM_PR_GITHUB_MERGED" = true ]; then
       return 0
     fi
-    echo "error: could not read the GitHub pull request outcome after the merge attempt; PR metadata and merge poll remain recorded" >&2
+    echo "error: could not read the GitHub pull request outcome after the merge attempt; $tail" >&2
     return 1
   fi
   # Only a failed gh read falls back. A gh read that completes and reports the
@@ -1648,7 +1637,7 @@ github_read_outcome() {
   if github_read_outcome_with_gh_axi && [ "$FM_PR_GITHUB_MERGED" = true ]; then
     return 0
   fi
-  echo "error: could not read the GitHub pull request outcome after the merge attempt: the gh read failed and the gh-axi view could not prove the outcome either; PR metadata and merge poll remain recorded" >&2
+  echo "error: could not read the GitHub pull request outcome after the merge attempt: the gh read failed and the gh-axi view could not prove the outcome either; $tail" >&2
   return 1
 }
 
@@ -1962,8 +1951,13 @@ github_report_queue_rules() {
           "$URL" "$FM_PR_GITHUB_BASE" "$queue_method" >&2
       else
         if [ "$HAS_TASK" = true ]; then
-          printf 'error: base branch %s requires the merge queue; retry with: %s %s %s --attended-override -- --auto --%s\n' \
-            "$FM_PR_GITHUB_BASE" "$0" "$ID" "$URL" "$queue_method" >&2
+          if [ "$CROSS_HOST" = true ]; then
+            printf 'error: base branch %s requires the merge queue; retry with: %s %s %s --cross-host --attended-override -- --auto --%s\n' \
+              "$FM_PR_GITHUB_BASE" "$0" "$ID" "$URL" "$queue_method" >&2
+          else
+            printf 'error: base branch %s requires the merge queue; retry with: %s %s %s --attended-override -- --auto --%s\n' \
+              "$FM_PR_GITHUB_BASE" "$0" "$ID" "$URL" "$queue_method" >&2
+          fi
         else
           printf 'error: base branch %s requires the merge queue; retry with: %s --cross-host %s --attended-override -- --auto --%s\n' \
             "$FM_PR_GITHUB_BASE" "$0" "$URL" "$queue_method" >&2
@@ -2019,18 +2013,47 @@ gitlab_confirm_merged() {
   local json state
   if ! json=$(GITLAB_HOST="$FM_PR_HOST" glab mr view "$PR_NUMBER" \
     -R "$PROJECT_URL" -F json 2>/dev/null) || [ -z "$json" ]; then
-    printf 'actionable: GitLab accepted the merge request for %s but its landed state could not be confirmed; the merge poll remains armed\n' \
-      "$URL" >&2
+    if [ "$HAS_TASK" = true ]; then
+      printf 'actionable: GitLab accepted the merge request for %s but its landed state could not be confirmed; the merge poll remains armed\n' \
+        "$URL" >&2
+    else
+      printf 'error: GitLab accepted the merge request for %s, but its landed state could not be confirmed and no merge poll is armed\n' \
+        "$URL" >&2
+    fi
     return 2
   fi
   if ! state=$(printf '%s' "$json" | jq -r \
     'if type == "object" and (.state | type == "string") then .state else error("invalid state") end' \
     2>/dev/null); then
-    printf 'actionable: GitLab accepted the merge request for %s but its landed state could not be confirmed; the merge poll remains armed\n' \
-      "$URL" >&2
+    if [ "$HAS_TASK" = true ]; then
+      printf 'actionable: GitLab accepted the merge request for %s but its landed state could not be confirmed; the merge poll remains armed\n' \
+        "$URL" >&2
+    else
+      printf 'error: GitLab accepted the merge request for %s, but its landed state could not be confirmed and no merge poll is armed\n' \
+        "$URL" >&2
+    fi
     return 2
   fi
-  [ "$state" = merged ]
+  if [ "$state" != merged ]; then
+    if [ "$HAS_TASK" = false ]; then
+      printf 'error: GitLab did not confirm %s as merged (state=%s) and no merge poll is armed\n' \
+        "$URL" "${state:-unreadable}" >&2
+    fi
+    return 1
+  fi
+  return 0
+}
+
+# Re-check local tracked-PR / captain-hold guards inside the shared lock
+# boundary right before forge submission (after forge preflight reads finish),
+# closing concurrent registration or hold races across GitHub, GitLab, and Forgejo.
+require_pre_submit_local_guards() {
+  if [ "$HAS_TASK" = false ]; then
+    refuse_cross_host_if_local_task_tracks_pr || return 1
+  else
+    require_recorded_pr_identity || return 1
+    require_released_captain_hold || return 1
+  fi
 }
 
 # Unlike gh and glab, "tea api" reports an HTTP-level failure (a rejected or
@@ -2110,6 +2133,7 @@ case "$PROVIDER" in
     away_status=0
     require_current_away_authority || away_status=$?
     [ "$away_status" -eq 0 ] || exit "$away_status"
+    require_pre_submit_local_guards || exit 1
     refuse_github_queue_while_away || exit 2
     if [ "$FM_PR_GITHUB_BEHIND" = true ]; then
       echo "error: $URL is behind its base; this merge never updates its source branch, because the updated head would have no exact-head non-author review file: update the branch, save a review file for the new head, then merge" >&2
@@ -2264,6 +2288,7 @@ case "$PROVIDER" in
     away_status=0
     require_current_away_authority || away_status=$?
     [ "$away_status" -eq 0 ] || exit "$away_status"
+    require_pre_submit_local_guards || exit 1
     merge_status=0
     gitlab_merge_args=()
     if [ "$FM_PR_AWAY_POSTURE" = true ]; then
@@ -2283,7 +2308,10 @@ case "$PROVIDER" in
     MERGE_CONTROL_LOCK=
     gitlab_confirm_rc=0
     gitlab_confirm_merged || gitlab_confirm_rc=$?
-    [ "$gitlab_confirm_rc" -eq 0 ] || exit 0
+    if [ "$gitlab_confirm_rc" -ne 0 ]; then
+      [ "$HAS_TASK" = true ] && exit 0
+      exit 1
+    fi
     ;;
   forgejo)
     forgejo_reject_unsupported_args "$@" || exit 1
@@ -2296,6 +2324,7 @@ case "$PROVIDER" in
     away_status=0
     require_current_away_authority || away_status=$?
     [ "$away_status" -eq 0 ] || exit "$away_status"
+    require_pre_submit_local_guards || exit 1
     # head_commit_id binds the merge to the head this run verified: Forgejo's
     # REST API rejects a mismatched value with "head out of date" (verified
     # against a real instance), matching --match-head-commit/--sha above. tea
