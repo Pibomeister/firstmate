@@ -69,8 +69,11 @@
 #     omitted[]; --all-decisions reveals every captain hold available within the
 #     bounded snapshot.
 #   tasks[]: one row per task metadata record captured at snapshot start, sorted
-#     by id. A record removed before capture is omitted. If a captured task's
-#     generation changes while observations run, its selected metadata remains
+#     by id. A record removed before capture is omitted. A dangling metadata
+#     symlink leaves the inventory uncertain, so all three modes report the
+#     path on stderr and fail. Home summaries require regular files and
+#     reject symlinks for metadata and any status logs.
+#     If a task changes generation during observation, its captured metadata remains
 #     but mutable current-state, status, report, and endpoint evidence is discarded
 #     rather than attributed to the replacement generation.
 #     Local current_state is parsed from bin/fm-crew-state.sh <id> and preserves
