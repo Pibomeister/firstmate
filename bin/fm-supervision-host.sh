@@ -195,10 +195,11 @@
 # actor's leases at activation, after each turn, and at cleanup).
 # Park duration uses Bash's process-relative SECONDS counter (including Bash
 # 3.2), while durable timestamps still use epoch time. This is not a portable
-# monotonic-clock guarantee. Arm exit probes use ordinary 0.5-second child
-# sleeps within the unchanged POLL-cadence maintenance and boundary checks;
-# close observation and a shell-only caught signal may wait that interval plus
-# work/scheduling time.
+# monotonic-clock guarantee. Arm exit probes wait 0.5 seconds at a time within
+# the unchanged POLL-cadence maintenance and boundary checks, through fm_nap
+# (bin/fm-wake-lib.sh), which starts no process on Bash 4.1 and later and runs
+# an ordinary child sleep on Bash 3.2; close observation may wait that interval
+# plus work/scheduling time, and so may a caught signal under a child sleep.
 # FM_TEST_SUPERVISION_HOST_CLOCK names a file holding the park's elapsed
 # seconds, which the park and turn boundary checks read in place of SECONDS
 # only when FM_TEST_SEAM=1; tests/lib.sh arms the marker for isolated suites.
@@ -311,6 +312,8 @@ TURN_ERRORS=
 # (header, OUTPUT) and left out of that cycle's close.
 READY_PENDING=1
 READY_LINE=
+# The arm pid whose recorded identity is final (see await_close).
+ARM_IDENTITY_SETTLED=
 
 log_line() {  # <text>
   local tmp
@@ -333,17 +336,19 @@ record_process() {  # <role> <pid>
 
 # Re-record a process under its current identity. Safe only for this host's
 # own unreaped child, whose pid cannot be recycled: its first identity may have
-# been read between its fork and its exec.
+# been read between its fork and its exec. Returns 0 only when the record holds
+# the current identity.
 refresh_process() {  # <pid>
   local pid=$1 identity tmp
-  [ -n "$pid" ] && [ -f "$HOST_RECORD" ] || return 0
+  [ -n "$pid" ] && [ -f "$HOST_RECORD" ] || return 1
   identity=$(identity_of "$pid")
-  [ -n "$identity" ] || return 0
-  awk -F '\t' -v pid="$pid" -v id="$identity" '$2 == pid && $3 != id { found = 1 } END { exit !found }' "$HOST_RECORD" 2>/dev/null || return 0
-  tmp=$(mktemp "$HOST_RECORD.tmp.XXXXXX" 2>/dev/null) || return 0
-  awk -F '\t' -v OFS='\t' -v pid="$pid" -v id="$identity" '$2 == pid { $3 = id } { print }' "$HOST_RECORD" > "$tmp" 2>/dev/null \
-    && mv -f "$tmp" "$HOST_RECORD" 2>/dev/null
+  [ -n "$identity" ] || return 1
+  awk -F '\t' -v pid="$pid" -v id="$identity" '$2 == pid { if ($3 == id) same = 1; else stale = 1 } END { exit !(same && !stale) }' "$HOST_RECORD" 2>/dev/null && return 0
+  tmp=$(mktemp "$HOST_RECORD.tmp.XXXXXX" 2>/dev/null) || return 1
+  awk -F '\t' -v OFS='\t' -v pid="$pid" -v id="$identity" '$2 == pid { $3 = id; found = 1 } { print } END { exit !found }' "$HOST_RECORD" > "$tmp" 2>/dev/null \
+    && mv -f "$tmp" "$HOST_RECORD" 2>/dev/null && return 0
   rm -f "$tmp" 2>/dev/null || true
+  return 1
 }
 
 forget_process() {  # <pid>
@@ -363,7 +368,7 @@ stop_recorded() {  # <pid> <identity> <seconds>
   kill -TERM "$pid" 2>/dev/null || return 0
   i=0
   while [ "$i" -lt "$limit" ] && fm_pid_alive "$pid"; do
-    sleep 0.1
+    fm_nap 0.1
     i=$((i + 1))
   done
   if fm_pid_alive "$pid" && [ "$(identity_of "$pid")" = "$identity" ]; then
@@ -470,7 +475,7 @@ stop_engine_turn() {
   limit=$(( (ENGINE_GRACE + 10) * 10 ))
   i=0
   while [ -n "$ENGINE_SUBSHELL" ] && fm_pid_alive "$ENGINE_SUBSHELL" && [ "$i" -lt "$limit" ]; do
-    sleep 0.1
+    fm_nap 0.1
     i=$((i + 1))
   done
   [ -z "$ENGINE_SUBSHELL" ] || kill -KILL "$ENGINE_SUBSHELL" 2>/dev/null || true
@@ -480,6 +485,7 @@ stop_engine_turn() {
 cleanup() {
   local rc=$? f
   trap - EXIT HUP TERM INT
+  fm_nap_end
   # A signal can land inside the handled-turn settle, which holds the queue and
   # marker locks; the grant release below needs the queue lock, so drop any of
   # them this process still owns first (fm_lock_release ignores foreign owners).
@@ -525,7 +531,7 @@ retire_arm() {  # <pid> <output-file>
     kill -TERM "$pid" 2>/dev/null || true
     i=0
     while [ "$i" -lt 100 ] && fm_pid_alive "$pid"; do
-      sleep 0.1
+      fm_nap 0.1
       i=$((i + 1))
     done
     if fm_pid_alive "$pid"; then
@@ -659,8 +665,8 @@ stream_ready_line() {
 # should have replaced it has not; HOST_STALL_DETAIL says what was read.
 HOST_STALL_DETAIL=
 host_watcher_stalled() {
-  local pid
-  pid=$(cat "$STATE/.watch.lock/pid" 2>/dev/null) || return 1
+  local pid=''
+  { IFS= read -r pid || :; } 2>/dev/null < "$STATE/.watch.lock/pid" || return 1
   fm_watcher_stalled "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$pid" "$FM_HOME" 30 || return 1
   HOST_STALL_DETAIL="watcher pid $pid beacon age ${FM_WATCHER_STALL_AGE}s, bound $(( $(fm_watcher_stall_bound) + 30 ))s"
 }
@@ -726,7 +732,7 @@ run_warm_compact_engine() {  # <idle-seconds> <session> <compacted 0|1>
       stop_engine_turn
       break
     fi
-    sleep 0.5
+    fm_nap 0.5
   done
   wait "$ENGINE_SUBSHELL" 2>/dev/null || true
   ENGINE_SUBSHELL=
@@ -749,9 +755,17 @@ mark_engine_compacted() {  # <ended>
 # Wait for the current arm to close. Returns 0 with ARM_TEXT set,
 # or 1 when the park boundary arrives first.
 await_close() {
-  local i rc=0
+  local i rc=0 settled
   while fm_pid_alive "$ARM_PID"; do
-    refresh_process "$ARM_PID"
+    # The arm's identity changes only at its exec, which precedes any output,
+    # so one successful refresh after output appears is its final identity.
+    if [ "$ARM_IDENTITY_SETTLED" != "$ARM_PID" ]; then
+      settled=0
+      [ ! -s "$ARM_OUT" ] || settled=1
+      if refresh_process "$ARM_PID" && [ "$settled" -eq 1 ]; then
+        ARM_IDENTITY_SETTLED=$ARM_PID
+      fi
+    fi
     # Backstop for an arm that is alive but did not replace its stalled
     # watcher: retire it (an arm that still runs its signal path stops the
     # watcher's tree; otherwise the next arm evicts the stalled holder), and
@@ -772,7 +786,7 @@ await_close() {
     # changing the outer identity refresh, readiness, or boundary cadence.
     i=$((POLL * 2))
     while [ "$i" -gt 0 ] && fm_pid_alive "$ARM_PID"; do
-      sleep 0.5
+      fm_nap 0.5
       i=$((i - 1))
     done
   done
@@ -884,7 +898,7 @@ acknowledged_handback() {  # [extra output lines]; returns only when disabled
       emit "$@"
       exit 0
     fi
-    sleep 0.2
+    fm_nap 0.2
   done
   kill -TERM "$pid" 2>/dev/null || true
   rm -f "$out"
@@ -966,7 +980,7 @@ start_successor() {  # <predecessor-arm-pid>
     fi
     fm_pid_alive "$SUCCESSOR_PID" || return 1
     [ "$(date +%s)" -lt "$deadline" ] || return 1
-    sleep 0.2
+    fm_nap 0.2
   done
 }
 

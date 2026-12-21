@@ -91,6 +91,80 @@ fm_pid_alive() {
   kill -0 "$pid" 2>/dev/null
 }
 
+# fm_nap <seconds>: wait <seconds> (whole or fractional) as `sleep <seconds>`
+# does, without starting a process for each wait where the shell allows it.
+# Bash 4.1 and later hold one private FIFO open read-write on an allocated
+# descriptor (its path is unlinked at once) and wait with the builtin `read -t`,
+# which nothing ever satisfies, so a nap forks nothing after the first one.
+# Bash 3.2 and 4.0 lack allocated descriptors and keep running sleep, as does
+# any shell where the FIFO cannot be opened; a descriptor that ever answers
+# before its timeout is closed and that shell runs sleep from then on.
+# A trapped signal runs its trap at once during a builtin nap, where a
+# foreground sleep would delay it to the end of the interval. The interrupted
+# read's timer stays armed inside that trap, and its expiry crashes bash or
+# abandons the trap at the trap's next command substitution, so a trap that
+# exits calls fm_nap_end before any other work. A trap that returns must only
+# set variables, and never nap: the nap then finishes its interval and returns 0.
+# fm_nap_builtin: 0 iff fm_nap waits without starting a process in this shell.
+# Test seams, honoured only with FM_TEST_SEAM=1:
+#   FM_TEST_NAP_LOG=<file> appends "<pid> <seconds> <builtin|sleep>" per nap.
+#   FM_TEST_NAP_SLEEP=1 takes the sleep path, as Bash 3.2 does.
+FM_NAP_FD=${FM_NAP_FD:-}
+fm_nap_builtin() {
+  local __fm_nap_dir
+  if [ -z "$FM_NAP_FD" ]; then
+    FM_NAP_FD=none
+    if [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_TEST_NAP_SLEEP:-}" = 1 ]; then
+      :
+    elif [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] \
+      || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 1 ]; }; then
+      if __fm_nap_dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-nap.XXXXXX" 2>/dev/null); then
+        if ! mkfifo "$__fm_nap_dir/fifo" 2>/dev/null \
+          || ! eval 'exec {FM_NAP_FD}<>"$__fm_nap_dir/fifo"' 2>/dev/null; then
+          FM_NAP_FD=none
+        fi
+        rm -rf -- "$__fm_nap_dir" 2>/dev/null || true
+      fi
+    fi
+  fi
+  [ "$FM_NAP_FD" != none ]
+}
+
+# fm_nap_end: disarm the timer of the nap an exiting trap interrupted; a nested
+# timed read replaces it. Harmless when no nap is under way.
+# The interrupted read also leaves SIGCHLD blocked for the rest of the trap, so
+# builtin naps there would never let bash reap a child that has exited, and
+# fm_pid_alive would keep seeing it. Later naps in this shell therefore run
+# sleep, whose own wait reaps every exited child.
+fm_nap_end() {
+  local __fm_nap_line
+  case "$FM_NAP_FD" in
+    '' | none) ;;
+    *) read -r -t 0.001 -u "$FM_NAP_FD" __fm_nap_line || true ;;
+  esac
+  FM_NAP_FD=none
+}
+
+fm_nap() {  # <seconds>
+  local __fm_nap_line __fm_nap_rc=0 __fm_nap_mode=sleep
+  ! fm_nap_builtin || __fm_nap_mode=builtin
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_TEST_NAP_LOG:-}" ]; then
+    printf '%s %s %s\n' "${BASHPID:-$$}" "$1" "$__fm_nap_mode" >> "$FM_TEST_NAP_LOG" 2>/dev/null || true
+  fi
+  # `read -t 0` only polls, so a zero nap never reaches the descriptor.
+  case "$1" in 0 | 0.0 | 0.00) return 0 ;; esac
+  if [ "$__fm_nap_mode" = builtin ]; then
+    # A trap runs inside this read, so an IFS or stderr set on it would reach it.
+    read -r -t "$1" -u "$FM_NAP_FD" __fm_nap_line || __fm_nap_rc=$?
+    # Above 128 is the timeout (or a trapped signal): the nap is over.
+    [ "$__fm_nap_rc" -le 128 ] || return 0
+    # Data, end of file, or a refused timeout: stop trusting the descriptor.
+    eval "exec $FM_NAP_FD<&-" 2>/dev/null || true
+    FM_NAP_FD=none
+  fi
+  sleep "$1"
+}
+
 # Store field 22 of a Linux-compatible /proc stat file (the process start in
 # clock ticks since boot) in the named variable.
 # Locals carry a private prefix so printf -v reaches the caller's variable.
