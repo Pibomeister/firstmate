@@ -53,6 +53,11 @@ export FM_GATE_REFUSE_BYPASS=1
 # leaked harness pin alone stays inert outside a suite.
 export FM_TEST_SEAM=1
 
+# Keep suites off the host-wide cache (bin/fm-nm-run-lib.sh), so a run never
+# shares or overwrites a real fleet's host copy. A case that covers sharing
+# unsets FM_HOST_CACHE and points XDG_STATE_HOME at its own directory.
+export FM_HOST_CACHE=off
+
 # A real watcher publishes the heartbeat ledger detached on each poll, and that
 # run reads the same fake endpoints the watcher suites count. Keep those counts
 # to the watcher's own reads. tests/fm-heartbeat.test.sh unsets this to cover
@@ -63,6 +68,10 @@ export FM_HEARTBEAT_BIN=true
 # does not depend on free space on the machine running the suite. A path that
 # is not a directory reads as absent. A case that verifies a level sets its own.
 export FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
+
+# Keep the watcher's heartbeat off the developer's real ak learn health record.
+# tests/fm-watch-ak-learn.test.sh names its own fixture directory.
+export FM_AK_LEARN_DIR=
 
 # Clear the task-worker marker bin/fm-spawn.sh exports into ship and scout
 # panes. This suite builds git-init fixture repositories whose primary checkout

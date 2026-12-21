@@ -577,6 +577,84 @@ test_matrix_muse_idle_suggestion_placeholder() {
   pass "matrix: muse's unstripped suggestion reads empty only inside its own container; typed text stays pending"
 }
 
+test_matrix_muse_placeholder_wrap_ellipsis_and_admission() {
+  # Muse 1.5.0 on Herdr, 2026-12-16, echo provider, isolated lab pane.
+  # The idle capture drew a bare prompt (no rotating suggestion) and the
+  # frozen capture drew the admission banner above `❯ echo after freeze`.
+  # The footer cwd in these crops is shortened; the banner, Voice-input
+  # rule, glyph row, and separator are the captured text. Before this
+  # change an ellipsized catalogue hint and a wrapped hint read pending
+  # or unknown, so relaunch treated the placeholder as unsent text.
+  local idle hint typed frozen screen out rule sep footer banner
+  idle=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-idle-empty.txt")
+  typed=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-typed-draft.txt")
+  frozen=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-admission-withheld.txt")
+  rule='── Voice input (⌥ + v to start) ────────'
+  sep='────────────────────────────────────────'
+  footer='  echo · ~/ws · YOLO'
+  banner='  ! Message not sent — turn admission intake is not durable; ack withheld'
+  assert_screen "muse 1.5.0 idle capture" empty "$CAPS_STYLED" "$idle"
+  hint=$(<"$ROOT/tests/fixtures/muse-1.5.0/muse-1.5.0-catalogue-hint.txt")
+  assert_screen "muse 1.5.0 captured 75-column hint already reads empty on the base" empty "$CAPS_STYLED" "$hint"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$hint") || fail "Muse hint extraction failed"
+  [ -z "$out" ] || fail "captured Muse hint extracted as draft text: $out"
+  assert_screen "muse 1.5.0 typed draft" pending "$CAPS_STYLED" "$typed"
+  assert_screen "muse 1.5.0 admission freeze keeps the draft" pending "$CAPS_STYLED" "$frozen"
+  fm_composer_muse_admission_withheld "$frozen" \
+    || fail "the captured admission banner must be detected"
+  fm_composer_muse_admission_withheld "$typed" \
+    && fail "a typed draft with no banner must not be the admission freeze"
+  screen=$banner$'\n\n'"$rule"$'\n❯ echo after freeze\n'"$sep"$'\n'"$footer"
+  screen=${screen//—/-}
+  fm_composer_muse_admission_withheld "$screen" \
+    || fail "a hyphenated admission banner must be detected"
+  screen=$'! Message not sent —\nturn admission intake is not\ndurable; ack withheld'
+  fm_composer_muse_admission_withheld "$screen" || fail "three rows still form one Muse refusal"
+  screen=$'\033[31m! Mes\nsage not sent - turn admis\nsion intake is not du\nrable; ack with\nheld\033[0m'
+  fm_composer_muse_admission_withheld "$screen" || fail "hard wraps must preserve the styled refusal"
+  screen=$'! Message not sent —\n\nturn admission intake is not durable; ack withheld'
+  fm_composer_muse_admission_withheld "$screen" && fail "blank rows separate unrelated messages"
+  screen=$'! Message not sent —\nother output\nturn admission intake is not durable; ack withheld'
+  fm_composer_muse_admission_withheld "$screen" && fail "transcript content must break a warning"
+  screen=$'The note quoted Message not sent - turn admission intake is not durable; ack withheld\n'"$rule"$'\n❯ real draft text\n'"$sep"$'\n'"$footer"
+  fm_composer_muse_admission_withheld "$screen" \
+    && fail "a quoted admission sentence with no warning marker must not match"
+  assert_screen "quoted admission sentence keeps the typed draft" pending "$CAPS_STYLED" "$screen"
+  screen="$rule"$'\n❯ Ask to monitor a running build or log and get...\n'"$sep"$'\n'"$footer"
+  assert_screen "muse ellipsized suggestion" empty "$CAPS_STYLED" "$screen"
+  assert_screen "muse ellipsized suggestion on tmux" empty "$CAPS_TMUX" "$screen" 1
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
+  [ -z "$out" ] || fail "an ellipsized muse suggestion must extract as no content, got '$out'"
+  screen="$rule"$'\n❯ Ask to monitor a running build or log and get…\n'"$sep"$'\n'"$footer"
+  assert_screen "muse unicode-ellipsized suggestion" empty "$CAPS_STYLED" "$screen"
+  screen="$rule"$'\n❯ Ask to monitor...\n'"$sep"$'\n'"$footer"
+  assert_screen "muse short ellipsis stays pending" pending "$CAPS_STYLED" "$screen"
+  screen="$rule"$'\n❯ Ask to monitor a running build or log and get\npinged on changes\n'"$sep"$'\n'"$footer"
+  assert_screen "muse wrapped suggestion" empty "$CAPS_STYLED" "$screen"
+  assert_screen "muse wrapped suggestion cursor on the wrap row" empty "$CAPS_TMUX" "$screen" 2
+  out=$(fm_composer_classify_screen "$CAPS_TMUX" "$screen" 0)
+  [ "$out" = unknown ] || fail "cursor off a wrapped muse body must stay unknown, got '$out'"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
+  [ -z "$out" ] || fail "a wrapped muse suggestion must extract as no content, got '$out'"
+  screen=${screen/monitor/$'moni\ntor'}
+  assert_screen "Muse catalogue hint split inside a word" empty "$CAPS_STYLED" "$screen"
+  assert_screen "Muse cursor on hard wrap" empty "$CAPS_TMUX" "$screen" 2
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
+  [ -z "$out" ] || fail "a split catalogue word must not become draft text"
+  screen=${screen/$'\npinged on changes'/...}
+  assert_screen "Muse truncated hint with a hard wrap" empty "$CAPS_STYLED" "$screen"
+  screen=${screen/$'moni\ntor'/moni tor}
+  assert_screen "typed spaces inside catalogue words survive" pending "$CAPS_STYLED" "$screen"
+  screen="$rule"$'\n❯ Ask to monitor a running build or log and get pinged on changes right now\n'"$sep"$'\n'"$footer"
+  assert_screen "muse extended suggestion stays pending" pending "$CAPS_STYLED" "$screen"
+  screen="$rule"$'\n❯ fix the login bug\nwas typed across two rows\n'"$sep"$'\n'"$footer"
+  assert_screen "muse wrapped typed draft stays pending" pending "$CAPS_STYLED" "$screen"
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED" "$screen")
+  [ "$out" = 'fix the login bug was typed across two rows' ] \
+    || fail "a wrapped muse draft must extract joined, got '$out'"
+  pass "matrix: muse placeholder wraps and ellipses read empty; the admission banner is detected and a real draft stays pending"
+}
+
 test_matrix_cursor_reverse_video_placeholder_remnant() {
   # Real idle cursor-agent (2026.08.11-e8db854), captured byte-for-byte from a
   # live pane: the `→ ` glyph and the placeholder tail are dim (SGR 2), but the
@@ -2148,6 +2226,7 @@ test_claude_slash_popup_demotion_only_ever_refuses
 test_matrix_codex_dim_hint_row
 test_matrix_muse_truecolor_glyph_survives_signal_loss
 test_matrix_muse_idle_suggestion_placeholder
+test_matrix_muse_placeholder_wrap_ellipsis_and_admission
 test_matrix_cursor_reverse_video_placeholder_remnant
 test_matrix_cursor_fully_dim_placeholder
 test_matrix_herdr_halfblock_rule_bounds_bare_wrap
@@ -2516,3 +2595,55 @@ test_composer_taller_than_the_capture_window_never_reads_empty() {
 }
 
 test_composer_taller_than_the_capture_window_never_reads_empty
+
+# The watcher reads each pane's dialog verdict through the assigning form, which
+# skips a recorded structure's parse when the screen lacks its literal text.
+# Every recorded screen, its rejected variants, and the same screens in ANSI
+# styling must get the dialog name the recorded contract names, or a miss, from
+# both the assigning and the printing form, and a miss must clear a stale value.
+test_assigning_dialog_form_matches_the_printing_form() {
+  local fix="$ROOT/tests/fixtures/permission-prompt" esc=$'\033' screen styled variant want got rc want_rc i n=0
+  local exit_name='Claude background-task exit picker' grok_name='Grok weekly-limit choice'
+  local signin_name='Codex sign-in picker' daemon_name='Codex background-server settings picker'
+  local yes_no='yes-no confirmation prompt'
+  local -a screens=() wants=()
+  screens+=("$(exit_picker_screen)"); wants+=("$exit_name")
+  screens+=("$(quoted_exit_picker_screen)"); wants+=('')
+  screens+=("$(grok_weekly_limit_screen)"); wants+=("$grok_name")
+  screens+=("$(grok_weekly_limit_screen)  │  Ctrl+r:retry"); wants+=('')
+  screens+=("$(grok_weekly_limit_screen | grep -v 'Try Again')"); wants+=('')
+  screens+=("$(cat "$fix/codex-0.172.0-sign-in.txt")"); wants+=("$signin_name")
+  screens+=("$(cat "$fix/codex-0.172.0-daemon-settings.txt")"); wants+=("$daemon_name")
+  screens+=("$(printf '%s\n' "$(cat "$fix/codex-0.172.0-sign-in.txt")" '' '› Ask Codex to do anything')"); wants+=('')
+  screens+=('Background work is running'); wants+=('')
+  screens+=($'building\nProceed? [y/N]\n'); wants+=("$yes_no")
+  screens+=($'building\nProceed? [Y/n] \n'); wants+=("$yes_no")
+  screens+=($'building\nContinue (y/n)?\n'); wants+=("$yes_no")
+  screens+=($'building\nIs this ok [yes/no]:\n'); wants+=("$yes_no")
+  screens+=($'building\nAre you sure you want to continue connecting (yes/no/[fingerprint])? \n'); wants+=("$yes_no")
+  screens+=($'building\nPress y|Y for Yes, any other key for No : \n'); wants+=("$yes_no")
+  screens+=($'building\nProceed? [y/N] y\n'); wants+=('')
+  screens+=($'building\nEnter your password:\n'); wants+=('')
+  screens+=($'Proceed? [y/N]\n> \n'); wants+=('')
+  screens+=('plain transcript with no dialog'); wants+=('')
+  for ((i = 0; i < ${#screens[@]}; i++)); do
+    screen=${screens[i]}
+    want=${wants[i]}
+    if [ -n "$want" ]; then want_rc=0; else want_rc=1; fi
+    # Styling between words splits each literal phrase in the raw screen.
+    styled=$(printf '%s\n' "$screen" | sed "s/ /${esc}[0m /g; s/^/${esc}[1m/; s/\$/${esc}[0m/")
+    for variant in "$screen" "$styled"; do
+      got=stale
+      fm_composer_blocking_dialog_into got "$variant"; rc=$?
+      [ "$rc" -eq "$want_rc" ] && [ "$got" = "$want" ] \
+        || fail "assigning form gave '$got' (rc $rc), expected '$want' (rc $want_rc), for: $variant"
+      got=$(fm_composer_blocking_dialog "$variant"); rc=$?
+      [ "$rc" -eq "$want_rc" ] && [ "$got" = "$want" ] \
+        || fail "printing form gave '$got' (rc $rc), expected '$want' (rc $want_rc), for: $variant"
+      n=$((n + 1))
+    done
+  done
+  pass "both dialog forms give the recorded verdict on $n recorded, rejected, and styled screens"
+}
+
+test_assigning_dialog_form_matches_the_printing_form

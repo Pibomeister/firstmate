@@ -514,7 +514,7 @@ sw_nudge() {  # <target> -> 0 when the nudge was delivered
   sw_load_backend || return 1
   # A draft, a dialog, or an unreadable composer never receives the line.
   [ "$(fm_run_timed_fn "$CAPTURE_TIMEOUT" fm_backend_composer_state "$CAP_BACKEND" "$CAP_TERMINAL" 2>/dev/null || printf unknown)" = empty ] || return 1
-  verdict=$(fm_run_timed_fn "$SEND_TIMEOUT" fm_backend_send_text_submit "$CAP_BACKEND" "$CAP_TERMINAL" "$NUDGE_TEXT" 2 0.4 0.3 2>/dev/null) || return 1
+  verdict=$(FM_COMPOSER_HARNESS=$(fm_backend_primary_harness "$STATE" "$CAP_BACKEND" "$CAP_TERMINAL") fm_run_timed_fn "$SEND_TIMEOUT" fm_backend_send_text_submit "$CAP_BACKEND" "$CAP_TERMINAL" "$NUDGE_TEXT" 2 0.4 0.3 2>/dev/null) || return 1
   [ "$verdict" = empty ]
 }
 
@@ -646,8 +646,8 @@ sw_check_target() {  # <target> <dry-run>
     # The verb comes from the raw line: redaction may withhold a declaration
     # whose prose looks credential-like, and its verb still counts.
     # shellcheck source=bin/fm-classify-lib.sh
-    command -v last_status_line >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-classify-lib.sh"
-    line=$(last_status_line "$STATE/$target.status")
+    command -v _fm_latest_status_event >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-classify-lib.sh"
+    line=$(_fm_latest_status_event "$STATE/$target.status" worker)
     status_line_verb "$line" verb
     case "$verb" in
       done|failed|blocked|needs-decision|paused)
