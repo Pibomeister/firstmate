@@ -365,6 +365,7 @@ test_local_secondmate_delivers_terminal_ledger_line() {
   local expected key
   make_world local; bind_secondmate local
   write_child "$MATE" child 'done: PR https://example.test/owner/repo/pull/1 checks green'
+  printf 'resolved [key=unread-steer-001]: unread steer 001.msg acknowledged\n' >> "$MATE/state/child.status"
   FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
   key=$(reported_outcome_key "$MATE" child 'done') || fail "ledger receipt did not retain its collision-resistant key"
   expected="done [key=$key]: child child done: PR https://example.test/owner/repo/pull/1 checks green pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off"
@@ -965,10 +966,28 @@ test_watcher_hook_and_idle_secondmate_exemption() {
   i=0
   while [ "$i" -lt 40 ]; do
     kill -0 "$pid" 2>/dev/null || break
-    [ "$(wake_count "$MAIN" 'inactive-outcome:')" = 1 ] && break
+    grep -Fq 'check: inactive-outcome' "$out" 2>/dev/null && break
     sleep 0.1
     i=$((i + 1))
   done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 100 ]; do
+      kill -0 "$pid" 2>/dev/null || break
+      case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in
+        Z*) break ;;
+      esac
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      case "$(ps -p "$pid" -o stat= 2>/dev/null || true)" in
+        Z*) ;;
+        *) fail "the fixture watcher ignored the stop after the reconciliation poll" ;;
+      esac
+    fi
+  fi
   wait "$pid" 2>/dev/null || true
   grep -Fq 'check: inactive-outcome' "$out" || fail "watcher did not surface its reconciliation result"
 
@@ -1328,6 +1347,8 @@ test_scout_outcome_carries_no_pull_request() {
 test_contradicted_failure_is_not_promoted_for_presentation() {
   make_world outcome-contradicted
   write_child "$MAIN" child 'done: PR https://example.test/owner/repo/pull/1 checks green'
+  printf 'resolved [key=unread-steer-001]: unread steer 001.msg acknowledged\n' >> "$MAIN/state/child.status"
+  age "$MAIN/state/child.status"
   FM_FAKE_CREW_STATE='failed' FM_FAKE_CREW_SOURCE='status-log' FM_FAKE_CREW_DETAIL='the build broke' \
     run_reconcile "$MAIN" --startup
   assert_nothing_queued "$MAIN" 'inactive-outcome:' "a contradicted failure was queued for the captain"

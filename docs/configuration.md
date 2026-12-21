@@ -463,7 +463,7 @@ Removing it stops further retries and leaves the current watcher for the ordinar
 The optional home-local `config/supervision` file holds one line: `legacy`, `shadow`, or `fmd`.
 It selects whether the opt-in fmd Rust sidecar participates in supervision for this home.
 A missing file or any other value means `legacy`, so the bash watcher stays the default and the fallback.
-In `shadow`, bash stays authoritative and fmd output may be compared against it.
+In `shadow`, bash stays authoritative and an operator may run the watch-only, budgeted fmd shadow by hand to compare its answers with bash.
 In `fmd`, a bash caller may defer only when `bin/fm-fmd-seam.sh` also finds a usable fmd binary.
 `bin/fm-fmd-seam.sh` owns the reader contract for bash, and [fmd/README.md](../fmd/README.md) owns the sidecar build and its contract check.
 
@@ -1441,7 +1441,7 @@ Any other malformed line is an error that refuses both a review run and a covere
 | `post` | `on` or `off` (default `off`) | With `on`, each review is also posted as a pull request comment; approvals count only with that comment's URL, while a valid BLOCK still blocks if posting fails. Posting works on GitHub only. |
 | `timeout` | 60 to 14400 seconds (default 1800) | The bound on one reviewer call. |
 | `council-config` | an absolute path to an AgentKit council roster | From review round three, a finding the seats disagree on goes to that council through `ak council run`, and stays open unless the council defers it. One answer stands for a head; a call that gives no answer leaves the finding waiting, and the next run asks again. With the key absent no council is asked, no stored council answer counts at the head it was given for or at a later head, and such a finding stays open. A later head then keeps a deferral it carries only when the seats still declared deferred it themselves at the head before. |
-| `ak` | absolute path to an executable agent-kit `ak` | Turns on the converging review: each round is recorded in a per-pull-request ledger, and agent-kit's `ak review scope` and `ak review decide` choose the next round and the verdict. Every seat id must map to a distinct agent-kit seat id. |
+| `ak` | absolute path to an executable agent-kit `ak` | Names the `ak` for the converging review, which is the default: each round is recorded in a per-pull-request ledger, and agent-kit's `ak review scope` and `ak review decide` choose the next round and the verdict, so the review stops at the ledger's round cap. With the key absent, the `ak` on `PATH` is used when it has the `ak review decide` command. Only when no such `ak` resolves does a run keep the legacy rounds, and it then prints one line that the bounded decision is unavailable. A pull request that already has a ledger is never judged by the legacy rounds: without a review-capable `ak`, every command on it stops with an error. The rule is chosen per pull request from its own records. A pull request that has legacy receipts and no ledger finishes under the legacy rounds at every head, so an existing legacy approval stands and no re-review is forced; each command then prints one line naming that rule. A pull request with neither uses the converging review when an `ak` resolves. Every seat id must map to a distinct agent-kit seat id. |
 | `repro` | `on` or `off` (default `off`) | Converging review only. With `on`, a fix-only round runs each reviewer-written reproduction at the head, and at the merge base only when it fails at the head, so a new finding it proves blocks, subject to ak's severity rule. The script is not sandboxed and runs on the worker host. With `off`, no reproduction runs, and a new finding is filed as a follow-up unless it is a security, destructive or data-loss finding. |
 
 `<family>` is this home's own name for a model family, such as `anthropic` or `google`.
@@ -1450,6 +1450,8 @@ Two reviews from one family count as one, so a run needs seats from at least two
 Leave `<effort>` out for a model whose name already carries its effort.
 A `<model>` name that holds the part `.council` is refused, because that part names a seat's stored council files.
 AgentKit owns the roster that `council-config` names and the council that reads it; the review worker needs the `ak` tool on its `PATH`, and a council call sends the seats' reviews, not the diff, to the roster's models.
+The tie-break belongs to the legacy rounds, so a converging review never asks it.
+Before each seat call, each seat's council call, and each `ak council run`, a pre-dispatch quota check (`bin/fm-quota-gate-lib.sh`) reads `quota-axi` for the provider the seat's harness maps to and binds the seat through the shared quota join of `bin/fm-quota-axi-lib.sh` (its account lane and the scopes that bound its model, so AGY groups and Cursor pools apply). Only a seat proven not set up, or at 0% remaining in a known scope that bounds its model, refuses dispatch; a harness with no provider mapping, a missing tool, a failed, timed-out or unknown read, or an unreadable roster is disclosed and never blocks. For `ak council run` the check reads only the harness (the base name of `command[0]`) and model (`requested`) of each launcher of the roster's pair seats and veto; a seat refuses only when every launcher in its chain does, and one refused seat refuses the council.
 
 ```text
 seat=anthropic:claude:<model>
@@ -1460,7 +1462,7 @@ post=on
 council-config=<absolute path to the roster>
 ```
 
-`bin/fm-merge-review.sh` owns the verdict rule, the review rounds and the findings that carry across them, the tie-break, the converging review (`ak=`), the receipt and ledger format under `data/merge-review/`, the model identity evidence, and the limits of a local receipt.
+`bin/fm-merge-review.sh` owns the verdict rule, the review rounds and the findings that carry across them, the tie-break, the converging review (`ak=` or `ak` on `PATH`), the receipt and ledger format under `data/merge-review/`, the model identity evidence, and the limits of a local receipt.
 The `ship-landing` skill owns when a supervisor dispatches the review worker.
 This file holds only merges that go through `bin/fm-pr-merge.sh` for a repository a `require` line names; a merge made any other way, or in an unlisted repository, is not checked.
 Separately, every merge path needs an exact-head non-author review file whether or not this file names the repository, and an approved review here never stands in for that file ([`bin/fm-review-file-lib.sh`](../bin/fm-review-file-lib.sh) owns that rule and its review file).
@@ -1572,6 +1574,8 @@ reserve-flag /var/run/fm-reserved.flag host reserved by the captain   # repeatab
 captain-idle 300       # opt-in, macOS: the captain counts as present when input was idle under 300 s
 quota-provider claude  # opt-in: publish that provider's quota runway
 max-load1 20           # keep a raw 1-minute load rule while beats replace it
+min-mem-free-pct 25    # spawn gate: defer while system-wide free memory is under 25%
+max-swap-mb 4096       # spawn gate: defer while swap used is at or over 4096 MB
 ```
 
 `pressure-file` and `reserve-flag` may repeat and take an absolute or `~/` path; a `reserve-flag` path may be followed by the label it is reported by.
@@ -1587,7 +1591,9 @@ Publishing is best-effort and never changes what the watcher does.
 `bin/fm-capacity.sh --admit` is the same verdict as an exit status: it exits 0 when the verdict admits or the file is absent, and reports the reasons on stderr with exit 75 when it does not.
 `bin/fm-spawn.sh` instead runs the narrower `bin/fm-capacity.sh --spawn-gate` for every fresh ship or scout spawn: an ordinary spawn past the lane cap, counting only lanes that hold a place and never the spawning task's own record, or on a host whose load is at or over the load relief's ceiling - `ceiling` in `config/load-relief`, else `max-load1`, else the logical core count - is deferred with exit 75 before anything is created and its backlog item stays queued.
 While any worker is paused for load, the spawn gate holds at the resume level instead, so an ordinary spawn never takes the room a paused worker is waiting for.
-A fresh spawn with an explicit `--priority` is admitted past that deferral, as it is past project capacity, and stops no live lane; a malformed or unreadable `config/lane-capacity` or `config/load-relief` still refuses it, because an unreadable limit is not permission.
+A fresh spawn with an explicit `--priority` is admitted past lane-cap and load deferrals, as it is past project capacity, and stops no live lane; a malformed or unreadable `config/lane-capacity` or `config/load-relief` still refuses it, because an unreadable limit is not permission.
+With `min-mem-free-pct` or `max-swap-mb` set, the spawn gate also defers a spawn, including `--priority`, when [`bin/fm-memory-gate.sh`](../bin/fm-memory-gate.sh), the memory start check, does not admit with those limits or cannot read either memory probe.
+The capacity gate marks that exit-75 hold with `deferred: memory-start:` so `bin/fm-spawn.sh` can distinguish it from load and lane-cap holds.
 The other holds in the verdict stay advisory for spawns.
 The watcher also runs `bin/fm-load-relief.sh check` detached beside the publish while the file exists.
 After load stays at or over the ceiling for the sustained window, that check interrupts exactly one lowest-priority live worker in place per pass - never killing it or touching its work - records the pause under `state/load-relief/paused/`, and, while a later check reads load below the resume level (75% of the ceiling unless set), steers one paused worker per pass to resume, highest priority first.
@@ -1648,8 +1654,8 @@ The 15 GiB warn and 10 GiB pause lines stay on `bin/fm-disk-alarm.sh`.
 
 ## Host memory guard (config/memory-guard)
 
-[`bin/fm-memory-guard.sh`](../bin/fm-memory-guard.sh) samples swap use and the largest processes once per [watchdog](watchdog.md) pass, and `check` runs one sample by hand.
-The optional local, gitignored `config/memory-guard` sets its swap and process limits, the sustained window, the alarm repeat time, the sample log cap, and `mode`.
+[`bin/fm-memory-guard.sh`](../bin/fm-memory-guard.sh) samples swap use, macOS compressor occupancy, and the largest processes once per [watchdog](watchdog.md) pass, and `check` runs one sample by hand.
+The optional local, gitignored `config/memory-guard` sets its swap, compressor, and process limits, the sustained window, the alarm repeat time, the sample log cap, and `mode`.
 The guard never signals a process in any mode.
 The default `mode=observe` only reports alarms.
 An explicit `mode=reap-scratch` also names each sustained process as `would-stop` scratch or as spared, and still stops nothing, so an operator decides what to end.
@@ -1805,8 +1811,8 @@ fi
 ## Worker-declared wait deferral (config/wedge-defer-worker-wait)
 
 The optional local, gitignored `config/wedge-defer-worker-wait` presence flag opts this home into a default-off form of wait evidence in the watcher's wedge timer.
-With it present, a provably-working pane about to escalate is deferred to the `FM_PAUSE_RESURFACE_SECS` recheck cadence when its newest status line is the worker's own still-open `blocked:` or `needs-decision:` line, and the recheck names firstmate and that verb's clearing action instead of reporting a suspected wedge.
-Lines under supervisor-reserved keys do not count, the escalation count does not rise, and any newer status line or a newer acknowledged steering-inbox record ends the deferral, so an answered lane that never resumes returns to the ladder.
+With it present, a provably-working pane about to escalate is deferred to the `FM_PAUSE_RESURFACE_SECS` recheck cadence when its newest non-unread-steer status line is the worker's own still-open `blocked:` or `needs-decision:` line, and the recheck names firstmate and that verb's clearing action instead of reporting a suspected wedge.
+Lines under supervisor-reserved keys do not count, the escalation count does not rise, and any newer non-unread-steer status line or a newer acknowledged steering-inbox record ends the deferral, so an answered lane that never resumes returns to the ladder.
 The away-mode daemon honors the same evidence before it escalates a possible-wedge wake.
 
 With the flag absent the wedge timer spends no read for it and keeps the unchanged escalation schedule, reasons, and `demand-deep-inspection` wording.
@@ -1866,6 +1872,7 @@ The file holds `key=value` lines; blank lines and `#` comments are ignored:
 | `ak` | Optional path to the `ak` executable; default `ak` on `PATH`. |
 
 A non-regular config file, a missing roster, an invalid `after-secs`, or no executable `ak` logs a watcher diagnostic and skips the council for that poll; the rest of the watcher cycle still runs.
+The same pre-dispatch quota check as the merge review's `ak council run` runs before the council starts; when a roster seat refuses, the watcher logs a diagnostic and skips the council for that poll without claiming the gate, so a later poll asks again.
 
 A gate qualifies when its open status record has verb `needs-decision`, key `nm-<run>-<step>`, a valid `[at=<epoch>]` at least `after-secs` old, and the note `ask-user findings=<ids> file=<path>` with `<path>` a regular file whose real path, after symlinks resolve, is under `data/<task>/`.
 Deferred waits, captain-held tasks, open captain calls, and the parent channel are excluded; a captain-call lookup that cannot answer counts as held.
@@ -4338,12 +4345,15 @@ FM_POLL=15              # seconds between watcher poll cycles
 FM_HOME_SUMMARY_INTERVAL=300   # base idle refresh interval for state/home-summary.json; scheduling, the single follow-up launch held while a refresh runs, and host-load pacing are owned by bin/fm-watch.sh; invalid or zero values use 300
 FM_HOME_SUMMARY_JITTER=60      # base jitter for idle refreshes, drawn per launch and load-scaled with the interval by bin/fm-watch.sh; invalid values use 60, and values at or above the base interval use the interval less one
 FM_HOME_SUMMARY_TIMEOUT=60     # shared seconds budget for home-summary lock acquisition through publication; see bin/fm-home-summary-refresh.sh's header for cleanup and diagnostic bounds; invalid or zero-prefixed values use 60
-FM_HOME_SUMMARY_IF_IDLE=   # internal input: 1 makes a --best-effort refresh skip a busy publication lock without waiting, and exit 75 when another fleet collection still held this home after the bounded collector wait, so the watcher retries at its next poll; bin/fm-watch.sh sets it and bin/fm-home-summary-refresh.sh owns its use
+FM_HOME_SUMMARY_IF_IDLE=   # internal input: 1 makes a --best-effort refresh skip a busy publication lock without waiting, and exit 75 when another fleet collection still held this home after the bounded collector wait, so the watcher retries it with paced consecutive retries; bin/fm-watch.sh sets it and bin/fm-home-summary-refresh.sh owns its use
 FM_HOME_SUMMARY_ERROR_LOG_MAX_BYTES=65536   # approximate size cap for state/.home-summary-refresh.log before it is trimmed to the newest 200 lines; invalid or zero values use 65536
 FM_HOME_SUMMARY_FAILURE_REPORT=2   # recorded publication failures since the ledger's own last publication before session start reports a HOME_SUMMARY line; invalid or zero values use 2
 FM_SNAPSHOT_CREW_STATE_TIMEOUT=10   # seconds bounding each local per-task current-state read inside bin/fm-fleet-snapshot.sh; remote endpoint liveness is not probed on the snapshot path
 FM_SNAPSHOT_ENDPOINT_TIMEOUT=2   # seconds bounding each local per-task endpoint probe inside bin/fm-fleet-snapshot.sh; a probe that hits the bound reports endpoint unknown
-FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=16  # maximum local tasks whose current-state/endpoint observations and task rows run concurrently during snapshot composition
+FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=   # maximum local tasks whose current-state/endpoint observations and task rows run concurrently during snapshot composition; unset uses the online CPU count, at least 2, or 16 when that count is unreadable; host load average plays no part
+FM_SNAPSHOT_REUSE_SECS=30   # seconds a matching local task observation stays fresh across passes in this home (0 disables reuse, eligibility in bin/fm-fleet-snapshot.sh under "Per-task observation reuse")
+FM_SNAPSHOT_REUSE_MAX_SECS=120   # maximum observation age in seconds for stale reuse during background refresh, raised to FM_SNAPSHOT_REUSE_SECS if lower
+FM_HOST_CACHE=   # off keeps this home off the per-user machine-wide cache at ${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/host-cache and uses its own copy; every home on the host shares that cache for host-wide inputs (today the no-mistakes status snapshot, partitioned by account and daemon database, for observation only); bin/fm-nm-run-lib.sh owns it
 FM_SNAPSHOT_STAGE_FD=   # internal: number of an open append descriptor, opened by the refresh worker inside its deadline, that the worker and snapshot write one `<stage>\t<seconds>` line to at each stage boundary (a removed stage file is never recreated, and an unopened descriptor is ignored); bin/fm-home-summary-refresh.sh sets it per attempt so a failed refresh logs the stage it was in, "before its first stage" when the worker never got that far, or "(stage unreadable)" when reading the stage file fails or exceeds its limit (lock-wait, producer, the producer's own stages, validate, publish)
 FM_SNAPSHOT_STAGE_BASE=   # internal: caller's elapsed seconds at producer launch, added to each bin/fm-fleet-snapshot.sh stage offset so worker and producer stages share one timeline in the stage report
 FM_SNAPSHOT_FLIGHT_WAIT=   # internal: seconds a bin/fm-fleet-snapshot.sh reader waits for another pass to free the shared collector lock before exiting 75 without output; bin/fm-heartbeat.sh and best-effort bin/fm-home-summary-refresh.sh set it to half their remaining budget and skip that cycle on 75; the snapshot header owns the contract
@@ -4353,6 +4363,7 @@ FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS=14  # floored elapsed-day threshold at which a
 FM_RECONCILE_REQUEST_MAX_BYTES=1048576   # maximum captured Bearings or fleet snapshot accepted for durable reconcile-notify request publication
 FM_HEARTBEAT=600        # base seconds between heartbeat scans; attended open work is capped at 15 minutes and wakes on no change
 FM_HEARTBEAT_MAX=7200   # heartbeat backoff cap
+FM_AK_LEARN_DIR=        # ak learn runtime directory whose health.json the primary home's heartbeat reads; unset uses ${CLAUDE_CONFIG_DIR:-~/.claude}/agent-kit/learn, set but empty turns the check off; bin/fm-health-lib.sh owns what it reports
 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=120   # seconds bounding the fleet snapshot read inside bin/fm-heartbeat.sh; invalid or zero values use 120
 FM_HEARTBEAT_READ_TIMEOUT=3        # seconds bounding each primary and per-task read that can block inside bin/fm-heartbeat.sh (a function reading only local files runs without it; the script header owns which reads); invalid or zero values use 3
 FM_HEARTBEAT_NM_TIMEOUT=2          # seconds bounding each no-mistakes query inside bin/fm-heartbeat.sh; invalid or zero values use 2
@@ -4367,8 +4378,8 @@ FM_INACTIVE_RECONCILE_SECS=900  # 60..1800-second watcher cadence and inactivity
 FM_INACTIVE_RECONCILE_BUDGET_SECS=10  # 1..30-second scan deadline; wedged-scan kill backstop follows one second later
 FM_CHECK_INTERVAL=300   # seconds between slow checks (authenticated merge polls, custom checks, or Relay dispatch)
 FM_TASK_INBOX_GRACE_SECS=90   # seconds an unhandled steering-inbox message may sit before the watcher attempts doorbell delivery on an idle endpoint; also the minimum spacing between attempts
-FM_TASK_INBOX_RING_MAX=3      # watcher delivery attempts without an acknowledgement before the task surfaces as a stale wake for recovery
-FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS=300   # seconds an unhandled firstmate instruction may sit for a secondmate before the watcher reports it stale once without another interrupt (the record stays on the doorbell ladder and automatic recovery); invalid or empty values use 300
+FM_TASK_INBOX_RING_MAX=1      # watcher re-ring attempts before a final grace period and an unread-steer blocker carrying the steer text (policy in bin/fm-task-inbox-lib.sh)
+FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS=300   # minimum record age in seconds for a one-time secondmate stale wake after the re-ring budget and final grace period, without another interrupt or cancellation of automatic recovery (invalid or empty values use 300)
 FM_TASK_INBOX_BUSY_MAX=2      # consecutive busy-deferred due polls before a stuck-busy stale wake; 1..999999999, at most 9 decimal digits, otherwise 2; policy: bin/fm-task-inbox-lib.sh
 FM_CHECK_TIMEOUT=30     # seconds allowed per slow check script
 FM_MAIL_CHECK_BUDGET=15   # seconds allowed for one standing mail poll; valid 5..25, cut to fit FM_CHECK_TIMEOUT
@@ -4392,7 +4403,7 @@ FM_CREW_STATE_PANE_TIMEOUT=3   # seconds bounding each backend pane read inside 
 FM_TEARDOWN_NM_TIMEOUT=10    # seconds allowed per no-mistakes query or abort inside fm-teardown.sh
 FM_CREW_STATE_RUNS_LIMIT=200  # plain runs-ledger rows scanned for fallback attribution; does not change the CLI's AXI overview window (selection owner: bin/fm-nm-run-lib.sh)
 FM_CREW_STATE_NO_SNAPSHOT=   # 1 makes fm-crew-state.sh read the no-mistakes state database with the snapshot cache off, so it neither writes the cache nor waits on its lock; the hung-worker ladder sets it
-FM_NM_SNAPSHOT_TTL=5   # seconds a cached read-only no-mistakes state-database snapshot (state/.nm-status-snapshot.json) is reused across fm-crew-state.sh reads in one sweep; bin/fm-nm-run-lib.sh owns the schema guard and the fallback to the no-mistakes CLI
+FM_NM_SNAPSHOT_TTL=5   # maximum age in seconds for a cached no-mistakes database read (heartbeat defaults to 15, cache selection, schema checks and CLI fallback in bin/fm-nm-run-lib.sh)
 FM_TEARDOWN_NM_RUNS_LIMIT=200  # recent no-mistakes run rows scanned to prove an unresolved-head parked run belongs to teardown's task
 FM_HEARTBEAT_BIN=bin/fm-heartbeat.sh     # test override for the ledger publisher the watcher's heartbeat ticker launches
 FM_CREW_STATE_BIN=bin/fm-crew-state.sh   # test override for the current-state reader used by watcher triage: the working/paused classification, the wedge timer's parked-gate wait evidence, and its opt-in validating-run deferral

@@ -685,13 +685,13 @@ attach_and_wait() {
         printf '%s\n' 'check: rearm-resurface'
         return 0
       fi
-      sleep "$ATTACH_POLL"
+      fm_nap "$ATTACH_POLL"
       continue
     fi
     if attached_holder_live "$attached_pid"; then
       age=$(fm_path_age "$BEAT")
       if [ "$age" -lt "$STALL_BOUND" ]; then
-        sleep "$ATTACH_POLL"
+        fm_nap "$ATTACH_POLL"
         continue
       fi
       cycle_log_append unknown unknown attached-holder-stalled none
@@ -732,6 +732,7 @@ attach_and_wait() {
 handle_attached_signal() {
   local signal=$1 rc=$2
   trap '' HUP TERM INT
+  fm_nap_end
   # An interrupted handover snapshot may still own locks its watcher needs
   # for cleanup, including a lock just transferred by the bounded helper.
   # That helper keeps running in the background, so it can still hand a lock
@@ -1230,13 +1231,14 @@ owned_child_finished() {
 # check skips it. Any other check - no witness yet, a beacon not newer than it
 # (a same-second write, a quiet watcher, or a beacon moved back in time), or a
 # witness near the bound - runs fm_watcher_stalled exactly as before, so the
-# stall verdict and its timing are unchanged while a healthy wait forks only
-# its sleep. The witness is renewed once it is half the bound old; the next
-# beacon write proves freshness against the new one.
+# stall verdict and its timing are unchanged while a healthy wait forks nothing,
+# or only its sleep where fm_nap_builtin fails. The witness is renewed once it
+# is half the bound old; the next beacon write proves freshness against the new
+# one.
 owned_stall_watchdog() {
   local mark=$1 nap='' ref="$1.ref" ref_at='' now
   trap - HUP INT ALRM
-  trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; rm -f "$ref" 2>/dev/null; exit 0' TERM
+  trap 'fm_nap_end; [ -z "$nap" ] || kill "$nap" 2>/dev/null; rm -f "$ref" 2>/dev/null; exit 0' TERM
   while fm_pid_alive "$child" && fm_pid_alive "$ARM_PID"; do
     now=$SECONDS
     # +1 covers the whole-second truncation of both clocks.
@@ -1256,10 +1258,16 @@ owned_stall_watchdog() {
         ref_at=
       fi
     fi
-    sleep "$STALL_CHECK" &
-    nap=$!
-    wait "$nap"
-    nap=
+    # A builtin nap lets the TERM trap run at once; a child sleep is waited
+    # on in the background so the trap can still stop it.
+    if fm_nap_builtin; then
+      fm_nap "$STALL_CHECK"
+    else
+      sleep "$STALL_CHECK" &
+      nap=$!
+      wait "$nap"
+      nap=
+    fi
   done
   rm -f "$ref" 2>/dev/null
   exit 0

@@ -65,6 +65,7 @@ The worker's terminal receives only a constant doorbell line, never the message 
 | `progress` | That same catch-up | Each later `working` line. |
 | `result` | That same catch-up | The first settled line, with `outcome` set to `done`, `failed`, `blocked`, `needs-decision`, or `paused`. |
 
+The watcher's unread-steer blocker does not count as a settled line for `started` or `result`.
 `started`, `progress`, and `result` carry the line's `state`, `text`, and `status_at`.
 The correlation is positional, not causal: a worker does not name the message a line is about.
 The worker's acknowledgement is the move into `handled/`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fm-test-queue.sh - a machine-wide first-in, first-out line for heavy test runs.
+# fm-test-queue.sh - a machine-wide queue for heavy test runs.
 #
 # Many workers share one machine. Without a line, each heavy test run polls the
 # load average on its own, several start at the same moment, the load spikes
@@ -12,7 +12,13 @@
 #   fm-test-queue.sh --help
 #
 # run takes the next ticket and waits until all three hold at once:
-#   - its ticket is the oldest live waiting ticket (the head of the line);
+#   - its ticket is the next eligible waiting ticket: normally the oldest live
+#     waiting ticket (the head of the line), except under fair share when
+#     <slots> is greater than 1 and a single known project already holds
+#     <slots> - 1 slots while a ticket from a different project is waiting:
+#     that project cannot take the remaining slot, and the oldest waiting
+#     ticket from another project is admitted instead. When no other project is
+#     waiting, one project may still use all <slots> slots;
 #   - fewer than <slots> tickets are being served;
 #   - the 1-minute load average is below <load ceiling>, except that one
 #     reserved slot always serves the oldest waiting ticket at any load:
@@ -29,6 +35,8 @@
 # While it waits, it prints a line to stderr whenever its position or the
 # reason it waits changes.
 # --label names the run in status output; it defaults to the command line.
+# Fair share uses the origin host and repository path, or the common Git
+# directory when no origin is available. Outside Git the project is empty.
 # --max-wait-secs bounds the wait for admission (default 1200, 20 minutes; a
 # positive whole number of seconds). A ticket still unserved once that much
 # time has passed since it was taken leaves the line, within a second after
@@ -42,7 +50,7 @@
 # that is still live under the lifetime rules below) runs at once without a second
 # ticket, so a wrapped suite that wraps its own children cannot wait on itself.
 # bin/fm-test-run.sh enters this line on its own for broad selections; its
-# header owns which selections queue and their inner-script cap per slot.
+# header owns selection, per-slot concurrency and script time limits.
 #
 # status prints the line. The first line is machine-readable, space-separated
 # key=value pairs in this fixed order:
@@ -51,23 +59,43 @@
 # (one physical line), then one line per live ticket, served tickets first:
 #   serving ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
 #   waiting position=<N> ticket=<N> pid=<pid> age=<duration> task=<id|-> label=<text>
-# A served ticket's age counts from the moment it was served, a waiting
+# Waiting positions follow ticket numbers even when fair share changes who
+# runs next. A served ticket's age counts from the moment it was served, a waiting
 # ticket's from the moment it took its ticket. stale counts tickets with no live
 # recorded wrapper, child, or leader group; the next run reclaims them.
+# After reading tickets, status tries to take the spool lock without waiting.
+# With the lock, it updates the open alarms. It does not print them.
+# Otherwise it still reports the summary and tickets and skips that update.
+# A missing alarm line therefore does not rule out an open alarm.
+#
+# A live served ticket older than 2700 seconds (45 minutes) is a long holder.
+# The first admission check or locked status check to detect it records:
+#   fm-test-queue: alarm long-holder ticket=<N> age=<seconds>
+# Any locked observation except alarm pruning records one saturation line
+# when every configured slot is a live served ticket older than 1800
+# seconds (30 minutes) and at least one ticket is waiting:
+#   fm-test-queue: alarm saturated slots=<N> waiting=<N>
+# Both lines go to $SPOOL/alarms, mode 600, and to stderr once when recorded.
+# Each open incident keeps one line. status does not reprint a recorded line.
+# A long-holder line is removed once that ticket is no longer
+# a live served ticket older than 2700 seconds. A saturated line is removed
+# once its condition is no longer true. These ages are fixed and are not
+# configuration keys. An alarm does not stop, signal, or time-limit a process,
+# and this script starts no timer to watch for one.
 #
 # Spool: one per user, shared by every firstmate home on the machine:
 #   ${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/test-queue
 # FM_TEST_QUEUE_DIR overrides it. The spool holds tickets/<N> (one key=value
 # file per ticket), next (the ticket counter), lock (an atomically published
-# owner directory that serializes every change to the line), and workloads.tsv
-# (the workload record below).
+# owner directory that serializes every change to the line), workloads.tsv
+# (the workload record below), and alarms (the open alarm lines above).
 #
 # Configuration: slots=<N> / load_ceiling=<X> lines in $SPOOL/config.
 # Blank lines and # comments are ignored. All callers use this shared file;
 # per-process slots, ceiling, and config-path overrides are not supported.
 # Defaults: slots=2, load_ceiling=16.
 # Optional remote_hosts is a comma-separated list of SSH aliases (for example
-# m3,hetzner). offload_threshold defaults to 8. Above that load, the head ticket
+# m3,hetzner). offload_threshold defaults to 8. Above that load, the next eligible ticket
 # with a free slot first tries those hosts in order, with noninteractive SSH.
 # offload_projects is a comma-separated list of project names, matched against
 # the last path segment of the caller checkout's origin URL without .git; it
@@ -80,7 +108,8 @@
 # queue scripts, which travel beside the snapshot rather than inside it, so a
 # failure before the suite starts never becomes a test result. Local fallback
 # follows the admission rules above.
-# Remote runs use the remote user's queue and its local load/slot policy;
+# Remote runs keep the caller's project identity for fair share and use
+# the remote user's queue and its local load/slot policy.
 # FM_TEST_QUEUE_REMOTE_DISABLE=1 prevents recursive offloading there.
 # The transport snapshots the current Git checkout (shallow HEAD, tracked and
 # nonignored untracked files, including edits and deletions) into a private
@@ -167,7 +196,7 @@
 #           probe failed. It never describes a remote host.
 #   status  - on admit; on done and leave, the status run returned to its caller
 #   reason  - on admit and done; on leave, what the last admission check that
-#           found this ticket saw: line, slots, load, or none
+#           found this ticket saw: line, slots, fair_share, load, or none
 #   task    FM_TASK_ID, or - when empty
 #   label   the run's label, cut to 200 bytes
 # Tabs, carriage returns, and newlines in task and label become spaces.
@@ -183,7 +212,8 @@
 #   - no record file: nothing is established about any run.
 # Coverage is read from the rows and the counter, with no heartbeat row:
 #   - A ticket has at most two rows: one admit or one leave, and one done after
-#     an admit. admit rows are in ticket order; done and leave rows are not.
+#     an admit. Fair share can put admit rows out of ticket order.
+#     Match rows by ticket number regardless of event order.
 #   - next holds the number the next ticket takes. Every number below it, and
 #     above the earliest recorded one, has an admit or a leave, or that ticket
 #     is unaccounted.
@@ -193,8 +223,8 @@
 #   - A row that cannot be appended is skipped without changing the run or its
 #     status, so a recorder failure shows as a missing row. A record that is
 #     not a regular file takes no row.
-#   - A repeated admit or leave number, an admit number below an earlier admit,
-#     or a recorded number at or above next (read the record first, then next)
+#   - A repeated admit or leave number or a recorded number at or above next
+#     (read the record first, then next)
 #     means the counter restarted; coverage across it is unknown. next is
 #     rewritten in place, so a reader can find it empty for a moment: read it
 #     again before using it.
@@ -257,6 +287,9 @@ case "$SPOOL" in /*) ;; *) SPOOL="$PWD/$SPOOL" ;; esac
 CONFIG_FILE="$SPOOL/config"
 TICKETS="$SPOOL/tickets"
 LOCK="$SPOOL/lock"
+# Fixed alarm ages, in seconds. Not configuration keys.
+LONG_HOLDER_SECS=2700
+SATURATED_SECS=1800
 SCRIPT_DIR=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=bin/fm-test-queue-remote.sh
 . "$SCRIPT_DIR/fm-test-queue-remote.sh"
@@ -361,39 +394,87 @@ path_identity() {
   stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null
 }
 
-lock_acquire() {
-  local tries=0 pid start age m generation owner lock_pid=${1:-$$}
+# Remove only the unpublished candidate this process created.
+lock_drop_candidate() {
+  [ -z "$LOCK_CANDIDATE" ] || rm -rf "$LOCK_CANDIDATE"
+  LOCK_CANDIDATE=""
+}
+
+lock_fail() {  # <message>
+  lock_drop_candidate
+  die "$1"
+}
+
+# One generation-checked break when the published owner is dead, or when the
+# directory has no positive-pid owner and is older than 10 seconds.
+# Returns 0 when a break was attempted, 1 when the lock is absent or still live.
+lock_stale_once() {
+  local generation="" owner="" pid="" start="" m="" age=""
+  [ -d "$LOCK" ] || return 1
+  generation=$(path_identity "$LOCK") || generation=""
+  owner=$(cat "$LOCK/owner" 2>/dev/null) || owner=""
+  read -r pid start <<< "$owner" || true
+  if is_uint "$pid" && [ "$pid" -gt 0 ] 2>/dev/null; then
+    owner_alive "$pid" "$start" && return 1
+  else
+    m=$(path_mtime "$LOCK") || m=""
+    [ -n "$m" ] || return 1
+    age=$(( $(date +%s) - m ))
+    [ "$age" -gt 10 ] || return 1
+  fi
+  lock_break "$generation" "$owner"
+}
+
+lock_prepare() {  # <pid>
+  local lock_pid=$1
   LOCK_TOKEN="$lock_pid $(pid_start "$lock_pid")"
-  LOCK_CANDIDATE=$(mktemp -d "$SPOOL/.lock.XXXXXXXX") || die "cannot prepare $LOCK"
-  mkdir "$LOCK_CANDIDATE/lock" || die "cannot prepare $LOCK"
-  (umask 077; printf '%s\n' "$LOCK_TOKEN" > "$LOCK_CANDIDATE/lock/owner") || die "cannot prepare $LOCK/owner"
+  LOCK_CANDIDATE=$(mktemp -d "$SPOOL/.lock.XXXXXXXX") || lock_fail "cannot prepare $LOCK"
+  mkdir "$LOCK_CANDIDATE/lock" || lock_fail "cannot prepare $LOCK"
+  (umask 077; printf '%s\n' "$LOCK_TOKEN" > "$LOCK_CANDIDATE/lock/owner") || lock_fail "cannot prepare $LOCK/owner"
+}
+
+lock_publish() {
+  [ ! -d "$LOCK" ] || return 1
+  [ -n "$LOCK_CANDIDATE" ] || return 1
+  mv "$LOCK_CANDIDATE/lock" "$SPOOL/" 2>/dev/null || return 1
+  LOCK_GENERATION=$(path_identity "$LOCK") || lock_fail "cannot identify $LOCK"
+  HAVE_LOCK=1
+  rmdir "$LOCK_CANDIDATE" 2>/dev/null || rm -rf "$LOCK_CANDIDATE"
+  LOCK_CANDIDATE=""
+  return 0
+}
+
+lock_acquire() {
+  local tries=0 pid="" owner="" lock_pid=${1:-$$} mode=${2:-} recovered=0
+  # A live lock returns before a candidate exists. A dead one gets one break.
+  if [ "$mode" = nowait ] && [ -d "$LOCK" ]; then
+    if lock_stale_once; then
+      recovered=1
+    else
+      return 1
+    fi
+  fi
+  lock_prepare "$lock_pid"
   while :; do
-    if [ ! -d "$LOCK" ] && mv "$LOCK_CANDIDATE/lock" "$SPOOL/" 2>/dev/null; then
-      LOCK_GENERATION=$(path_identity "$LOCK") || die "cannot identify $LOCK"
-      HAVE_LOCK=1
-      rmdir "$LOCK_CANDIDATE"
-      LOCK_CANDIDATE=""
+    if lock_publish; then
       return 0
     fi
-    generation=$(path_identity "$LOCK") || generation=""
-    owner=$(cat "$LOCK/owner" 2>/dev/null) || owner=""
-    pid="" start=""
-    read -r pid start <<< "$owner"
-    if is_uint "$pid" && [ "$pid" -gt 0 ] 2>/dev/null; then
-      if ! owner_alive "$pid" "$start"; then
-        lock_break "$generation" "$owner"
-      fi
-    elif [ -d "$LOCK" ]; then
-      m=$(path_mtime "$LOCK") || m=""
-      if [ -n "$m" ]; then
-        age=$(( $(date +%s) - m ))
-        if [ "$age" -gt 10 ]; then
-          lock_break "$generation" "$owner"
+    if [ "$mode" = nowait ]; then
+      if [ "$recovered" = 0 ]; then
+        recovered=1
+        if lock_stale_once; then
+          continue
         fi
       fi
+      lock_drop_candidate
+      return 1
     fi
+    lock_stale_once || true
+    owner=$(cat "$LOCK/owner" 2>/dev/null) || owner=""
+    pid=""
+    read -r pid _ <<< "$owner" || true
     tries=$((tries + 1))
-    [ "$tries" -lt 600 ] || die "could not take $LOCK (held by pid ${pid:-unknown})"
+    [ "$tries" -lt 600 ] || lock_fail "could not take $LOCK (held by pid ${pid:-unknown})"
     sleep 0.05
   done
 }
@@ -415,17 +496,71 @@ lock_release() {
   lock_break "$LOCK_GENERATION" "$LOCK_TOKEN"
 }
 
+lock_cleanup() {
+  lock_release
+  [ -z "$LOCK_CANDIDATE" ] || rm -rf "$LOCK_CANDIDATE"
+}
+
 # --- tickets ----------------------------------------------------------------
 # Each ticket is tickets/<10-digit number>, so lexical order is line order.
 # Fields: pid, start, child_pid, child_start, pgid, caller_pid, holder_pid,
-# holder_start, siblings, enqueued, served, task, label. siblings lists
+# holder_start, siblings, enqueued, served, task, project, label. siblings lists
 # pid@start words. Readers ignore unknown fields, and a field an older queue
 # did not write is read as empty.
-T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_LABEL=""
+T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_PROJECT="" T_LABEL=""
+
+detect_project() {
+  local url name common host path
+  url=$(git config --get remote.origin.url 2>/dev/null) || url=""
+  if [ -n "$url" ]; then
+    url=${url%%[?#]*}
+    case "$url" in
+      *://*)
+        name=${url#*://}
+        host=${name%%/*}
+        path=${name#"$host"}
+        case "$url" in
+          https://*) host=${host%:443} ;;
+          ssh://*) host=${host%:22} ;;
+        esac
+        ;;
+      *:*)
+        host=${url%%:*}
+        path=${url#*:}
+        ;;
+      *) host=""; path=$url ;;
+    esac
+    host=$(printf '%s' "${host##*@}" | tr '[:upper:]' '[:lower:]')
+    [ -z "$host" ] || path=${path#/}
+    path=${path%/}
+    if [ "${host%%:*}" = github.com ]; then
+      path=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
+    fi
+    name="${host:+$host/}${path%.git}"
+    name=$(printf '%s' "$name" | tr '[:space:]' '_')
+    if [ -n "$name" ]; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  fi
+  common=$(git rev-parse --git-common-dir 2>/dev/null) || common=""
+  if [ -n "$common" ]; then
+    case "$common" in
+      /*) ;;
+      *) common="$PWD/$common" ;;
+    esac
+    common=$(CDPATH='' cd "$common" 2>/dev/null && pwd -P) || common=""
+    if [ -n "$common" ]; then
+      printf '%s' "$common" | tr '[:space:]' '_'
+      return 0
+    fi
+  fi
+  return 1
+}
 
 ticket_read() {  # <file>
   local line k v
-  T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_LABEL=""
+  T_PID="" T_START="" T_CHILD_PID="" T_CHILD_START="" T_PGID="" T_CALLER="" T_HOLDER_PID="" T_HOLDER_START="" T_SIBLINGS="" T_ENQUEUED="" T_SERVED="" T_TASK="" T_PROJECT="" T_LABEL=""
   [ -f "$1" ] || return 1
   while IFS= read -r line; do
     k=${line%%=*}
@@ -443,6 +578,7 @@ ticket_read() {  # <file>
       enqueued) T_ENQUEUED=$v ;;
       served) T_SERVED=$v ;;
       task) T_TASK=$v ;;
+      project) T_PROJECT=$v ;;
       label) T_LABEL=$v ;;
     esac
   done < "$1"
@@ -450,8 +586,8 @@ ticket_read() {  # <file>
 
 ticket_write() {  # <file> ; writes the T_* fields atomically
   local tmp="$1.tmp.$$"
-  (umask 077; printf 'pid=%s\nstart=%s\nchild_pid=%s\nchild_start=%s\npgid=%s\ncaller_pid=%s\nholder_pid=%s\nholder_start=%s\nsiblings=%s\nenqueued=%s\nserved=%s\ntask=%s\nlabel=%s\n' \
-    "$T_PID" "$T_START" "$T_CHILD_PID" "$T_CHILD_START" "$T_PGID" "$T_CALLER" "$T_HOLDER_PID" "$T_HOLDER_START" "$T_SIBLINGS" "$T_ENQUEUED" "$T_SERVED" "$T_TASK" "$T_LABEL" > "$tmp") &&
+  (umask 077; printf 'pid=%s\nstart=%s\nchild_pid=%s\nchild_start=%s\npgid=%s\ncaller_pid=%s\nholder_pid=%s\nholder_start=%s\nsiblings=%s\nenqueued=%s\nserved=%s\ntask=%s\nproject=%s\nlabel=%s\n' \
+    "$T_PID" "$T_START" "$T_CHILD_PID" "$T_CHILD_START" "$T_PGID" "$T_CALLER" "$T_HOLDER_PID" "$T_HOLDER_START" "$T_SIBLINGS" "$T_ENQUEUED" "$T_SERVED" "$T_TASK" "$T_PROJECT" "$T_LABEL" > "$tmp") &&
     mv -f "$tmp" "$1"
 }
 
@@ -724,12 +860,23 @@ cleanup() {
           stop_holder
         fi
       fi
-      workload_alive "$$" || rm -f "$MY_TICKET"
+      if ! workload_alive "$$"; then
+        (
+          locked_here=0
+          if [ "$HAVE_LOCK" != 1 ] && [ "$(cat "$LOCK/owner" 2>/dev/null)" != "$LOCK_TOKEN" ]; then
+            lock_acquire
+            locked_here=1
+          fi
+          rm -f "$MY_TICKET"
+          [ ! -s "$SPOOL/alarms" ] || alarm_sync_locked prune
+          # A subshell EXIT trap does not run from this EXIT trap.
+          [ "$locked_here" = 0 ] || lock_cleanup
+        )
+      fi
     fi
     MY_TICKET=""
   fi
-  lock_release
-  [ -z "$LOCK_CANDIDATE" ] || rm -rf "$LOCK_CANDIDATE"
+  lock_cleanup
   # The row is the last act, and only for a status this wrapper chose. A signal
   # before this point ends the wrapper with 128+N and no row; from here the
   # signals are ignored, so the status cannot change after the row is written.
@@ -751,7 +898,7 @@ cleanup() {
 # the number of a dead ticket still in the spool is not issued again, and a
 # lost counter skips one number above that highest ticket.
 MY_NUMBER=""
-take_ticket() {  # <label>
+take_ticket() {  # <label> <project>
   local n f last=""
   (umask 077; mkdir -p "$SPOOL" "$TICKETS") 2>/dev/null || die "cannot create $TICKETS"
   chmod 700 "$SPOOL" "$TICKETS" || die "cannot protect $SPOOL"
@@ -759,6 +906,7 @@ take_ticket() {  # <label>
   lock_acquire
   while IFS= read -r f; do last=$f; done < <(ticket_files)
   reclaim_dead
+  [ ! -s "$SPOOL/alarms" ] || alarm_sync_locked prune
   n=""
   [ -f "$SPOOL/next" ] && read -r n < "$SPOOL/next"
   if is_uint "$n"; then
@@ -786,6 +934,7 @@ take_ticket() {  # <label>
   T_ENQUEUED=$(date +%s)
   T_SERVED=""
   T_TASK=${FM_TASK_ID:-}
+  T_PROJECT=${2:-}
   T_LABEL=$1
   while :; do
     f=$(printf '%s/%010d' "$TICKETS" "$n")
@@ -800,12 +949,77 @@ take_ticket() {  # <label>
   lock_release
 }
 
+# Caller holds the lock. Appends one alarm line when its key is not already
+# recorded. A path that exists and is not a regular file is left untouched.
+alarm_emit_locked() {
+  local key=$1 line=$2
+  if [ -e "$SPOOL/alarms" ] && [ ! -f "$SPOOL/alarms" ]; then
+    return 1
+  fi
+  if [ -f "$SPOOL/alarms" ] && grep -qF -- "$key " "$SPOOL/alarms"; then
+    return 0
+  fi
+  (umask 077; printf '%s\n' "$line" >> "$SPOOL/alarms") 2>/dev/null || return 1
+  printf '%s\n' "$line" >&2
+}
+
+alarm_sync_locked() {
+  local mode=$1 f now age num serving=0 old=0 waiting=0
+  local active=" " saturated=0 line kept="" changed=0 tmp
+  now=$(date +%s) || return 1
+  while IFS= read -r f; do
+    ticket_read "$f" || continue
+    ticket_alive || continue
+    if [ -z "$T_SERVED" ]; then
+      waiting=$((waiting + 1))
+      continue
+    fi
+    serving=$((serving + 1))
+    is_uint "$T_SERVED" || continue
+    age=$((now - T_SERVED))
+    num=$((10#${f##*/}))
+    if [ "$age" -gt "$LONG_HOLDER_SECS" ]; then
+      active="$active$num "
+      [ "$mode" = prune ] || alarm_emit_locked "long-holder ticket=$num" "fm-test-queue: alarm long-holder ticket=$num age=$age"
+    fi
+    if [ "$age" -gt "$SATURATED_SECS" ]; then
+      old=$((old + 1))
+    fi
+  done < <(ticket_files)
+  if [ "$serving" -eq "$SLOTS" ] && [ "$old" -eq "$serving" ] && [ "$waiting" -ge 1 ]; then
+    saturated=1
+    [ "$mode" = prune ] || alarm_emit_locked "saturated" "fm-test-queue: alarm saturated slots=$SLOTS waiting=$waiting"
+  fi
+  [ -f "$SPOOL/alarms" ] && [ -s "$SPOOL/alarms" ] || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      "fm-test-queue: alarm long-holder ticket="*)
+        num=${line#*ticket=}
+        [[ "$active" == *" ${num%% *} "* ]] || { changed=1; continue; } ;;
+      "fm-test-queue: alarm saturated "*)
+        [ "$saturated" = 1 ] || { changed=1; continue; } ;;
+      *) changed=1; continue ;;
+    esac
+    kept="$kept$line"$'\n'
+  done < "$SPOOL/alarms"
+  [ "$changed" = 1 ] || return 0
+  tmp=$(mktemp "$SPOOL/.alarms.XXXXXXXX") || return 1
+  if ! printf '%s' "$kept" > "$tmp" || ! mv -f "$tmp" "$SPOOL/alarms"; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
 # Under the lock: decide whether this ticket may be served now. Sets the
 # reason it must wait (empty when admitted) and the position, and for the
 # record the class of that reason and the load reading, when one was taken.
 WAIT_REASON="" POSITION=0 WANT_REMOTE=0 OFFLOAD_LISTED=0 CHECK_REASON=none CHECK_LOAD=""
 admission_check() {
   local f serving=0 head="" pos=0 load=""
+  local sole_project="" sole_same=1 capped_project=""
+  local other_waiting=0 eligible_head="" my_project=""
+  local wcount=0 i=0
+  local -a waiting_files waiting_projects
   POSITION=0
   WANT_REMOTE=0
   CHECK_LOAD=""
@@ -813,20 +1027,62 @@ admission_check() {
     ticket_read "$f" || continue
     if [ -n "$T_SERVED" ]; then
       serving=$((serving + 1))
+      if [ "$serving" -eq 1 ]; then
+        sole_project=$T_PROJECT
+        [ -n "$sole_project" ] || sole_same=0
+      elif [ "$sole_same" = 1 ] && [ "$T_PROJECT" != "$sole_project" ]; then
+        sole_same=0
+      fi
     else
       pos=$((pos + 1))
       [ -n "$head" ] || head=$f
-      [ "$f" = "$MY_TICKET" ] && POSITION=$pos
+      waiting_files[wcount]=$f
+      waiting_projects[wcount]=$T_PROJECT
+      wcount=$((wcount + 1))
+      if [ "$f" = "$MY_TICKET" ]; then
+        POSITION=$pos
+        my_project=$T_PROJECT
+      fi
     fi
   done < <(ticket_files)
-  if [ "$head" != "$MY_TICKET" ]; then
+  # Fair share: when SLOTS > 1 and a free slot exists, one known project holding
+  # SLOTS - 1 slots cannot take the last slot while a ticket from a different
+  # project is waiting. The oldest waiting ticket from another project is
+  # admitted instead; when no other project waits, all slots remain available.
+  if [ "$SLOTS" -gt 1 ] && [ "$serving" -eq $((SLOTS - 1)) ] && [ "$sole_same" = 1 ] && [ -n "$sole_project" ]; then
+    i=0
+    while [ "$i" -lt "$wcount" ]; do
+      if [ "${waiting_projects[$i]}" != "$sole_project" ]; then
+        other_waiting=1
+        eligible_head=${waiting_files[$i]}
+        break
+      fi
+      i=$((i + 1))
+    done
+    if [ "$other_waiting" = 1 ]; then
+      capped_project=$sole_project
+    fi
+  fi
+  [ -n "$eligible_head" ] || eligible_head=$head
+
+  if [ "$serving" -ge "$SLOTS" ]; then
+    if [ "$head" != "$MY_TICKET" ]; then
+      WAIT_REASON="waiting behind $((POSITION - 1)) earlier ticket(s)"
+      # A check that did not find its own ticket observed no line, so the last
+      # reason it did observe stands.
+      [ "$POSITION" = 0 ] || CHECK_REASON=line
+    else
+      WAIT_REASON="all $SLOTS slot(s) busy"
+      CHECK_REASON=slots
+    fi
+  elif [ -n "$capped_project" ] && [ "$my_project" = "$capped_project" ] && [ "$POSITION" -gt 0 ]; then
+    WAIT_REASON="fair share: this project holds $serving of $SLOTS slot(s) while another project waits"
+    CHECK_REASON=fair_share
+  elif [ "$eligible_head" != "$MY_TICKET" ]; then
     WAIT_REASON="waiting behind $((POSITION - 1)) earlier ticket(s)"
     # A check that did not find its own ticket observed no line, so the last
     # reason it did observe stands.
     [ "$POSITION" = 0 ] || CHECK_REASON=line
-  elif [ "$serving" -ge "$SLOTS" ]; then
-    WAIT_REASON="all $SLOTS slot(s) busy"
-    CHECK_REASON=slots
   else
     load=$(load1) || load=""
     CHECK_LOAD=$load
@@ -839,6 +1095,7 @@ admission_check() {
     if [ "$serving" -ge 1 ] && [ -z "$REMOTE_HOST" ] && [ -n "$load" ] && ! awk -v l="$load" -v c="$LOAD_CEILING" 'BEGIN { exit !(l + 0 < c + 0) }'; then
       WAIT_REASON="load $load is not below $LOAD_CEILING"
       CHECK_REASON=load
+      alarm_sync_locked "$CHECK_REASON"
       return
     fi
     if [ -z "$load" ]; then
@@ -847,6 +1104,7 @@ admission_check() {
     WAIT_REASON=""
     CHECK_REASON=none
   fi
+  alarm_sync_locked "$CHECK_REASON"
 }
 
 command_exec() {
@@ -859,15 +1117,15 @@ command_exec() {
 }
 
 # Leave the line from the admission loop, lock held, once the wait limit has
-# passed: the command never runs and run exits 125.
+# passed: the command never runs and run exits 125. Cleanup removes the ticket
+# before this same hold is released.
 leave_unserved() {  # <ticket number> <max wait>
-  lock_release
   echo "fm-test-queue: ticket $1 waited ${2}s (--max-wait-secs) without being served (position $POSITION: ${WAIT_REASON:-a slot had just freed}); leaving the line without running the command" >&2
   finish 125
 }
 
 cmd_run() {
-  local label="" n last="" remote_retry=0 now max_wait=1200 wait_started
+  local label="" n last="" remote_retry=0 now max_wait=1200 wait_started RUN_PROJECT
   while [ $# -gt 0 ]; do
     case "$1" in
       --label) [ $# -ge 2 ] || usage; label=$2; shift 2 ;;
@@ -889,6 +1147,14 @@ cmd_run() {
     command_exec "$@"
   fi
 
+  if [ "${FM_TEST_QUEUE_REMOTE_DISABLE:-}" = 1 ] && [ "${FM_TEST_QUEUE_REMOTE_PROJECT:-}" ] &&
+    [ "$SCRIPT_DIR" -ef "${FM_HOME:-}/../queue" ]; then
+    RUN_PROJECT=$FM_TEST_QUEUE_REMOTE_PROJECT
+  else
+    RUN_PROJECT=$(detect_project) || RUN_PROJECT=""
+  fi
+  unset FM_TEST_QUEUE_REMOTE_PROJECT
+
   [ -n "$label" ] || label="$*"
   label=$(printf '%s' "$label" | tr '\n\r' '  ')
   record_text "${FM_TASK_ID:-}"
@@ -906,7 +1172,7 @@ cmd_run() {
     OFFLOAD_LISTED=1
   fi
 
-  take_ticket "$label"
+  take_ticket "$label" "$RUN_PROJECT"
   n=$MY_NUMBER
   # The wait is timed with the shell's own clock: a failed fork cannot empty it.
   # SECONDS counts whole seconds, so a difference of max_wait can come from
@@ -995,24 +1261,33 @@ cmd_status() {
   load_config
   now=$(date +%s)
   load=$(load1) || load=unknown
-  if [ -d "$TICKETS" ]; then
-    while IFS= read -r f; do
-      ticket_read "$f" || continue
-      if ! ticket_alive; then
-        stale=$((stale + 1))
-        continue
-      fi
-      if [ -n "$T_SERVED" ]; then
-        serving=$((serving + 1))
-        age=$(human_age $((now - T_SERVED)))
-        lines_s="${lines_s}serving ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} label=$T_LABEL"$'\n'
-      else
-        waiting=$((waiting + 1))
-        pos=$((pos + 1))
-        age=$(human_age $((now - ${T_ENQUEUED:-$now})))
-        lines_w="${lines_w}waiting position=$pos ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} label=$T_LABEL"$'\n'
-      fi
-    done < <(ticket_files)
+  if [ -d "$SPOOL" ]; then
+    if [ -d "$TICKETS" ]; then
+      while IFS= read -r f; do
+        ticket_read "$f" || continue
+        if ! ticket_alive; then
+          stale=$((stale + 1))
+          continue
+        fi
+        if [ -n "$T_SERVED" ]; then
+          serving=$((serving + 1))
+          age=$(human_age $((now - T_SERVED)))
+          lines_s="${lines_s}serving ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} label=$T_LABEL"$'\n'
+        else
+          waiting=$((waiting + 1))
+          pos=$((pos + 1))
+          age=$(human_age $((now - ${T_ENQUEUED:-$now})))
+          lines_w="${lines_w}waiting position=$pos ticket=$((10#${f##*/})) pid=$T_PID age=$age task=${T_TASK:--} label=$T_LABEL"$'\n'
+        fi
+      done < <(ticket_files)
+    fi
+    # Reconcile alarms under one nonblocking attempt. Stdout stays the summary
+    # and the tickets; a newly recorded line still goes to stderr.
+    (
+      trap lock_cleanup EXIT
+      lock_acquire "$$" nowait 2>/dev/null || exit 0
+      alarm_sync_locked status
+    ) >/dev/null
   fi
   echo "test-queue: slots=$SLOTS load_ceiling=$LOAD_CEILING load1=$load serving=$serving waiting=$waiting stale=$stale spool=$SPOOL"
   printf '%s%s' "$lines_s" "$lines_w"

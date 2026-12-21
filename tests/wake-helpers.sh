@@ -66,6 +66,12 @@ watch_window_key() {  # <window> [<watcher>]
     bash -c '. "$1"; window_key "$2"' _ "$2" "$1"
 }
 
+# Whether the PATH bash, which runs bin/ scripts, naps without a child process.
+path_bash_naps_builtin() {
+  # shellcheck disable=SC2016 # expanded by the probed bash
+  bash -c '[ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }'
+}
+
 make_case() {
   local name=$1 dir fakebin
   dir="$TMP_ROOT/$name"

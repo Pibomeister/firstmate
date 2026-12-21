@@ -1051,7 +1051,16 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
 }
 
 fm_backend_meta_for_window() {  # <target> <state-dir>
-  local target=$1 state=$2 meta line window terminal thread
+  local __fbmw_meta=''
+  fm_backend_meta_for_window_into __fbmw_meta "$@" || return 1
+  printf '%s' "$__fbmw_meta"
+}
+
+# fm_backend_meta_for_window_into <out-var> <target> <state-dir>: the same
+# metadata path assigned to <out-var> (empty and status 1 when none matches).
+fm_backend_meta_for_window_into() {  # <out-var> <target> <state-dir>
+  local __fbmw_out=$1 target=$2 state=$3 meta line window terminal thread
+  printf -v "$__fbmw_out" '%s' ''
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
     window=''
@@ -1068,7 +1077,7 @@ fm_backend_meta_for_window() {  # <target> <state-dir>
     fi
     [ -n "$terminal" ] || terminal=$thread
     { [ -n "$window" ] && [ "$window" = "$target" ]; } || { [ -n "$terminal" ] && [ "$terminal" = "$target" ]; } || continue
-    printf '%s' "$meta"
+    printf -v "$__fbmw_out" '%s' "$meta"
     return 0
   done
   return 1
@@ -1438,6 +1447,30 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
   return "$rc"
 }
 
+fm_backend_primary_harness() {
+  local state=$1 backend=$2 target=$3 record=$1/.lock-session pid verdict
+  [ "$backend" = herdr ] || return 1
+  [ -f "$record" ] && [ ! -L "$record" ] && [ -f "$state/.lock" ] && [ ! -L "$state/.lock" ] || return 1
+  [ "$(fm_meta_get "$record" backend)" = "$backend" ] && [ "$(fm_meta_get "$record" terminal)" = "$target" ] || return 1
+  [ -n "$(fm_meta_get "$record" anchor_start)" ] || return 1
+  pid=$(fm_meta_get "$record" anchor_pid)
+  fm_backend_source herdr || return 1
+  fm_session_lock_anchor_instance_matches "$state" || return 1
+  verdict=$("$FM_BACKEND_LIB_DIR/fm-harness.sh" process "$pid" 2>/dev/null) || return 1
+  printf '%s' "${verdict##* }"
+}
+
+fm_backend_muse_admission_recover() {
+  local identity
+  [ "$1" = herdr ] || return 1
+  fm_backend_source herdr || return 2
+  identity=$(fm_backend_herdr_composer_identity "$2") || identity=''
+  case "${identity%%$'\t'*}" in
+    muse|'') fm_backend_herdr_muse_admission_recover "$2" "$3" "${4:-}" ;;
+    *) return 2 ;;
+  esac
+}
+
 # fm_backend_kill: remove the task's session endpoint. An already-gone target
 # is NOT an error and returns 0 silently, so ordinary cleanup of an
 # already-exited session stays quiet. A nonzero return means the close could
@@ -1763,6 +1796,88 @@ fm_backend_agent_alive() {  # <backend> <target>
     alive) printf 'alive' ;;
     dead|missing) printf 'dead' ;;
     *) printf 'unknown' ;;
+  esac
+}
+
+fm_backend_windowless_tmux_record() (
+  local meta=$1 id=$2 be keys='^terminal=' shape rc=0
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
+  case "$(grep -c '^window=' "$meta"):$(fm_meta_get "$meta" window)" in
+    0:|1:) ;;
+    *) return 1 ;;
+  esac
+  case "$(grep -c '^backend=' "$meta"):$(fm_meta_get "$meta" backend)" in
+    0:|1:tmux) ;;
+    *) return 1 ;;
+  esac
+  case "$(grep -c '^spawn_gen=' "$meta"):$(fm_meta_get "$meta" spawn_gen)" in
+    0:|1:legacy-?*) ;;
+    *) return 1 ;;
+  esac
+  for be in $FM_BACKEND_KNOWN; do
+    keys="$keys|^${be}_"
+  done
+  LC_ALL=C grep -Eq "$keys" "$meta" || rc=$?
+  [ "$rc" = 1 ] || return 1
+  shape=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-endpoint-shape.XXXXXX") || return 1
+  rc=0
+  awk '!/^window=/' "$meta" > "$shape" && printf 'window=leftover:fm-%s\n' "$id" >> "$shape" &&
+    fm_backend_validate_task_endpoint "$shape" "$id" 2>/dev/null || rc=1
+  rm -f "$shape"
+  return "$rc"
+)
+
+# fm_backend_endpoint_liveness: read-only three-state endpoint liveness for
+# concurrency-cap accounting:
+#   live    - the backend proved the recorded endpoint is live.
+#   dead    - the backend proved the recorded endpoint is dead or missing.
+#   unknown - liveness could not be read (backend error, unreadable/ambiguous
+#             state, missing CLI, or an adapter that cannot distinguish absence
+#             from a read error).
+# Callers that enforce a concurrency cap count `live` and `unknown` (fail-safe)
+# and exclude only `dead`. Never starts a server or modifies runtime state.
+fm_backend_endpoint_liveness() {
+  local backend=${1:-} target=${2:-} expected_label=${3:-}
+  [ -n "$backend" ] && [ -n "$target" ] || { printf 'unknown'; return 0; }
+  fm_backend_source "$backend" >/dev/null 2>&1 || { printf 'unknown'; return 0; }
+  case "$backend" in
+    tmux|herdr|rex|t3code|tern|hc|orca)
+      local verdict recorded meta=${4:-}
+      case "$backend" in
+        tmux) verdict=$(fm_backend_tmux_record_state "$meta" "$target" 2>/dev/null) || verdict=unknown ;;
+        orca) verdict=$(fm_backend_orca_agent_state "$target" 2>/dev/null) ;;
+        *) verdict=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null) ;;
+      esac
+      case "$backend:$verdict" in
+        rex:alive|rex:dead|rex:missing)
+          if ! recorded=$(fm_backend_meta_exact_value "$meta" rex_server) ||
+             [ "$recorded" != "$(fm_backend_rex_server_endpoint --autostart=false)" ]; then
+            verdict=unknown
+          fi
+          ;;
+      esac
+      case "$verdict" in
+        alive) printf 'live' ;;
+        dead|missing) printf 'dead' ;;
+        *) printf 'unknown' ;;
+      esac
+      ;;
+    zellij|cmux|paseo)
+      local rc=0
+      if [ "$backend" = cmux ]; then
+        fm_backend_cmux_target_ready "$target" "$expected_label" --all-windows >/dev/null 2>&1 || rc=$?
+      else
+        fm_backend_target_exists "$backend" "$target" "$expected_label" >/dev/null 2>&1 || rc=$?
+      fi
+      case "$rc" in
+        0) printf 'live' ;;
+        1) printf 'dead' ;;
+        *) printf 'unknown' ;;
+      esac
+      ;;
+    *)
+      printf 'unknown'
+      ;;
   esac
 }
 

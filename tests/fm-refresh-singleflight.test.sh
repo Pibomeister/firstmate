@@ -177,6 +177,9 @@ SH
 
 test_snapshot_entrypoint_shares_only_overlapping_results() {
   local fixture_home="$TMP_ROOT/observer" mirror="$TMP_ROOT/observer-code" first second i id
+  # Keep all 217 rows fresh across the two passes even on a loaded host.
+  # Expiry and detached refresh have their own bounded-window test.
+  local -x FM_SNAPSHOT_REUSE_SECS=600 FM_SNAPSHOT_REUSE_MAX_SECS=600
   make_flight_home "$fixture_home"
   mirror_bin "$mirror"
   rm "$mirror/bin/fm-crew-state.sh"
@@ -209,9 +212,368 @@ SH
   cmp "$fixture_home/first.json" "$fixture_home/second.json" || fail "overlapping readers did not receive the same complete observation"
   printf 'needs-decision [key=later]: a later observation\n' >> "$fixture_home/state/task.status"
   FM_HOME="$fixture_home" "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/later.json" || fail "later snapshot failed"
-  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 434 ] || fail "a later independent snapshot reused a stale observation"
+  # Only the task whose status changed is observed again; the 216 unchanged
+  # tasks reuse their recent observation.
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 218 ] || fail "a later snapshot did not observe exactly the changed task again"
   jq -e '.tasks[0].hints.open_decisions | any(.key == "later")' "$fixture_home/later.json" >/dev/null || fail "later status change was hidden"
-  pass "snapshot overlap shares one observation, while later callers observe changes"
+  [ "$(jq -r '.tasks[] | select(.id == "z-history-001") | .current_state.observed_at' "$fixture_home/later.json")" \
+    = "$(jq -r '.tasks[] | select(.id == "z-history-001") | .current_state.observed_at' "$fixture_home/first.json")" ] \
+    || fail "a reused observation did not keep the time it was read"
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=0 "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/off.json" || fail "reuse-off snapshot failed"
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 435 ] || fail "FM_SNAPSHOT_REUSE_SECS=0 did not observe every task again"
+  pass "snapshot overlap shares one observation, later callers observe only changed tasks, and reuse can be turned off"
+}
+
+# The heartbeat ledger (--json) and the home-summary refresh
+# (--secondmate-home-summary) both follow every status signal; the second mode
+# must reuse the first mode's task observations rather than probe again, and an
+# observation that hit its bound, an unknown state, or an endpoint probe that hit
+# its bound is never kept for reuse.
+test_snapshot_modes_reuse_task_observations() {
+  local fixture_home="$TMP_ROOT/mode-reuse" mirror="$TMP_ROOT/mode-reuse-code"
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_HOME/entries"
+[ "$1" != slow ] || sleep 5
+if [ "$1" = unread ]; then
+  printf 'state: unknown · source: run-step · run inventory unavailable\n'
+  exit 0
+fi
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  mkdir -p "$fixture_home/fakebin"
+  # The pane list and every endpoint probe outlast their bound.
+  printf '#!/usr/bin/env bash\nsleep 5\nexit 1\n' > "$fixture_home/fakebin/tmux"
+  chmod +x "$fixture_home/fakebin/tmux"
+  for id in alpha beta slow unread probe; do
+    printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/$id.meta"
+    printf 'paused: fixture pause\n' > "$fixture_home/state/$id.status"
+  done
+  printf 'kind=scout\nproject=fixture\nbackend=tmux\nwindow=fm:fm-probe\n' > "$fixture_home/state/probe.meta"
+  PATH="$fixture_home/fakebin:$PATH" FM_HOME="$fixture_home" FM_SNAPSHOT_CREW_STATE_TIMEOUT=1 FM_SNAPSHOT_ENDPOINT_TIMEOUT=1 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/fleet.json" || fail "fleet-mode snapshot failed"
+  jq -e '(.tasks[] | select(.id == "slow") | .current_state.state) == "unknown"' "$fixture_home/fleet.json" >/dev/null \
+    || fail "the bounded read did not report unknown"
+  jq -e '(.tasks[] | select(.id == "probe") | .endpoint.exists) == null' "$fixture_home/fleet.json" >/dev/null \
+    || fail "the bounded endpoint probe did not report unknown"
+  : > "$fixture_home/entries"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fixture_home/fakebin/tmux"
+  PATH="$fixture_home/fakebin:$PATH" FM_HOME="$fixture_home" FM_SNAPSHOT_CREW_STATE_TIMEOUT=1 FM_SNAPSHOT_ENDPOINT_TIMEOUT=1 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --secondmate-home-summary > "$fixture_home/summary.json" \
+    || fail "summary-mode snapshot failed"
+  jq -e '.schema == "fm-secondmate-home-summary.v1"' "$fixture_home/summary.json" >/dev/null || fail "summary mode returned another document"
+  [ "$(sort "$fixture_home/entries" | tr '\n' ' ')" = "probe slow unread " ] \
+    || fail "the summary pass re-observed unchanged tasks or reused an incomplete read: $(tr '\n' ' ' < "$fixture_home/entries")"
+  jq -e '(.endpoints[] | select(.id == "probe") | .endpoint.exists) == false' "$fixture_home/summary.json" >/dev/null \
+    || fail "an endpoint probe that hit its bound was served again instead of probed"
+  pass "a second output mode reuses the first mode's task observations, except an incomplete or unknown read"
+}
+
+# An endpoint probe that ends with status 0 but prints nothing - how a probe
+# killed at its bound can come back on some hosts - is incomplete too: the
+# pass reports the endpoint as unknown and keeps no observation, so the next
+# pass probes again.
+test_snapshot_empty_endpoint_probe_is_not_reused() {
+  local fixture_home="$TMP_ROOT/empty-probe" mirror="$TMP_ROOT/empty-probe-code" entry
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh" "$mirror/bin/backends"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_HOME/entries"
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  mkdir -p "$mirror/bin/backends"
+  for entry in "$ROOT"/bin/backends/*; do ln -s "$entry" "$mirror/bin/backends/${entry##*/}"; done
+  rm "$mirror/bin/backends/tmux.sh"
+  cat > "$mirror/bin/backends/tmux.sh" <<SH
+. "$ROOT/bin/backends/tmux.sh"
+if [ -e "\$FM_HOME/empty-probe" ]; then
+  fm_backend_tmux_target_exists() { exit 0; }
+fi
+SH
+  mkdir -p "$fixture_home/fakebin"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fixture_home/fakebin/tmux"
+  chmod +x "$fixture_home/fakebin/tmux"
+  printf 'kind=scout\nproject=fixture\nbackend=tmux\nwindow=fm:fm-probe\n' > "$fixture_home/state/probe.meta"
+  printf 'paused: fixture pause\n' > "$fixture_home/state/probe.status"
+  : > "$fixture_home/empty-probe"
+  PATH="$fixture_home/fakebin:$PATH" FM_HOME="$fixture_home" \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/first.json" || fail "empty-probe snapshot failed"
+  jq -e '(.tasks[] | select(.id == "probe") | .endpoint.exists) == null' "$fixture_home/first.json" >/dev/null \
+    || fail "an endpoint probe that printed nothing did not report unknown"
+  [ ! -e "$fixture_home/state/.fleet-observation-cache/probe.obs" ] \
+    || fail "an endpoint probe that printed nothing was kept for reuse"
+  rm "$fixture_home/empty-probe"
+  : > "$fixture_home/entries"
+  PATH="$fixture_home/fakebin:$PATH" FM_HOME="$fixture_home" \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/second.json" || fail "follow-up snapshot failed"
+  [ "$(cat "$fixture_home/entries")" = probe ] || fail "the pass after an empty probe reused its observation"
+  jq -e '(.tasks[] | select(.id == "probe") | .endpoint.exists) == false' "$fixture_home/second.json" >/dev/null \
+    || fail "the pass after an empty probe did not probe the endpoint again"
+  pass "an endpoint probe that exits cleanly with no answer is reported unknown and never reused"
+}
+
+test_snapshot_refresh_respects_newer_observations() {
+  local fixture_home="$TMP_ROOT/refresh-race" mirror="$TMP_ROOT/refresh-race-code" id i=0
+  local cache="$fixture_home/state/.fleet-observation-cache"
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_HOME/entries"
+if [ "${SLOW_REFRESH:-}" = 1 ]; then
+  echo started > "$FM_HOME/$1.started"
+  while [ ! -e "$FM_HOME/release" ]; do sleep 0.05; done
+  if [ "$1" = failed ]; then
+    printf 'state: unknown · source: backend · gone\n'
+    exit 0
+  fi
+fi
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  for id in failed succeeded; do
+    printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/$id.meta"
+  done
+  FM_HOME="$fixture_home" "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "initial snapshot failed"
+  sleep 2
+  SLOW_REFRESH=1 FM_HOME="$fixture_home" FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=2 FM_SNAPSHOT_REUSE_SECS=1 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "stale snapshot failed"
+  for id in failed succeeded; do
+    wait_for_entry "$fixture_home/$id.started"
+    printf 'paused: newer evidence\n' > "$fixture_home/state/$id.status"
+  done
+  FM_HOME="$fixture_home" "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "newer snapshot failed"
+  : > "$fixture_home/release"
+  while { [ -e "$cache/.revalidate.lock" ] || [ -L "$cache/.revalidate.lock" ]; } && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+  [ ! -e "$cache/.revalidate.lock" ] && [ ! -L "$cache/.revalidate.lock" ] || fail "refresh did not finish"
+  : > "$fixture_home/entries"
+  FM_HOME="$fixture_home" "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "follow-up snapshot failed"
+  [ ! -s "$fixture_home/entries" ] || fail "an older refresh displaced newer observations for $(cat "$fixture_home/entries")"
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=0 "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "live bypass failed"
+  : > "$fixture_home/entries"
+  FM_HOME="$fixture_home" "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "post-bypass snapshot failed"
+  [ "$(sort "$fixture_home/entries" | tr '\n' ' ')" = "failed succeeded " ] || fail "a bypass left earlier evidence reusable"
+  pass "neither successful nor failed refreshes displace newer observations"
+}
+
+# Past the fresh window and inside the hard bound, an unchanged task's
+# observation is served at once (labelled stale) while one detached refresh
+# replaces it; past the hard bound it is observed again inline.
+test_snapshot_stale_observation_is_served_while_revalidating() {
+  local fixture_home="$TMP_ROOT/stale-reuse" mirror="$TMP_ROOT/stale-reuse-code" i=0
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_HOME/entries"
+if [ -f "$FM_HOME/answer" ]; then cat "$FM_HOME/answer"; exit 0; fi
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/task.meta"
+  printf 'paused: fixture pause\n' > "$fixture_home/state/task.status"
+  "$ROOT/bin/fm-busy-event.sh" arm "$fixture_home/state" task >/dev/null || fail "could not arm busy state"
+  "$ROOT/bin/fm-busy-event.sh" apply "$fixture_home/state" task idle --current-gen --source claude-hook --event stop \
+    || fail "could not publish idle state"
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=60 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/first.json" || fail "first snapshot failed"
+  sleep 3
+  printf 'state: working · source: backend · resumed during refresh\n' > "$fixture_home/answer"
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=60 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/stale.json" || fail "stale-window snapshot failed"
+  jq -e '.tasks[0].current_state.freshness == "stale"' "$fixture_home/stale.json" >/dev/null \
+    || fail "an observation past the fresh window was not served as stale"
+  [ "$(jq -r '.tasks[0].current_state.observed_at' "$fixture_home/stale.json")" = "$(jq -r '.tasks[0].current_state.observed_at' "$fixture_home/first.json")" ] \
+    || fail "a stale observation did not keep its original observation time"
+  while [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" -lt 2 ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 2 ] || fail "serving a stale observation did not start exactly one refresh"
+  i=0
+  while { [ -e "$fixture_home/state/.fleet-observation-cache/.revalidate.lock" ] || [ -L "$fixture_home/state/.fleet-observation-cache/.revalidate.lock" ]; } && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(ls -A "$fixture_home/state/.fleet-observation-cache")" = task.obs ] || fail "the detached refresh left its lock behind"
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=30 FM_SNAPSHOT_REUSE_MAX_SECS=60 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/after.json" || fail "post-refresh snapshot failed"
+  jq -e --slurpfile refresh "$fixture_home/stale.json" '
+    .tasks[0] | .current_state.freshness == "fresh"
+      and .current_state.state == "working"
+      and .current_state.observed_at == $refresh[0].generated
+      and .endpoint.observed_at == $refresh[0].generated
+  ' "$fixture_home/after.json" >/dev/null || fail "the refreshed answer and observation time were not reused"
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 2 ] || fail "the pass after the refresh observed the task again"
+  "$ROOT/bin/fm-busy-event.sh" apply "$fixture_home/state" task busy --current-gen --source claude-hook --event user-prompt-submit \
+    || fail "could not publish busy state"
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=600 "$mirror/bin/fm-fleet-snapshot.sh" --json >/dev/null || fail "busy snapshot failed"
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 3 ] || fail "a busy-state change without a status line reused the old reading"
+  sleep 2
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=1 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/expired.json" || fail "expired snapshot failed"
+  jq -e '.tasks[0].current_state.freshness == "fresh"' "$fixture_home/expired.json" >/dev/null \
+    || fail "an observation past the hard bound was served instead of observed again"
+  # The window closes without a new status line: the refresh reads unknown,
+  # which is not kept, and the older working observation is dropped with it.
+  printf 'state: unknown · source: backend · backend target gone\n' > "$fixture_home/answer"
+  sleep 2
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=60 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "contradicted stale snapshot failed"
+  i=0
+  while [ -e "$fixture_home/state/.fleet-observation-cache/task.obs" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ ! -e "$fixture_home/state/.fleet-observation-cache/task.obs" ] || fail "a refresh that read unknown kept the older observation"
+  FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=60 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/gone.json" || fail "post-contradiction snapshot failed"
+  jq -e '.tasks[0].current_state.state == "unknown"' "$fixture_home/gone.json" >/dev/null \
+    || fail "an older observation a refresh contradicted was still served"
+  rm -f "$fixture_home/answer"
+  : > "$fixture_home/state/.fleet-observation-cache/.obs.killed"
+  touch -t 202001010000 "$fixture_home/state/.fleet-observation-cache/.obs.killed"
+  printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/next.meta"
+  rm "$fixture_home/state/task.meta" "$fixture_home/state/task.status"
+  FM_HOME="$fixture_home" "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "snapshot after a finished task failed"
+  [ "$(ls -A "$fixture_home/state/.fleet-observation-cache")" = next.obs ] \
+    || fail "the observation cache kept files of a finished task or a killed writer"
+  pass "a stale observation is served once while one refresh replaces it, never past the hard bound, and finished tasks leave no cache files"
+}
+
+# Local reads fan out to the host's CPU count (never below 2, and past the old
+# fixed 16), and host load average never narrows them; an explicit
+# FM_SNAPSHOT_LOCAL_READ_CONCURRENCY still wins. The detached refresh of stale
+# observations keeps the same limit, however many tasks go stale together.
+test_snapshot_read_fanout_follows_host_load() {
+  local fixture_home="$TMP_ROOT/fanout" mirror="$TMP_ROOT/fanout-code" id peak
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+mkdir -p "$FM_HOME/running"
+: > "$FM_HOME/running/$1"
+ls "$FM_HOME/running" | wc -l | tr -d ' ' >> "$FM_HOME/widths"
+if [ -n "${FM_TEST_BARRIER:-}" ]; then
+  i=0
+  while [ "$(ls "$FM_HOME/running" | wc -l)" -lt "$FM_TEST_BARRIER" ] && [ "$i" -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+  ls "$FM_HOME/running" | wc -l | tr -d ' ' >> "$FM_HOME/widths"
+else
+  sleep 0.6
+fi
+printf '%s\n' "$1" >> "$FM_HOME/entries"
+rm -f "$FM_HOME/running/$1"
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  for id in t1 t2 t3 t4 t5 t6 t7 t8; do
+    printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/$id.meta"
+  done
+  printf '0.5\n' > "$fixture_home/calm"
+  printf '100\n' > "$fixture_home/busy"
+  fanout_peak() {  # <load-file> <cpus> [explicit]
+    rm -f "$fixture_home/widths"
+    env FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=0 FM_LOAD_CPUS="$2" FM_LOAD_FILE="$1" \
+      ${3:+"FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=$3"} \
+      "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "fan-out snapshot failed"
+    sort -n "$fixture_home/widths" | tail -1
+  }
+  peak=$(fanout_peak "$fixture_home/calm" 4)
+  [ "$peak" -ge 3 ] && [ "$peak" -le 4 ] || fail "a calm 4-CPU host read $peak tasks at once, not up to 4"
+  peak=$(fanout_peak "$fixture_home/busy" 4)
+  [ "$peak" -ge 3 ] && [ "$peak" -le 4 ] || fail "a loaded 4-CPU host read $peak tasks at once; load must not narrow the fan-out"
+  peak=$(fanout_peak "$fixture_home/calm" 1)
+  [ "$peak" = 2 ] || fail "a 1-CPU host read $peak tasks at once, not the floor of 2"
+  peak=$(fanout_peak "$fixture_home/busy" 4 1)
+  [ "$peak" = 1 ] || fail "an explicit FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=1 read $peak tasks at once"
+  for id in t9 t10 t11 t12 t13 t14 t15 t16 t17 t18 t19 t20; do
+    printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/$id.meta"
+  done
+  # Every task waits until 20 run at once; a cap of 16 would leave them at 16.
+  peak=$(FM_TEST_BARRIER=20 FM_SNAPSHOT_CREW_STATE_TIMEOUT=60 fanout_peak "$fixture_home/calm" 20)
+  [ "$peak" = 20 ] || fail "a 20-CPU host read $peak tasks at once, not 20"
+
+  # All 20 observations go stale together; serving them starts one refresh,
+  # which still reads no more than 2 at a time, and a pass during that refresh
+  # starts no second one.
+  : > "$fixture_home/entries"
+  env FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=600 FM_LOAD_CPUS=4 \
+    FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=2 "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "first reuse snapshot failed"
+  sleep 2
+  rm -f "$fixture_home/widths"
+  : > "$fixture_home/entries"
+  for pass_n in 1 2; do
+    env FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=1 FM_SNAPSHOT_REUSE_MAX_SECS=600 FM_LOAD_CPUS=4 \
+      FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=2 "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/stale-$pass_n.json" \
+      || fail "stale-serving snapshot $pass_n failed"
+  done
+  i=0
+  while [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" -lt 20 ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+  sleep 1
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 20 ] \
+    || fail "the stale observations were read $(wc -l < "$fixture_home/entries" | tr -d ' ') times, not once each by one refresh"
+  peak=$(sort -n "$fixture_home/widths" | tail -1)
+  [ "$peak" -le 2 ] || fail "refreshing 20 stale observations read $peak tasks at once past the limit of 2"
+  pass "snapshot read fan-out follows the host's CPU count, never its load, with an explicit override that also bounds the stale refresh"
+}
+
+# A Codex worker's verdict (fm_busy_codex_native_turn_state) turns on recorded
+# turn starts that never touch its status log, busy record, or turn-ended
+# marker: a typed steer touches only the turn-start marker, and a doorbell adds a
+# steer record. Each must invalidate a stored reading, and so must a change of
+# the status classifier vocabulary, since a "paused" reading taken under one
+# declared-wait verb is wrong for a reader configured with another.
+test_snapshot_reuse_follows_turn_starts_and_classifier_vocabulary() {
+  local fixture_home="$TMP_ROOT/turn-start-reuse" mirror="$TMP_ROOT/turn-start-reuse-code"
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_HOME/entries"
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/codex.meta"
+  printf 'paused: fixture pause\n' > "$fixture_home/state/codex.status"
+  : > "$fixture_home/state/codex.turn-ended"
+  touch -t 202001010000 "$fixture_home/state/codex.turn-ended"
+  turn_start_pass() {
+    FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=600 FM_SNAPSHOT_REUSE_MAX_SECS=600 \
+      "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "turn-start snapshot failed"
+    wc -l < "$fixture_home/entries" | tr -d ' '
+  }
+  : > "$fixture_home/entries"
+  [ "$(turn_start_pass)" = 1 ] || fail "the first pass did not read the task"
+  [ "$(turn_start_pass)" = 1 ] || fail "an unchanged task was read again"
+  # A typed steer: only the turn-start marker appears.
+  : > "$fixture_home/state/codex.turn-start"
+  touch -t 202001010100 "$fixture_home/state/codex.turn-start"
+  [ "$(turn_start_pass)" = 2 ] || fail "a new turn-start marker served the cached paused reading"
+  [ "$(turn_start_pass)" = 2 ] || fail "an unchanged turn-start marker was read again"
+  # A later typed steer touches the same marker again.
+  touch -t 202001010200 "$fixture_home/state/codex.turn-start"
+  [ "$(turn_start_pass)" = 3 ] || fail "a touched turn-start marker served the cached paused reading"
+  # A doorbell steer record and its ladder state.
+  mkdir -p "$fixture_home/state/codex.inbox/handled"
+  printf 'steer\n' > "$fixture_home/state/codex.inbox/0001.msg"
+  [ "$(turn_start_pass)" = 4 ] || fail "a pending steer record served the cached paused reading"
+  : > "$fixture_home/state/codex.inbox/.ring-state"
+  [ "$(turn_start_pass)" = 5 ] || fail "doorbell ladder state served the cached paused reading"
+  mv "$fixture_home/state/codex.inbox/0001.msg" "$fixture_home/state/codex.inbox/handled/0001.msg"
+  [ "$(turn_start_pass)" = 6 ] || fail "a handled steer record served the cached paused reading"
+  [ "$(turn_start_pass)" = 6 ] || fail "unchanged steer records were read again"
+  # Another declared-wait verb, then the default again: each misses.
+  FM_CLASSIFY_PAUSED_VERB=holding FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=600 FM_SNAPSHOT_REUSE_MAX_SECS=600 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "custom-verb snapshot failed"
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 7 ] || fail "a reading taken under the default paused verb was served under another"
+  [ "$(turn_start_pass)" = 8 ] || fail "a reading taken under a custom paused verb was served under the default"
+  # The default spelled out is the same vocabulary as the default left unset.
+  FM_CLASSIFY_PAUSED_VERB=paused FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=600 FM_SNAPSHOT_REUSE_MAX_SECS=600 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "explicit-default snapshot failed"
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 8 ] || fail "the explicit default paused verb missed the unset default's reading"
+  pass "recorded turn starts and the classifier vocabulary each invalidate a stored reading"
 }
 
 test_snapshot_modes_and_failures_remain_independent() {
@@ -247,10 +609,11 @@ SH
   jq -e '.schema == "fm-fleet-snapshot.v1"' "$fixture_home/fleet.json" >/dev/null || fail "fleet mode received another mode's result"
   jq -e '.schema == "fm-secondmate-home-summary.v1"' "$fixture_home/summary.json" >/dev/null || fail "summary mode received another mode's result"
   : > "$fixture_home/entries"
-  FM_HOME="$fixture_home" FM_TEST_FLIGHT_FAIL=1 "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/failed-one" 2>/dev/null &
+  # Live reads, so the failing pair overlaps inside one collection.
+  FM_HOME="$fixture_home" FM_TEST_FLIGHT_FAIL=1 FM_SNAPSHOT_REUSE_SECS=0 "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/failed-one" 2>/dev/null &
   first=$!
   wait_for_entry "$fixture_home/entries"
-  FM_HOME="$fixture_home" FM_TEST_FLIGHT_FAIL=1 "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/failed-two" 2>/dev/null &
+  FM_HOME="$fixture_home" FM_TEST_FLIGHT_FAIL=1 FM_SNAPSHOT_REUSE_SECS=0 "$mirror/bin/fm-fleet-snapshot.sh" --json > "$fixture_home/failed-two" 2>/dev/null &
   second=$!
   wait "$first" || first_rc=$?
   wait "$second" || second_rc=$?
@@ -286,6 +649,47 @@ SH
   [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 2 ] || fail "a changed-input caller shared the obsolete observation"
   jq -e '.tasks[0].hints.open_decisions | any(.key == "changed")' "$fixture_home/second.json" >/dev/null || fail "coalescing hid a decision that predated the second request"
   pass "a status change before an overlapping request forces its own fresh serialized observation"
+}
+
+# A typed steer that lands while a pass is collecting touches only the Codex
+# turn-start marker, and a doorbell adds only a steer record; a reader that
+# arrives after either, or under another captain pattern, must not be served
+# the pass that predates it.
+# shellcheck disable=SC2016  # each change command expands when overlapping_pass evals it
+test_snapshot_turn_start_during_collection_requires_a_fresh_pass() {
+  local fixture_home="$TMP_ROOT/turn-start-flight" mirror="$TMP_ROOT/turn-start-flight-code" first second
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'entry\n' >> "$FM_HOME/entries"
+sleep 1
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/codex.meta"
+  printf 'paused: fixture pause\n' > "$fixture_home/state/codex.status"
+  overlapping_pass() {  # <change-command> [env assignment]
+    : > "$fixture_home/entries"
+    FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=0 "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null &
+    first=$!
+    wait_for_entry "$fixture_home/entries"
+    eval "$1"
+    env ${2:+"$2"} FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=0 "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null &
+    second=$!
+    wait "$first" || fail "the pass before the change failed"
+    wait "$second" || fail "the pass after the change failed"
+    wc -l < "$fixture_home/entries" | tr -d ' '
+  }
+  [ "$(overlapping_pass ':')" = 1 ] || fail "an unchanged overlapping reader did not share the running pass"
+  [ "$(overlapping_pass ': > "$fixture_home/state/codex.turn-start"')" = 2 ] \
+    || fail "a reader after a typed steer shared the pass that predates it"
+  [ "$(overlapping_pass 'mkdir -p "$fixture_home/state/codex.inbox"; printf "steer\n" > "$fixture_home/state/codex.inbox/0001.msg"')" = 2 ] \
+    || fail "a reader after a doorbell steer shared the pass that predates it"
+  [ "$(overlapping_pass ':' 'FM_CAPTAIN_RE=^skipper')" = 2 ] \
+    || fail "a reader under another captain pattern shared the pass taken under the default"
+  pass "a steer or captain-pattern change before an overlapping request forces its own fresh observation"
 }
 
 test_snapshot_preserves_stage_descriptor_and_recovers_dead_owner() {
@@ -551,8 +955,15 @@ else
   test_summary_if_idle_try_does_not_take_the_queue_slot
   test_summary_queued_behind_slow_heartbeat_skips_without_backoff
   test_snapshot_entrypoint_shares_only_overlapping_results
+  test_snapshot_modes_reuse_task_observations
+  test_snapshot_empty_endpoint_probe_is_not_reused
+  test_snapshot_refresh_respects_newer_observations
+  test_snapshot_stale_observation_is_served_while_revalidating
+  test_snapshot_read_fanout_follows_host_load
+  test_snapshot_reuse_follows_turn_starts_and_classifier_vocabulary
   test_snapshot_modes_and_failures_remain_independent
   test_snapshot_change_during_collection_requires_a_fresh_pass
+  test_snapshot_turn_start_during_collection_requires_a_fresh_pass
   test_snapshot_preserves_stage_descriptor_and_recovers_dead_owner
   test_contribution_inventory_does_not_wait_for_worker_probes
   test_snapshot_detached_probe_cannot_hold_output_capture_open
