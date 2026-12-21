@@ -1655,8 +1655,8 @@ EOF
 # as the fourth argument instead: any read failure then returns 3, and a cursor
 # already past <captured-end-offset> also returns 3, so a success is the fold of
 # exactly the first <captured-end-offset> bytes.
-# Passing an <expected-ident> (sixth argument) refuses to read or persist the
-# cursor when the live file's current identity differs (returning 3 under
+# Passing an <expected-ident> (sixth argument) prevents folding new bytes or
+# advancing the cursor if the live file's identity differs (returning 3 under
 # `strict`, or the trusted set otherwise). When <captured-end-offset>,
 # <expected-ident>, and a regular readable <immutable-capture-file> (fifth
 # argument) are supplied with no FM_STATUS_SPAN_READER or FM_STATUS_SIZE_READER

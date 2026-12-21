@@ -1034,12 +1034,11 @@ snapshot_capture_optional() {  # <source> <destination>
 }
 
 # Fold the captured status log's open decisions once per task per snapshot; the
-# crew-state read and composition both consume this one result. The fold reads
-# the live log through the persisted cursor owned by
-# status_open_decisions_incremental, bounded strictly to the captured byte
-# count, so an unchanged log costs no re-fold and a grown one folds only its
-# new lines. The live log is append-only, so when its identity still matches the
-# pre-copy identity, its first captured-size bytes are the capture; anything
+# crew-state read and composition both consume this one result. The fold uses
+# the live log's persisted cursor to read new bytes from the immutable capture.
+# See status_open_decisions_incremental for reader overrides. The live log is
+# append-only, so when its identity still matches the pre-copy identity, its
+# first captured-size bytes are the capture. Anything
 # that cannot prove that (a missing or changed file identity, a capture ending
 # mid-line, a kind mismatch, a cursor past the capture, or any read failure)
 # re-folds the capture itself. No capture means no fold file, and consumers fold
