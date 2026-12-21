@@ -949,11 +949,12 @@ case "${1:-} ${2:-}" in
       printf '{"ok":false,"error":{"code":"selector_not_found","message":"selector not found"}}\n'
       exit 1
     fi
-    printf '{"ok":true,"result":{"worktree":{"id":"wt-task-x1::/orca/wt-task-x1","path":"%s"}}}\n' "${FM_ORCA_RECORDED_PATH:?}" ;;
+    printf '{"ok":true,"result":{"worktree":{"id":"wt-task-x1::/orca/wt-task-x1","isMainWorktree":false,"isPinned":false,"isBare":false,"path":"%s"}}}\n' "${FM_ORCA_RECORDED_PATH:?}" ;;
   "environment list") printf '{"ok":true,"result":{"environments":[]}}\n' ;;
   "terminal list") printf '{"ok":true,"result":{"terminals":[]}}\n' ;;
+  "diagnostics memory") printf '{"ok":true,"result":{"worktrees":[]}}\n' ;;
   "terminal show")
-    printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","ptyId":"","worktreePath":"%s","exitCause":{"kind":"exited"}}}}\n' "$4" "${FM_ORCA_RECORDED_PATH:?}" ;;
+    printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","ptyId":"closed","worktreePath":"%s","exitCause":{"kind":"exited"}}}}\n' "$4" "${FM_ORCA_RECORDED_PATH:?}" ;;
   "terminal close") printf '{"ok":true,"result":{}}\n' ;;
   "worktree rm")
     rm -rf "$FM_ORCA_RECORDED_PATH"
@@ -993,6 +994,56 @@ run_teardown_interrupted() {  # <case-dir> [extra args...]
     i=$((i + 1))
   done
   kill -KILL -- "-$pid" 2>/dev/null || true
+}
+
+test_orca_rejects_malformed_progress() {
+  local case_dir progress bad rc
+  case_dir=$(make_case orca-malformed-progress)
+  configure_orca_interrupt_case "$case_dir"
+  run_teardown_interrupted "$case_dir"
+  progress="$case_dir/state/task-x1.teardown-progress"
+  assert_grep 'phase=worktree-removed ' "$progress" "missing removal fixture: $(cat "$case_dir/stderr.1")"
+  cp "$progress" "$case_dir/original"
+  cp "$case_dir/state/task-x1.meta" "$case_dir/meta.before"
+  for bad in 'phase=worktree-removed at=INVALID' 'phase=worktree-removed at=1x' \
+    'phase=worktree-removed at=' 'phase=unknown at=1' 'phase=begun at=1 extra' truncated; do
+    case "$bad" in
+      phase=worktree-removed*) sed "s/^phase=worktree-removed .*/$bad/" "$case_dir/original" > "$progress" ;;
+      truncated) sed '/^phase=worktree-removed /d' "$case_dir/original" > "$progress"
+        printf 'phase=worktree-removed at=1' >> "$progress" ;;
+      *) cp "$case_dir/original" "$progress"; printf '%s\n' "$bad" >> "$progress" ;;
+    esac
+    rc=0
+    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" FM_TEST_REAL_PATH="$PATH" \
+      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 1 "$rc" "malformed progress allowed resume ($bad)"
+    assert_grep 'no inspectable git worktree' "$case_dir/stderr" "missing refusal ($bad)"
+    cmp -s "$case_dir/meta.before" "$case_dir/state/task-x1.meta" || fail "metadata changed ($bad)"
+  done
+  pass "malformed phases cannot prove worktree removal"
+}
+
+test_orca_release_preserves_stale_progress() {
+  local case_dir progress
+  case_dir=$(make_case orca-stale-progress)
+  configure_orca_interrupt_case "$case_dir"
+  progress="$case_dir/state/task-x1.teardown-progress"
+  printf 'spawn_gen=teardown-test-task-x1\nworktree=%s\nbackend=orca\norca_worktree_id=wt-task-x1::/orca/wt-task-x1\nmode=plain\nphase=begun at=1\n' \
+    "$case_dir/wt" > "$progress"
+  cp "$progress" "$case_dir/original"
+  cat > "$case_dir/fakebin/mktemp" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  "$FM_STATE_OVERRIDE/task-x1.teardown-progress."*) exit 1 ;;
+esac
+PATH=$FM_TEST_REAL_PATH exec mktemp "$@"
+SH
+  chmod +x "$case_dir/fakebin/mktemp"
+  run_teardown_interrupted "$case_dir" --release
+  assert_grep 'could not start' "$case_dir/stderr.1" "release missed header failure: $(cat "$case_dir/stderr.1")"
+  assert_present "$case_dir/orca.log.interrupted" "release did not reach interruption: $(cat "$case_dir/stderr.1")"
+  cmp -s "$case_dir/original" "$progress" || fail "release appended to stale plain progress: $(cat "$progress")"
+  pass "release leaves stale plain progress untouched when header creation fails"
 }
 
 test_orca_plain_teardown_resumes_its_own_interrupted_removal() {
@@ -7235,6 +7286,8 @@ test_orca_selector_not_found_with_present_path_refuses_and_retains_records
 test_orca_other_remove_error_is_visible_and_retains_records
 test_orca_teardown_sweeps_task_terminals_on_every_environment
 test_orca_teardown_refuses_when_a_swept_terminal_will_not_close
+test_orca_rejects_malformed_progress
+test_orca_release_preserves_stale_progress
 test_orca_plain_teardown_resumes_its_own_interrupted_removal
 test_orca_plain_teardown_refuses_another_incarnations_progress_record
 test_orca_teardown_refuses_when_the_post_close_list_fails

@@ -2104,6 +2104,7 @@ orca_resume_merged_ship() {
 # record only enables a later resume and never gates this run.
 TEARDOWN_PROGRESS="$STATE/$ID.teardown-progress"
 TEARDOWN_PROGRESS_RESUME=0
+TEARDOWN_PROGRESS_WRITABLE=0
 
 teardown_progress_begin() {  # <mode>
   local tmp
@@ -2115,11 +2116,12 @@ teardown_progress_begin() {  # <mode>
     echo "warning: could not start $ID's teardown progress record; an interrupted cleanup will need --force to resume" >&2
     return 0
   }
+  TEARDOWN_PROGRESS_WRITABLE=1
   teardown_progress_mark begun
 }
 
 teardown_progress_mark() {  # <phase>
-  [ "$RETIRE" != 1 ] || return 0
+  [ "$TEARDOWN_PROGRESS_WRITABLE" = 1 ] || return 0
   [ -f "$TEARDOWN_PROGRESS" ] && [ ! -L "$TEARDOWN_PROGRESS" ] || return 0
   printf 'phase=%s at=%s\n' "$1" "$(date +%s)" >> "$TEARDOWN_PROGRESS" 2>/dev/null \
     || echo "warning: could not record teardown phase $1 for $ID" >&2
@@ -2130,11 +2132,18 @@ teardown_progress_mark() {  # <phase>
 # own worktree removal. A missing, unreadable, or ambiguous record is no proof.
 teardown_progress_shows_worktree_removed() {
   local line key gen='' wt='' backend='' orca_id='' mode='' removed=0 seen=' '
+  local phase_line='^phase=([a-z-]+) at=([0-9]+)$'
   [ -f "$TEARDOWN_PROGRESS" ] && [ ! -L "$TEARDOWN_PROGRESS" ] || return 1
-  while IFS= read -r line || [ -n "$line" ]; do
+  while IFS= read -r line; do
     case "$line" in
-      phase=worktree-removed\ *) removed=1; continue ;;
-      phase=*) continue ;;
+      phase=*)
+        [[ "$line" =~ $phase_line ]] || return 1
+        case "${BASH_REMATCH[1]}" in
+          worktree-removed) removed=1 ;;
+          begun|resumed|processes-reaped|parent-reported|records-exported|status-retired|cleanup-verified) ;;
+          *) return 1 ;;
+        esac
+        continue ;;
       *=*) key=${line%%=*} ;;
       *) return 1 ;;
     esac
@@ -2149,6 +2158,8 @@ teardown_progress_shows_worktree_removed() {
       *) return 1 ;;
     esac
   done < "$TEARDOWN_PROGRESS"
+  # Every append ends in a newline. A partial final line invalidates the record.
+  [ -z "$line" ] || return 1
   [ "$removed" = 1 ] && [ -n "$gen" ] && [ -n "$wt" ] || return 1
   case "$mode" in plain|force) ;; *) return 1 ;; esac
   [ "$gen" = "$(fm_meta_get "$META" spawn_gen)" ] && [ "$wt" = "$WT" ] \
@@ -4720,6 +4731,7 @@ fi
 if [ "$RETIRE" = 1 ]; then
   :
 elif [ "$TEARDOWN_PROGRESS_RESUME" = 1 ]; then
+  TEARDOWN_PROGRESS_WRITABLE=1
   teardown_progress_mark resumed
 elif [ "$RELEASE" = 1 ]; then
   teardown_progress_begin release
