@@ -5582,7 +5582,7 @@ run_check_capture() {
     fm_check_output_cleanup
     return 1
   fi
-  wait "$FM_ACTIVE_CHECK_PID" || true
+  wait "$FM_ACTIVE_CHECK_PID" || rc=$?
   FM_ACTIVE_CHECK_PID=
   fm_active_check_stop || return 1
   watch_file_into FM_CHECK_RESULT "$FM_CHECK_OUTPUT" || true
