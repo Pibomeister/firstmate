@@ -1,0 +1,8 @@
+tests/fm-watch-dispatch-record.test.sh
+tests/fm-memory-guard.test.sh
+tests/fm-fleet-sync.test.sh
+tests/fm-mcp-reap.test.sh
+tests/fm-task-reap.test.sh
+tests/fm-peek-remote.test.sh
+tests/fm-memory-gate.test.sh
+tests/fm-remote-secondmate-relaunch.test.sh
