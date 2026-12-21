@@ -2134,6 +2134,9 @@ teardown_progress_shows_worktree_removed() {
   local line key gen='' wt='' backend='' orca_id='' mode='' removed=0 seen=' '
   local phase_line='^phase=([a-z-]+) at=([0-9]+)$'
   [ -f "$TEARDOWN_PROGRESS" ] && [ ! -L "$TEARDOWN_PROGRESS" ] || return 1
+  local record=''
+  if IFS= read -r -d '' record < "$TEARDOWN_PROGRESS"; then return 1; fi
+  [[ "$record" == *$'\n' ]] || return 1
   while IFS= read -r line; do
     case "$line" in
       phase=*)
@@ -2157,9 +2160,7 @@ teardown_progress_shows_worktree_removed() {
       mode) mode=${line#*=} ;;
       *) return 1 ;;
     esac
-  done < "$TEARDOWN_PROGRESS"
-  # Every append ends in a newline. A partial final line invalidates the record.
-  [ -z "$line" ] || return 1
+  done <<< "${record%$'\n'}"
   [ "$removed" = 1 ] && [ -n "$gen" ] && [ -n "$wt" ] || return 1
   case "$mode" in plain|force) ;; *) return 1 ;; esac
   [ "$gen" = "$(fm_meta_get "$META" spawn_gen)" ] && [ "$wt" = "$WT" ] \

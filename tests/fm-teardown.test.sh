@@ -1006,11 +1006,17 @@ test_orca_rejects_malformed_progress() {
   cp "$progress" "$case_dir/original"
   cp "$case_dir/state/task-x1.meta" "$case_dir/meta.before"
   for bad in 'phase=worktree-removed at=INVALID' 'phase=worktree-removed at=1x' \
-    'phase=worktree-removed at=' 'phase=unknown at=1' 'phase=begun at=1 extra' truncated; do
+    'phase=worktree-removed at=' 'phase=unknown at=1' 'phase=begun at=1 extra' \
+    truncated nul-header nul-phase nul-tail; do
     case "$bad" in
       phase=worktree-removed*) sed "s/^phase=worktree-removed .*/$bad/" "$case_dir/original" > "$progress" ;;
       truncated) sed '/^phase=worktree-removed /d' "$case_dir/original" > "$progress"
         printf 'phase=worktree-removed at=1' >> "$progress" ;;
+      nul-header) sed '/^mode=/d' "$case_dir/original" > "$progress"
+        printf 'mode=plain\000\n' >> "$progress" ;;
+      nul-phase) sed '/^phase=worktree-removed /d' "$case_dir/original" > "$progress"
+        printf 'phase=worktree-removed at=1\0002\n' >> "$progress" ;;
+      nul-tail) cp "$case_dir/original" "$progress"; printf '\000' >> "$progress" ;;
       *) cp "$case_dir/original" "$progress"; printf '%s\n' "$bad" >> "$progress" ;;
     esac
     rc=0
