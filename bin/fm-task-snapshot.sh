@@ -113,7 +113,7 @@ snapshot() {  # <task>
   status="$STATE/$task.status"
   kind=$(meta_value "$task" kind)
   if [ -f "$status" ]; then
-    current=$(status_current_line "$status" "$kind" 2>/dev/null) || current=''
+    current=$(status_current_line "$status" "$kind" worker 2>/dev/null) || current=''
     [ -z "$current" ] || status_line_verb "$current" cverb
     ckey=$(_fm_decision_key "$current" '' 2>/dev/null) || ckey=''
     last=$(last_status_line "$status" 2>/dev/null) || last=''

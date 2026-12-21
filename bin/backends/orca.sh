@@ -37,6 +37,70 @@ fm_backend_orca_terminal_exists() { # <terminal-id>
   fm_orca_terminal_exists "$1"
 }
 
+fm_backend_orca_dead_count() {
+  local out rows rc=0 target facts read connected kind host pty dead=0 table pid pids
+  local -a sessions=()
+  out=$(fm_orca_cli terminal list --json --limit 5000 2>/dev/null) || return 1
+  rows=$(printf '%s' "$out" | node -e '
+const data = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const result = data.result || {};
+const terms = result.terminals;
+if (data.ok === false || !Array.isArray(terms)) process.exit(2);
+const total = result.totalCount ?? result.total_count ?? terms.length;
+if (!Number.isInteger(total) || total < terms.length) process.exit(2);
+if (result.truncated === true || total > terms.length) process.exit(3);
+if (result.truncated !== false) process.exit(2);
+const byId = new Map();
+for (const t of terms) {
+  const keys = new Set([t.handle, t.id].filter(x => typeof x === "string" && x));
+  if (!keys.size) process.exit(2);
+  for (const key of keys) {
+    if (byId.has(key)) process.exit(2);
+    byId.set(key, t);
+  }
+}
+for (const key of process.argv.slice(1)) {
+  const t = byId.get(key);
+  if (!t || (t.executionHostId === "local" && t.connected === false && t.writable === false &&
+             typeof t.exitCause?.kind === "string" && t.exitCause.kind)) console.log("dead");
+  else if (t.connected === true && t.executionHostId === "local" &&
+           typeof t.ptyId === "string" && t.ptyId && !/[\r\n]/.test(t.ptyId))
+    console.log("pty:" + t.ptyId);
+}
+' -- "$@") || rc=$?
+  case "$rc" in
+    0)
+      while IFS= read -r target; do
+        case "$target" in
+          dead) dead=$((dead + 1)) ;;
+          pty:*) sessions+=("${target#pty:}") ;;
+        esac
+      done <<< "$rows"
+      ;;
+    3)
+      for target in "$@"; do
+        facts=$(fm_backend_orca_terminal_facts "$target") || continue
+        IFS=$'\x1f' read -r read connected kind host pty _ <<< "$facts"
+        case "$read:$connected:$host" in
+          ok:false:local) [ -z "$kind" ] || dead=$((dead + 1)) ;;
+          ok:true:local) [ -z "$pty" ] || sessions+=("$pty") ;;
+        esac
+      done
+      ;;
+    *) return 1 ;;
+  esac
+  if [ "${#sessions[@]}" -gt 0 ] &&
+     pids=$(fm_backend_orca_session_pids "${sessions[@]}") &&
+     table=$(LC_ALL=C ps -axo pid= 2>/dev/null); then
+    while IFS= read -r pid; do
+      case "$(fm_backend_orca_root_probe "$pid" "$table")" in
+        missing\ *|dead\ *) dead=$((dead + 1)) ;;
+      esac
+    done <<< "$pids"
+  fi
+  printf '%s\n' "$dead"
+}
+
 fm_backend_orca_runtime_check() {
   fm_backend_orca_tool_check || return 1
   local out
@@ -931,25 +995,33 @@ TREE
 # the sweep was read and lists no such session; exit 2 means the sweep could
 # not be read or names the session ambiguously.
 fm_backend_orca_session_pid() {  # <pty-id>
-  local pty=$1 out
-  [ -n "$pty" ] || return 2
+  local pid
+  [ -n "$1" ] || return 2
+  pid=$(fm_backend_orca_session_pids "$1") || return 2
+  case "$pid" in
+    -) return 1 ;;
+    '?') return 2 ;;
+    *) printf '%s' "$pid" ;;
+  esac
+}
+
+fm_backend_orca_session_pids() {
+  local out
   fm_backend_orca_tool_check 2>/dev/null || return 2
   out=$(FM_ORCA_CLI_CACHE=0 fm_orca_cli diagnostics memory --json 2>/dev/null) || return 2
   printf '%s' "$out" | node -e '
-const fs = require("fs");
-const pty = process.argv[1];
-let data;
-try { data = JSON.parse(fs.readFileSync(0, "utf8")); } catch (err) { process.exit(2); }
-if (!data || data.ok === false || !data.result || !Array.isArray(data.result.worktrees)) process.exit(2);
-const pids = [];
+const data = JSON.parse(require("fs").readFileSync(0, "utf8"));
+if (data.ok === false || !Array.isArray(data.result.worktrees)) process.exit(2);
+const roots = new Map();
 for (const wt of data.result.worktrees) {
   if (!wt || !Array.isArray(wt.sessions)) continue;
-  for (const s of wt.sessions) if (s && s.sessionId === pty) pids.push(s.pid);
+  for (const s of wt.sessions) {
+    if (!s) continue;
+    roots.set(s.sessionId, !roots.has(s.sessionId) && Number.isInteger(s.pid) && s.pid > 1 ? s.pid : "?");
+  }
 }
-if (pids.length === 0) process.exit(1);
-if (pids.length !== 1 || !Number.isInteger(pids[0]) || pids[0] <= 1) process.exit(2);
-process.stdout.write(String(pids[0]));
-' "$pty"
+for (const pty of process.argv.slice(1)) console.log(roots.get(pty) ?? "-");
+' -- "$@" 2>/dev/null
 }
 
 # fm_backend_orca_owning_terminal: the one local terminal whose pty session
@@ -1030,7 +1102,7 @@ process.stdout.write(handles[0]);
 fm_backend_orca_pid_absent() {  # <pid>
   local pid=${1:-} table
   case "$pid" in ''|*[!0-9]*) return 2 ;; esac
-  table=$(LC_ALL=C ps -axo pid= 2>/dev/null) || return 2
+  if [ "$#" -gt 1 ]; then table=$2; else table=$(LC_ALL=C ps -axo pid= 2>/dev/null) || return 2; fi
   printf '%s\n' "$table" | awk -v me="$$" -v want="$pid" '
     $1 == me { seen = 1 }
     $1 == want { hit = 1 }
@@ -1137,12 +1209,10 @@ fm_backend_orca_agent_state() {  # <terminal-id>
 # takes no lock and writes nothing, so supervision can call it on its poll
 # path; bin/fm-hung-ladder.sh reads the root for its CPU sensor.
 fm_backend_orca_agent_probe() {  # <terminal-id>
-  local terminal=${1:-} facts read connected kind host pty wtpath pid rc
+  local terminal=${1:-} facts read connected kind host pty
   [ -n "$terminal" ] || { printf 'unreadable -'; return 0; }
   facts=$(fm_backend_orca_terminal_facts "$terminal") || { printf 'unreadable -'; return 0; }
-  IFS=$'\x1f' read -r read connected kind host pty wtpath _ <<FACTS
-$facts
-FACTS
+  IFS=$'\x1f' read -r read connected kind host pty _ <<< "$facts"
   [ "$read" = ok ] && [ "$host" = local ] || { printf 'unreadable -'; return 0; }
   case "$connected" in
     false)
@@ -1152,9 +1222,14 @@ FACTS
     true) ;;
     *) printf 'unreadable -'; return 0 ;;
   esac
+  local pid
   pid=$(fm_backend_orca_session_pid "$pty") || { printf 'unreadable -'; return 0; }
-  rc=0
-  fm_backend_orca_pid_absent "$pid" || rc=$?
+  fm_backend_orca_root_probe "$pid"
+}
+
+fm_backend_orca_root_probe() {
+  local pid=$1 rc=0
+  fm_backend_orca_pid_absent "$@" || rc=$?
   case "$rc" in
     0) printf 'missing -'; return 0 ;;
     1) ;;

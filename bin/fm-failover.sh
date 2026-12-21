@@ -829,7 +829,7 @@ cmd_worker() {
   # shellcheck source=bin/fm-classify-lib.sh
   . "$SCRIPT_DIR/fm-classify-lib.sh"
   statusf="$STATE/$TARGET.status"
-  last=$(last_status_line "$statusf")
+  last=$(_fm_latest_status_event "$statusf" worker)
   # A second mate outlives every request it finishes, so its last done line
   # does not mean it is gone.
   if [ "$kind" != secondmate ] && status_is_terminal_verb "$last"; then

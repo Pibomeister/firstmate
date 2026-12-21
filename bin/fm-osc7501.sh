@@ -334,7 +334,7 @@ osc_plan() { # <task> <kind> <state> <busy|idle|unknown> [busy-mark]
       return 0
       ;;
   esac
-  line=$(last_status_line "$file" 2>/dev/null)
+  line=$(_fm_latest_status_event "$file" worker 2>/dev/null)
   verb=$(status_line_verb "$line" 2>/dev/null) || verb=
   note=$(status_line_note "$line" 2>/dev/null) || note=
   note=$(printf '%s' "$note" | tr '\t\r\n' '   ')

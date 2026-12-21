@@ -911,7 +911,6 @@ def _build_tasks_list(manifest: dict) -> list:
     state_dir = manifest["state"]
     data_dir = manifest["data"]
     task_dir = manifest["task_dir"]
-    observed_at = manifest["observed_at"]
     tasks = []
 
     for item in manifest["tasks"]:
@@ -1000,9 +999,14 @@ def _build_tasks_list(manifest: dict) -> list:
                 "return_channel_note": None,
             }
 
+        observed_at, freshness = manifest["observed_at"], "fresh"
+        observation = os.path.join(task_dir, f"{tid}.observed")
+        if os.path.isfile(observation):
+            with open(observation, encoding="utf-8") as stamp:
+                observed_at, freshness = stamp.readline().rstrip("\n").split("\t")
         cs_out = dict(current_state)
         cs_out["observed_at"] = observed_at
-        cs_out["freshness"] = "fresh"
+        cs_out["freshness"] = freshness
 
         row = {
             "id": tid,
@@ -1030,7 +1034,7 @@ def _build_tasks_list(manifest: dict) -> list:
                 "agent_alive": agent_alive,
                 "status": ep_status,
                 "observed_at": observed_at,
-                "freshness": "fresh",
+                "freshness": freshness,
             },
             "pr": {
                 "url": pr if pr else None,
@@ -1651,11 +1655,15 @@ def cmd_heartbeat_batch(args: list) -> int:
             "backend": t.get("backend") or u_obj("no backend recorded"),
             "target": ep.get("target") if ep.get("target") else u_obj("no endpoint recorded"),
             "exists": ep_exists if isinstance(ep_exists, bool) else u_obj("endpoint not read"),
+            "observed_at": ep.get("observed_at"),
+            "freshness": ep.get("freshness"),
         }, separators=(",", ":"))
         stage_json = json.dumps({
             "state": cs.get("state") or "unknown",
             "source": cs.get("source") or "unknown",
             "detail": cs.get("detail") if cs.get("detail") is not None else None,
+            "observed_at": cs.get("observed_at"),
+            "freshness": cs.get("freshness"),
         }, separators=(",", ":"))
         pr = t.get("pr") or {}
         if pr.get("head"):
@@ -1882,6 +1890,8 @@ def cmd_heartbeat_publish(args: list) -> int:
                         "state": cs.get("state") or "unknown",
                         "source": cs.get("source") or "unknown",
                         "detail": cs.get("detail") if cs.get("detail") is not None else None,
+                        "observed_at": cs.get("observed_at"),
+                        "freshness": cs.get("freshness"),
                     },
                     "last_commit": u,
                     "last_push": u,

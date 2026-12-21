@@ -281,6 +281,46 @@ test_attached_arm_still_fails_on_a_wake_it_did_not_deliver() {
   pass "watch-arm: a cycle that delivered no wake of its own still fails loudly"
 }
 
+# An arm attached to a healthy watcher follows it for as long as it lives, so
+# that wait must start no process where the shell allows it, keep its interval,
+# and still end on TERM.
+test_attached_arm_waits_without_child_sleeps() {
+  local dir state fakebin want='sleep' before after status
+  dir=$(make_case attached-nap)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  cat > "$fakebin/sleep" <<'SH'
+#!/bin/bash
+pid=''
+if [ -f "$FM_STATE_OVERRIDE/../probe-arm" ]; then
+  IFS= read -r pid < "$FM_STATE_OVERRIDE/../probe-arm" || true
+  [ "$PPID" != "$pid" ] || printf '%s\n' "$1" >> "$FM_STATE_OVERRIDE/../arm-sleeps"
+fi
+exec /bin/sleep "$@"
+SH
+  chmod +x "$fakebin/sleep"
+  ! path_bash_naps_builtin || want='builtin'
+  start_seed_watcher "$state" "$fakebin" "$dir/watch.out" 1
+  FM_TEST_NAP_LOG="$dir/naps" start_attached_arm "$state" "$fakebin" "$dir/arm.out" 1
+  printf '%s\n' "$ARM_PID" > "$dir/probe-arm"
+  before=$(grep -c "^$ARM_PID 0.1 $want\$" "$dir/naps" 2>/dev/null || true)
+  sleep 2
+  after=$(grep -c "^$ARM_PID 0.1 $want\$" "$dir/naps" 2>/dev/null || true)
+  [ "$((after - before))" -ge 2 ] \
+    || fail "the attached arm did not keep polling through '0.1 $want' naps: $(sort "$dir/naps" 2>/dev/null | uniq -c)"
+  # 2s holds at most about 20 whole 0.1s waits; a wait that returns early spins.
+  [ "$((after - before))" -le 40 ] || fail "the attached arm polled $((after - before)) times in about 2s"
+  [ "$want" = 'sleep' ] || [ ! -s "$dir/arm-sleeps" ] \
+    || fail "the attached arm still started child sleeps: $(sort "$dir/arm-sleeps" | uniq -c)"
+  kill -TERM "$ARM_PID"
+  wait_for_exit "$ARM_PID" 150
+  status=$?
+  expect_code 143 "$status" "a TERM during the attached wait must end the arm"
+  wait_for_exit "$SEED_PID" 100 || status=$?
+  expect_code 143 "$status" "a TERM during the attached wait must also stop the watcher the arm followed"
+  pass "watch-arm: an attached arm polls at its interval without child sleeps where the shell allows it"
+}
+
 # A slow cycle is not an ended cycle. The holder is frozen past the grace plus
 # the successor confirmation window, which is where an attached arm used to
 # declare the cycle over and fail while the holder was alive and still held the
@@ -3212,6 +3252,7 @@ test_watcher_exits_when_its_home_is_removed
 test_attached_arm_exits_when_its_root_is_removed
 test_reaper_stops_a_tracked_watcher
 test_attached_arm_still_fails_on_a_wake_it_did_not_deliver
+test_attached_arm_waits_without_child_sleeps
 test_attached_arm_follows_a_slow_live_holder
 test_attached_arm_hands_a_stalled_holder_to_its_replacement
 test_stalled_arms_preserve_delivered_wakes
