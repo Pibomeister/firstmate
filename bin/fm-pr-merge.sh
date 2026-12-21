@@ -161,10 +161,14 @@
 # because there is no established translation from a gh/glab-style flag into
 # a Forgejo API field yet.
 #
-# --cross-host uses a control lock keyed by the canonical URL.
-# With a task, the task's existing per-task control lock
-# serializes the captain-hold check through the forge command. A still-held or
-# unreadable row refuses before that command, so a captain approval must be
+# If a local task tracks the URL, pass its ID with --cross-host. Without a
+# task, the merge skips PR registration, polling and task outcome publication.
+# For supported merge providers, registration and cross-host merge take the
+# task lock when applicable, then the same canonical URL lock.
+# Before forge reads and again before submission,
+# --cross-host refuses if another task tracks the URL or ownership is unclear.
+# Task merges check the captain hold at both points under the task lock.
+# A held or unreadable row refuses the merge, so a captain approval must be
 # recorded as an `answer --release` before this entrypoint is invoked. While
 # an away record exists (a quiet-mode record is a present captain, so its
 # merges stay attended: bin/fm-afk-contract.sh mode) any green merge may
@@ -243,11 +247,10 @@
 #
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--cross-host] ... | fm-pr-merge.sh --cross-host <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
-# On GitLab, this script confirms the MR is actually merged before reporting it;
-# with a task, an auto-merge-queued or unconfirmed request leaves the poll armed
-# and records no landed outcome, while a task-less --cross-host merge arms no
-# poll and exits nonzero when the merge is not confirmed.
-# bin/fm-merge-outcome-lib.sh owns a confirmed merge's
+# If GitLab accepts a request but the merge remains unconfirmed, a task
+# merge exits zero with its poll armed and no landed outcome. Without a task,
+# the command exits nonzero.
+# bin/fm-merge-outcome-lib.sh owns a confirmed task merge's
 # destination, normal-case deduplication, and at-least-once recovery.
 # A landed merge whose outcome cannot be written is reported loudly rather than
 # misreported as a failed merge.
@@ -2088,7 +2091,7 @@ forgejo_confirm_merged() {
   [ "$merged" = true ]
 }
 
-# Record before either forge call. This arms the merge poll without claiming a
+# For a task, register before live merge checks. This arms the poll without claiming a
 # landed outcome, so even a provider read failure after a real merge cannot
 # leave teardown without the PR identity it needs to verify the result.
 away_status=0
@@ -2368,7 +2371,7 @@ esac
 
 # Reached only after the forge confirmed the merge landed: set -e exits on a
 # refused or failed merge above, and a queued forge merge exits without an
-# outcome while its existing poll remains armed.
+# outcome. Only task merges have a poll to detect a later landing.
 [ "$HAS_TASK" = true ] || exit 0
 outcome_rc=0
 fm_merge_outcome_report "$FM_HOME" "$STATE" "$ID" "$URL" self \

@@ -6,7 +6,10 @@
 # prove an independent non-author review on another host without hand-writing a
 # local task record. Both record and verify check the block against the live
 # head commit read from the forge. Only verify --check-review also checks
-# the saved review file.
+# the saved review file. Use --meta to derive a public seat from a local
+# account. An explicit --seat must already use a public alias.
+# upsert-body edits the body file in place. Its --record-file input must
+# contain one standalone block, as emitted by format.
 #
 # Usage:
 #   fm-pr-author.sh format
