@@ -1,0 +1,4 @@
+1..1
+not ok - a backward clock step cannot confirm a stop (expected 'signal TERM
+stop-failed it could not be checked before KILL', got 'signal TERM
+stopped TERM')

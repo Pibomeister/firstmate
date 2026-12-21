@@ -1,0 +1,9 @@
+1..7
+ok - a backward clock step after TERM leaves the live holder unconfirmed
+ok - a strict RSS drop resets the stop window
+ok - stop-scratch signals nothing when the process changed, the pass ran out of time, or --observe is set
+ok - stop-scratch sends KILL when a scratch process ignores TERM, and --observe sends nothing
+ok - read slack cannot grant a replacement the original stop window
+ok - unreadable process checks never prove a stop
+ok - stop-scratch stops a real scratch process with TERM and nothing else
+FM_TEST_COMPLETE
