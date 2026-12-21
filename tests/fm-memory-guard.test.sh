@@ -72,6 +72,9 @@ if [ -n "$phase" ] && [ -e "$FM_FAKE_PS_DIR/cut-$phase" ]; then
 fi
 case "$*" in
   *stat=*)
+    if [ -e "$FM_FAKE_PS_DIR/backward-after-term" ] && [ -s "$FM_HOME/state/memory-guard-stops.tsv" ]; then
+      printf '%s\n' "$((FM_MEMORY_GUARD_NOW - 60))" > "$FM_FAKE_CLOCK"
+    fi
     [ ! -e "$FM_FAKE_PS_DIR/fail-stat" ] || exit 1
     if [ -e "$FM_FAKE_PS_DIR/fail-kill" ] && grep -q KILL "$FM_HOME/state/memory-guard-stops.tsv"; then exit 1; fi
     PATH=$FM_FAKE_BASE_PATH exec ps "$@" ;;
@@ -987,6 +990,17 @@ test_interrupted_names() {
   pass "RSS drops survive interruption during executable lookup"
 }
 
+test_backward_clock_after_term() {
+  stop_window
+  : > "$H/ps/backward-after-term"
+  printf '%s\n' "$((NOW0 + 429))" > "$H/clock"
+  CLOCK_FILE=$H/clock guard $((NOW0 + 429))
+  alive "$HOLD_PID" || fail "the holder must survive TERM"
+  assert_equals "signal TERM
+stop-failed it could not be checked before KILL" "$(stop_rows "$HOLD_PID")" "a backward clock step cannot confirm a stop"
+  pass "a backward clock step after TERM leaves the live holder unconfirmed"
+}
+
 test_drop_on_incomplete_read() {
   local phase fault
   check_incomplete_drop restore-clock table
@@ -1374,7 +1388,7 @@ fm_test_run \
   test_slow_process_read_keeps_the_window \
   test_stop_scratch_does_not_signal_a_changed_process \
   test_stop_scratch_spares_live_agents_and_operator_apps \
-  test_recheck_drop test_drop_without_names test_interrupted_names test_drop_on_incomplete_read test_missing_candidate_name \
+  test_recheck_drop test_drop_without_names test_interrupted_names test_backward_clock_after_term test_drop_on_incomplete_read test_missing_candidate_name \
   test_unreadable_executable test_reused_window test_unreadable_stop \
   test_stop_scratch_stops_only_real_scratch \
   test_stop_scratch_escalates_to_kill \

@@ -760,7 +760,7 @@ wait_gone() {
 RECHECK_SAME_START=0
 RECHECK_CHILD=0
 recheck() {
-  local row r_uid r_rss r_etime r_comm r_args start d rc=0
+  local row r_uid r_rss r_etime r_comm r_args start d slack rc=0
   RECHECK_SAME_START=0
   RECHECK_CHILD=0
   read_procs "$WORK/recheck-names" "$1" > "$WORK/recheck" || return 2
@@ -771,8 +771,11 @@ $row
 EOF
   [ "$r_comm" != "?" ] || return 2
   start=$((READ_AT - r_etime))
-  d=$((start - $2)); [ "$d" -ge 0 ] || d=$((0 - d))
-  [ "$d" -le $((START_SLACK_SECS + $3 + READ_TOOK)) ] || return 1
+  d=$((start - $2))
+  slack=$((START_SLACK_SECS + $3 + READ_TOOK))
+  # A replacement cannot start earlier. A backward clock step can make a live process look older.
+  [ "$d" -ge "$((-slack))" ] || return 2
+  [ "$d" -le "$slack" ] || return 1
   [ "$start" -lt "$8" ] && [ "$r_etime" -ge "$scratch_stop_secs" ] || return 2
   RECHECK_SAME_START=1
   [ "$r_uid" = "$4" ] && [ "$r_comm" = "$5" ] && [ "$r_args" = "$6" ] || return 1
