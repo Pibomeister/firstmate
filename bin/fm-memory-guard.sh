@@ -72,9 +72,10 @@
 # drops under proc_rss_mb, or was last seen more than 600 s ago, starts again,
 # so samples must come at least every 600 s for any process to be sustained.
 #
-# Status: ok (nothing over a limit), watch (a process over proc_rss_mb, not yet
-# sustained), alarm (swap at or over swap_warn_mb, compressor occupancy at or
-# over compressor_warn_pct, or a sustained process), or
+# Status: ok (nothing over a limit), watch (a watched process with no alarm),
+# alarm (swap at or over swap_warn_mb, compressor occupancy at or over
+# compressor_warn_pct, a sustained process, or a successful or failed
+# scratch stop), or
 # unreadable (swap and process reads both failed without an alarm).
 # Action: none, or a comma list of would-stop:<pid> (a sustained process that
 # is disposable scratch), spared:<pid> (one that is not), and in stop-scratch
