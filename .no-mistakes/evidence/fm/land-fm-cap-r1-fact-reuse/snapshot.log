@@ -1,0 +1,91 @@
+=== initial ===
+{"current_state":{"state":"parked","source":"status-log","detail":"select harbor","raw":"state: parked · source: status-log · select harbor","observed_at":"2026-12-21T11:22:58Z","freshness":"fresh"},"hints":{"pending_decision":true,"blocked_event":false,"open_decisions":[{"key":"route","verb":"needs-decision","summary":"select harbor"}],"scout_report_present":false,"last_event_text":"blocked [key=unread-steer-42]: unread message"},"endpoint":{"target":"lab:fm-sample","exists":true,"agent_alive":"unknown","status":"unknown","observed_at":"2026-12-21T11:22:58Z","freshness":"fresh"},"observation":null}
+folded bytes: 116 
+version=12:secondmate
+offset=116
+ident=strong:16777230:2044859676:1797852178.332910405
+route	needs-decision	select harbor
+=== unchanged ===
+{"current_state":{"state":"parked","source":"status-log","detail":"select harbor","raw":"state: parked · source: status-log · select harbor","observed_at":"2026-12-21T11:22:58Z","freshness":"fresh"},"hints":{"pending_decision":true,"blocked_event":false,"open_decisions":[{"key":"route","verb":"needs-decision","summary":"select harbor"}],"scout_report_present":false,"last_event_text":"blocked [key=unread-steer-42]: unread message"},"endpoint":{"target":"lab:fm-sample","exists":true,"agent_alive":"unknown","status":"unknown","observed_at":"2026-12-21T11:22:58Z","freshness":"fresh"},"observation":null}
+folded bytes: 
+version=12:secondmate
+offset=116
+ident=strong:16777230:2044859676:1797852178.332910405
+route	needs-decision	select harbor
+=== resolved ===
+{"current_state":{"state":"working","source":"status-log","detail":"underway","raw":"state: working · source: status-log · underway","observed_at":"2026-12-21T11:23:06Z","freshness":"fresh"},"hints":{"pending_decision":false,"blocked_event":false,"open_decisions":[],"scout_report_present":false,"last_event_text":"working: underway"},"endpoint":{"target":"lab:fm-sample","exists":true,"agent_alive":"unknown","status":"unknown","observed_at":"2026-12-21T11:23:06Z","freshness":"fresh"},"observation":null}
+folded bytes: 45 
+version=12:secondmate
+offset=161
+ident=strong:16777230:2044859676:1797852178.332910405
+
+=== incomplete ===
+{"current_state":{"state":"parked","source":"status-log","detail":"wait","raw":"state: parked · source: status-log · wait","observed_at":"2026-12-21T11:23:12Z","freshness":"fresh"},"hints":{"pending_decision":true,"blocked_event":false,"open_decisions":[{"key":"tide","verb":"needs-decision","summary":"wait"}],"scout_report_present":false,"last_event_text":"needs-decision [key=tide]: wait"},"endpoint":{"target":"lab:fm-sample","exists":true,"agent_alive":"unknown","status":"unknown","observed_at":"2026-12-21T11:23:12Z","freshness":"fresh"},"observation":null}
+folded bytes: 
+version=12:secondmate
+offset=161
+ident=strong:16777230:2044859676:1797852178.332910405
+
+=== failed-read ===
+{"current_state":{"state":"parked","source":"status-log","detail":"wait for tide","raw":"state: parked · source: status-log · wait for tide","observed_at":"2026-12-21T11:23:16Z","freshness":"fresh"},"hints":{"pending_decision":true,"blocked_event":false,"open_decisions":[{"key":"tide","verb":"needs-decision","summary":"wait for tide"}],"scout_report_present":false,"last_event_text":"needs-decision [key=tide]: wait for tide"},"endpoint":{"target":"lab:fm-sample","exists":true,"agent_alive":"unknown","status":"unknown","observed_at":"2026-12-21T11:23:16Z","freshness":"fresh"},"observation":null}
+folded bytes: 
+version=12:secondmate
+offset=161
+ident=strong:16777230:2044859676:1797852178.332910405
+
+=== retry ===
+{"current_state":{"state":"parked","source":"status-log","detail":"wait for tide","raw":"state: parked · source: status-log · wait for tide","observed_at":"2026-12-21T11:23:16Z","freshness":"fresh"},"hints":{"pending_decision":true,"blocked_event":false,"open_decisions":[{"key":"tide","verb":"needs-decision","summary":"wait for tide"}],"scout_report_present":false,"last_event_text":"needs-decision [key=tide]: wait for tide"},"endpoint":{"target":"lab:fm-sample","exists":true,"agent_alive":"unknown","status":"unknown","observed_at":"2026-12-21T11:23:16Z","freshness":"fresh"},"observation":null}
+folded bytes: 41 
+version=12:secondmate
+offset=202
+ident=strong:16777230:2044859676:1797852178.332910405
+tide	needs-decision	wait for tide
+offset=202
+=== paired ===
+state: parked · source: status-log · choose port
+=== foreign ===
+state: working · source: status-log · captured activity
+=== standalone ===
+state: parked · source: status-log · wait for tide
+=== unreadable ===
+state: working · source: status-log · captured activity
+=== append ===
+{"current_state":{"state":"parked","source":"status-log","detail":"original arrival","raw":"state: parked · source: status-log · original arrival","observed_at":"2026-12-21T11:23:26Z","freshness":"fresh"},"hints":{"pending_decision":true,"blocked_event":false,"open_decisions":[{"key":"first","verb":"needs-decision","summary":"original arrival"}],"scout_report_present":false,"last_event_text":"needs-decision [key=first]: original arrival"},"endpoint":{"target":"lab:fm-sample","exists":true,"agent_alive":"unknown","status":"unknown","observed_at":"2026-12-21T11:23:26Z","freshness":"fresh"},"observation":null}
+folded bytes: 45 
+version=12:secondmate
+offset=45
+ident=strong:16777230:2044859676:1797852178
+first	needs-decision	original arrival
+strong:16777230:2044859676:1797852178
+strong:16777230:2044859676:1797852178
+offset=45
+=== subsequent ===
+{"current_state":{"state":"parked","source":"status-log","detail":"second arrival","raw":"state: parked · source: status-log · second arrival","observed_at":"2026-12-21T11:23:30Z","freshness":"fresh"},"hints":{"pending_decision":true,"blocked_event":false,"open_decisions":[{"key":"first","verb":"needs-decision","summary":"original arrival"},{"key":"later","verb":"needs-decision","summary":"second arrival"}],"scout_report_present":false,"last_event_text":"needs-decision [key=later]: second arrival"},"endpoint":{"target":"lab:fm-sample","exists":true,"agent_alive":"unknown","status":"unknown","observed_at":"2026-12-21T11:23:30Z","freshness":"fresh"},"observation":null}
+folded bytes: 43 
+version=12:secondmate
+offset=88
+ident=strong:16777230:2044859676:1797852178
+first	needs-decision	original arrival
+later	needs-decision	second arrival
+=== rotation ===
+{"current_state":{"state":"parked","source":"status-log","detail":"original arrival","raw":"state: parked · source: status-log · original arrival","observed_at":"2026-12-21T11:23:34Z","freshness":"fresh"},"hints":{"pending_decision":true,"blocked_event":false,"open_decisions":[{"key":"first","verb":"needs-decision","summary":"original arrival"}],"scout_report_present":false,"last_event_text":"needs-decision [key=first]: original arrival"},"endpoint":{"target":"lab:fm-sample","exists":true,"agent_alive":"unknown","status":"unknown","observed_at":"2026-12-21T11:23:34Z","freshness":"fresh"},"observation":null}
+folded bytes: 
+cursor absent
+
+strong:16777230:2044859676:1797852178
+strong:16777230:2044867828:1797852206
+=== replacement ===
+{"current_state":{"state":"working","source":"status-log","detail":"replacement generation","raw":"state: working · source: status-log · replacement generation","observed_at":"2026-12-21T11:23:38Z","freshness":"fresh"},"hints":{"pending_decision":false,"blocked_event":false,"open_decisions":[],"scout_report_present":false,"last_event_text":"working: replacement generation"},"endpoint":{"target":"lab:fm-sample","exists":true,"agent_alive":"unknown","status":"unknown","observed_at":"2026-12-21T11:23:38Z","freshness":"fresh"},"observation":null}
+folded bytes: 32 
+version=12:secondmate
+offset=32
+ident=strong:16777230:2044867828:1797852206
+
+=== kind ===
+{"current_state":{"state":"parked","source":"status-log","detail":"original arrival","raw":"state: parked · source: status-log · original arrival","observed_at":"2026-12-21T11:23:41Z","freshness":"fresh"},"hints":{"pending_decision":true,"blocked_event":false,"open_decisions":[{"key":"first","verb":"needs-decision","summary":"original arrival"}],"scout_report_present":false,"last_event_text":"needs-decision [key=first]: original arrival"},"endpoint":{"target":"lab:fm-sample","exists":true,"agent_alive":"unknown","status":"unknown","observed_at":"2026-12-21T11:23:41Z","freshness":"fresh"},"observation":null}
+folded bytes: 
+cursor absent
+
+strong:16777230:2044867828:1797852206
+kind=scout
+
