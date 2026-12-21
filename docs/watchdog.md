@@ -62,9 +62,10 @@ Once per pass, not once per home, the watchdog also samples host memory and swap
 That script's header owns the readers, the `config/memory-guard` keys, the sample log, the alarm lines, the scratch classification rules, and the stop procedure.
 An alarm in force is an open gap on every pass, and a new alarm line is an open gap on the pass that prints it.
 A sample that fails or times out after 30 seconds is a gap and never stops the pass.
-The guard signals a process only when `config/memory-guard` sets `mode=stop-scratch`, and then only a scratch process; the watchdog also passes `--observe` unless its own `mode` is `act`, so a dry run neither classifies nor stops scratch.
+Only `mode=act` uses the owner's [configured memory guard mode](configuration.md#host-memory-guard-configmemory-guard).
+Otherwise the watchdog passes `--observe`, so a dry run neither classifies nor stops scratch.
 A stop is an alarm line, so the pass that stops a scratch process reports it as a host gap.
-The memory guard restarts a process's sustained window after a 600 second gap, so an `interval-secs` above 600 means no process alarm fires.
+With `interval-secs` above 600, watchdog samples alone cannot sustain a process window for an alarm or a stop.
 
 ## Layer check chain
 

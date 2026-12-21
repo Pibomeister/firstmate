@@ -1657,10 +1657,8 @@ The 15 GiB warn and 10 GiB pause lines stay on `bin/fm-disk-alarm.sh`.
 The optional local, gitignored `config/memory-guard` sets its swap, compressor, and process limits, the sustained window, the alarm repeat time, the sample log cap, the scratch stop time, and `mode`.
 The default `mode=observe` only reports alarms and never signals a process.
 An explicit `mode=reap-scratch` also names each sustained process as `would-stop` scratch or as spared, and still stops nothing, so an operator decides what to end.
-An explicit `mode=stop-scratch` makes a scratch process eligible to stop after `scratch_stop_secs` at or above the process limit, capped at `proc_sustained_secs`.
-The guard sends TERM to that process alone and escalates to KILL only if the process is still running.
-Before each signal, the guard verifies that the process is unchanged and still has no children.
-It writes each signal to `state/memory-guard-stops.tsv` before it sends it, and sends no signal it cannot record.
+An explicit `mode=stop-scratch` allows manual checks and [watchdog passes in act mode](watchdog.md) to send TERM and then KILL to eligible scratch processes.
+The scratch stop threshold can come before the sustained process alarm, so `reap-scratch` may report a candidate later than `stop-scratch` would act.
 `--observe` turns any mode into `observe` for that pass.
 The guard never names an agent CLI, a supervisor, a multiplexer, an IDE, a browser, or a desktop app as scratch, so it never stops one.
 A scratch process has no child processes and is a shell or interpreter running a single-link script from a disposable temp root.

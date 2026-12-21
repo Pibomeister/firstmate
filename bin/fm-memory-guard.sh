@@ -40,7 +40,7 @@
 #                              each process at or over proc_rss_mb; read_secs
 #                              is how long the read that set start took.
 #   state/memory-guard-alarms.tsv  key last_emitted for each alarm in force.
-#   state/memory-guard-stops.tsv  one row per signal and per stop outcome,
+#   state/memory-guard-stops.tsv  signal attempts and their outcomes,
 #                              stop-scratch only: epoch pid start comm event
 #                              detail. event is signal (detail TERM or KILL),
 #                              stopped (detail: the signal that ended it), or
@@ -57,8 +57,8 @@
 #   alarm_repeat_secs=3600     an alarm still in force is printed again after this
 #   log_max_rows=2000          sample rows kept
 #   scratch_stop_secs=420      stop-scratch only: a scratch process that has
-#                              held proc_rss_mb this long is stopped; a value
-#                              over proc_sustained_secs counts as that value
+#                              held proc_rss_mb this long becomes eligible
+#                              for a stop. Capped at proc_sustained_secs.
 #   mode=observe               observe reports each alarm; reap-scratch also
 #                              classifies each sustained process as below;
 #                              stop-scratch also stops a scratch process
@@ -70,9 +70,9 @@
 # took and the time the read that set the stored start took, each counted to
 # at most 30 s, so a slow read on a loaded host keeps the window and a reused
 # pid starts a new one. Both starts must predate the first sample even
-# within that tolerance. A process that
-# drops under proc_rss_mb, or was last seen more than 600 s ago, starts again,
-# so samples must come at least every 600 s for any process to be sustained.
+# within that tolerance. A gap over 600 s starts a new window.
+# A confirmed RSS below proc_rss_mb resets the window at sampling or
+# recheck, even if the executable name or elapsed time is unavailable.
 #
 # Status: ok (nothing over a limit), watch (a watched process with no alarm),
 # alarm (swap at or over swap_warn_mb, compressor occupancy at or over
@@ -90,7 +90,7 @@
 #
 # With mode=stop-scratch and no --observe, a process that has held proc_rss_mb
 # for scratch_stop_secs is classified by the same rules, and one that passes
-# every rule is stopped. A spared process alarms after proc_sustained_secs as
+# every rule enters the stop queue. A spared process alarms after proc_sustained_secs as
 # in the other modes and is never signalled, so an agent session, a
 # supervisor, and every process with children stay alarm-only.
 # Stops run largest first. A stop starts only in the first 15 s of a pass, to
@@ -99,20 +99,22 @@
 # guard reads that one pid again: it must still have the same start time,
 # user, executable name, and command line, and no child process (pgrep -P),
 # and on Linux /proc/<pid>/exe must still name a shell or interpreter;
-# it must predate the window and be at least scratch_stop_secs old.
-# A confirmed drop below proc_rss_mb at recheck resets that window.
-# A process that fails the first check has changed since the sample: nothing
-# is signalled. The guard then sends TERM to that pid
+# it must predate the window, be at least scratch_stop_secs old and still
+# use at least proc_rss_mb. An unreadable candidate name or Linux executable
+# during classification fails the check and spares that process.
+# An unreadable stop check means stop-failed. It cannot authorize a signal
+# or confirm a stop. A confirmed change before TERM skips the stop.
+# After a successful first recheck the guard sends TERM to that pid
 # alone, never to a process group or to another process, waits up to 5 s for
 # it to be gone (absent, a zombie, or its pid reused), and sends KILL when the
 # same process is still there, waiting up to 3 s more. A process that started
 # a child after TERM gets no KILL; it is stop-failed, and the next pass spares
 # it as a process with children. Each signal is written to
-# state/memory-guard-stops.tsv before it is sent, and so is the outcome after,
-# so a pass that is cut short still leaves a record of what it signalled; a
-# signal that cannot be recorded is not sent. A process that could
-# not be checked or is still running afterwards is stop-failed, and each later
-# pass tries again. A stop or a failed stop is an alarm, so the pass exits 3
+# state/memory-guard-stops.tsv before it is sent. If the write fails, the
+# guard skips that signal. A signal row alone does not prove delivery.
+# After sending a signal the guard tries to record the outcome. A process
+# still running after KILL is stop-failed. Later passes reassess eligibility.
+# A stop or a failed stop is an alarm, so the pass exits 3
 # and reports it; a deferred or changed process alarms only once it is
 # sustained.
 #
@@ -169,10 +171,9 @@
 # A stop is always printed, whatever alarm_repeat_secs says.
 # An alarm still in force inside alarm_repeat_secs is not printed again.
 #
-# Exit status: 0 for ok or watch, 3 for alarm (even when the sample could not
-# be recorded, so an alarm is never hidden), 1 when sampling or recording
-# (the sample row, or the seen or alarm state) failed without an alarm, 2 for
-# a usage error.
+# Exit status: 3 for alarm, even if another check failed. Without an alarm,
+# exit 1 if process sampling, classification or recording the sample, seen
+# state or alarm state failed, otherwise 0. Usage errors exit 2.
 #
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_MEMORY_GUARD_NOW fixes the
 # clock, FM_MEMORY_GUARD_CLOCK names a file whose first line is the clock at
@@ -742,9 +743,10 @@ wait_gone() {
 }
 
 # recheck <pid> <start> <read-secs> <uid> <comm> <args> <strict|childless|identity> <first>:
-# read that one pid again. 0: the same process (and, for childless, still an
-# interpreter and without a child; for strict, also still at or over the
-# limit). 1: gone or changed; RECHECK_SAME_START is 1 when the pid still
+# 0: identity and age verified. Both signal checks also require RSS at or
+# above the limit, interpreter verification and no children. The identity
+# check after KILL skips those signal requirements.
+# 1: changed. RECHECK_SAME_START is 1 when the pid still
 # holds a process with that start, and RECHECK_CHILD is 1 when that same
 # process has a child. 2: it could not be checked.
 RECHECK_SAME_START=0

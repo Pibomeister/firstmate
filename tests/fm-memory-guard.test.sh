@@ -269,8 +269,10 @@ start_sleep() {  # [cwd] -> pid of a real, detached sleep this suite owns
 
 # A holder wait that lets a TERM trap run at once on every bash: a read with
 # a timeout on a fifo this holder holds open itself, so it never has a child.
+# Refresh the allocation between waits. Under memory pressure an idle holder's
+# pages can be compressed below the live RSS limit before the second sample.
 # shellcheck disable=SC2016 # the holder expands these, not this suite
-TRAP_WAIT='exec 3<>"$0.fifo"; while :; do read -r -t 1 _ <&3; done'
+TRAP_WAIT='exec 3<>"$0.fifo"; while :; do read -r -t 1 _ <&3; printf -v pad "%*s" 4000000 ""; done'
 # shellcheck disable=SC2016 # the holder expands these, not this suite
 PLAIN_WAIT='read -r _ < "$0.fifo"'
 
@@ -284,7 +286,7 @@ start_hold() {
   rm -f "$script.fifo" "$script.ready"
   mkfifo "$script.fifo"
   # shellcheck disable=SC2016 # the holder expands these, not this suite
-  printf '%s\n' "${2:-:}" 'printf -v pad "%*s" 4000000 ""' ': > "$0.ready"' "${3:-$PLAIN_WAIT}" > "$script"
+  printf '%s\n' "${2:-:}" 'printf -v pad "%*s" 4000000 ""' ': > "$0.ready"' "${3:-$TRAP_WAIT}" > "$script"
   ( cd "$TMP_ROOT" || exit 1; bash "$script" >/dev/null 2>&1 & printf '%s\n' "$!" > "$script.pid" )
   HOLD_PID=$(cat "$script.pid")
   # Record the identity once the holder runs its script, not while it may
@@ -888,7 +890,7 @@ stop_sample() {
 
 stop_window() {
   new_home 'mode=stop-scratch'
-  start_hold "$TMP_ROOT/stopme/window.sh" 'trap "" TERM'
+  start_hold "$TMP_ROOT/stopme/window.sh" 'trap "" TERM' "$PLAIN_WAIT"
   stop_sample 9000 1
   guard_slow "$NOW0" 9
   stop_sample 9000 430
