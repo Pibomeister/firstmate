@@ -679,14 +679,8 @@ SNAPSHOT_GIT_PRELOAD_FILE=
 crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
   local id=$1 captured_meta=${2:-} captured_status=${3:-} raw rest state source detail sep
   local js_state='' js_source='' js_detail='' js_raw=''
-  local report='' nm_no_snapshot=${FM_CREW_STATE_NO_SNAPSHOT:-0}
-  local nm_preloaded_dir=${SNAPSHOT_NM_BATCH_DIR:-} nm_preloaded_key=$id
-  if [ -f "$SNAPSHOT_TASK_DIR/$id.candidate" ]; then
-    report=--report-no-runs
-    nm_no_snapshot=1
-    nm_preloaded_dir=''
-    nm_preloaded_key=''
-  fi
+  local report=''
+  if [ -f "$SNAPSHOT_TASK_DIR/$id.candidate" ]; then report=--report-no-runs; fi
   if [ "$SNAPSHOT_CREW_STATE_LOADED" -eq 1 ]; then
     raw=$(
       FM_ROOT_OVERRIDE="$FM_ROOT" \
@@ -697,9 +691,8 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       FM_DATA_OVERRIDE="$DATA" \
       FM_PROJECTS_OVERRIDE="$PROJECTS" \
       FM_CONFIG_OVERRIDE="$CONFIG" \
-      FM_CREW_STATE_NO_SNAPSHOT="$nm_no_snapshot" \
-      FM_NM_PRELOADED_DIR="$nm_preloaded_dir" \
-      FM_NM_PRELOADED_KEY="$nm_preloaded_key" \
+      FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
+      FM_NM_PRELOADED_KEY="$id" \
       FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
       FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
       FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
@@ -716,9 +709,8 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
         FM_DATA_OVERRIDE="$DATA" \
         FM_PROJECTS_OVERRIDE="$PROJECTS" \
         FM_CONFIG_OVERRIDE="$CONFIG" \
-        FM_CREW_STATE_NO_SNAPSHOT="$nm_no_snapshot" \
-        FM_NM_PRELOADED_DIR="$nm_preloaded_dir" \
-        FM_NM_PRELOADED_KEY="$nm_preloaded_key" \
+        FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
+        FM_NM_PRELOADED_KEY="$id" \
         FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
         FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
         FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
@@ -3505,23 +3497,24 @@ if [ "$_backlog_inited" -eq 0 ]; then
     || { echo "fm-fleet-snapshot: temporary backlog file write failed" >&2; exit 1; }
 fi
 contribution_tasks_json() {
-  local meta id merge_authority kind='' pr='' pr_head='' out='[' sep='' idx=0
+  local meta record id merge_authority kind='' pr='' pr_head='' out='[' sep=''
   local js_id='' js_kind='' js_pr='' js_head='' js_ma=''
   local -a metas=()
   if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
     metas=(${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"})
   else
-    for meta in "$STATE"/*.meta; do
-      [ ! -L "$meta" ] && [ -f "$meta" ] || continue
-      metas[${#metas[@]}]=$meta
-    done
+    metas=("$STATE"/*.meta)
   fi
-  while [ "$idx" -lt "${#metas[@]}" ]; do
-    meta=${metas[idx]}
-    idx=$((idx + 1))
-    [ ! -L "$meta" ] && [ -f "$meta" ] || continue
+  for meta in ${metas[@]+"${metas[@]}"}; do
     snapshot_meta_id_into id "$meta"
-    [ ! -L "$STATE/$id.meta" ] && [ -f "$STATE/$id.meta" ] || continue
+    for record in "$meta" "$STATE/$id.meta"; do
+      if [ -L "$record" ]; then
+        [ -e "$record" ] && continue 2
+        printf 'fm-fleet-snapshot: invalid symlinked metadata record: %s\n' "$record" >&2
+        return 1
+      fi
+      [ -f "$record" ] || continue 2
+    done
     merge_authority=unknown
     if fm_merge_authority_resolve "$FM_HOME" "$STATE" "$meta" "$id"; then
       merge_authority=$FM_MERGE_AUTHORITY

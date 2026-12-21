@@ -1498,6 +1498,14 @@ test_home_summary_dangling_metadata_symlink_fails_closed() {
     fail "full --json snapshot silently dropped dangling metadata symlink: $(cat "$home/dangling-full.json")"
   fi
 
+  if PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+      "$SNAPSHOT" --contribution-input > "$home/dangling-input.json" 2>"$home/dangling-input.err"; then
+    fail "contribution input silently dropped dangling metadata symlink"
+  fi
+  grep -Fq 'dangling.meta' "$home/dangling-input.err" \
+    || fail "contribution input did not identify the dangling record on stderr"
+
   rm -f "$home/state/dangling.meta"
   PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
     FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
