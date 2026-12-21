@@ -106,7 +106,9 @@
 # use at least proc_rss_mb. An unreadable candidate name or Linux executable
 # during classification fails the check and spares that process.
 # An unreadable stop check means stop-failed. A confirmed change before
-# TERM skips the stop.
+# TERM skips the stop. A start time later than the start tolerance allows
+# is a reused pid; an earlier one is unreadable, since only a backward
+# clock step makes a process look older.
 # After a successful first recheck the guard sends TERM to that pid
 # alone, never to a process group or to another process, waits up to 5 s for
 # it to be gone (absent, a zombie, or its pid reused), and sends KILL when the
