@@ -50,6 +50,23 @@ cat > "$FAKE/ps" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_FAKE_PS_LOG"
 case "$*" in
+  *stat=*)
+    [ ! -e "$FM_FAKE_PS_DIR/fail-stat" ] || exit 1
+    if [ -e "$FM_FAKE_PS_DIR/fail-kill" ] && grep -q KILL "$FM_HOME/state/memory-guard-stops.tsv"; then exit 1; fi
+    PATH=$FM_FAKE_BASE_PATH exec ps "$@" ;;
+  *etime=*'-p '*)
+    if [ -e "$FM_FAKE_PS_DIR/controlled" ]; then
+      if [ -s "$FM_HOME/state/memory-guard-stops.tsv" ]; then
+        cat "$FM_FAKE_PS_DIR/after"
+      else
+        cat "$FM_FAKE_PS_DIR/strict"
+      fi
+      exit $?
+    fi
+    PATH=$FM_FAKE_BASE_PATH exec ps "$@" ;;
+  *comm=*'-p '*)
+    [ ! -e "$FM_FAKE_PS_DIR/strict" ] || exec cat "$FM_FAKE_PS_DIR/comm"
+    PATH=$FM_FAKE_BASE_PATH exec ps "$@" ;;
   *'-p '*) PATH=$FM_FAKE_BASE_PATH exec ps "$@" ;;
 esac
 case "${FM_FAKE_PS_MODE:-ok}" in
@@ -206,6 +223,8 @@ guard_slow() {
 # guard_live [check args...]: one pass on the real clock and the real ps,
 # which shows only the pids listed in $H/ps/allow. No test seam is set.
 guard_live() {
+  # Let whole-second etime establish that the holder predates first sight.
+  [ -e "$H/state/memory-guard-seen.tsv" ] || sleep 3
   RC=0
   OUT=$(PATH="$FAKE:$BASE_PATH" FM_FAKE_BASE_PATH="$BASE_PATH" FM_FAKE_PS_DIR="$H/ps" FM_FAKE_PS_LOG="$H/ps.log" \
     FM_FAKE_PS_MODE=live FM_FAKE_SWAP_USED=0.00M FM_HOME="$H" "$GUARD" check "$@" 2>&1) || RC=$?
@@ -803,6 +822,12 @@ test_stop_scratch_does_not_signal_a_changed_process() {
   alive "$P_scratch" || fail "a process that changed after the sample was signaled"
   CLOCK=$((NOW0 + 900)) reap_fixture
   guard $((NOW0 + 900))
+  assert_equals 0 "$RC" "the low RSS of the real sleep reset the window: $OUT"
+  # Defer the next due check to keep this new window until the alarm.
+  CLOCK=$((NOW0 + 1350)) reap_fixture
+  ELAPSED=16 guard $((NOW0 + 1350))
+  CLOCK=$((NOW0 + 1800)) reap_fixture
+  guard $((NOW0 + 1800))
   assert_equals 3 "$RC" "the changed process alarms once it is sustained: $OUT"
   action_has "spared:$P_scratch" || fail "the changed process is not spared: $(summary)"
   assert_contains "$OUT" "for 900 s (limit 900 s). Mode stop-scratch: spared (changed before the stop); nothing was stopped." "the alarm says why nothing was stopped"
@@ -817,7 +842,9 @@ test_stop_scratch_does_not_signal_a_changed_process() {
 
 test_stop_scratch_spares_live_agents_and_operator_apps() {
   local name
-  new_home 'mode=stop-scratch'
+  # Check the low-RSS stand-ins only at the alarm sample.
+  new_home 'mode=stop-scratch
+scratch_stop_secs=900'
   agents_fixture
   RUNNER_SMALL=1 sustain
   assert_equals 3 "$RC" "stop pass alarms: $OUT"
@@ -839,6 +866,84 @@ LIVE_CONF='mode=stop-scratch
 proc_rss_mb=2
 swap_warn_mb=99999999
 alarm_repeat_secs=1'
+
+# Use a real, owned TERM-ignoring holder with controlled sample and recheck
+# rows. Only its pid may reach a signal, even on a failing regression.
+stop_sample() {
+  : > "$H/ps/table"
+  : > "$H/ps/comm"
+  proc "$HOLD_PID" "$MYUID" 1 "$1" "$2" bash "bash $TMP_ROOT/stopme/window.sh"
+}
+
+stop_window() {
+  new_home 'mode=stop-scratch'
+  start_hold "$TMP_ROOT/stopme/window.sh" 'trap "" TERM'
+  stop_sample 9000 1
+  guard_slow "$NOW0" 9
+  stop_sample 9000 430
+  cp "$H/ps/table" "$H/ps/strict"
+  cp "$H/ps/table" "$H/ps/after"
+  : > "$H/ps/controlled"
+}
+
+test_recheck_drop() {
+  stop_window
+  stop_sample 100 430
+  cp "$H/ps/table" "$H/ps/strict"
+  stop_sample 9000 430
+  guard $((NOW0 + 429))
+  assert_absent "$H/state/memory-guard-stops.tsv" "a strict RSS drop prevents TERM"
+  stop_sample 9000 431
+  cp "$H/ps/table" "$H/ps/strict"
+  guard $((NOW0 + 430))
+  assert_absent "$H/state/memory-guard-stops.tsv" "a rebound must earn a fresh window"
+  pass "a strict RSS drop resets the stop window"
+}
+
+test_reused_window() {
+  local phase
+  for phase in sample strict after; do
+    stop_window
+    # The replacement started one second after first sight, within read slack.
+    stop_sample 9000 419
+    if [ "$phase" != sample ]; then
+      cp "$H/ps/table" "$H/ps/$phase"
+      stop_sample 9000 430
+    fi
+    guard $((NOW0 + 429))
+    if [ "$phase" = after ]; then
+      assert_contains "$(stop_rows "$HOLD_PID")" "signal TERM" "the original process received TERM"
+      assert_not_contains "$(stop_rows "$HOLD_PID")" "signal KILL" "a young replacement cannot receive KILL"
+    else
+      assert_absent "$H/state/memory-guard-stops.tsv" "a young replacement at $phase cannot receive TERM"
+    fi
+  done
+  pass "read slack cannot grant a replacement the original stop window"
+}
+
+test_unreadable_stop() {
+  local phase
+  for phase in stat strict after kill; do
+    stop_window
+    case "$phase" in
+      stat | kill) : > "$H/ps/fail-$phase" ;;
+      *) rm "$H/ps/$phase" ;;
+    esac
+    guard $((NOW0 + 429))
+    action_has "stop-failed:$HOLD_PID" || fail "unreadable $phase must fail the stop: $OUT"
+    if [ "$phase" = strict ]; then
+      assert_absent "$H/state/memory-guard-stops.tsv" "unreadable strict check prevents TERM"
+    else
+      assert_contains "$(stop_rows "$HOLD_PID")" "signal TERM" "failure follows TERM"
+      if [ "$phase" = kill ]; then
+        assert_contains "$(stop_rows "$HOLD_PID")" "signal KILL" "failure follows KILL"
+      else
+        assert_not_contains "$(stop_rows "$HOLD_PID")" "signal KILL" "read failure prevents escalation"
+      fi
+    fi
+  done
+  pass "unreadable process checks never prove a stop"
+}
 
 test_stop_scratch_stops_only_real_scratch() {
   local scratch worker parent kid sneaky sneakykid named p
@@ -1103,6 +1208,7 @@ fm_test_run \
   test_slow_process_read_keeps_the_window \
   test_stop_scratch_does_not_signal_a_changed_process \
   test_stop_scratch_spares_live_agents_and_operator_apps \
+  test_recheck_drop test_reused_window test_unreadable_stop \
   test_stop_scratch_stops_only_real_scratch \
   test_stop_scratch_escalates_to_kill \
   test_stop_scratch_does_not_kill_after_a_new_child \

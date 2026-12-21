@@ -68,7 +68,8 @@
 # minus etime). Two starts match within 5 s plus the time this process read
 # took and the time the read that set the stored start took, each counted to
 # at most 30 s, so a slow read on a loaded host keeps the window and a reused
-# pid starts a new one. A process that
+# pid starts a new one. Both starts must predate the first sample even
+# within that tolerance. A process that
 # drops under proc_rss_mb, or was last seen more than 600 s ago, starts again,
 # so samples must come at least every 600 s for any process to be sustained.
 #
@@ -97,9 +98,10 @@
 # guard reads that one pid again: it must still have the same start time,
 # user, executable name, and command line, and no child process (pgrep -P),
 # and on Linux /proc/<pid>/exe must still name a shell or interpreter;
-# before the first signal it must also still be at or over proc_rss_mb.
+# it must predate the window and be at least scratch_stop_secs old.
+# A confirmed drop below proc_rss_mb at recheck resets that window.
 # A process that fails the first check has changed since the sample: nothing
-# is signalled, and it stays watched. The guard then sends TERM to that pid
+# is signalled. The guard then sends TERM to that pid
 # alone, never to a process group or to another process, waits up to 5 s for
 # it to be gone (absent, a zombie, or its pid reused), and sends KILL when the
 # same process is still there, waiting up to 3 s more. A process that started
@@ -349,9 +351,9 @@ read_procs() {  # <names-scratch-file> [pid]
   [ "$READ_TOOK" -ge 0 ] || READ_TOOK=0
   [ "$READ_TOOK" -le "$READ_TOOK_MAX_SECS" ] || READ_TOOK=$READ_TOOK_MAX_SECS
   if [ -n "${2:-}" ]; then
-    ps -ww -o "pid=,$(comm_field)=" -p "$2" > "$1" 2>/dev/null || : > "$1"
+    ps -ww -o "pid=,$(comm_field)=" -p "$2" > "$1" 2>/dev/null || return 1
   else
-    ps -ww "$sel" "pid=,$(comm_field)=" > "$1" 2>/dev/null || : > "$1"
+    ps -ww "$sel" "pid=,$(comm_field)=" > "$1" 2>/dev/null || return 1
   fi
   [ -n "$table" ] || return 1
   printf '%s\n' "$table" | awk -v names="$1" '
@@ -601,7 +603,9 @@ self_pids() {  # the guard and every ancestor
   local p=$$ out='' hops=0
   while [ -n "$p" ] && [ "$p" != 0 ] && [ "$hops" -lt 64 ]; do
     out="$out $p"
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || break
+    p=$(ps -o ppid= -p "$p" 2>/dev/null) || return 1
+    p=${p// /}
+    case "$p" in '' | *[!0-9]*) return 1 ;; esac
     hops=$((hops + 1))
   done
   printf '%s\n' "$out"
@@ -649,7 +653,7 @@ if [ "$procs_ok" = 1 ]; then
       pid = $1; start = now - $6; first = now; mine = took
       if ((pid in st) && (now - ls[pid] <= gap)) {
         d = start - st[pid]; if (d < 0) d = -d
-        if (d <= slack + tk[pid] + took) { first = fs[pid]; start = st[pid]; mine = tk[pid] }
+        if (start < fs[pid] + 0 && st[pid] + 0 < fs[pid] + 0 && d <= slack + tk[pid] + took) { first = fs[pid]; start = st[pid]; mine = tk[pid] }
       }
       printf "%s\t%s\t%s\t%s\t%s\n", pid, start, first, now, mine > sout
       held = now - first
@@ -677,34 +681,43 @@ REPORT=$WORK/sustained
 [ "$mode" != stop-scratch ] || REPORT=$WORK/stop-due
 if [ "$mode" != observe ] && [ -s "$REPORT" ]; then
   cut -f 1 "$REPORT" > "$WORK/cands"
-  SELF_PIDS=$(self_pids)
-  judge "$WORK/cands" < "$WORK/procs" > "$WORK/verdicts"
+  if SELF_PIDS=$(self_pids); then
+    judge "$WORK/cands" < "$WORK/procs" > "$WORK/verdicts"
+  else
+    echo "memory-guard: cannot read ancestors" >&2
+    state_ok=0
+  fi
 fi
 
 verdict_of() { awk -F'\t' -v p="$1" '$1 == p { print $2 "\t" $3; exit }' "$WORK/verdicts"; }
 
 # --- stop (mode=stop-scratch only) ------------------------------------------------
 
-# proc_gone <pid>: no such process, or only a zombie that holds no memory.
+# Query the guard too: ps -p alone can exit nonzero for an absent pid.
+# 0 absent or zombie, 1 live, 2 unreadable (including a missing guard).
 proc_gone() {
-  local st
-  st=$(ps -o stat= -p "$1" 2>/dev/null) || return 0
-  st=$(printf '%s' "$st" | tr -d '[:space:]')
-  case "$st" in '' | Z*) return 0 ;; esac
-  return 1
+  local rows
+  rows=$(ps -o pid=,stat= -p "$1,$$" 2>/dev/null) || return 2
+  printf '%s\n' "$rows" | awk -v p="$1" -v self="$$" '
+    $1 == self && NF == 2 { found = 1 }
+    $1 == p { live = ($2 !~ /^Z/) }
+    NF != 2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[A-Za-z]/ { bad = 1 }
+    END { exit (!found || bad ? 2 : live + 0) }'
 }
 
-# wait_gone <pid> <secs>: true once the process is gone, false after <secs>.
+# wait_gone <pid> <secs>: 0 gone, 1 timed out, 2 unreadable.
 wait_gone() {
   local end=$((SECONDS + $2))
   while :; do
-    ! proc_gone "$1" || return 0
+    if proc_gone "$1"; then return 0
+    elif [ "$?" != 1 ]; then return 2
+    fi
     [ "$SECONDS" -lt "$end" ] || return 1
     sleep 0.2
   done
 }
 
-# recheck <pid> <start> <read-secs> <uid> <comm> <args> <strict|childless|identity>:
+# recheck <pid> <start> <read-secs> <uid> <comm> <args> <strict|childless|identity> <first>:
 # read that one pid again. 0: the same process (and, for childless, still an
 # interpreter and without a child; for strict, also still at or over the
 # limit). 1: gone or changed; RECHECK_SAME_START is 1 when the pid still
@@ -716,21 +729,29 @@ recheck() {
   local row r_uid r_rss r_etime r_comm r_args start d rc=0
   RECHECK_SAME_START=0
   RECHECK_CHILD=0
-  read_procs "$WORK/recheck-names" "$1" > "$WORK/recheck" || return 1
+  read_procs "$WORK/recheck-names" "$1" > "$WORK/recheck" || return 2
   row=$(awk -F'\t' -v p="$1" '$1 == p { print $2 "\t" $5 "\t" $6 "\t" $7 "\t" $8; exit }' "$WORK/recheck")
-  [ -n "$row" ] || return 1
+  [ -n "$row" ] || return 2
   IFS=$'\t' read -r r_uid r_rss r_etime r_comm r_args <<EOF
 $row
 EOF
+  # Preserve other windows and the original sample used for this pass's report.
+  if [ $((r_rss / 1024)) -lt "$proc_rss_mb" ]; then
+    if ! awk -F'\t' -v p="$1" '$1 != p' "$SEEN" > "$WORK/remaining" ||
+       ! mv -f "$WORK/remaining" "$SEEN"; then
+      state_ok=0
+      return 2
+    fi
+  fi
+  [ "$r_comm" != "?" ] || return 2
   start=$((READ_AT - r_etime))
   d=$((start - $2)); [ "$d" -ge 0 ] || d=$((0 - d))
   [ "$d" -le $((START_SLACK_SECS + $3 + READ_TOOK)) ] || return 1
+  [ "$start" -lt "$8" ] && [ "$r_etime" -ge "$scratch_stop_secs" ] || return 2
   RECHECK_SAME_START=1
   [ "$r_uid" = "$4" ] && [ "$r_comm" = "$5" ] && [ "$r_args" = "$6" ] || return 1
   [ "$7" != identity ] || return 0
-  if [ "$7" = strict ]; then
-    [ $((r_rss / 1024)) -ge "$proc_rss_mb" ] || return 1
-  fi
+  [ $((r_rss / 1024)) -ge "$proc_rss_mb" ] || return 1
   real_interpreter "$1" || return 1
   command -v pgrep >/dev/null 2>&1 || return 2
   pgrep -P "$1" >/dev/null 2>&1 || rc=$?
@@ -752,7 +773,7 @@ stop_record() {
 STOP_OUTCOME=
 STOP_DETAIL=
 stop_scratch() {
-  local pid=$1 start took uid comm args rc=0
+  local pid=$1 start first took uid comm args rc=0
   # stop_done <outcome> <detail>: set the outcome of a stop that sent a signal
   # and record it.
   stop_done() {
@@ -762,15 +783,17 @@ stop_scratch() {
   STOP_OUTCOME=stop-failed
   STOP_DETAIL="it could not be checked before the signal"
   case "$pid" in '' | *[!0-9]* | 0 | 1) return 0 ;; esac
-  IFS=$'\t' read -r start took <<EOF
-$(awk -F'\t' -v p="$pid" '$1 == p { printf "%s\t%s\n", $2, ($5 ~ /^[0-9]+$/ ? $5 : 0); exit }' "$WORK/seen-now")
+  IFS=$'\t' read -r start first took <<EOF
+$(awk -F'\t' -v p="$pid" '$1 == p { printf "%s\t%s\t%s\n", $2, $3, ($5 ~ /^[0-9]+$/ ? $5 : 0); exit }' "$WORK/seen-now")
 EOF
   IFS=$'\t' read -r uid comm args <<EOF
 $(awk -F'\t' -v p="$pid" '$1 == p { printf "%s\t%s\t%s\n", $2, $7, $8; exit }' "$WORK/procs")
 EOF
   case "$start" in '' | *[!0-9]*) return 0 ;; esac
+  case "$first" in '' | *[!0-9]*) return 0 ;; esac
+  [ "$start" -lt "$first" ] || return 0
   [ -n "$uid" ] && [ -n "$comm" ] && [ -n "$args" ] || return 0
-  recheck "$pid" "$start" "$took" "$uid" "$comm" "$args" strict || rc=$?
+  recheck "$pid" "$start" "$took" "$uid" "$comm" "$args" strict "$first" || rc=$?
   case "$rc" in
     0) ;;
     1) STOP_OUTCOME=changed STOP_DETAIL="changed before the stop"; return 0 ;;
@@ -785,11 +808,14 @@ EOF
   if wait_gone "$pid" "$STOP_TERM_WAIT_SECS"; then
     stop_done stopped TERM
     return 0
+  elif [ "$?" != 1 ]; then
+    stop_done stop-failed "it could not be checked after TERM"
+    return 0
   fi
   rc=0
-  recheck "$pid" "$start" "$took" "$uid" "$comm" "$args" childless || rc=$?
+  recheck "$pid" "$start" "$took" "$uid" "$comm" "$args" childless "$first" || rc=$?
   if [ "$rc" != 0 ]; then
-    if [ "$RECHECK_SAME_START" = 0 ]; then stop_done stopped TERM
+    if [ "$rc" = 1 ] && [ "$RECHECK_SAME_START" = 0 ]; then stop_done stopped TERM
     elif [ "$RECHECK_CHILD" = 1 ]; then stop_done stop-failed "it started a child after TERM and was not signalled again"
     elif [ "$rc" = 1 ]; then stop_done stop-failed "it changed after TERM and was not signalled again"
     else stop_done stop-failed "it could not be checked before KILL"
@@ -801,7 +827,15 @@ EOF
     return 0
   fi
   kill -KILL "$pid" 2>/dev/null || :
-  if wait_gone "$pid" "$STOP_KILL_WAIT_SECS" || { ! recheck "$pid" "$start" "$took" "$uid" "$comm" "$args" identity && [ "$RECHECK_SAME_START" = 0 ]; }; then
+  rc=0
+  wait_gone "$pid" "$STOP_KILL_WAIT_SECS" || rc=$?
+  if [ "$rc" = 1 ]; then
+    recheck "$pid" "$start" "$took" "$uid" "$comm" "$args" identity "$first" || rc=$?
+    if [ "$rc" = 1 ] && [ "$RECHECK_SAME_START" = 0 ]; then rc=0; fi
+  fi
+  if [ "$rc" = 2 ]; then
+    stop_done stop-failed "it could not be checked after KILL"
+  elif [ "$rc" = 0 ]; then
     stop_done stopped KILL
   else
     stop_done stop-failed "it is still running after TERM and KILL"
