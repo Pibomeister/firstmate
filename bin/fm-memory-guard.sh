@@ -370,7 +370,7 @@ read_procs() {  # <names-scratch-file> [pid]
   [ "$complete" = 1 ] || return 1
   [[ $before =~ ^[1-9][0-9]{0,17}$ && $READ_AT =~ ^[1-9][0-9]{0,17}$ ]] || return 1
   READ_TOOK=$((READ_AT - before))
-  [ "$READ_TOOK" -ge 0 ] || READ_TOOK=0
+  [ "$READ_TOOK" -ge 0 ] || return 1
   [ "$READ_TOOK" -le "$READ_TOOK_MAX_SECS" ] || READ_TOOK=$READ_TOOK_MAX_SECS
   if [ -n "${2:-}" ]; then
     ps -ww -o "pid=,$(comm_field)=" -p "$2" > "$1" 2>/dev/null || names=/dev/null
@@ -398,19 +398,14 @@ read_procs() {  # <names-scratch-file> [pid]
       line = $0; gsub(/[[:cntrl:]]/, " ", line)
       if ($1 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/) next
       if ($2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ ||
-          $6 !~ /^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+$/) {
-        printf "%s\t?\t?\t?\t%s\t?\t?\t\n", $1, $5
-        incomplete = 1
-        next
-      }
+          $6 !~ /^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+$/) exit 1
       args = line
       sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]*/, "", args)
       # An unread executable name stays unknown: argv[0] can be rewritten.
       c = ($1 in comm) ? comm[$1] : ""
       c = base(c); gsub(/[[:cntrl:]]/, " ", c); if (c == "") c = "?"
       printf "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", $1, $2, $3, $4, $5, secs($6), c, args
-    }
-    END { if (incomplete) exit 1 }' || return 1
+    }' || return 1
   [ "$names" = "$1" ]
 }
 
@@ -765,13 +760,13 @@ recheck() {
   local row r_uid r_rss r_etime r_comm r_args start d rc=0
   RECHECK_SAME_START=0
   RECHECK_CHILD=0
-  read_procs "$WORK/recheck-names" "$1" > "$WORK/recheck" || rc=2
+  read_procs "$WORK/recheck-names" "$1" > "$WORK/recheck" || return 2
   row=$(awk -F'\t' -v p="$1" '$1 == p { print $2 "\t" $5 "\t" $6 "\t" $7 "\t" $8; exit }' "$WORK/recheck")
   [ -n "$row" ] || return 2
   IFS=$'\t' read -r r_uid r_rss r_etime r_comm r_args <<EOF
 $row
 EOF
-  [ "$rc" = 0 ] && [ "$r_comm" != "?" ] || return 2
+  [ "$r_comm" != "?" ] || return 2
   start=$((READ_AT - r_etime))
   d=$((start - $2)); [ "$d" -ge 0 ] || d=$((0 - d))
   [ "$d" -le $((START_SLACK_SECS + $3 + READ_TOOK)) ] || return 1

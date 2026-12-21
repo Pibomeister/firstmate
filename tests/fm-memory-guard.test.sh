@@ -53,6 +53,7 @@ emit_table() {
   cat "$FM_FAKE_PS_DIR/$1" || exit 1
   [ ! -e "$FM_FAKE_PS_DIR/fail-$1" ] || exit 1
   if [ -e "$FM_FAKE_PS_DIR/empty-clock-$1" ]; then : > "$FM_FAKE_CLOCK"; fi
+  if [ -e "$FM_FAKE_PS_DIR/backward-clock-$1" ]; then printf '%s\n' "$((FM_MEMORY_GUARD_NOW - 60))" > "$FM_FAKE_CLOCK"; fi
   if [ -e "$FM_FAKE_PS_DIR/restore-clock-$1" ]; then printf '%s\n' "$FM_MEMORY_GUARD_NOW" > "$FM_FAKE_CLOCK"; fi
 }
 # Simulate a watchdog cutoff while the guard waits for executable names.
@@ -989,7 +990,7 @@ test_interrupted_names() {
 test_drop_on_incomplete_read() {
   local phase fault
   check_incomplete_drop restore-clock table
-  for fault in age fail empty-clock; do
+  for fault in age fail empty-clock backward-clock; do
     for phase in table strict after; do
       check_incomplete_drop "$fault" "$phase"
     done
