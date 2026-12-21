@@ -1,0 +1,249 @@
+Firstmate bba5f130 | disposable Git repositories | synthetic forge CLI transport | no external services
+Local Git forge emulator | gh-task https://github.com/lab/demo/pull/1
+main before fc84f47a11913bf3e1d3a9a4f87500336a991faa feature 6590765f8703726c5739d4e2cf77cfec8cc91201 Avery Lab <a@example.invalid>
+feature
+
+FM-Author-Tool: codex
+FM-Author-Model: alpha
+FM-Author-Seat: codex:blue
+$ git clone -q -b feature {run-worktree}/.nm-local/gh-task/repo {run-worktree}/.nm-local/gh-task/worker 
+  [exit 0 ]
+$ bin/fm-pr-author.sh record https://github.com/lab/demo/pull/1 --tool codex --model alpha --seat codex:blue 
+ recorded: fm-author-record-v1 on https://github.com/lab/demo/pull/1 head=6590765f8703726c5739d4e2cf77cfec8cc91201 author=codex/alpha seat=codex:blue commit_author=Avery Lab <a@example.invalid> [exit 0 ]
+Original text.
+
+<!-- fm-author-record-v1
+format=fm-author-record-v1
+head=6590765f8703726c5739d4e2cf77cfec8cc91201
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+-->
+
+$ bin/fm-pr-merge.sh --cross-host https://github.com/lab/demo/pull/1 --expected-head 6590765f8703726c5739d4e2cf77cfec8cc91201 
+ error: refusing to merge https://github.com/lab/demo/pull/1 in task-less --cross-host mode: local task job already tracks this pull request; re-run with job https://github.com/lab/demo/pull/1 [exit 1 ]
+$ bin/fm-pr-merge.sh job https://github.com/lab/demo/pull/1 --cross-host --expected-head 6590765f8703726c5739d4e2cf77cfec8cc91201 
+ error: refusing to merge https://github.com/lab/demo/pull/1: the review file {run-worktree}/.nm-local/gh-task/data/review-file/github/github.com/lab/demo/1/6590765f8703726c5739d4e2cf77cfec8cc91201.review names author tool "codex", but the local task record names agy [exit 1 ]
+$ bin/fm-pr-merge.sh job https://github.com/lab/demo/pull/1 --cross-host --expected-head 6590765f8703726c5739d4e2cf77cfec8cc91201 
+ error: refusing to merge https://github.com/lab/demo/pull/1: the local task record names no author model, so a reviewer on another tool than the author's codex must review, not codex [exit 1 ]
+$ bin/fm-pr-merge.sh job https://github.com/lab/demo/pull/1 --cross-host --expected-head 6590765f8703726c5739d4e2cf77cfec8cc91201 
+ ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+armed: state/job.check.sh
+verified: https://github.com/lab/demo/pull/1 is open and mergeable, with every unwaived required check reported and every unwaived check green at head 6590765f8703726c5739d4e2cf77cfec8cc91201
+error: refusing to merge https://github.com/lab/demo/pull/1: the PR author record names commit author "Avery Lab <other@example.invalid>", but commit 6590765f8703726c5739d4e2cf77cfec8cc91201 is authored by "Avery Lab <a@example.invalid>" [exit 1 ]
+format=fm-review-file-v1
+target=https://github.com/lab/demo/pull/1
+head=6590765f8703726c5739d4e2cf77cfec8cc91201
+tool=claude
+model=beta
+seat=claude:red
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+verdict=APPROVE
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+
+$ bin/fm-pr-author.sh verify https://github.com/lab/demo/pull/1 --expected-head 6590765f8703726c5739d4e2cf77cfec8cc91201 --check-review --meta {run-worktree}/.nm-local/gh-task/state/job.meta 
+ format=fm-author-record-v1
+target=https://github.com/lab/demo/pull/1
+head=6590765f8703726c5739d4e2cf77cfec8cc91201
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+review_proof=cross-host review file {run-worktree}/.nm-local/gh-task/data/review-file/github/github.com/lab/demo/1/6590765f8703726c5739d4e2cf77cfec8cc91201.review: APPROVE at 6590765f8703726c5739d4e2cf77cfec8cc91201 by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid> [exit 0 ]
+$ bin/fm-pr-merge.sh job https://github.com/lab/demo/pull/1 --cross-host --expected-head 6590765f8703726c5739d4e2cf77cfec8cc91201 
+ WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 4s) - full banner already printed this episode.
+armed: state/job.check.sh
+verified: https://github.com/lab/demo/pull/1 is open and mergeable, with every unwaived required check reported and every unwaived check green at head 6590765f8703726c5739d4e2cf77cfec8cc91201
+verified: exact-head non-author review: cross-host review file {run-worktree}/.nm-local/gh-task/data/review-file/github/github.com/lab/demo/1/6590765f8703726c5739d4e2cf77cfec8cc91201.review: APPROVE at 6590765f8703726c5739d4e2cf77cfec8cc91201 by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid>
+verified: https://github.com/lab/demo/pull/1 is merged (state=MERGED, merged=true, isInMergeQueue=false) [exit 0 ]
+main after 6590765f8703726c5739d4e2cf77cfec8cc91201 content gh-task
+kind=ship
+project={run-worktree}/.nm-local/gh-task/repo
+worktree={run-worktree}/.nm-local/gh-task/worker
+window=fm-job
+mode=no-mistakes
+harness=codex
+model=alpha
+account=blue
+pr=https://github.com/lab/demo/pull/1
+pr_head=6590765f8703726c5739d4e2cf77cfec8cc91201
+
+Submission received by local Git adapter
+gh pr merge 1 --repo lab/demo --match-head-commit 6590765f8703726c5739d4e2cf77cfec8cc91201 --squash
+
+Local Git forge emulator | gl-task https://gitlab.example/lab/sub/demo/-/merge_requests/2
+main before 945eeff55ddd5834b92f2f88c5b894acbac60b80 feature f46ffab259f3fb66de47088186c9191d59a7dd82 Avery Lab <a@example.invalid>
+feature
+
+FM-Author-Tool: codex
+FM-Author-Model: alpha
+FM-Author-Seat: codex:blue
+$ git clone -q -b feature {run-worktree}/.nm-local/gl-task/repo {run-worktree}/.nm-local/gl-task/worker 
+  [exit 0 ]
+$ bin/fm-pr-author.sh record https://gitlab.example/lab/sub/demo/-/merge_requests/2 --tool codex --model alpha --seat codex:blue 
+ recorded: fm-author-record-v1 on https://gitlab.example/lab/sub/demo/-/merge_requests/2 head=f46ffab259f3fb66de47088186c9191d59a7dd82 author=codex/alpha seat=codex:blue commit_author=Avery Lab <a@example.invalid> [exit 0 ]
+Original text.
+
+<!-- fm-author-record-v1
+format=fm-author-record-v1
+head=f46ffab259f3fb66de47088186c9191d59a7dd82
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+-->
+$ bin/fm-pr-merge.sh --cross-host https://gitlab.example/lab/sub/demo/-/merge_requests/2 --expected-head f46ffab259f3fb66de47088186c9191d59a7dd82 
+ error: refusing to merge https://gitlab.example/lab/sub/demo/-/merge_requests/2 in task-less --cross-host mode: local task job already tracks this pull request; re-run with job https://gitlab.example/lab/sub/demo/-/merge_requests/2 [exit 1 ]
+$ bin/fm-pr-merge.sh job https://gitlab.example/lab/sub/demo/-/merge_requests/2 --cross-host --expected-head f46ffab259f3fb66de47088186c9191d59a7dd82 
+ error: refusing to merge https://gitlab.example/lab/sub/demo/-/merge_requests/2: the review file {run-worktree}/.nm-local/gl-task/data/review-file/gitlab/gitlab.example/lab/sub/demo/2/f46ffab259f3fb66de47088186c9191d59a7dd82.review names author tool "codex", but the local task record names agy [exit 1 ]
+$ bin/fm-pr-merge.sh job https://gitlab.example/lab/sub/demo/-/merge_requests/2 --cross-host --expected-head f46ffab259f3fb66de47088186c9191d59a7dd82 
+ error: refusing to merge https://gitlab.example/lab/sub/demo/-/merge_requests/2: the local task record names no author model, so a reviewer on another tool than the author's codex must review, not codex [exit 1 ]
+$ bin/fm-pr-merge.sh job https://gitlab.example/lab/sub/demo/-/merge_requests/2 --cross-host --expected-head f46ffab259f3fb66de47088186c9191d59a7dd82 
+ ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 1s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+armed: state/job.check.sh
+error: refusing to merge https://gitlab.example/lab/sub/demo/-/merge_requests/2: the PR author record names commit author "Avery Lab <other@example.invalid>", but commit f46ffab259f3fb66de47088186c9191d59a7dd82 is authored by "Avery Lab <a@example.invalid>" [exit 1 ]
+format=fm-review-file-v1
+target=https://gitlab.example/lab/sub/demo/-/merge_requests/2
+head=f46ffab259f3fb66de47088186c9191d59a7dd82
+tool=claude
+model=beta
+seat=claude:red
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+verdict=APPROVE
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+
+$ bin/fm-pr-author.sh verify https://gitlab.example/lab/sub/demo/-/merge_requests/2 --expected-head f46ffab259f3fb66de47088186c9191d59a7dd82 --check-review --meta {run-worktree}/.nm-local/gl-task/state/job.meta 
+ format=fm-author-record-v1
+target=https://gitlab.example/lab/sub/demo/-/merge_requests/2
+head=f46ffab259f3fb66de47088186c9191d59a7dd82
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+review_proof=cross-host review file {run-worktree}/.nm-local/gl-task/data/review-file/gitlab/gitlab.example/lab/sub/demo/2/f46ffab259f3fb66de47088186c9191d59a7dd82.review: APPROVE at f46ffab259f3fb66de47088186c9191d59a7dd82 by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid> [exit 0 ]
+$ bin/fm-pr-merge.sh job https://gitlab.example/lab/sub/demo/-/merge_requests/2 --cross-host --expected-head f46ffab259f3fb66de47088186c9191d59a7dd82 
+ WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 5s) - full banner already printed this episode.
+armed: state/job.check.sh
+verified: exact-head non-author review: cross-host review file {run-worktree}/.nm-local/gl-task/data/review-file/gitlab/gitlab.example/lab/sub/demo/2/f46ffab259f3fb66de47088186c9191d59a7dd82.review: APPROVE at f46ffab259f3fb66de47088186c9191d59a7dd82 by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid>
+verified: https://gitlab.example/lab/sub/demo/-/merge_requests/2 is open and mergeable, with a successful pipeline at head f46ffab259f3fb66de47088186c9191d59a7dd82
+local Git fast-forward f46ffab259f3fb66de47088186c9191d59a7dd82 [exit 0 ]
+main after f46ffab259f3fb66de47088186c9191d59a7dd82 content gl-task
+kind=ship
+project={run-worktree}/.nm-local/gl-task/repo
+worktree={run-worktree}/.nm-local/gl-task/worker
+window=fm-job
+mode=no-mistakes
+harness=codex
+model=alpha
+account=blue
+pr=https://gitlab.example/lab/sub/demo/-/merge_requests/2
+
+Submission received by local Git adapter
+glab mr merge 2 -R https://gitlab.example/lab/sub/demo --sha f46ffab259f3fb66de47088186c9191d59a7dd82 --yes
+
+Local Git forge emulator | fj-task https://forgejo.example/lab/demo/pulls/3
+main before 669212bbd7c19240fc9617fa2a7aa05a6617bd9b feature 41537ee14f1a605202c043a38c3653824463867f Avery Lab <a@example.invalid>
+feature
+
+FM-Author-Tool: codex
+FM-Author-Model: alpha
+FM-Author-Seat: codex:blue
+$ git clone -q -b feature {run-worktree}/.nm-local/fj-task/repo {run-worktree}/.nm-local/fj-task/worker 
+  [exit 0 ]
+$ bin/fm-pr-author.sh record https://forgejo.example/lab/demo/pulls/3 --tool codex --model alpha --seat codex:blue 
+ recorded: fm-author-record-v1 on https://forgejo.example/lab/demo/pulls/3 head=41537ee14f1a605202c043a38c3653824463867f author=codex/alpha seat=codex:blue commit_author=Avery Lab <a@example.invalid> [exit 0 ]
+Original text.
+
+<!-- fm-author-record-v1
+format=fm-author-record-v1
+head=41537ee14f1a605202c043a38c3653824463867f
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+-->
+$ bin/fm-pr-merge.sh --cross-host https://forgejo.example/lab/demo/pulls/3 --expected-head 41537ee14f1a605202c043a38c3653824463867f 
+ error: refusing to merge https://forgejo.example/lab/demo/pulls/3 in task-less --cross-host mode: local task job already tracks this pull request; re-run with job https://forgejo.example/lab/demo/pulls/3 [exit 1 ]
+$ bin/fm-pr-merge.sh job https://forgejo.example/lab/demo/pulls/3 --cross-host --expected-head 41537ee14f1a605202c043a38c3653824463867f 
+ error: refusing to merge https://forgejo.example/lab/demo/pulls/3: the review file {run-worktree}/.nm-local/fj-task/data/review-file/forgejo/forgejo.example/lab/demo/3/41537ee14f1a605202c043a38c3653824463867f.review names author tool "codex", but the local task record names agy [exit 1 ]
+$ bin/fm-pr-merge.sh job https://forgejo.example/lab/demo/pulls/3 --cross-host --expected-head 41537ee14f1a605202c043a38c3653824463867f 
+ error: refusing to merge https://forgejo.example/lab/demo/pulls/3: the local task record names no author model, so a reviewer on another tool than the author's codex must review, not codex [exit 1 ]
+$ bin/fm-pr-merge.sh job https://forgejo.example/lab/demo/pulls/3 --cross-host --expected-head 41537ee14f1a605202c043a38c3653824463867f 
+ ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+armed: state/job.check.sh
+error: refusing to merge https://forgejo.example/lab/demo/pulls/3: the PR author record names commit author "Avery Lab <other@example.invalid>", but commit 41537ee14f1a605202c043a38c3653824463867f is authored by "Avery Lab <a@example.invalid>" [exit 1 ]
+format=fm-review-file-v1
+target=https://forgejo.example/lab/demo/pulls/3
+head=41537ee14f1a605202c043a38c3653824463867f
+tool=claude
+model=beta
+seat=claude:red
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+verdict=APPROVE
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+
+$ bin/fm-pr-author.sh verify https://forgejo.example/lab/demo/pulls/3 --expected-head 41537ee14f1a605202c043a38c3653824463867f --check-review --meta {run-worktree}/.nm-local/fj-task/state/job.meta 
+ format=fm-author-record-v1
+target=https://forgejo.example/lab/demo/pulls/3
+head=41537ee14f1a605202c043a38c3653824463867f
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+review_proof=cross-host review file {run-worktree}/.nm-local/fj-task/data/review-file/forgejo/forgejo.example/lab/demo/3/41537ee14f1a605202c043a38c3653824463867f.review: APPROVE at 41537ee14f1a605202c043a38c3653824463867f by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid> [exit 0 ]
+$ bin/fm-pr-merge.sh job https://forgejo.example/lab/demo/pulls/3 --cross-host --expected-head 41537ee14f1a605202c043a38c3653824463867f 
+ WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 4s) - full banner already printed this episode.
+armed: state/job.check.sh
+verified: exact-head non-author review: cross-host review file {run-worktree}/.nm-local/fj-task/data/review-file/forgejo/forgejo.example/lab/demo/3/41537ee14f1a605202c043a38c3653824463867f.review: APPROVE at 41537ee14f1a605202c043a38c3653824463867f by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid>
+verified: https://forgejo.example/lab/demo/pulls/3 is open and mergeable, with a successful combined status at head 41537ee14f1a605202c043a38c3653824463867f [exit 0 ]
+main after 41537ee14f1a605202c043a38c3653824463867f content fj-task
+kind=ship
+project={run-worktree}/.nm-local/fj-task/repo
+worktree={run-worktree}/.nm-local/fj-task/worker
+window=fm-job
+mode=no-mistakes
+harness=codex
+model=alpha
+account=blue
+pr=https://forgejo.example/lab/demo/pulls/3
+
+Submission received by local Git adapter
+tea api --login local --repo lab/demo -X POST /repos/{owner}/{repo}/pulls/3/merge -f Do=merge -f head_commit_id=41537ee14f1a605202c043a38c3653824463867f
+

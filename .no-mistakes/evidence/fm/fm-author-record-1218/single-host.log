@@ -1,0 +1,17 @@
+harness=codex
+account=blue
+model=alpha
+format=fm-review-file-v1
+target=local:sample
+head=a24ad1db13d949ba8a9eaf56fda666a202b6146d
+tool=claude
+model=beta
+seat=claude:red
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+verdict=APPROVE
+fm_review_file_check local:sample a24ad1db13d949ba8a9eaf56fda666a202b6146d
+review file {run-worktree}/.nm-local/fm/data/review-file/local/sample/a24ad1db13d949ba8a9eaf56fda666a202b6146d.review: APPROVE at a24ad1db13d949ba8a9eaf56fda666a202b6146d by claude/beta on seat claude:red; author codex/alpha on seat codex:blue
+Retry with reviewer model alpha
+the reviewer's model alpha is the author's model; a non-author model must review

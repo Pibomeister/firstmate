@@ -1,0 +1,210 @@
+Firstmate bba5f130 | disposable Git repositories | synthetic forge CLI transport | no external services
+Local Git forge emulator | gh-free https://github.com/lab/demo/pull/1
+main before e7b588c7a9830bc121180a592215af0ff40af72b feature a24ad1db13d949ba8a9eaf56fda666a202b6146d Avery Lab <a@example.invalid>
+feature
+
+FM-Author-Tool: codex
+FM-Author-Model: alpha
+FM-Author-Seat: codex:blue
+$ bin/fm-pr-author.sh format --worktree {run-worktree}/.nm-local/gh-free/repo --head a24ad1db13d949ba8a9eaf56fda666a202b6146d --tool codex --model alpha --seat codex:blue 
+ <!-- fm-author-record-v1
+format=fm-author-record-v1
+head=a24ad1db13d949ba8a9eaf56fda666a202b6146d
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+--> [exit 0 ]
+$ bin/fm-pr-author.sh upsert-body {run-worktree}/.nm-local/gh-free/repo/description --record-file {run-worktree}/.nm-local/gh-free/block 
+  [exit 0 ]
+$ bin/fm-pr-author.sh upsert-body {run-worktree}/.nm-local/gh-free/repo/description --record-file {run-worktree}/.nm-local/gh-free/block 
+  [exit 0 ]
+Original text.
+
+<!-- fm-author-record-v1
+format=fm-author-record-v1
+head=a24ad1db13d949ba8a9eaf56fda666a202b6146d
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+-->
+
+$ bin/fm-pr-author.sh upsert-body {run-worktree}/.nm-local/gh-free/repo/description --record-file {run-worktree}/.nm-local/gh-free/block 
+ error: the PR body contains multiple fm-author-record-v1 blocks [exit 1 ]
+$ bin/fm-pr-author.sh record https://github.com/lab/demo/pull/1 --tool codex --model alpha --seat codex:blue 
+ recorded: fm-author-record-v1 on https://github.com/lab/demo/pull/1 head=a24ad1db13d949ba8a9eaf56fda666a202b6146d author=codex/alpha seat=codex:blue commit_author=Avery Lab <a@example.invalid> [exit 0 ]
+Original text.
+
+<!-- fm-author-record-v1
+format=fm-author-record-v1
+head=a24ad1db13d949ba8a9eaf56fda666a202b6146d
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+-->
+
+$ bin/fm-pr-merge.sh --cross-host https://github.com/lab/demo/pull/1 --expected-head a24ad1db13d949ba8a9eaf56fda666a202b6146d 
+ error: refusing to merge https://github.com/lab/demo/pull/1: no exact-head non-author review file exists at {run-worktree}/.nm-local/gh-free/data/review-file/github/github.com/lab/demo/1/a24ad1db13d949ba8a9eaf56fda666a202b6146d.review (tool, model, seat, author, commit_author_name, commit_author_email, head a24ad1db13d949ba8a9eaf56fda666a202b6146d, and verdict, saved before the merge) [exit 1 ]
+$ bin/fm-pr-merge.sh --cross-host https://github.com/lab/demo/pull/1 --expected-head a24ad1db13d949ba8a9eaf56fda666a202b6146d 
+ error: refusing to merge https://github.com/lab/demo/pull/1: the review file {run-worktree}/.nm-local/gh-free/data/review-file/github/github.com/lab/demo/1/a24ad1db13d949ba8a9eaf56fda666a202b6146d.review reviewed head "e7b588c7a9830bc121180a592215af0ff40af72b", not the merge's expected head a24ad1db13d949ba8a9eaf56fda666a202b6146d [exit 1 ]
+$ bin/fm-pr-merge.sh --cross-host https://github.com/lab/demo/pull/1 --expected-head a24ad1db13d949ba8a9eaf56fda666a202b6146d 
+ error: refusing to merge https://github.com/lab/demo/pull/1: the reviewer's seat codex:blue is the author's seat; a non-author seat must review [exit 1 ]
+$ bin/fm-pr-merge.sh --cross-host https://github.com/lab/demo/pull/1 
+ verified: https://github.com/lab/demo/pull/1 is open and mergeable, with every unwaived required check reported and every unwaived check green at head a24ad1db13d949ba8a9eaf56fda666a202b6146d
+error: refusing to merge https://github.com/lab/demo/pull/1: the review file {run-worktree}/.nm-local/gh-free/data/review-file/github/github.com/lab/demo/1/a24ad1db13d949ba8a9eaf56fda666a202b6146d.review names commit author "Avery Lab <other@example.invalid>", but commit a24ad1db13d949ba8a9eaf56fda666a202b6146d is authored by "Avery Lab <a@example.invalid>" [exit 1 ]
+$ bin/fm-pr-author.sh verify https://github.com/lab/demo/pull/1 --check-review 
+ error: commit a24ad1db13d949ba8a9eaf56fda666a202b6146d trailer FM-Author-Model names "alpha", contradicting the PR author record's author_model "wrong" [exit 1 ]
+$ bin/fm-pr-merge.sh --cross-host https://github.com/lab/demo/pull/1 --expected-head a24ad1db13d949ba8a9eaf56fda666a202b6146d 
+ verified: https://github.com/lab/demo/pull/1 is open and mergeable, with every unwaived required check reported and every unwaived check green at head a24ad1db13d949ba8a9eaf56fda666a202b6146d
+error: refusing to merge https://github.com/lab/demo/pull/1: commit a24ad1db13d949ba8a9eaf56fda666a202b6146d trailer FM-Author-Model names "alpha", contradicting the PR author record's author_model "wrong" [exit 1 ]
+$ bin/fm-pr-merge.sh --cross-host https://github.com/lab/demo/pull/1 --expected-head a24ad1db13d949ba8a9eaf56fda666a202b6146d 
+ verified: https://github.com/lab/demo/pull/1 is open and mergeable, with every unwaived required check reported and every unwaived check green at head a24ad1db13d949ba8a9eaf56fda666a202b6146d
+error: refusing to merge https://github.com/lab/demo/pull/1: the PR author record binds head "e7b588c7a9830bc121180a592215af0ff40af72b", not the merge's expected head a24ad1db13d949ba8a9eaf56fda666a202b6146d [exit 1 ]
+$ bin/fm-pr-merge.sh --cross-host https://github.com/lab/demo/pull/1 --expected-head a24ad1db13d949ba8a9eaf56fda666a202b6146d 
+ verified: https://github.com/lab/demo/pull/1 is open and mergeable, with every unwaived required check reported and every unwaived check green at head a24ad1db13d949ba8a9eaf56fda666a202b6146d
+error: refusing to merge https://github.com/lab/demo/pull/1: the PR author record names commit author "Avery Lab <other@example.invalid>", but commit a24ad1db13d949ba8a9eaf56fda666a202b6146d is authored by "Avery Lab <a@example.invalid>" [exit 1 ]
+format=fm-review-file-v1
+target=https://github.com/lab/demo/pull/1
+head=a24ad1db13d949ba8a9eaf56fda666a202b6146d
+tool=claude
+model=beta
+seat=claude:red
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+verdict=APPROVE
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+
+$ bin/fm-pr-author.sh verify https://github.com/lab/demo/pull/1 --expected-head a24ad1db13d949ba8a9eaf56fda666a202b6146d --check-review 
+ format=fm-author-record-v1
+target=https://github.com/lab/demo/pull/1
+head=a24ad1db13d949ba8a9eaf56fda666a202b6146d
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+review_proof=cross-host review file {run-worktree}/.nm-local/gh-free/data/review-file/github/github.com/lab/demo/1/a24ad1db13d949ba8a9eaf56fda666a202b6146d.review: APPROVE at a24ad1db13d949ba8a9eaf56fda666a202b6146d by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid> [exit 0 ]
+$ bin/fm-pr-merge.sh --cross-host https://github.com/lab/demo/pull/1 --expected-head a24ad1db13d949ba8a9eaf56fda666a202b6146d 
+ verified: https://github.com/lab/demo/pull/1 is open and mergeable, with every unwaived required check reported and every unwaived check green at head a24ad1db13d949ba8a9eaf56fda666a202b6146d
+verified: exact-head non-author review: cross-host review file {run-worktree}/.nm-local/gh-free/data/review-file/github/github.com/lab/demo/1/a24ad1db13d949ba8a9eaf56fda666a202b6146d.review: APPROVE at a24ad1db13d949ba8a9eaf56fda666a202b6146d by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid>
+verified: https://github.com/lab/demo/pull/1 is merged (state=MERGED, merged=true, isInMergeQueue=false) [exit 0 ]
+main after a24ad1db13d949ba8a9eaf56fda666a202b6146d content gh-free
+Submission received by local Git adapter
+gh pr merge 1 --repo lab/demo --match-head-commit a24ad1db13d949ba8a9eaf56fda666a202b6146d --squash
+
+Local Git forge emulator | gl-free https://gitlab.example/lab/sub/demo/-/merge_requests/2
+main before 99da6aeeed18fe8f43bb3036947425c88c719982 feature b4a73b98c7b4fc7d95a0ac391911d7dab22065ba Avery Lab <a@example.invalid>
+feature
+
+FM-Author-Tool: codex
+FM-Author-Model: alpha
+FM-Author-Seat: codex:blue
+$ bin/fm-pr-author.sh record https://gitlab.example/lab/sub/demo/-/merge_requests/2 --tool codex --model alpha --seat codex:blue 
+ recorded: fm-author-record-v1 on https://gitlab.example/lab/sub/demo/-/merge_requests/2 head=b4a73b98c7b4fc7d95a0ac391911d7dab22065ba author=codex/alpha seat=codex:blue commit_author=Avery Lab <a@example.invalid> [exit 0 ]
+Original text.
+
+<!-- fm-author-record-v1
+format=fm-author-record-v1
+head=b4a73b98c7b4fc7d95a0ac391911d7dab22065ba
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+-->
+$ bin/fm-pr-merge.sh --cross-host https://gitlab.example/lab/sub/demo/-/merge_requests/2 --expected-head b4a73b98c7b4fc7d95a0ac391911d7dab22065ba 
+ error: refusing to merge https://gitlab.example/lab/sub/demo/-/merge_requests/2: no exact-head non-author review file exists at {run-worktree}/.nm-local/gl-free/data/review-file/gitlab/gitlab.example/lab/sub/demo/2/b4a73b98c7b4fc7d95a0ac391911d7dab22065ba.review (tool, model, seat, author, commit_author_name, commit_author_email, head b4a73b98c7b4fc7d95a0ac391911d7dab22065ba, and verdict, saved before the merge) [exit 1 ]
+$ bin/fm-pr-merge.sh --cross-host https://gitlab.example/lab/sub/demo/-/merge_requests/2 --expected-head b4a73b98c7b4fc7d95a0ac391911d7dab22065ba 
+ error: refusing to merge https://gitlab.example/lab/sub/demo/-/merge_requests/2: the PR author record names commit author "Avery Lab <other@example.invalid>", but commit b4a73b98c7b4fc7d95a0ac391911d7dab22065ba is authored by "Avery Lab <a@example.invalid>" [exit 1 ]
+format=fm-review-file-v1
+target=https://gitlab.example/lab/sub/demo/-/merge_requests/2
+head=b4a73b98c7b4fc7d95a0ac391911d7dab22065ba
+tool=claude
+model=beta
+seat=claude:red
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+verdict=APPROVE
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+
+$ bin/fm-pr-author.sh verify https://gitlab.example/lab/sub/demo/-/merge_requests/2 --expected-head b4a73b98c7b4fc7d95a0ac391911d7dab22065ba --check-review 
+ format=fm-author-record-v1
+target=https://gitlab.example/lab/sub/demo/-/merge_requests/2
+head=b4a73b98c7b4fc7d95a0ac391911d7dab22065ba
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+review_proof=cross-host review file {run-worktree}/.nm-local/gl-free/data/review-file/gitlab/gitlab.example/lab/sub/demo/2/b4a73b98c7b4fc7d95a0ac391911d7dab22065ba.review: APPROVE at b4a73b98c7b4fc7d95a0ac391911d7dab22065ba by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid> [exit 0 ]
+$ bin/fm-pr-merge.sh --cross-host https://gitlab.example/lab/sub/demo/-/merge_requests/2 --expected-head b4a73b98c7b4fc7d95a0ac391911d7dab22065ba 
+ verified: exact-head non-author review: cross-host review file {run-worktree}/.nm-local/gl-free/data/review-file/gitlab/gitlab.example/lab/sub/demo/2/b4a73b98c7b4fc7d95a0ac391911d7dab22065ba.review: APPROVE at b4a73b98c7b4fc7d95a0ac391911d7dab22065ba by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid>
+verified: https://gitlab.example/lab/sub/demo/-/merge_requests/2 is open and mergeable, with a successful pipeline at head b4a73b98c7b4fc7d95a0ac391911d7dab22065ba
+local Git fast-forward b4a73b98c7b4fc7d95a0ac391911d7dab22065ba [exit 0 ]
+main after b4a73b98c7b4fc7d95a0ac391911d7dab22065ba content gl-free
+Submission received by local Git adapter
+glab mr merge 2 -R https://gitlab.example/lab/sub/demo --sha b4a73b98c7b4fc7d95a0ac391911d7dab22065ba --yes
+
+Local Git forge emulator | fj-free https://forgejo.example/lab/demo/pulls/3
+main before 9f747fdb1b0c0148cf3717a4f3773aae721c12b7 feature 1447940b3f50c2520b2701ee7bae16c257bf579d Avery Lab <a@example.invalid>
+feature
+
+FM-Author-Tool: codex
+FM-Author-Model: alpha
+FM-Author-Seat: codex:blue
+$ bin/fm-pr-author.sh record https://forgejo.example/lab/demo/pulls/3 --tool codex --model alpha --seat codex:blue 
+ recorded: fm-author-record-v1 on https://forgejo.example/lab/demo/pulls/3 head=1447940b3f50c2520b2701ee7bae16c257bf579d author=codex/alpha seat=codex:blue commit_author=Avery Lab <a@example.invalid> [exit 0 ]
+Original text.
+
+<!-- fm-author-record-v1
+format=fm-author-record-v1
+head=1447940b3f50c2520b2701ee7bae16c257bf579d
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+-->
+$ bin/fm-pr-merge.sh --cross-host https://forgejo.example/lab/demo/pulls/3 --expected-head 1447940b3f50c2520b2701ee7bae16c257bf579d 
+ error: refusing to merge https://forgejo.example/lab/demo/pulls/3: no exact-head non-author review file exists at {run-worktree}/.nm-local/fj-free/data/review-file/forgejo/forgejo.example/lab/demo/3/1447940b3f50c2520b2701ee7bae16c257bf579d.review (tool, model, seat, author, commit_author_name, commit_author_email, head 1447940b3f50c2520b2701ee7bae16c257bf579d, and verdict, saved before the merge) [exit 1 ]
+$ bin/fm-pr-merge.sh --cross-host https://forgejo.example/lab/demo/pulls/3 --expected-head 1447940b3f50c2520b2701ee7bae16c257bf579d 
+ error: refusing to merge https://forgejo.example/lab/demo/pulls/3: the PR author record names commit author "Avery Lab <other@example.invalid>", but commit 1447940b3f50c2520b2701ee7bae16c257bf579d is authored by "Avery Lab <a@example.invalid>" [exit 1 ]
+format=fm-review-file-v1
+target=https://forgejo.example/lab/demo/pulls/3
+head=1447940b3f50c2520b2701ee7bae16c257bf579d
+tool=claude
+model=beta
+seat=claude:red
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+verdict=APPROVE
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+
+$ bin/fm-pr-author.sh verify https://forgejo.example/lab/demo/pulls/3 --expected-head 1447940b3f50c2520b2701ee7bae16c257bf579d --check-review 
+ format=fm-author-record-v1
+target=https://forgejo.example/lab/demo/pulls/3
+head=1447940b3f50c2520b2701ee7bae16c257bf579d
+author_tool=codex
+author_model=alpha
+author_seat=codex:blue
+commit_author_name=Avery Lab
+commit_author_email=a@example.invalid
+review_proof=cross-host review file {run-worktree}/.nm-local/fj-free/data/review-file/forgejo/forgejo.example/lab/demo/3/1447940b3f50c2520b2701ee7bae16c257bf579d.review: APPROVE at 1447940b3f50c2520b2701ee7bae16c257bf579d by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid> [exit 0 ]
+$ bin/fm-pr-merge.sh --cross-host https://forgejo.example/lab/demo/pulls/3 --expected-head 1447940b3f50c2520b2701ee7bae16c257bf579d 
+ verified: exact-head non-author review: cross-host review file {run-worktree}/.nm-local/fj-free/data/review-file/forgejo/forgejo.example/lab/demo/3/1447940b3f50c2520b2701ee7bae16c257bf579d.review: APPROVE at 1447940b3f50c2520b2701ee7bae16c257bf579d by claude/beta on seat claude:red; author codex/alpha on seat codex:blue; commit author Avery Lab <a@example.invalid>
+verified: https://forgejo.example/lab/demo/pulls/3 is open and mergeable, with a successful combined status at head 1447940b3f50c2520b2701ee7bae16c257bf579d [exit 0 ]
+main after 1447940b3f50c2520b2701ee7bae16c257bf579d content fj-free
+Submission received by local Git adapter
+tea api --login local --repo lab/demo -X POST /repos/{owner}/{repo}/pulls/3/merge -f Do=merge -f head_commit_id=1447940b3f50c2520b2701ee7bae16c257bf579d
+

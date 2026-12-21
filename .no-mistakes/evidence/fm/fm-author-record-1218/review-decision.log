@@ -1,0 +1,7 @@
+Base 0c4cbecf | synthetic reviewer verdicts, installed ak | test_covered_repository_needs_an_approved_review_at_the_expected_head
+converging review: full round at 504e2263eedbd435a6bbe9cbb7612f560cb1bcea
+seat anthropic.claude.claude-test-1: APPROVE
+seat google.agy.gemini-test-high: BLOCK
+merge-review: approved head=504e2263eedbd435a6bbe9cbb7612f560cb1bcea seats=anthropic.claude.claude-test-1:APPROVE,google.agy.gemini-test-high:BLOCK blocks=none round=1 action=none url=https://github.com/example/repo/pull/224
+Target bba5f130 | same selector, installed ak
+not ok - merge-review-blocked: a blocking review must refuse the merge: expected exit 1, got 0
