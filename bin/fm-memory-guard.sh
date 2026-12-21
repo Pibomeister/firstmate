@@ -338,7 +338,7 @@ comm_field() { case "$os" in Darwin) printf '%s\n' ucomm ;; *) printf '%s\n' com
 READ_AT=
 READ_TOOK=0
 read_procs() {  # <names-scratch-file> [pid]
-  local sel table before
+  local sel table before names=$1
   sel=$(ps_select)
   before=$(clock)
   if [ -n "${2:-}" ]; then
@@ -351,12 +351,12 @@ read_procs() {  # <names-scratch-file> [pid]
   [ "$READ_TOOK" -ge 0 ] || READ_TOOK=0
   [ "$READ_TOOK" -le "$READ_TOOK_MAX_SECS" ] || READ_TOOK=$READ_TOOK_MAX_SECS
   if [ -n "${2:-}" ]; then
-    ps -ww -o "pid=,$(comm_field)=" -p "$2" > "$1" 2>/dev/null || return 1
+    ps -ww -o "pid=,$(comm_field)=" -p "$2" > "$1" 2>/dev/null || names=/dev/null
   else
-    ps -ww "$sel" "pid=,$(comm_field)=" > "$1" 2>/dev/null || return 1
+    ps -ww "$sel" "pid=,$(comm_field)=" > "$1" 2>/dev/null || names=/dev/null
   fi
   [ -n "$table" ] || return 1
-  printf '%s\n' "$table" | awk -v names="$1" '
+  printf '%s\n' "$table" | awk -v names="$names" '
     function secs(e,   d, n, p, t, i) {
       d = 0
       if (index(e, "-")) { split(e, dd, "-"); d = dd[1]; e = dd[2] }
@@ -383,7 +383,8 @@ read_procs() {  # <names-scratch-file> [pid]
       c = ($1 in comm) ? comm[$1] : ""
       c = base(c); gsub(/[[:cntrl:]]/, " ", c); if (c == "") c = "?"
       printf "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", $1, $2, $3, $4, $5, secs($6), c, args
-    }'
+    }' || return 1
+  [ "$names" = "$1" ]
 }
 
 # --- protection -----------------------------------------------------------------
@@ -540,7 +541,8 @@ link_count() { stat -c %h -- "$1" 2>/dev/null || stat -f %l -- "$1" 2>/dev/null;
 real_interpreter() {
   local exe
   [ "$os" = Linux ] || return 0
-  exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 1
+  exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 2
+  [ -n "$exe" ] || return 2
   exe=${exe##*/}
   [[ "$exe" =~ ^((ba|z|da|k)?sh|python[0-9.]*|node|ruby|perl|php)$ ]]
 }
@@ -589,10 +591,14 @@ judge() {
         verdict=spared why="program is not a regular file under a disposable temp root"
       elif [ "$(link_count "$phys")" != 1 ]; then
         verdict=spared why="program has another hard link"
-      elif ! real_interpreter "$pid"; then
+      elif real_interpreter "$pid"; then
+        if ! prot=$(resolved_protection "$phys") || [ -z "$prot" ] || [ "$prot" != "not scratch" ]; then
+          verdict=spared why="resolved program: ${prot:-unclassified}"
+        fi
+      elif [ "$?" = 2 ]; then
+        verdict=unreadable why="cannot read running executable"
+      else
         verdict=spared why="running executable is not an interpreter"
-      elif ! prot=$(resolved_protection "$phys") || [ -z "$prot" ] || [ "$prot" != "not scratch" ]; then
-        verdict=spared why="resolved program: ${prot:-unclassified}"
       fi
     fi
     printf '%s\t%s\t%s\n' "$pid" "$verdict" "$why"
@@ -645,6 +651,13 @@ stop_at=0
 : > "$WORK/seen"
 : > "$WORK/sustained"
 : > "$WORK/stop-due"
+reset_drops() {
+  [ -s "$SEEN" ] || return 0
+  awk -F'\t' -v lim="$proc_rss_mb" -v pid="${2:-}" '
+    FILENAME == ARGV[1] { if ((pid == "" || $1 == pid) && $5 / 1024 < lim) drop[$1] = 1; next }
+    !($1 in drop)' "$1" "$SEEN" > "$WORK/remaining" &&
+    mv -f "$WORK/remaining" "$SEEN"
+}
 if [ "$procs_ok" = 1 ]; then
   awk -F'\t' -v now="$now" -v lim="$proc_rss_mb" -v sus="$proc_sustained_secs" -v gap="$WINDOW_GAP_SECS" -v slack="$START_SLACK_SECS" \
       -v took="$read_took" -v stopat="$stop_at" -v seen="$SEEN" -v sout="$WORK/seen" -v susout="$WORK/sustained" -v dueout="$WORK/stop-due" '
@@ -662,6 +675,8 @@ if [ "$procs_ok" = 1 ]; then
     }' "$WORK/procs"
   cp "$WORK/seen" "$WORK/seen-now" 2>/dev/null || : > "$WORK/seen-now"
   mv -f "$WORK/seen" "$SEEN" 2>/dev/null || { echo "memory-guard: cannot write $SEEN" >&2; state_ok=0; }
+elif [ -s "$WORK/procs" ]; then
+  reset_drops "$WORK/procs" || state_ok=0
 fi
 
 watched=0
@@ -729,7 +744,7 @@ recheck() {
   local row r_uid r_rss r_etime r_comm r_args start d rc=0
   RECHECK_SAME_START=0
   RECHECK_CHILD=0
-  read_procs "$WORK/recheck-names" "$1" > "$WORK/recheck" || return 2
+  read_procs "$WORK/recheck-names" "$1" > "$WORK/recheck" || rc=2
   row=$(awk -F'\t' -v p="$1" '$1 == p { print $2 "\t" $5 "\t" $6 "\t" $7 "\t" $8; exit }' "$WORK/recheck")
   [ -n "$row" ] || return 2
   IFS=$'\t' read -r r_uid r_rss r_etime r_comm r_args <<EOF
@@ -737,13 +752,12 @@ $row
 EOF
   # Preserve other windows and the original sample used for this pass's report.
   if [ $((r_rss / 1024)) -lt "$proc_rss_mb" ]; then
-    if ! awk -F'\t' -v p="$1" '$1 != p' "$SEEN" > "$WORK/remaining" ||
-       ! mv -f "$WORK/remaining" "$SEEN"; then
+    if ! reset_drops "$WORK/recheck" "$1"; then
       state_ok=0
       return 2
     fi
   fi
-  [ "$r_comm" != "?" ] || return 2
+  [ "$rc" = 0 ] && [ "$r_comm" != "?" ] || return 2
   start=$((READ_AT - r_etime))
   d=$((start - $2)); [ "$d" -ge 0 ] || d=$((0 - d))
   [ "$d" -le $((START_SLACK_SECS + $3 + READ_TOOK)) ] || return 1
@@ -752,7 +766,7 @@ EOF
   [ "$r_uid" = "$4" ] && [ "$r_comm" = "$5" ] && [ "$r_args" = "$6" ] || return 1
   [ "$7" != identity ] || return 0
   [ $((r_rss / 1024)) -ge "$proc_rss_mb" ] || return 1
-  real_interpreter "$1" || return 1
+  real_interpreter "$1" || return $?
   command -v pgrep >/dev/null 2>&1 || return 2
   pgrep -P "$1" >/dev/null 2>&1 || rc=$?
   case "$rc" in
@@ -886,6 +900,10 @@ while IFS=$'\t' read -r pid rss held comm; do
   IFS=$'\t' read -r verdict reason <<EOF
 $(verdict_of "$pid")
 EOF
+  if [ "$verdict" = unreadable ]; then
+    echo "memory-guard: $reason for pid $pid" >&2
+    state_ok=0
+  fi
   IFS=$'\t' read -r outcome detail <<EOF
 $(stop_of "$pid")
 EOF

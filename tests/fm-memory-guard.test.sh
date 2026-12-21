@@ -65,6 +65,7 @@ case "$*" in
     fi
     PATH=$FM_FAKE_BASE_PATH exec ps "$@" ;;
   *comm=*'-p '*)
+    if [ -e "$FM_FAKE_PS_DIR/fail-names" ]; then cat "$FM_FAKE_PS_DIR/comm"; exit 1; fi
     [ ! -e "$FM_FAKE_PS_DIR/strict" ] || exec cat "$FM_FAKE_PS_DIR/comm"
     PATH=$FM_FAKE_BASE_PATH exec ps "$@" ;;
   *'-p '*) PATH=$FM_FAKE_BASE_PATH exec ps "$@" ;;
@@ -78,7 +79,7 @@ case "${FM_FAKE_PS_MODE:-ok}" in
   *) exit 1 ;;
 esac
 case "$*" in
-  *comm=*) cat "$FM_FAKE_PS_DIR/comm" ;;
+  *comm=*) cat "$FM_FAKE_PS_DIR/comm"; [ ! -e "$FM_FAKE_PS_DIR/fail-sample-names" ] ;;
   *)
     cat "$FM_FAKE_PS_DIR/table"
     # A slow read: the test clock moves on while the table is read.
@@ -102,7 +103,13 @@ SH
 cat > "$FAKE/readlink" <<'SH'
 #!/usr/bin/env bash
 case "$*" in
-  /proc/*/exe) [ -z "${FM_FAKE_EXE_FILE:-}" ] || exec cat "$FM_FAKE_EXE_FILE" ;;
+  /proc/*/exe)
+    case "${FM_FAKE_LINK_FAILURE:-}" in
+      sample) exit 1 ;;
+      strict) if grep -q 'etime=.*-p ' "$FM_FAKE_PS_LOG"; then exit 1; fi ;;
+      after) if [ -s "$FM_HOME/state/memory-guard-stops.tsv" ]; then exit 1; fi ;;
+    esac
+    [ -z "${FM_FAKE_EXE_FILE:-}" ] || exec cat "$FM_FAKE_EXE_FILE" ;;
 esac
 PATH=$FM_FAKE_BASE_PATH exec readlink "$@"
 SH
@@ -900,6 +907,58 @@ test_recheck_drop() {
   pass "a strict RSS drop resets the stop window"
 }
 
+test_drop_without_names() {
+  local phase
+  for phase in sample strict; do
+    stop_window
+    stop_sample 100 430
+    if [ "$phase" = strict ]; then
+      cp "$H/ps/table" "$H/ps/strict"
+      stop_sample 9000 430
+      : > "$H/ps/fail-names"
+    else
+      : > "$H/ps/fail-sample-names"
+    fi
+    guard $((NOW0 + 429))
+    if [ "$phase" = strict ]; then
+      action_has "stop-failed:$HOLD_PID" || fail "incomplete recheck must fail: $OUT"
+    else
+      assert_equals 1 "$RC" "incomplete sample must fail: $OUT"
+    fi
+    assert_absent "$H/state/memory-guard-stops.tsv" "failed name read prevents TERM"
+    rm -f "$H/ps/fail-names" "$H/ps/fail-sample-names"
+    stop_sample 9000 431
+    cp "$H/ps/table" "$H/ps/strict"
+    guard $((NOW0 + 430))
+    assert_equals 0 "$RC" "rebound starts a fresh window: $OUT"
+    assert_absent "$H/state/memory-guard-stops.tsv" "a drop at $phase invalidates the previous window"
+  done
+  pass "confirmed RSS drops survive failed executable-name reads"
+}
+
+test_unreadable_executable() {
+  local phase
+  for phase in sample strict after; do
+    stop_window
+    printf 'SwapTotal: 0 kB\nSwapFree: 0 kB\n' > "$H/meminfo"
+    printf '/usr/bin/bash\n' > "$H/exe"
+    OS=Linux FM_FAKE_EXE_FILE="$H/exe" FM_FAKE_LINK_FAILURE=$phase guard $((NOW0 + 429))
+    if [ "$phase" = sample ]; then
+      assert_equals 1 "$RC" "unreadable executable fails classification: $OUT"
+      assert_contains "$OUT" "cannot read running executable for pid $HOLD_PID" "classification reports the failed read"
+    else
+      action_has "stop-failed:$HOLD_PID" || fail "unreadable executable at $phase must fail the stop: $OUT"
+    fi
+    if [ "$phase" = after ]; then
+      assert_equals "signal TERM
+stop-failed it could not be checked before KILL" "$(stop_rows "$HOLD_PID")" "an unreadable executable prevents KILL"
+    else
+      assert_absent "$H/state/memory-guard-stops.tsv" "an unreadable executable at $phase prevents TERM"
+    fi
+  done
+  pass "unreadable Linux executables fail classification and both signal checks"
+}
+
 test_reused_window() {
   local phase
   for phase in sample strict after; do
@@ -1208,7 +1267,7 @@ fm_test_run \
   test_slow_process_read_keeps_the_window \
   test_stop_scratch_does_not_signal_a_changed_process \
   test_stop_scratch_spares_live_agents_and_operator_apps \
-  test_recheck_drop test_reused_window test_unreadable_stop \
+  test_recheck_drop test_drop_without_names test_unreadable_executable test_reused_window test_unreadable_stop \
   test_stop_scratch_stops_only_real_scratch \
   test_stop_scratch_escalates_to_kill \
   test_stop_scratch_does_not_kill_after_a_new_child \
