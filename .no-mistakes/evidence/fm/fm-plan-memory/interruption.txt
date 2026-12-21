@@ -1,0 +1,29 @@
++ OUT=
++ RC=0
++ RC=0
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=34950 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ RC=0
++ OUT=
++ RC=137
++ assert_equals 137 137 'guard interrupted during sample name lookup'
++ assert_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-memory-guard.Bx74MH/home1/state/memory-guard-stops.tsv 'interrupted lookup prevents TERM'
++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-memory-guard.Bx74MH/home1/ps/cut-sample
++ RC=0
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=34950 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ assert_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-memory-guard.Bx74MH/home1/state/memory-guard-stops.tsv 'rebound after sample must not signal: memory-guard: status=watch swap_used_mb=0 top_pid=34950 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
+++ cat /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-memory-guard.Bx74MH/home1/ps/at-cut
++ assert_equals '' '' 'window cleared before sample name lookup'
++ RC=0
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=36858 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ RC=0
++ OUT=
++ RC=137
++ assert_equals 137 137 'guard interrupted during strict name lookup'
++ assert_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-memory-guard.Bx74MH/home2/state/memory-guard-stops.tsv 'interrupted lookup prevents TERM'
++ rm -f /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-memory-guard.Bx74MH/home2/ps/cut-strict
++ RC=0
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=36858 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ assert_absent /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-memory-guard.Bx74MH/home2/state/memory-guard-stops.tsv 'rebound after strict must not signal: memory-guard: status=watch swap_used_mb=0 top_pid=36858 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
+++ cat /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-memory-guard.Bx74MH/home2/ps/at-cut
++ assert_equals '' '' 'window cleared before strict name lookup'
+ok - RSS drops survive interruption during executable lookup

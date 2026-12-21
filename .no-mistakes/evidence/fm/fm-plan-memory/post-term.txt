@@ -1,0 +1,18 @@
+Before TERM (PID, start, first seen, last seen, read seconds)
+1032	1800000008	1800000009	1800000009	9
+Post-TERM low RSS row
+ 1032   501     1  1032   102400       07:10 bash /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-memory-guard.ADXXM6/stopme/window.sh
+Guard exit 137, window bytes at interrupted lookup:        0
+Rebound +0 seconds: memory-guard: status=watch swap_used_mb=0 top_pid=1032 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none
+1032	1799999999	1800000430	1800000430	0
+signal TERM
+Rebound +419 seconds: memory-guard: status=watch swap_used_mb=0 top_pid=1032 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none
+1032	1799999999	1800000430	1800000849	0
+signal TERM
+Rebound +420 seconds: memory-guard: status=alarm swap_used_mb=0 top_pid=1032 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stopped:1032
+MEMORY_GUARD_ALARM: pid 1032 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, stopped with KILL after it ignored TERM.
+1032	1799999999	1800000430	1800000850	0
+signal TERM
+signal TERM
+signal KILL
+stopped KILL

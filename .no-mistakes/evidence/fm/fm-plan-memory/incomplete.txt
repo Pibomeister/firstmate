@@ -1,0 +1,123 @@
++ OUT=
++ check_incomplete_drop restore-clock table
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=28730 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: the process table could not be read
+memory-guard: status=ok swap_used_mb=0 top_pid=- top_rss_mb=- top_comm=- mode=stop-scratch action=none'
++ RC=1
++ assert_equals 1 1 'an incomplete sample fails: memory-guard: the process table could not be read
+memory-guard: status=ok swap_used_mb=0 top_pid=- top_rss_mb=- top_comm=- mode=stop-scratch action=none'
++ assert_absent state/memory-guard-stops.tsv 'restore-clock prevents TERM'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=28730 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop age table
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=30784 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: the process table could not be read
+memory-guard: status=ok swap_used_mb=0 top_pid=- top_rss_mb=- top_comm=- mode=stop-scratch action=none'
++ RC=1
++ assert_equals 1 1 'an incomplete sample fails: memory-guard: the process table could not be read
+memory-guard: status=ok swap_used_mb=0 top_pid=- top_rss_mb=- top_comm=- mode=stop-scratch action=none'
++ assert_absent state/memory-guard-stops.tsv 'age prevents TERM'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=30784 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop age strict
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=32271 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: status=alarm swap_used_mb=0 top_pid=32271 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:32271
+MEMORY_GUARD_ALARM: pid 32271 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before the signal); the next pass tries again.'
++ RC=3
+MEMORY_GUARD_ALARM: pid 32271 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before the signal); the next pass tries again.'
++ assert_absent state/memory-guard-stops.tsv 'age prevents TERM'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=32271 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop age after
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=33676 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: status=alarm swap_used_mb=0 top_pid=33676 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:33676
+MEMORY_GUARD_ALARM: pid 33676 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before KILL); the next pass tries again.'
++ RC=3
+MEMORY_GUARD_ALARM: pid 33676 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before KILL); the next pass tries again.'
+stop-failed it could not be checked before KILL' 'signal TERM
+stop-failed it could not be checked before KILL' 'age prevents escalation and stop confirmation'
+stop-failed it could not be checked before KILL' = 'signal TERM
+stop-failed it could not be checked before KILL' ']'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=33676 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop fail table
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=44738 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: the process table could not be read
+memory-guard: status=ok swap_used_mb=0 top_pid=- top_rss_mb=- top_comm=- mode=stop-scratch action=none'
++ RC=1
++ assert_equals 1 1 'an incomplete sample fails: memory-guard: the process table could not be read
+memory-guard: status=ok swap_used_mb=0 top_pid=- top_rss_mb=- top_comm=- mode=stop-scratch action=none'
++ assert_absent state/memory-guard-stops.tsv 'fail prevents TERM'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=44738 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop fail strict
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=46843 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: status=alarm swap_used_mb=0 top_pid=46843 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:46843
+MEMORY_GUARD_ALARM: pid 46843 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before the signal); the next pass tries again.'
++ RC=3
+MEMORY_GUARD_ALARM: pid 46843 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before the signal); the next pass tries again.'
++ assert_absent state/memory-guard-stops.tsv 'fail prevents TERM'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=46843 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop fail after
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=49659 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: status=alarm swap_used_mb=0 top_pid=49659 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:49659
+MEMORY_GUARD_ALARM: pid 49659 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before KILL); the next pass tries again.'
++ RC=3
+MEMORY_GUARD_ALARM: pid 49659 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before KILL); the next pass tries again.'
+stop-failed it could not be checked before KILL' 'signal TERM
+stop-failed it could not be checked before KILL' 'fail prevents escalation and stop confirmation'
+stop-failed it could not be checked before KILL' = 'signal TERM
+stop-failed it could not be checked before KILL' ']'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=49659 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop empty-clock table
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=63432 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: the process table could not be read
+memory-guard: status=ok swap_used_mb=0 top_pid=- top_rss_mb=- top_comm=- mode=stop-scratch action=none'
++ RC=1
++ assert_equals 1 1 'an incomplete sample fails: memory-guard: the process table could not be read
+memory-guard: status=ok swap_used_mb=0 top_pid=- top_rss_mb=- top_comm=- mode=stop-scratch action=none'
++ assert_absent state/memory-guard-stops.tsv 'empty-clock prevents TERM'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=63432 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop empty-clock strict
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=65724 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: status=alarm swap_used_mb=0 top_pid=65724 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:65724
+MEMORY_GUARD_ALARM: pid 65724 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before the signal); the next pass tries again.'
++ RC=3
+MEMORY_GUARD_ALARM: pid 65724 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before the signal); the next pass tries again.'
++ assert_absent state/memory-guard-stops.tsv 'empty-clock prevents TERM'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=65724 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop empty-clock after
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=69834 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: status=alarm swap_used_mb=0 top_pid=69834 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:69834
+MEMORY_GUARD_ALARM: pid 69834 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before KILL); the next pass tries again.'
++ RC=3
+MEMORY_GUARD_ALARM: pid 69834 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before KILL); the next pass tries again.'
+stop-failed it could not be checked before KILL' 'signal TERM
+stop-failed it could not be checked before KILL' 'empty-clock prevents escalation and stop confirmation'
+stop-failed it could not be checked before KILL' = 'signal TERM
+stop-failed it could not be checked before KILL' ']'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=69834 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop backward-clock table
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=79836 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: the process table could not be read
+memory-guard: status=ok swap_used_mb=0 top_pid=- top_rss_mb=- top_comm=- mode=stop-scratch action=none'
++ RC=1
++ assert_equals 1 1 'an incomplete sample fails: memory-guard: the process table could not be read
+memory-guard: status=ok swap_used_mb=0 top_pid=- top_rss_mb=- top_comm=- mode=stop-scratch action=none'
++ assert_absent state/memory-guard-stops.tsv 'backward-clock prevents TERM'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=79836 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop backward-clock strict
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=80913 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: status=alarm swap_used_mb=0 top_pid=80913 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:80913
+MEMORY_GUARD_ALARM: pid 80913 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before the signal); the next pass tries again.'
++ RC=3
+MEMORY_GUARD_ALARM: pid 80913 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before the signal); the next pass tries again.'
++ assert_absent state/memory-guard-stops.tsv 'backward-clock prevents TERM'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=80913 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ check_incomplete_drop backward-clock after
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=83582 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
++ OUT='memory-guard: status=alarm swap_used_mb=0 top_pid=83582 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:83582
+MEMORY_GUARD_ALARM: pid 83582 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before KILL); the next pass tries again.'
++ RC=3
+MEMORY_GUARD_ALARM: pid 83582 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before KILL); the next pass tries again.'
+stop-failed it could not be checked before KILL' 'signal TERM
+stop-failed it could not be checked before KILL' 'backward-clock prevents escalation and stop confirmation'
+stop-failed it could not be checked before KILL' = 'signal TERM
+stop-failed it could not be checked before KILL' ']'
++ OUT='memory-guard: status=watch swap_used_mb=0 top_pid=83582 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=none'
+ok - confirmed drops reset the window on incomplete age, table and clock reads
