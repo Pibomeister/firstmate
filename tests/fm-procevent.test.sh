@@ -4849,17 +4849,23 @@ for interval in 08 010; do
   HINTERVAL="$TMP_ROOT/decimal-interval-$interval"; new_home "$HINTERVAL"
   pe_register "$HINTERVAL" lavish "interval-$interval" \
     -- "$QUIET_STUB" "$HINTERVAL/poll" >/dev/null
-  PATH="$INTERVAL_BIN:$PATH" INTERVAL_SLEEP_LOG="$HINTERVAL/sleeps" \
+  PATH="$INTERVAL_BIN:$PATH" INTERVAL_SLEEP_LOG="$HINTERVAL/sleeps" FM_TEST_NAP_LOG="$HINTERVAL/naps" \
     FM_PROCEVENT_OWNER_CHECK_SECONDS="$interval" \
     pe "$HINTERVAL" reconcile >/dev/null
   wait_for "$HINTERVAL/poll.descendant" \
     || fail "a zero-prefixed decimal interval ($interval) prevented the listener from starting"
+  # The guard waits through fm_nap, a child sleep only where the shell needs one.
   for _ in $(seq 1 100); do
-    grep -qx "$expected_half" "$HINTERVAL/sleeps" 2>/dev/null && break
+    cut -d' ' -f2 "$HINTERVAL/naps" 2>/dev/null | grep -qx "$expected_half" && break
     sleep 0.1
   done
-  grep -qx "$expected_half" "$HINTERVAL/sleeps" \
-    || fail "the guard did not sleep half of the decimal interval $interval (expected ${expected_half}s)"
+  cut -d' ' -f2 "$HINTERVAL/naps" 2>/dev/null | grep -qx "$expected_half" \
+    || fail "the guard did not wait half of the decimal interval $interval (expected ${expected_half}s)"
+  # shellcheck disable=SC2016 # expanded by the probed bash
+  if bash -c '[ "${BASH_VERSINFO[0]}" -ge 5 ]'; then
+    ! grep -qx "$expected_half" "$HINTERVAL/sleeps" 2>/dev/null \
+      || fail "the guard started a child sleep for its $interval-second interval on a shell that waits without one"
+  fi
   pe "$HINTERVAL" retire "interval-$interval" >/dev/null \
     || fail "retiring the decimal-interval listener ($interval) reported failure"
   printf 'decimal interval: %s halves to %ss and its listener started\n' "$interval" "$expected_half"

@@ -1066,10 +1066,10 @@ fm_nm_runs_newest_for_branch() {  # <branch> <runs-list-output>
   return 0
 }
 
-# --- read-only SQLite status snapshot (one snapshot per supervision sweep) --
+# --- read-only SQLite status snapshot ---
 # Reads <NM_HOME>/state.sqlite strictly read-only (?mode=ro + PRAGMA
 # query_only=ON) behind a schema-version and column-contract guard, caching
-# one short-lived snapshot across crewmate reads in a supervision sweep and
+# short-lived repository captures across crewmate reads and
 # failing closed (returning 1) when the database is absent, unreadable,
 # corrupt, or uses an unknown schema version so callers fall back to the
 # daemon/CLI calls. Never creates or writes state.sqlite.
@@ -1079,6 +1079,16 @@ fm_nm_runs_newest_for_branch() {  # <branch> <runs-list-output>
 # Active steps are marked quiet after <NM_HOME>/config.yaml's
 # step_quiet_warning (the CLI default 10m when absent); an unparseable or
 # non-positive value falls back to the CLI.
+# The snapshot holds only one no-mistakes database's own rows plus that
+# database's path, which every home of the same account reading the same
+# daemon shares, so it lives in fm_host_cache_dir_into's per-user directory,
+# partitioned by account (uid) and daemon (the resolved state database path);
+# each reader applies its own TTL to the shared capture. When that
+# directory is off or unusable, or no one database covers the read, the per-home
+# state/.nm-status-snapshot.json is used as before. This cache serves
+# observation only: a path that kills, tears down, cleans up, or relaunches
+# reads the database or the CLI fresh (FM_CREW_STATE_NO_SNAPSHOT=1 or no
+# snapshot file).
 FM_NM_SNAPSHOT_SCHEMA_VERSION=3
 FM_NM_SQLITE_USER_VERSION=0
 FM_NM_SNAPSHOT_TTL=${FM_NM_SNAPSHOT_TTL:-5}
@@ -1091,12 +1101,54 @@ case "$_FM_NM_RUN_LIB_DIR" in
 esac
 unset _FM_NM_RUN_LIB_DIR
 
-fm_nm_status_snapshot_path() {  # [state_dir]
-  if [ -n "${1:-}" ]; then
+# Set <out-var> to the per-user, machine-wide cache directory every Firstmate home
+# on this host shares, creating it owner-only (mode 700) on first use; an
+# existing directory costs no process. It is
+# ${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/host-cache. Fails when
+# FM_HOST_CACHE=off or the directory is unusable (not a directory, a symlink,
+# or not owned by this user), so the caller falls back to its per-home copy. Only
+# inputs that are the same for every home belong there, never anything private to
+# one home, and each writer renames a complete file into place.
+fm_host_cache_dir_into() {  # <out-var>
+  local dir base=${XDG_STATE_HOME:-}
+  [ "${FM_HOST_CACHE:-}" != off ] || return 1
+  case "$base" in /*) ;; *) base=${HOME:+$HOME/.local/state} ;; esac
+  case "$base" in /*) ;; *) return 1 ;; esac
+  dir=$base/firstmate/host-cache
+  if [ ! -d "$dir" ]; then
+    (umask 077; mkdir -p -- "$dir") 2>/dev/null || return 1
+  fi
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 1
+  printf -v "$1" '%s' "$dir"
+}
+
+# The host-wide partition name is this account's uid plus the database path with
+# "%" and "/" escaped, so two databases never share a file; a path too long for
+# one file name uses its checksum, and the reader still rejects a snapshot that
+# records another database.
+fm_nm_status_snapshot_path() {  # [state_dir] [db_path]
+  local host_cache='' scope
+  if [ -n "${2:-}" ] && fm_host_cache_dir_into host_cache; then
+    scope=${2//[%]/%25}
+    scope=${scope//\//%2F}
+    [ "${#scope}" -le 180 ] || scope=sum-$(printf '%s' "$2" | cksum | tr -s ' ' '-')
+    printf '%s/nm-status-snapshot.%s.%s.json\n' "$host_cache" "$UID" "$scope"
+  elif [ -n "${1:-}" ]; then
     printf '%s/.nm-status-snapshot.json\n' "$1"
   elif [ -n "${STATE:-}" ]; then
     printf '%s/.nm-status-snapshot.json\n' "$STATE"
   fi
+}
+
+# The one state database every worktree of this home reads, or nothing when the
+# home resolver or a relative NM_HOME can name a different one per worktree.
+fm_nm_home_state_db() {
+  case "${NM_HOME:-}" in
+    /*) ;;
+    '') [ ! -f "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/nm-home-resolver" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  fm_nm_state_db /
 }
 
 fm_nm_snapshot_ttl_positive() {
@@ -1113,27 +1165,66 @@ fm_nm_snapshot_ttl_positive() {
 # Preload a batch of worktree/branch snapshots in one python3 invocation.
 # Reads TSV lines `<key>\t<wt>\t<branch>\t<db_path>\t<runs_limit>` from stdin.
 fm_nm_snapshot_preload_batch() {  # <timeout_secs> <state_dir> <out_dir>
-  local timeout_secs=${1:-10} state_dir=$2 out_dir=$3 snap_file
+  local timeout_secs=${1:-10} state_dir=$2 out_dir=$3 snap_file batch _key _wt _branch db _limit one_db=''
   [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ] || return 0
   fm_nm_snapshot_ttl_positive || return 0
   [ -r "$FM_NM_SNAPSHOT_PY" ] || return 0
   case "$timeout_secs" in ''|*[!0-9]*) timeout_secs=10 ;; esac
-  snap_file=$(fm_nm_status_snapshot_path "$state_dir")
+  batch=$(cat)
+  # One batch writes one snapshot file, so it uses the host-wide partition only
+  # when every line reads the same database.
+  while IFS=$'\t' read -r _key _wt _branch db _limit; do
+    [ -n "$one_db" ] || one_db=$db
+    [ "$db" = "$one_db" ] || { one_db=''; break; }
+  done <<< "$batch"
+  snap_file=$(fm_nm_status_snapshot_path "$state_dir" "$one_db")
   fm_nm_bounded "${state_dir:-.}" "$timeout_secs" python3 "$FM_NM_SNAPSHOT_PY" batch \
     "$snap_file" "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" "$FM_NM_SNAPSHOT_TTL" \
-    "$out_dir" >/dev/null 2>&1 || true
+    "$out_dir" <<< "$batch" >/dev/null 2>&1 || true
+}
+
+# 0 when the preloaded batch entry <pre-base> (fm_nm_snapshot_preload_batch's
+# <out_dir>/<key>) may answer a read of <worktree> and <branch> that needs
+# <runs_limit> runs from <db_path>: every section is a regular file, and its meta
+# names the same worktree, branch, and database, holds at least runs_limit runs
+# (0 needs none), and was captured at most FM_NM_SNAPSHOT_TTL seconds ago (and at
+# most 60 seconds ahead). [check_fresh]=0 skips only that capture-time test, for
+# a caller that keys on the batch rather than reading it.
+# fm_nm_snapshot_load_worktree and fm-fleet-snapshot.sh's observation reuse share it.
+fm_nm_snapshot_preload_eligible() {  # <pre-base> <worktree> <branch> <runs_limit> <db_path> [check_fresh]
+  local pre_base=$1 wt=$2 branch=$3 runs_limit=$4 db_path=$5 check_fresh=${6:-1} part
+  local pre_wt='' pre_branch='' pre_db='' pre_limit='' pre_at='' pre_now pre_ttl pre_age
+  case "$runs_limit" in ''|*[!0-9]*) return 1 ;; esac
+  for part in ok meta status overview selected_id selected runs_list ci_log; do
+    [ -f "$pre_base.$part" ] && [ ! -L "$pre_base.$part" ] || return 1
+  done
+  IFS=$'\t' read -r pre_wt pre_branch pre_db pre_limit pre_at < "$pre_base.meta" || true
+  case "$pre_limit" in ''|*[!0-9]*) pre_limit=-1 ;; esac
+  [ "$pre_wt" = "$wt" ] && [ "$pre_branch" = "$branch" ] && [ "$pre_db" = "$db_path" ] || return 1
+  [ "$runs_limit" -eq 0 ] || [ "$pre_limit" -ge "$runs_limit" ] || return 1
+  [ "$check_fresh" != 0 ] || return 0
+  case "$pre_at" in ''|*[!0-9]*) return 1 ;; esac
+  pre_now=${EPOCHSECONDS:-$(date +%s)}
+  pre_ttl=${FM_NM_SNAPSHOT_TTL:-5}
+  pre_ttl=${pre_ttl%%.*}
+  case "$pre_ttl" in ''|*[!0-9]*) pre_ttl=0 ;; esac
+  pre_age=$(( pre_now - 10#$pre_at ))
+  [ "$pre_age" -ge -60 ] && [ "$pre_age" -le "$pre_ttl" ]
 }
 
 # Populate NM_SNAPSHOT_STATUS_OUT, NM_SNAPSHOT_OVERVIEW_OUT,
 # NM_SNAPSHOT_SELECTED_ID, NM_SNAPSHOT_SELECTED_OUT, NM_SNAPSHOT_RUNS_LIST,
 # and NM_SNAPSHOT_CI_LOG for worktree $1 and branch $2 from the read-only
 # SQLite status snapshot. Passing runs_limit=0 skips reading NM_SNAPSHOT_RUNS_LIST.
+# state_dir is the home's state directory, for the per-home copy of the snapshot
+# cache; without it, or with FM_CREW_STATE_NO_SNAPSHOT=1, the database is read
+# with no cache.
 # Returns 0 when the snapshot is valid and matched the worktree's repository,
 # or 1 on any schema-guard or read failure so the caller falls back to the
 # no-mistakes CLI.
 # shellcheck disable=SC2034 # Out-parameters read by callers (fm-crew-state.sh, fm-heartbeat.sh).
-fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_limit> [snapshot_file]
-  local wt=$1 branch=$2 timeout_secs=${3:-10} runs_limit=${4:-50} snapshot_file=${5:-}
+fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_limit> [state_dir]
+  local wt=$1 branch=$2 timeout_secs=${3:-10} runs_limit=${4:-50} state_dir=${5:-} snapshot_file=''
   local db_path out line section=""
   NM_SNAPSHOT_STATUS_OUT=""
   NM_SNAPSHOT_OVERVIEW_OUT=""
@@ -1153,57 +1244,35 @@ fm_nm_snapshot_load_worktree() {  # <worktree> <branch> <timeout_secs> <runs_lim
     case "$FM_NM_PRELOADED_KEY" in
       '' | *[!A-Za-z0-9_-]*) ;;
       *)
-        local pre_base="$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY"
-        if [ -f "$pre_base.ok" ] && [ ! -L "$pre_base.ok" ] \
-          && [ -f "$pre_base.meta" ] && [ ! -L "$pre_base.meta" ] \
-          && [ -f "$pre_base.status" ] && [ ! -L "$pre_base.status" ] \
-          && [ -f "$pre_base.overview" ] && [ ! -L "$pre_base.overview" ] \
-          && [ -f "$pre_base.selected_id" ] && [ ! -L "$pre_base.selected_id" ] \
-          && [ -f "$pre_base.selected" ] && [ ! -L "$pre_base.selected" ] \
-          && [ -f "$pre_base.runs_list" ] && [ ! -L "$pre_base.runs_list" ] \
-          && [ -f "$pre_base.ci_log" ] && [ ! -L "$pre_base.ci_log" ]; then
-          local pre_wt='' pre_branch='' pre_db='' pre_limit='' pre_at='' pre_fresh=1 pre_now pre_ttl pre_age
-          IFS=$'\t' read -r pre_wt pre_branch pre_db pre_limit pre_at < "$pre_base.meta" || true
-          case "$pre_limit" in ''|*[!0-9]*) pre_limit=-1 ;; esac
-          case "$pre_at" in
-            ''|*[!0-9]*) pre_fresh=0 ;;
-            *)
-              pre_now=${EPOCHSECONDS:-$(date +%s)}
-              pre_ttl=${FM_NM_SNAPSHOT_TTL:-5}
-              pre_ttl=${pre_ttl%%.*}
-              case "$pre_ttl" in ''|*[!0-9]*) pre_ttl=0 ;; esac
-              pre_age=$(( pre_now - 10#$pre_at ))
-              if [ "$pre_age" -lt -60 ] || [ "$pre_age" -gt "$pre_ttl" ]; then
-                pre_fresh=0
-              fi
-              ;;
-          esac
-          if [ "$pre_fresh" -eq 1 ] && [ "$pre_wt" = "$wt" ] && [ "$pre_branch" = "$branch" ] && [ "$pre_db" = "$db_path" ] \
-            && { [ "$runs_limit" -eq 0 ] || [ "$pre_limit" -ge "$runs_limit" ]; }; then
-            NM_SNAPSHOT_STATUS_OUT=$(< "$pre_base.status")
-            NM_SNAPSHOT_OVERVIEW_OUT=$(< "$pre_base.overview")
-            NM_SNAPSHOT_SELECTED_ID=$(< "$pre_base.selected_id")
-            NM_SNAPSHOT_SELECTED_OUT=$(< "$pre_base.selected")
-            if [ -f "$pre_base.select" ] && [ ! -L "$pre_base.select" ]; then
-              NM_SNAPSHOT_SELECT_OUT=$(< "$pre_base.select")
-              NM_SNAPSHOT_SELECT_BRANCH=$branch
-            fi
-            if [ "$runs_limit" -eq 0 ]; then
-              NM_SNAPSHOT_RUNS_LIST=""
-            elif [ "$pre_limit" -eq "$runs_limit" ]; then
-              NM_SNAPSHOT_RUNS_LIST=$(< "$pre_base.runs_list")
-            else
-              NM_SNAPSHOT_RUNS_LIST=$(head -n "$runs_limit" "$pre_base.runs_list")
-            fi
-            NM_SNAPSHOT_CI_LOG=$(< "$pre_base.ci_log")
-            return 0
+        local pre_base="$FM_NM_PRELOADED_DIR/$FM_NM_PRELOADED_KEY" pre_limit=''
+        if fm_nm_snapshot_preload_eligible "$pre_base" "$wt" "$branch" "$runs_limit" "$db_path" 1; then
+          IFS=$'\t' read -r _ _ _ pre_limit _ < "$pre_base.meta" || true
+          NM_SNAPSHOT_STATUS_OUT=$(< "$pre_base.status")
+          NM_SNAPSHOT_OVERVIEW_OUT=$(< "$pre_base.overview")
+          NM_SNAPSHOT_SELECTED_ID=$(< "$pre_base.selected_id")
+          NM_SNAPSHOT_SELECTED_OUT=$(< "$pre_base.selected")
+          if [ -f "$pre_base.select" ] && [ ! -L "$pre_base.select" ]; then
+            NM_SNAPSHOT_SELECT_OUT=$(< "$pre_base.select")
+            NM_SNAPSHOT_SELECT_BRANCH=$branch
           fi
+          if [ "$runs_limit" -eq 0 ]; then
+            NM_SNAPSHOT_RUNS_LIST=""
+          elif [ "$pre_limit" -eq "$runs_limit" ]; then
+            NM_SNAPSHOT_RUNS_LIST=$(< "$pre_base.runs_list")
+          else
+            NM_SNAPSHOT_RUNS_LIST=$(head -n "$runs_limit" "$pre_base.runs_list")
+          fi
+          NM_SNAPSHOT_CI_LOG=$(< "$pre_base.ci_log")
+          return 0
         fi
         ;;
     esac
   fi
   [ -r "$FM_NM_SNAPSHOT_PY" ] || return 1
   [ -f "$db_path" ] && [ -r "$db_path" ] || return 1
+  if [ -n "$state_dir" ] && [ "${FM_CREW_STATE_NO_SNAPSHOT:-0}" != 1 ]; then
+    snapshot_file=$(fm_nm_status_snapshot_path "$state_dir" "$db_path")
+  fi
   out=$(fm_nm_bounded "$wt" "$timeout_secs" python3 "$FM_NM_SNAPSHOT_PY" load \
     "$wt" "$branch" "$runs_limit" "$snapshot_file" "$db_path" \
     "$FM_NM_SNAPSHOT_SCHEMA_VERSION" "$FM_NM_SQLITE_USER_VERSION" "$FM_NM_SNAPSHOT_TTL" </dev/null 2>/dev/null) || return 1

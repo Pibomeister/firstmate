@@ -48,7 +48,7 @@ if [ "${1:-}" = --version ]; then
 fi
 if [ "${1:-}" = list-sessions ]; then
   printf '%s\n' "${FM_ZELLIJ_SESSION_LIST:-}"
-  exit 0
+  exit "${FM_ZELLIJ_LIST_EXIT:-0}"
 fi
 if [ "${1:-}" = attach ]; then
   exit "${FM_ZELLIJ_ATTACH_EXIT:-0}"
@@ -415,6 +415,23 @@ test_session_exists_false_when_absent() {
   status=$?
   [ "$status" -ne 0 ] || fail "session_exists should report false when the session is absent"
   pass "fm_backend_zellij_session_exists: false when the session name is not listed"
+}
+
+test_session_exists_no_sessions_is_absence() {
+  local dir fb status
+  dir="$TMP_ROOT/exists-none"; mkdir -p "$dir/responses"
+  fb=$(make_zellij_fakebin "$dir")
+  PATH="$fb:$PATH" FM_ZELLIJ_LOG="$dir/log" FM_ZELLIJ_RESPONSES="$dir/responses" \
+    FM_ZELLIJ_SESSION_LIST='No active zellij sessions found.' FM_ZELLIJ_LIST_EXIT=1 \
+    bash -c '. "$0/bin/backends/zellij.sh"; fm_backend_zellij_session_exists firstmate' "$ROOT" >/dev/null 2>&1
+  status=$?
+  expect_code 1 "$status" "no active sessions should prove the session absent"
+  PATH="$fb:$PATH" FM_ZELLIJ_LOG="$dir/log" FM_ZELLIJ_RESPONSES="$dir/responses" \
+    FM_ZELLIJ_SESSION_LIST='permission denied' FM_ZELLIJ_LIST_EXIT=1 \
+    bash -c '. "$0/bin/backends/zellij.sh"; fm_backend_zellij_session_exists firstmate' "$ROOT" >/dev/null 2>&1
+  status=$?
+  expect_code 2 "$status" "an unexplained list failure should stay unreadable"
+  pass "fm_backend_zellij_session_exists: no active sessions is absence, other list failures are unknown"
 }
 
 test_server_ensure_skips_attach_when_already_exists() {
@@ -1417,6 +1434,7 @@ test_resolve_bare_selector_prefers_later_session_scoped_title_over_legacy
 test_resolve_bare_selector_refuses_cross_session_ambiguous_untagged
 test_session_exists_true_when_listed
 test_session_exists_false_when_absent
+test_session_exists_no_sessions_is_absence
 test_server_ensure_skips_attach_when_already_exists
 test_server_ensure_drops_the_agent_kit_lifecycle_pair
 test_dispatch_routes_zellij_backend

@@ -198,7 +198,7 @@ for meta in "$STATE"/*.meta; do
   [ -z "$gen" ] || [ "$(cat "$STATE/$id.agent-exit" 2>/dev/null || true)" != "$gen"$'\t'0 ] || continue
   statusf="$STATE/$id.status"
   [ ! -L "$statusf" ] && [ ! -d "$statusf" ] || continue
-  last=$(last_status_line "$statusf")
+  last=$(_fm_latest_status_event "$statusf" worker)
   ! status_is_terminal_verb "$last" || steered_after "$id" "$last" || continue
   [ "$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)" = "$branch" ] || continue
   LEDGER="$STATE/.pr-behind-$id"
