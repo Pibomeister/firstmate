@@ -717,11 +717,11 @@ test_refuses_a_diff_that_touches_a_protected_path() {
   # protected path of the diff, so one landing proves each of them.
   local lib libs='fm-timeout-lib.sh fm-dod-lib.sh fm-pr-poll.sh fm-classify-lib.sh fm-tasks-axi-lib.sh
     fm-hold-reason-lib.sh fm-parent-channel-lib.sh fm-bash-compat-lib.sh fm-path-lib.sh fm-session-lock-lib.sh
-    fm-review-file-lib.sh'
+    fm-review-file-lib.sh fm-worker-account-lib.sh'
   # shellcheck disable=SC2086 # The list is split into one argument per library.
   write_files "$case_dir" 321 "$(printf '{filename: "bin/%s"}\n' $libs | jq -R -s -r '
     "[{filename: \"change.txt\"}, " + (split("\n") | map(select(length > 0)) | join(", ")) + "]"')"
-  write_pull "$case_dir" 321 "$head" 12
+  write_pull "$case_dir" 321 "$head" 13
   land "$case_dir" task-x1 "$url" --head "$head"
   assert_refused "$case_dir" protected-path "protected-gate-libs"
   for lib in $libs; do

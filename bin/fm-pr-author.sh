@@ -85,13 +85,10 @@ OPT_WORKTREE=
 OPT_HEAD=
 OPT_COMMIT_NAME=
 OPT_COMMIT_EMAIL=
-OPT_RECORD_FILE=
 OPT_EXPECTED_HEAD=
 OPT_CHECK_REVIEW=false
 
 parse_author_opts() {
-  local allow_record_file=${1:-false}
-  shift || true
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --meta)
@@ -118,10 +115,6 @@ parse_author_opts() {
       --commit-author-email)
         [ -n "${2:-}" ] || die_usage "--commit-author-email requires a value"
         OPT_COMMIT_EMAIL=$2; shift 2 ;;
-      --record-file)
-        [ "$allow_record_file" = true ] || die_usage "unexpected option: $1"
-        [ -n "${2:-}" ] || die_usage "--record-file requires a path"
-        OPT_RECORD_FILE=$2; shift 2 ;;
       *)
         die_usage "unexpected argument: $1" ;;
     esac
@@ -220,7 +213,7 @@ forge_read_pr_and_commit() {
   case "$FM_PR_PROVIDER" in
     github)
       command -v gh >/dev/null 2>&1 || die "gh is required on PATH for GitHub pull requests"
-      fm_pr_github_host_export "$FM_PR_HOST"
+      export GH_HOST="$FM_PR_HOST"
       pr_json=$(gh pr view "$FM_PR_URL" --json headRefOid,body 2>/dev/null) \
         || die "could not read GitHub pull request $FM_PR_URL"
       LIVE_HEAD=$(printf '%s' "$pr_json" | jq -r 'if type == "object" and (.headRefOid | type) == "string" then .headRefOid else error("bad head") end' 2>/dev/null) \
@@ -320,7 +313,7 @@ shift
 
 case "$SUBCMD" in
   format)
-    parse_author_opts false "$@"
+    parse_author_opts "$@"
     resolve_author_identity
     resolve_worktree_commit
     [ -n "$OPT_HEAD" ] && [ -n "$OPT_COMMIT_NAME" ] && [ -n "$OPT_COMMIT_EMAIL" ] \
@@ -334,8 +327,9 @@ case "$SUBCMD" in
     [ "$#" -ge 1 ] || die_usage "upsert-body requires <body-file>"
     BODY_FILE=$1
     shift
-    parse_author_opts true "$@"
-    if [ -n "$OPT_RECORD_FILE" ]; then
+    if [ "${1:-}" = --record-file ]; then
+      [ "$#" -eq 2 ] && [ -n "$2" ] || die_usage "--record-file requires a path and no other options"
+      OPT_RECORD_FILE=$2
       [ ! -L "$OPT_RECORD_FILE" ] && [ -f "$OPT_RECORD_FILE" ] && [ -r "$OPT_RECORD_FILE" ] \
         || die "record file is not a readable regular file"
       validate_standalone_record_file "$OPT_RECORD_FILE"
@@ -346,6 +340,7 @@ case "$SUBCMD" in
         "$FM_AUTHOR_RECORD_COMMIT_AUTHOR_NAME" "$FM_AUTHOR_RECORD_COMMIT_AUTHOR_EMAIL") \
         || die "$FM_AUTHOR_RECORD_ERROR"
     else
+      parse_author_opts "$@"
       resolve_author_identity
       resolve_worktree_commit
       [ -n "$OPT_HEAD" ] && [ -n "$OPT_COMMIT_NAME" ] && [ -n "$OPT_COMMIT_EMAIL" ] \
@@ -371,7 +366,7 @@ case "$SUBCMD" in
     shift
     fm_pr_url_parse "$RAW_URL" || die_usage "invalid pull request URL: $RAW_URL"
     [ "$FM_PR_PROVIDER" != gerrit ] || die_usage "Gerrit changes do not support PR body author provenance"
-    parse_author_opts false "$@"
+    parse_author_opts "$@"
     resolve_author_identity
     resolve_worktree_commit
     forge_read_pr_and_commit

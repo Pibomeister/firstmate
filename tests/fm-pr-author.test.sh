@@ -51,6 +51,7 @@ case "${1:-} ${2:-}" in
     cp "$body_src" "$FM_MOCK_BODY"
     ;;
   "api repos/"*)
+    [ "${GH_HOST:-}" = github.com ] || exit 1
     head=$(cat "$FM_MOCK_DIR/gh-head")
     name=$(cat "$FM_MOCK_DIR/gh-commit-name")
     email=$(cat "$FM_MOCK_DIR/gh-commit-email")
@@ -123,6 +124,7 @@ test_upsert_body_appends_and_replaces_idempotently() {
 
 test_github_record_and_verify_roundtrip_and_spoofing_rejection() {
   local dir="$TMP_ROOT/gh-roundtrip" home body_file out rc=0
+  local -x GH_HOST=enterprise.invalid
   home="$dir/home"
   mkdir -p "$home/data" "$home/state"
   body_file="$dir/pr-body.md"
@@ -372,6 +374,18 @@ test_seat_redaction_path_rejection_removed_flags_meta_fail_closed_and_record_fil
   rec_file="$dir/standalone.rec"
   bash "$PR_AUTHOR" format --head "$head" --tool agy --model gemini-neon-high --seat agy:default \
     --commit-author-name "Alex Example" --commit-author-email "alex@example.invalid" > "$rec_file"
+  local option
+  cp "$body_file" "$dir/original-body"
+  for option in --meta --tool --model --seat --worktree --head --commit-author-name --commit-author-email; do
+    rc=0
+    out=$(bash "$PR_AUTHOR" upsert-body "$body_file" --record-file "$rec_file" "$option" claude:/accounts/work-a 2>&1) || rc=$?
+    expect_code 2 "$rc" "record file ignored $option"
+    cmp -s "$body_file" "$dir/original-body" || fail "mixed $option changed the body"
+    rc=0
+    out=$(bash "$PR_AUTHOR" upsert-body "$body_file" "$option" claude:/accounts/work-a --record-file "$rec_file" 2>&1) || rc=$?
+    expect_code 2 "$rc" "record file ignored preceding $option"
+    cmp -s "$body_file" "$dir/original-body" || fail "preceding $option changed the body"
+  done
   rc=0
   out=$(bash "$PR_AUTHOR" upsert-body "$body_file" --record-file "$rec_file" 2>&1) || rc=$?
   expect_code 0 "$rc" "R8 standalone --record-file should succeed: $out"

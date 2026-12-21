@@ -325,13 +325,6 @@ if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_E
   [ "$PROVIDER" = github ] && [ "$PR_HOST" = github.com ] \
     || { echo 'error: bug-bot automerge requires github.com' >&2; exit 1; }
 fi
-if [ "$PROVIDER" = github ]; then
-  fm_pr_github_host_export "$PR_HOST"
-  if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" ]; then
-    GH_HOST=github.com
-    export GH_HOST
-  fi
-fi
 # glab resolves the instance from the project URL passed to -R, so the host is
 # rebuilt from the parsed identity rather than read from any ambient default.
 PROJECT_URL="https://$FM_PR_HOST/$FM_PR_PATH"
@@ -429,6 +422,13 @@ while [ "$#" -gt 0 ]; do
     *) break ;;
   esac
 done
+if [ "$PROVIDER" = github ]; then
+  if [ "$CROSS_HOST" = true ] || [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" ]; then
+    export GH_HOST="$PR_HOST"
+  else
+    fm_pr_github_host_export "$PR_HOST"
+  fi
+fi
 if [ "$UPDATE_BRANCH" = true ] && [ "$PROVIDER" != github ]; then
   echo "error: --update-branch applies only to GitHub" >&2
   exit 2
@@ -1945,7 +1945,7 @@ github_caller_method_is() {
 }
 
 github_report_queue_rules() {
-  local queue_method methods_display
+  local queue_method methods_display retry_args
   if [ "$FM_PR_AWAY_POSTURE" = true ]; then
     printf 'error: the direct merge did not land while the away-posture record exists; merge-queue retry flags are unavailable because a queued merge would outlive its authority\n' >&2
     return 0
@@ -1964,18 +1964,15 @@ github_report_queue_rules() {
         printf 'error: this run refuses even though the request for %s was accepted with the exact flags base branch %s requires (--auto --%s): the pull request has still not entered the merge queue, so no landed or queued outcome is proven; re-check the pull request'"'"'s merge queue state before retrying\n' \
           "$URL" "$FM_PR_GITHUB_BASE" "$queue_method" >&2
       else
-        if [ "$HAS_TASK" = true ]; then
-          if [ "$CROSS_HOST" = true ]; then
-            printf 'error: base branch %s requires the merge queue; retry with: %s %s %s --cross-host --attended-override -- --auto --%s\n' \
-              "$FM_PR_GITHUB_BASE" "$0" "$ID" "$URL" "$queue_method" >&2
-          else
-            printf 'error: base branch %s requires the merge queue; retry with: %s %s %s --attended-override -- --auto --%s\n' \
-              "$FM_PR_GITHUB_BASE" "$0" "$ID" "$URL" "$queue_method" >&2
-          fi
+        if [ "$HAS_TASK" = false ]; then
+          retry_args="--cross-host $URL"
+        elif [ "$CROSS_HOST" = true ]; then
+          retry_args="$ID $URL --cross-host"
         else
-          printf 'error: base branch %s requires the merge queue; retry with: %s --cross-host %s --attended-override -- --auto --%s\n' \
-            "$FM_PR_GITHUB_BASE" "$0" "$URL" "$queue_method" >&2
+          retry_args="$ID $URL"
         fi
+        printf 'error: base branch %s requires the merge queue; retry with: bin/fm-pr-merge.sh %s --attended-override -- --auto --%s\n' \
+          "$FM_PR_GITHUB_BASE" "$retry_args" "$queue_method" >&2
       fi
       ;;
     conflicting)

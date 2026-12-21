@@ -179,6 +179,42 @@ if [ ! -f "$META" ] || [ -L "$META" ] || [ "$(fm_pr_file_link_count "$META")" !=
   exit 1
 fi
 
+PR_TASK_LOCK="$STATE/.control-$ID.lock"
+PR_TASK_LOCK_HELD=0
+META_TMP=
+PR_URL_LOCK=
+PR_URL_LOCK_HELD=0
+META_LOCK=
+META_LOCK_HELD=0
+PR_POLL_PUBLISH_LOCK=
+PR_POLL_PUBLISH_LOCK_HELD=0
+pr_check_cleanup() {
+  fm_pr_poll_cleanup
+  [ -z "$META_TMP" ] || rm -f -- "$META_TMP"
+  if [ "$PR_POLL_PUBLISH_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$PR_POLL_PUBLISH_LOCK" || true
+    PR_POLL_PUBLISH_LOCK_HELD=0
+  fi
+  if [ "$META_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$META_LOCK" || true
+    META_LOCK_HELD=0
+  fi
+  if [ "$PR_URL_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$PR_URL_LOCK" || true
+    PR_URL_LOCK_HELD=0
+  fi
+  if [ "$PR_TASK_LOCK_HELD" = 1 ]; then
+    fm_lock_release "$PR_TASK_LOCK" || true
+    PR_TASK_LOCK_HELD=0
+  fi
+}
+trap pr_check_cleanup EXIT
+trap 'exit 1' HUP INT TERM
+if [ "${FM_PR_CHECK_MERGE:-}" != 1 ] || [ "$(cat "$PR_TASK_LOCK/pid" 2>/dev/null)" != "$PPID" ]; then
+  fm_lock_acquire_wait "$PR_TASK_LOCK"
+  PR_TASK_LOCK_HELD=1
+fi
+
 # A secondmate is a persistent worker, not a delivery lane: it never owns a
 # pull request of its own. A URL reported on its routed status channel belongs
 # to a task inside the mate's own home, which records and watches it there;
@@ -292,31 +328,6 @@ if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
   exit 1
 fi
 
-META_TMP=
-PR_URL_LOCK=
-PR_URL_LOCK_HELD=0
-META_LOCK=
-META_LOCK_HELD=0
-PR_POLL_PUBLISH_LOCK=
-PR_POLL_PUBLISH_LOCK_HELD=0
-pr_check_cleanup() {
-  fm_pr_poll_cleanup
-  [ -z "$META_TMP" ] || rm -f -- "$META_TMP"
-  if [ "$PR_POLL_PUBLISH_LOCK_HELD" = 1 ]; then
-    fm_lock_release "$PR_POLL_PUBLISH_LOCK" || true
-    PR_POLL_PUBLISH_LOCK_HELD=0
-  fi
-  if [ "$META_LOCK_HELD" = 1 ]; then
-    fm_lock_release "$META_LOCK" || true
-    META_LOCK_HELD=0
-  fi
-  if [ "$PR_URL_LOCK_HELD" = 1 ]; then
-    fm_lock_release "$PR_URL_LOCK" || true
-    PR_URL_LOCK_HELD=0
-  fi
-}
-trap pr_check_cleanup EXIT
-trap 'exit 1' HUP INT TERM
 fm_pr_poll_prepare "$STATE" "$ID" "$PROVIDER" "$URL" "$HOST" "$PROJECT_PATH" "$NUMBER" "$SCRIPT_DIR/fm-pr-poll.sh" \
   || { echo "error: could not prepare PR poll" >&2; exit 1; }
 
@@ -370,23 +381,17 @@ fm_pr_metadata_identity_parse "$META" || exit 1
   && [ "$FM_PR_META_NUMBER" = "$NUMBER" ] || exit 1
 fm_lock_release "$META_LOCK"
 META_LOCK_HELD=0
-if [ "$PR_URL_LOCK_HELD" = 1 ]; then
-  fm_lock_release "$PR_URL_LOCK"
-  PR_URL_LOCK_HELD=0
-fi
 
 PR_POLL_PUBLISH_LOCK="$STATE/.pr-poll-publish-$ID.lock"
 fm_lock_acquire_wait "$PR_POLL_PUBLISH_LOCK"
 PR_POLL_PUBLISH_LOCK_HELD=1
-if fm_pr_poll_publish_prepared; then
-  fm_lock_release "$PR_POLL_PUBLISH_LOCK" || exit 1
-  PR_POLL_PUBLISH_LOCK_HELD=0
-else
-  fm_lock_release "$PR_POLL_PUBLISH_LOCK" || exit 1
-  PR_POLL_PUBLISH_LOCK_HELD=0
+if ! fm_pr_poll_publish_prepared; then
   echo "error: could not publish PR poll" >&2
   exit 1
 fi
+fm_lock_release "$PR_POLL_PUBLISH_LOCK"
+PR_POLL_PUBLISH_LOCK_HELD=0
+pr_check_cleanup
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 # The merge-time re-record is not a new review-ready PR, so it writes nothing.
 [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/fleet-ledger" ] || [ "${FM_PR_CHECK_MERGE:-}" = 1 ] \

@@ -340,6 +340,10 @@ case "${1:-} ${2:-}" in
     esac
     ;;
   "pr merge")
+    if [ -x "$view_dir/on-submit.sh" ]; then
+      "$view_dir/on-submit.sh"
+      cp "$FM_STATE_OVERRIDE/task-x1.pr-poll" "$view_dir/poll-at-merge"
+    fi
     if [ -n "${FM_TEST_META_AT_MERGE:-}" ] && [ -f "${FM_STATE_OVERRIDE:-}/task-x1.meta" ]; then
       cat "$FM_STATE_OVERRIDE/task-x1.meta" > "$FM_TEST_META_AT_MERGE"
     fi
@@ -1903,6 +1907,7 @@ test_github_zero_exit_queue_required_refuses_with_exact_retry() {
     "github-zero-exit-queue-required: refusal did not name the concrete observed state"
   assert_grep 'base branch release/2026 requires the merge queue' "$case_dir/stderr" \
     "github-zero-exit-queue-required: refusal did not name the queue requirement"
+  assert_grep 'retry with: bin/fm-pr-merge.sh task-x1 ' "$case_dir/stderr" "ordinary retry exposed the invocation path"
   assert_grep '--attended-override -- --auto --rebase' "$case_dir/stderr" \
     "github-zero-exit-queue-required: refusal did not name the exact compatible flags"
   assert_grep 'api --paginate repos/example/repo/rules/branches/release%2F2026' "$case_dir/gh.log" \
@@ -6458,10 +6463,38 @@ test_cross_host_gitlab_taskless_confirmation_refuses_without_poll_claim() {
   pass "task-less GitLab --cross-host merge exits non-zero without claiming an armed poll when unconfirmed"
 }
 
+merge_with_competing_registration() {
+  local case_dir=$1 registration_url=$2 bg_pid rc deadline
+  shift 2
+  : > "$case_dir/require-canonical-host"
+  rm -f "$case_dir/reading" "$case_dir/contended" "$case_dir/meta-at-merge"
+  (
+    deadline=$((SECONDS + 60))
+    while [ ! -f "$case_dir/reading" ]; do
+      [ "$SECONDS" -lt "$deadline" ] || exit 1
+      sleep 0.05
+    done
+    PATH="$case_dir/register:$case_dir/fakebin:$BASE_PATH" FM_HOME="$case_dir/home" GH_HOST=github.com \
+      FM_STATE_OVERRIDE="$case_dir/state" FM_TEST_CASE="$case_dir" FM_TEST_GH_LOG="$case_dir/register.log" \
+      FM_TEST_GH_VIEW_JSON="$case_dir/github-view.json" FM_TEST_GH_HEAD="$case_dir/github-head" \
+      "$ROOT/bin/fm-pr-check.sh" task-x1 "$registration_url"
+  ) > "$case_dir/registration" 2>&1 &
+  bg_pid=$!
+  rc=0
+  GH_HOST=enterprise.invalid FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" "$@" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  wait "$bg_pid" || fail "registration failed: $(cat "$case_dir/registration") $(cat "$case_dir/stderr")"
+  expect_code 0 "$rc" "merge should finish before competing registration: $(cat "$case_dir/stderr")"
+  [ -f "$case_dir/contended" ] || fail "registration never waited on the active merge"
+  [ -f "$case_dir/meta-at-merge" ] || fail "missing metadata snapshot at submission"
+  assert_grep "pr=$registration_url" "$case_dir/state/task-x1.meta" "registration did not resume"
+  assert_grep "$registration_url" "$case_dir/state/task-x1.pr-poll" "replacement poll not published"
+}
+
 test_cross_host_concurrent_pr_registration_caught_under_lock_on_all_forges() {
   local case_dir rc url=https://github.com/example/repo/pull/534
   local head=4444444444444444444444444444444444444444
-  local block bg_pid
+  local block
 
   # R2a: GitHub task-less --cross-host catches concurrent pr= registration during forge reads before merge.
   case_dir=$(make_case r2-github-race)
@@ -6553,32 +6586,13 @@ SH
   cat > "$case_dir/register/cat" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
-  */.control-cross-host-*.lock/pid) : > "$FM_TEST_CASE/contended" ;;
+  */.control-cross-host-*.lock/pid|*/.control-task-x1.lock/pid) : > "$FM_TEST_CASE/contended" ;;
 esac
 exec /bin/cat "$@"
 SH
   chmod +x "$case_dir/on-forge-commit-read.sh" "$case_dir/register/cat"
-  (
-    deadline=$((SECONDS + 20))
-    while [ ! -f "$case_dir/reading" ]; do
-      [ "$SECONDS" -lt "$deadline" ] || exit 1
-      sleep 0.05
-    done
-    PATH="$case_dir/register:$case_dir/fakebin:$BASE_PATH" FM_HOME="$case_dir/home" \
-      FM_STATE_OVERRIDE="$case_dir/state" FM_TEST_CASE="$case_dir" FM_TEST_GH_LOG="$case_dir/register.log" \
-      FM_TEST_GH_VIEW_JSON="$case_dir/github-view.json" FM_TEST_GH_HEAD="$case_dir/github-head" \
-      "$ROOT/bin/fm-pr-check.sh" task-x1 "$url"
-  ) > "$case_dir/registration" 2>&1 &
-  bg_pid=$!
-  rc=0
-  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  wait "$bg_pid" || fail "registration failed: $(cat "$case_dir/registration")"
-  expect_code 0 "$rc" "merge should finish before competing registration: $(cat "$case_dir/stderr")"
-  [ -f "$case_dir/contended" ] || fail "registration never waited on the active merge"
-  [ -f "$case_dir/meta-at-merge" ] || fail "missing metadata snapshot at submission"
+  merge_with_competing_registration "$case_dir" "$url" --cross-host "$url" --expected-head "$head"
   assert_no_grep 'pr=' "$case_dir/meta-at-merge" "registration overlapped submission"
-  assert_grep "pr=$url" "$case_dir/state/task-x1.meta" "registration did not resume"
 
   fm_write_meta "$case_dir/state/task-b.meta" kind=ship "worktree=$case_dir/wt"
   : > "$case_dir/gh.log"
@@ -6600,6 +6614,12 @@ SH
     [ ! -s "$case_dir/gh.log" ] || fail "unreadable ownership reached forge"
   fi
   chmod 600 "$case_dir/state/task-x1.meta"
+
+  mv "$case_dir/on-forge-commit-read.sh" "$case_dir/on-submit.sh"
+  fm_write_meta "$case_dir/state/task-x1.meta" kind=ship mode=no-mistakes "worktree=$case_dir/wt" "pr=$url"
+  merge_with_competing_registration "$case_dir" "${url%/*}/536" task-x1 "$url" --cross-host --expected-head "$head"
+  assert_grep "pr=$url" "$case_dir/meta-at-merge" "task changed during submission"
+  assert_grep "$url" "$case_dir/poll-at-merge" "poll changed during submission"
 
   pass "local tracked-PR and captain-hold guards run under the shared lock boundary across GitHub, GitLab, and Forgejo"
 }
@@ -6696,8 +6716,17 @@ test_cross_host_r1_r3_r4_regressions() {
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --cross-host --expected-head "$head" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 1 "$rc" "R3: unmerged queue-required PR must exit 1"
-  assert_grep "task-x1 $url --cross-host --attended-override -- --auto --squash" "$case_dir/stderr" \
+  assert_no_grep "$PR_MERGE" "$case_dir/stderr" "queue retry exposed the invocation path"
+  assert_grep "retry with: bin/fm-pr-merge.sh task-x1 $url --cross-host --attended-override -- --auto --squash" "$case_dir/stderr" \
     "R3: task-backed --cross-host merge-queue retry omitted --cross-host"
+
+  rm "$case_dir/state/task-x1.meta"
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "task-less queue refusal"
+  assert_grep "retry with: bin/fm-pr-merge.sh --cross-host $url --attended-override -- --auto --squash" "$case_dir/stderr" \
+    "task-less retry must use the relative command and preserve flags"
 
   pass "fm-pr-merge enforces R4 seat canonicalization, R1 three-way model checks, and R3 --cross-host retry guidance"
 }
