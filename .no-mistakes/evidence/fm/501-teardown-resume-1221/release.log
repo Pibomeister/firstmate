@@ -1,0 +1,6 @@
+bin/fm-teardown.sh release --release with macOS uappnd on pre-existing plain progress. Appending permitted, replacement denied.
+Existing progress set append-only. Header replacement denied by filesystem.
+warning: could not start release's teardown progress record; an interrupted cleanup will need --force to resume
+release: task release's worktree was removed without force; kept branch fm/release and backup tag fm-release/release/54ec2f36e762 at 54ec2f36e762963163429fc03a1779effacd41c8
+teardown release complete (window term_b041602e-2028-4fad-a504-578a8e9f0a24, worktree <lab>/user/orca/workspaces/demo/release)
+Stale progress unchanged after release.

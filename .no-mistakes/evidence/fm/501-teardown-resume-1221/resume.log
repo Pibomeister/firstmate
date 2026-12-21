@@ -1,0 +1,78 @@
+Local Orca, disposable Git repo. bin/fm-teardown.sh retry interrupted with SIGKILL after the removal phase. Corrupt copies tested before restoring the original.
+teardown: 0 Orca terminal(s) closed across 1 environment(s) for task retry
+exit -9 worktree exists False metadata exists True
+spawn_gen=s1.1.retry
+worktree=<lab>/user/orca/workspaces/demo/retry
+backend=orca
+orca_worktree_id=0656719e-c425-4bed-9403-a5115f96c5b8::<lab>/user/orca/workspaces/demo/retry
+mode=plain
+phase=begun at=1797863567
+phase=processes-reaped at=1797863575
+phase=worktree-removed at=1797863595
+
+
+ other generation — bin/fm-teardown.sh retry
+REFUSED: Orca ship task retry has no inspectable git worktree at <lab>/user/orca/workspaces/demo/retry.
+Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force.
+ exit 1 metadata exists True progress exists True
+metadata and progress byte-identical
+
+ release — bin/fm-teardown.sh retry
+REFUSED: Orca ship task retry has no inspectable git worktree at <lab>/user/orca/workspaces/demo/retry.
+Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force.
+ exit 1 metadata exists True progress exists True
+metadata and progress byte-identical
+
+ no removal — bin/fm-teardown.sh retry
+REFUSED: Orca ship task retry has no inspectable git worktree at <lab>/user/orca/workspaces/demo/retry.
+Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force.
+ exit 1 metadata exists True progress exists True
+metadata and progress byte-identical
+
+ incomplete — bin/fm-teardown.sh retry
+REFUSED: Orca ship task retry has no inspectable git worktree at <lab>/user/orca/workspaces/demo/retry.
+Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force.
+ exit 1 metadata exists True progress exists True
+metadata and progress byte-identical
+
+ NUL inside epoch — bin/fm-teardown.sh retry
+REFUSED: Orca ship task retry has no inspectable git worktree at <lab>/user/orca/workspaces/demo/retry.
+Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force.
+ exit 1 metadata exists True progress exists True
+metadata and progress byte-identical
+
+ NUL header — bin/fm-teardown.sh retry
+REFUSED: Orca ship task retry has no inspectable git worktree at <lab>/user/orca/workspaces/demo/retry.
+Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force.
+ exit 1 metadata exists True progress exists True
+metadata and progress byte-identical
+
+ NUL tail — bin/fm-teardown.sh retry
+REFUSED: Orca ship task retry has no inspectable git worktree at <lab>/user/orca/workspaces/demo/retry.
+Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force.
+ exit 1 metadata exists True progress exists True
+metadata and progress byte-identical
+
+ unknown phase — bin/fm-teardown.sh retry
+REFUSED: Orca ship task retry has no inspectable git worktree at <lab>/user/orca/workspaces/demo/retry.
+Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force.
+ exit 1 metadata exists True progress exists True
+metadata and progress byte-identical
+
+ extra text — bin/fm-teardown.sh retry
+REFUSED: Orca ship task retry has no inspectable git worktree at <lab>/user/orca/workspaces/demo/retry.
+Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force.
+ exit 1 metadata exists True progress exists True
+metadata and progress byte-identical
+
+ path reappeared — bin/fm-teardown.sh retry
+selector_not_found
+selector_not_found
+REFUSED: cannot resolve Orca worktree id 0656719e-c425-4bed-9403-a5115f96c5b8::<lab>/user/orca/workspaces/demo/retry to a path; preserving metadata.
+ exit 1 metadata exists True progress exists True
+metadata and progress byte-identical
+
+ matching retry — bin/fm-teardown.sh retry
+teardown: resuming cleanup for retry after its own interrupted teardown removed the Orca worktree at <lab>/user/orca/workspaces/demo/retry
+teardown retry complete (window term_9388d15a-47ce-49c6-84a0-e2e20112acf7, worktree <lab>/user/orca/workspaces/demo/retry)
+ exit 0 metadata exists False progress exists False

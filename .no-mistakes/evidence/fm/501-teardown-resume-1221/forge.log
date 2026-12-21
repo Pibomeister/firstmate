@@ -1,0 +1,18 @@
+Real gh pr view over a local Unix socket to a synthetic GraphQL endpoint. Invalid progress. OPEN, MERGED with wrong head, MERGED with matching head.
+/graphql {'owner': 'example', 'pr_number': 7, 'repo': 'demo'} MERGED 54ec2f36e762963163429fc03a1779effacd41c8
+{"headRefOid":"54ec2f36e762963163429fc03a1779effacd41c8","state":"MERGED","url":"https://github.com/example/demo/pull/7"}
+bin/fm-teardown.sh forge; recorded head 54ec2f36e762963163429fc03a1779effacd41c8
+/graphql {'owner': 'example', 'pr_number': 7, 'repo': 'demo'} OPEN 54ec2f36e762963163429fc03a1779effacd41c8
+REFUSED: Orca ship task forge has no inspectable git worktree at <lab>/user/orca/workspaces/demo/retry.
+Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force.
+ exit 1 metadata exists True progress exists True
+bin/fm-teardown.sh forge; recorded head 54ec2f36e762963163429fc03a1779effacd41c8
+/graphql {'owner': 'example', 'pr_number': 7, 'repo': 'demo'} MERGED aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+REFUSED: Orca ship task forge has no inspectable git worktree at <lab>/user/orca/workspaces/demo/retry.
+Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force.
+ exit 1 metadata exists True progress exists True
+bin/fm-teardown.sh forge; recorded head 54ec2f36e762963163429fc03a1779effacd41c8
+/graphql {'owner': 'example', 'pr_number': 7, 'repo': 'demo'} MERGED 54ec2f36e762963163429fc03a1779effacd41c8
+teardown: resuming cleanup for forge after Orca worktree removal and confirmed merge of https://github.com/example/demo/pull/7
+teardown forge complete (window term_9388d15a-47ce-49c6-84a0-e2e20112acf7, worktree <lab>/user/orca/workspaces/demo/retry)
+ exit 0 metadata exists False progress exists False
