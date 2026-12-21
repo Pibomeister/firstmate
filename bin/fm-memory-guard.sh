@@ -4,15 +4,16 @@
 #
 # Usage:
 #   fm-memory-guard.sh check [--json] [--observe]
-#       Take one read-only sample, record it, and report. --json prints one
-#       JSON object instead of the text lines. --observe forces observe mode
-#       for this pass whatever config/memory-guard says.
+#       Record and report one sample. Manual checks use the configured mode.
+#       In stop-scratch mode, a check can send TERM and then KILL.
+#       --observe prevents stopping for this pass. Observe is the default.
+#       --json prints one JSON object instead of the text lines.
 #   fm-memory-guard.sh --help
 #
 # bin/fm-watchdog.sh runs one check per pass and passes --observe unless its
 # own mode is act. There is no daemon of its own.
 #
-# Sampling is read-only:
+# Sample sources:
 #   macOS  swap from `sysctl -n vm.swapusage` (the used = <n>M|G field), and
 #          compressor occupancy as `sysctl -n vm.compressor.segment.total`
 #          over `vm.compressor.segment.limit`, in percent: the figure a
@@ -375,15 +376,21 @@ read_procs() {  # <names-scratch-file> [pid]
     }
     {
       line = $0; gsub(/[[:cntrl:]]/, " ", line)
-      if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/) next
-      if ($6 !~ /^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+$/) next
+      if ($1 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/) next
+      if ($2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ ||
+          $6 !~ /^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+$/) {
+        printf "%s\t?\t?\t?\t%s\t?\t?\t\n", $1, $5
+        incomplete = 1
+        next
+      }
       args = line
       sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]*/, "", args)
       # An unread executable name stays unknown: argv[0] can be rewritten.
       c = ($1 in comm) ? comm[$1] : ""
       c = base(c); gsub(/[[:cntrl:]]/, " ", c); if (c == "") c = "?"
       printf "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", $1, $2, $3, $4, $5, secs($6), c, args
-    }' || return 1
+    }
+    END { if (incomplete) exit 1 }' || return 1
   [ "$names" = "$1" ]
 }
 
@@ -502,14 +509,16 @@ classify_candidates() {  # <candidates-file> <self-pids>
       # Mark every ancestor of a protected process.
       for (p in preason) { q = ppid[p]; hops = 0; while (q in ppid && q != 0 && hops++ < 256) { hasprot[q] = p; q = ppid[q] } }
       for (c in cand) {
-        if (!(c in ppid)) continue
+        if (!(c in ppid) || comm[c] == "?") {
+          printf "%s\tunreadable\texecutable name unknown\n", c
+          continue
+        }
         why = ""
         if (puid[c] != uid) why = "another user"
         else if (c in self) why = "the guard itself"
         else if (c + 0 <= 1) why = "init"
         else if (c in preason) why = preason[c]
         else if (c in hasprot) why = "ancestor of protected pid " hasprot[c]
-        else if (comm[c] == "?") why = "executable name unknown"
         else if (kids[c] > 0) why = "has child processes"
         else {
           s = ""; pg = dotdot(args[c]) ? "" : program(args[c])

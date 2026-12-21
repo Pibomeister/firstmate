@@ -317,6 +317,9 @@ test_help_and_usage() {
   OUT=$(FM_HOME="$H" "$GUARD" --help 2>&1) || RC=$?
   assert_equals 0 "$RC" "--help exits 0"
   assert_contains "$OUT" "fm-memory-guard.sh check [--json] [--observe]" "--help prints the usage"
+  assert_contains "$OUT" "Manual checks use the configured mode" "help identifies manual check behavior"
+  assert_contains "$OUT" "stop-scratch mode, a check can send TERM and then KILL" "help warns about both signals"
+  assert_contains "$OUT" "--observe prevents stopping" "help identifies the safe override"
   RC=0
   OUT=$(FM_HOME="$H" "$GUARD" check --bogus 2>&1) || RC=$?
   assert_equals 2 "$RC" "an unknown flag is a usage error"
@@ -661,7 +664,7 @@ test_reap_scratch_spares_live_agents_and_operator_apps() {
 }
 
 test_reap_scratch_needs_a_scratch_program() {
-  local name
+  local name P_noname=''
   new_home 'mode=reap-scratch'
   for name in exe nodeagent watchtmp prodlog dotdot inline preload livewatch prodlink runner brave renderer mailer nmd gimp spaced missing linkfile spacewrap pkgagent relsup agent2 agentkid symkid pkgkid runner2 fakekid pkgwrap pkgwrapkid noname runner3 aliaskid errexit inlinepath bareopt barename bunrun ddkid meld caseup runner4 relkid hardlink; do eval "P_$name="; done
   ln -s "$BASE_PATH_FIRST" "$TMP_ROOT/prodlink"
@@ -733,6 +736,7 @@ renderer|helper|me|P_runner|/opt/app/helper --type=renderer"
   assert_contains "$OUT" "spared (program has another hard link)" "a hard link into the temp root never makes a program scratch"
   assert_contains "$OUT" "pid $P_exe (leaky) has held" "a native binary under a temp root still alarms"
   assert_contains "$OUT" "spared (executable name unknown)" "a process whose executable name was not read is never named as would-stop"
+  assert_contains "$OUT" "executable name unknown for pid $P_noname" "reap-scratch reports the failed name check"
   [ "$(printf '%s\n' "$OUT" | grep -c 'spared (has child processes)')" = 4 ] || fail "a process with children counted as scratch: $OUT"
   assert_contains "$OUT" "spared (protected brave)" "a browser under a test runner is protected"
   assert_contains "$OUT" "spared (browser or Electron helper)" "a Chromium helper under a test runner is protected"
@@ -934,6 +938,46 @@ test_drop_without_names() {
     assert_absent "$H/state/memory-guard-stops.tsv" "a drop at $phase invalidates the previous window"
   done
   pass "confirmed RSS drops survive failed executable-name reads"
+}
+
+test_drop_without_age() {
+  local phase
+  for phase in table strict after; do
+    stop_window
+    stop_sample 100 430
+    awk '{$6 = "?"; print}' "$H/ps/table" > "$H/ps/unknown-age"
+    mv "$H/ps/unknown-age" "$H/ps/$phase"
+    if [ "$phase" != table ]; then stop_sample 9000 430; fi
+    guard $((NOW0 + 429))
+    if [ "$phase" = table ]; then
+      assert_equals 1 "$RC" "an incomplete sample fails: $OUT"
+    else
+      action_has "stop-failed:$HOLD_PID" || fail "unknown age at $phase must fail the stop: $OUT"
+    fi
+    if [ "$phase" = after ]; then
+      assert_equals "signal TERM
+stop-failed it could not be checked before KILL" "$(stop_rows "$HOLD_PID")" "unknown age prevents escalation and stop confirmation"
+    else
+      assert_absent "$H/state/memory-guard-stops.tsv" "unknown age prevents TERM"
+    fi
+    stop_sample 9000 431
+    cp "$H/ps/table" "$H/ps/strict"
+    cp "$H/ps/table" "$H/ps/after"
+    guard $((NOW0 + 430))
+    assert_equals 0 "$RC" "a rebound after a drop at $phase must earn a new window: $OUT"
+    assert_contains "$(summary)" "status=watch" "the rebound is watched without stopping"
+  done
+  pass "a confirmed RSS drop resets the window even without process age"
+}
+
+test_missing_candidate_name() {
+  stop_window
+  : > "$H/ps/comm"
+  guard $((NOW0 + 429))
+  assert_equals 1 "$RC" "a missing candidate name fails the check before the sustained alarm: $OUT"
+  assert_contains "$OUT" "executable name unknown for pid $HOLD_PID" "the failed check identifies the candidate"
+  assert_absent "$H/state/memory-guard-stops.tsv" "a missing name prevents TERM"
+  pass "a missing candidate name fails the check and spares the process"
 }
 
 test_unreadable_executable() {
@@ -1267,7 +1311,8 @@ fm_test_run \
   test_slow_process_read_keeps_the_window \
   test_stop_scratch_does_not_signal_a_changed_process \
   test_stop_scratch_spares_live_agents_and_operator_apps \
-  test_recheck_drop test_drop_without_names test_unreadable_executable test_reused_window test_unreadable_stop \
+  test_recheck_drop test_drop_without_names test_drop_without_age test_missing_candidate_name \
+  test_unreadable_executable test_reused_window test_unreadable_stop \
   test_stop_scratch_stops_only_real_scratch \
   test_stop_scratch_escalates_to_kill \
   test_stop_scratch_does_not_kill_after_a_new_child \
