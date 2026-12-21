@@ -1,0 +1,69 @@
+--- expected-head-draft exit=1
+--- expected-head-red exit=1
+--- expected-head-required exit=1
+--- expected-head-hold exit=1
+error: task task-x1 is still held for the captain; release it before merging
+--- expected-head-review exit=1
+--- expected-head-fj-draft exit=1
+--- expected-head-fj-status exit=1
+--- expected-head-away exit=2
+--- expected-head-identity exit=1
+--- cross-host-gitlab-still-open exit=1
+verified: exact-head non-author review: cross-host review file: APPROVE at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa by codex/gpt-5.4 on seat codex:m4; author agy/gemini-neon-high on seat agy:default; commit author Alex Example <alex@example.invalid>
+error: GitLab did not confirm https://gitlab.example/group/subgroup/project/-/merge_requests/7 as merged (state=opened) and no merge poll is armed
+--- cross-host-gitlab-confirm-fail exit=1
+verified: exact-head non-author review: cross-host review file: APPROVE at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa by codex/gpt-5.4 on seat codex:m4; author agy/gemini-neon-high on seat agy:default; commit author Alex Example <alex@example.invalid>
+error: GitLab accepted the merge request for https://gitlab.example/group/subgroup/project/-/merge_requests/7, but its landed state could not be confirmed and no merge poll is armed
+--- r2-github-race exit=1
+verified: exact-head non-author review: cross-host review file: APPROVE at 4444444444444444444444444444444444444444 by codex/gpt-5.4 on seat codex:m4; author agy/gemini-neon-high on seat agy:default; commit author Alex Example <alex@example.invalid>
+error: refusing to merge https://github.com/example/repo/pull/534 in --cross-host mode: local task task-raced already tracks this pull request; re-run with task-raced https://github.com/example/repo/pull/534 --cross-host
+--- r2-gitlab-race exit=1
+verified: exact-head non-author review: cross-host review file: APPROVE at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa by codex/gpt-5.4 on seat codex:m4; author agy/gemini-neon-high on seat agy:default; commit author Alex Example <alex@example.invalid>
+error: refusing to merge https://gitlab.example/group/subgroup/project/-/merge_requests/7 in --cross-host mode: local task task-raced-gl already tracks this pull request; re-run with task-raced-gl https://gitlab.example/group/subgroup/project/-/merge_requests/7 --cross-host
+--- r2-forgejo-race exit=1
+verified: exact-head non-author review: cross-host review file: APPROVE at cccccccccccccccccccccccccccccccccccccccc by codex/gpt-5.4 on seat codex:m4; author agy/gemini-neon-high on seat agy:default; commit author Alex Example <alex@example.invalid>
+error: refusing to merge https://forgejo.example/fixture/fixture-repo/pulls/9 in --cross-host mode: local task task-raced-fj already tracks this pull request; re-run with task-raced-fj https://forgejo.example/fixture/fixture-repo/pulls/9 --cross-host
+--- r2-shared-lock-wait exit=0
+verified: exact-head non-author review: cross-host review file: APPROVE at 4444444444444444444444444444444444444444 by codex/gpt-5.4 on seat codex:m4; author agy/gemini-neon-high on seat agy:default; commit author Alex Example <alex@example.invalid>
+Competing registrar after submission
+At submission:
+(no pr)
+After registration:
+pr=https://github.com/example/repo/pull/534
+--- r2-shared-lock-wait exit=1
+error: refusing to merge https://github.com/example/repo/pull/534 in --cross-host mode: local task task-x1 already tracks this pull request; re-run with task-x1 https://github.com/example/repo/pull/534 --cross-host
+--- r2-shared-lock-wait exit=1
+error: cannot establish local PR ownership from unreadable task metadata
+--- r2-shared-lock-wait exit=0
+verified: exact-head non-author review: cross-host review file: APPROVE at 4444444444444444444444444444444444444444 by codex/gpt-5.4 on seat codex:m4; author agy/gemini-neon-high on seat agy:default; commit author Alex Example <alex@example.invalid>
+Competing registrar after submission
+At submission:
+pr=https://github.com/example/repo/pull/534
+After registration:
+pr=https://github.com/example/repo/pull/536
+--- r4-redacted-seat-merge exit=0
+verified: exact-head non-author review: cross-host review file: APPROVE at 5555555555555555555555555555555555555555 by codex/gpt-5.4 on seat codex:acct-068966473282; author claude/claude-opus on seat claude:acct-ae92277d099c; commit author Alex Example <alex@example.invalid>
+--- r1-preflight-same-model exit=1
+error: refusing to merge https://github.com/example/repo/pull/535: the reviewer's model claude-haiku is the author's model; a non-author model must review
+--- r1-preflight-same-model exit=1
+error: refusing to merge https://github.com/example/repo/pull/535: the review file names author model "claude-sonnet", but the cross-host PR author record names claude-haiku
+--- r3-task-backed-queue-retry exit=1
+verified: exact-head non-author review: cross-host review file: APPROVE at 5555555555555555555555555555555555555555 by codex/gpt-5.4 on seat codex:m4; author agy/gemini-neon-high on seat agy:default; commit author Alex Example <alex@example.invalid>
+error: base branch main requires the merge queue; retry with: bin/fm-pr-merge.sh task-x1 https://github.com/example/repo/pull/535 --cross-host --attended-override -- --auto --squash
+--- r3-task-backed-queue-retry exit=1
+verified: exact-head non-author review: cross-host review file: APPROVE at 5555555555555555555555555555555555555555 by codex/gpt-5.4 on seat codex:m4; author agy/gemini-neon-high on seat agy:default; commit author Alex Example <alex@example.invalid>
+error: base branch main requires the merge queue; retry with: bin/fm-pr-merge.sh --cross-host https://github.com/example/repo/pull/535 --attended-override -- --auto --squash
+r1-body-vs-review-mismatch exit=1 refused the review file names author model "claude-sonnet", but the cross-host PR author record names claude-haiku
+preflight exit=1 refused the reviewer's model claude-haiku is the author's model; a non-author model must review
+r1-diff-tool-same-model exit=1 refused the reviewer's model claude-haiku is the author's model; a non-author model must review
+preflight exit=1 refused the local task record names no author model, so a reviewer on another tool than the author's claude must review, not claude
+preflight exit=0 ok cross-host review file: APPROVE at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa by codex/gpt-5.4 on seat codex:m4; author claude/claude-haiku on seat claude:default; commit author Alex Example <alex@example.invalid>
+r1-valid-diff-tool-and-model exit=0 ok cross-host review file: APPROVE at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa by codex/gpt-5.4 on seat codex:m4; author claude/claude-haiku on seat claude:default; commit author Alex Example <alex@example.invalid>
+r7-body-prose-ignored exit=0 ok cross-host review file: APPROVE at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa by claude/claude-opus on seat claude:default; author codex/gpt-5.4 on seat codex:default; commit author Alex Example <alex@example.invalid>
+final-prose exit=0 ok cross-host review file: APPROVE at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa by claude/claude-opus on seat claude:default; author codex/gpt-5.4 on seat codex:default; commit author Alex Example <alex@example.invalid>
+continuation exit=0 ok cross-host review file: APPROVE at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa by claude/claude-opus on seat claude:default; author codex/gpt-5.4 on seat codex:default; commit author Alex Example <alex@example.invalid>
+r7-subject-ignored exit=0 ok cross-host review file: APPROVE at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa by claude/claude-opus on seat claude:default; author codex/gpt-5.4 on seat codex:default; commit author Alex Example <alex@example.invalid>
+r7-real-trailer-caught exit=1 refused commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa co-author trailer identifies tool "claude", contradicting the PR author record's author_tool "codex"
+r9-local-ignores-blank-commit-author exit=0 ok review file: APPROVE at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa by codex/gpt-test-reviewer on seat codex:default; author claude/claude-test-author on seat claude:default
+r9-cross-refuses-blank-commit-author exit=1 refused the review file names an empty commit_author_name
+self-land: protected path: "bin/fm-worker-account-lib.sh"

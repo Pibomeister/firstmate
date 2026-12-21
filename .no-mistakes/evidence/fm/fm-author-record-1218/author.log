@@ -1,0 +1,30 @@
+author_seat=claude:acct-ae92277d099c
+author_seat=claude:acct-068966473282
+author_seat=claude:ordinary
+## Example
+
+<!-- fm-author-record-v1
+format=fm-author-record-v1
+head=abe2b788f8bcb40a010cfee448ff35c05fbf9a87
+author_tool=claude
+author_model=alpha
+author_seat=claude:ordinary
+commit_author_name=Fixture
+commit_author_email=fixture@example.invalid
+-->
+upsert-body exit=1 error: author_seat must not contain a local path (/, ~, or \); use an alias or derive it via --meta
+upsert-body exit=2 error: --record-file requires a path and no other options
+upsert-body exit=1 error: the PR body author record names author_seat, which contains a local path (/, ~, or \)
+upsert-body exit=1 error: author_seat must not contain a local path (/, ~, or \); use an alias or derive it via --meta
+upsert-body exit=2 error: --record-file requires a path and no other options
+upsert-body exit=1 error: the PR body author record names author_seat, which contains a local path (/, ~, or \)
+upsert-body exit=1 error: author_seat must not contain a local path (/, ~, or \); use an alias or derive it via --meta
+upsert-body exit=2 error: --record-file requires a path and no other options
+upsert-body exit=1 error: the PR body author record names author_seat, which contains a local path (/, ~, or \)
+legacy host stripped on output
+legacy task_id stripped on output
+legacy commit_author_login stripped on output
+upsert-body exit=1 error: record file must contain only a standalone fm-author-record-v1 block
+verify exit=1 error: the local task record is missing or not a readable regular file
+verify exit=1 error: the local task record is missing or not a readable regular file
+verify exit=1 error: the local task record is missing or not a readable regular file
