@@ -1888,7 +1888,7 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
   local f=$1 captured_end=${2:-} cf offset ident open='' trusted_open='' cursor_data first rest offset_line ident_line
   local version='' size actual_size cur_ident resolve held chunk_file chunk_size line cursor_dirty=0
   local kind fold_version timed=${3:-} read_rc=0 folded='' folded_lines=0 event_offset
-  local persist_offset persist_open='' line_partial=0 loop_rc boundary_rc
+  local persist_offset persist_open='' line_partial=0 loop_rc boundary_rc cursor_ahead=0
   case "$timed" in ''|timed|timed-all) ;; *) return 2 ;; esac
   # `strict` makes every read failure below return 3 instead of 0, for a caller
   # that must not read the already-trusted set (empty without a cursor) as the
@@ -1969,7 +1969,10 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
     size=$actual_size
   fi
 
-  if [ -z "$version" ] || [ -z "$ident" ] || [ "$ident" != "$cur_ident" ] || [ "$offset" -gt "$actual_size" ]; then
+  if [ "$ident" = "$cur_ident" ] && [ "$offset" -gt "$size" ] && [ "$offset" -le "$actual_size" ]; then
+    cursor_ahead=1
+  fi
+  if [ -z "$version" ] || [ -z "$ident" ] || [ "$ident" != "$cur_ident" ] || [ "$offset" -gt "$size" ]; then
     offset=0
     open=''
     trusted_open=''
@@ -2050,8 +2053,10 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
         _fm_status_byte_length "$folded"
         if [ "$((offset + _FM_STATUS_BYTE_LENGTH))" -lt "$size" ]; then
           offset=$((offset + _FM_STATUS_BYTE_LENGTH))
-          _fm_open_decisions_write_cursor "$cf" "$fold_version" "$offset" "$cur_ident" "$open" \
-            || true
+          if [ "$cursor_ahead" -eq 0 ]; then
+            _fm_open_decisions_write_cursor "$cf" "$fold_version" "$offset" "$cur_ident" "$open" \
+              || true
+          fi
           if _fm_open_decisions_deadline_passed; then
             rm -f "$chunk_file"
             return 124
@@ -2069,7 +2074,7 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
     offset=$persist_offset
     cursor_dirty=1
   fi
-  if [ "$cursor_dirty" -eq 1 ]; then
+  if [ "$cursor_dirty" -eq 1 ] && [ "$cursor_ahead" -eq 0 ]; then
     if [ "$line_partial" -eq 1 ]; then
       _fm_open_decisions_write_cursor "$cf" "$fold_version" "$persist_offset" "$cur_ident" "$persist_open" || return 1
     else

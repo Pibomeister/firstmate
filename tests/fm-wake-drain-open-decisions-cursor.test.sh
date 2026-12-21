@@ -585,7 +585,41 @@ test_partial_line_never_loses_decision() {
   pass "a torn or mid-line cursor never loses the decision it splits"
 }
 
+test_older_capture_preserves_newer_cursor() {
+  local dir state status cursor snapshot endpoint size saved answer
+  dir=$(make_case cursor-older-capture)
+  state="$dir/state"
+  status="$state/task.status"
+  cursor="$state/.task.open-decisions-cursor"
+  printf 'kind=ship\n' > "$state/task.meta"
+  : > "$status"
+  append_filler "$status" 64 >/dev/null
+  printf 'needs-decision [key=x]: choose' >> "$status"
+  endpoint=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  snapshot=$(/bin/bash -c '. "$1"; status_presentation_snapshot "$2"' \
+    _ "$ROOT/bin/fm-classify-lib.sh" "$state") || fail "snapshot capture failed"
+
+  printf '\nresolved [key=x]: answered\n' >> "$status"
+  size=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  answer=$(classify_inc "$status") || fail "folding the resolution failed"
+  assert_equals '' "$answer" "the later resolution should close x"
+  assert_equals "$size" "$(classify_offset "$status")" "cursor missed the resolution"
+  saved=$(cat "$cursor") || fail "missing resolved cursor"
+
+  answer=$(/bin/bash -c '. "$1"; status_open_decisions_incremental "$2" "$3"' \
+    _ "$ROOT/bin/fm-classify-lib.sh" "$status" "$endpoint") || fail "captured fold failed"
+  assert_equals $'x\tneeds-decision\tchoose' "$answer" "captured fold included a later resolution"
+  assert_equals "$saved" "$(cat "$cursor")" "captured fold replaced the resolved cursor"
+
+  answer=$(/bin/bash -c '. "$1"; scan_open_decisions_snapshot "$2" "$3"' \
+    _ "$ROOT/bin/fm-classify-lib.sh" "$state" "$snapshot") || fail "snapshot scan failed"
+  assert_equals $'task\tx\tneeds-decision\tchoose' "$answer" "snapshot included a later resolution"
+  assert_equals "$saved" "$(cat "$cursor")" "snapshot replaced the resolved cursor"
+  pass "an older capture reports its partial opening and preserves the resolved cursor"
+}
+
 test_terminal_supersession_reaches_cached_drains
+test_older_capture_preserves_newer_cursor
 test_kind_changes_invalidate_folded_decisions
 test_classifier_settings_never_reuse_fold_cursor
 test_partial_line_never_loses_decision
