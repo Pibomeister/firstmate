@@ -513,10 +513,16 @@ test_public_seat_redaction_aliasing_and_backward_compat() {
     . "$1/bin/fm-review-file-lib.sh" && fm_review_file_seat_public claude:/accounts/work-b' _ "$ROOT") || fail 'second account failed'
   [ "$pub_path" != "$pub_path2" ] || fail 'distinct accounts collapsed'
 
-  printf 'ordinary\n/accounts/work-a\n' > "$home/config/claude-accounts"
+  printf 'ordinary\n%s/.claude\n/accounts/work-a\n' "$fake_home" > "$home/config/claude-accounts"
   pub_ord=$(HOME="$fake_home" FM_HOME="$home" bash -c '
     . "$1/bin/fm-review-file-lib.sh" && fm_review_file_seat_public "claude:$HOME/.CLAUDE/"' _ "$ROOT")
-  assert_equals "claude:ordinary" "$pub_ord" "declared ordinary must match case variants"
+  pub_named=$(HOME="$fake_home" FM_HOME="$home" bash -c '
+    . "$1/bin/fm-review-file-lib.sh" && fm_review_file_seat_public claude:ordinary' _ "$ROOT")
+  assert_equals "claude:ordinary" "$pub_named" "explicit name must survive"
+  [ "$pub_ord" != "$pub_named" ] || fail 'explicit path collided with ordinary'
+  pub_path2=$(HOME="$fake_home" FM_HOME="$home" bash -c '
+    . "$1/bin/fm-review-file-lib.sh" && fm_review_file_seat_public "claude:$HOME/.claude"' _ "$ROOT")
+  assert_equals "$pub_ord" "$pub_path2" "path variants must hash alike"
   printf 'alias=/accounts/work-a\nother\t/accounts/work-a\n' > "$home/config/claude-accounts"
   pub_named=$(FM_HOME="$home" bash -c '
     . "$1/bin/fm-review-file-lib.sh" && fm_review_file_seat_public claude:/accounts/work-a' _ "$ROOT")

@@ -232,7 +232,7 @@ forge_read_pr_and_commit() {
         || die "could not parse GitHub commit author name for $LIVE_HEAD"
       LIVE_COMMIT_EMAIL=$(printf '%s' "$commit_json" | jq -r 'if type == "object" and (.commit.author.email | type) == "string" then .commit.author.email else error("bad author email") end' 2>/dev/null) \
         || die "could not parse GitHub commit author email for $LIVE_HEAD"
-      LIVE_COMMIT_MSG=$(printf '%s' "$commit_json" | jq -r 'if type == "object" and (.commit.message == null or (.commit.message | type) == "string") then (.commit.message // "") else error("bad message") end' 2>/dev/null) \
+      LIVE_COMMIT_MSG=$(printf '%s' "$commit_json" | jq -r 'if type == "object" and (.commit.message | type) == "string" then .commit.message else error("bad message") end' 2>/dev/null) \
         || die "could not parse GitHub commit message for $LIVE_HEAD"
       ;;
     gitlab)
@@ -254,7 +254,7 @@ forge_read_pr_and_commit() {
         || die "could not parse GitLab commit author_name for $LIVE_HEAD"
       LIVE_COMMIT_EMAIL=$(printf '%s' "$commit_json" | jq -r 'if type == "object" and (.author_email | type) == "string" then .author_email else error("bad author_email") end' 2>/dev/null) \
         || die "could not parse GitLab commit author_email for $LIVE_HEAD"
-      LIVE_COMMIT_MSG=$(printf '%s' "$commit_json" | jq -r 'if type == "object" and (.message == null or (.message | type) == "string") then (.message // "") else error("bad message") end' 2>/dev/null) \
+      LIVE_COMMIT_MSG=$(printf '%s' "$commit_json" | jq -r 'if type == "object" and (.message | type) == "string" then .message else error("bad message") end' 2>/dev/null) \
         || die "could not parse GitLab commit message for $LIVE_HEAD"
       ;;
     forgejo)
@@ -278,7 +278,7 @@ forge_read_pr_and_commit() {
         || die "could not parse Forgejo commit author name for $LIVE_HEAD"
       LIVE_COMMIT_EMAIL=$(printf '%s' "$commit_json" | jq -r 'if type == "object" and (.commit.author.email | type) == "string" then .commit.author.email else error("bad author email") end' 2>/dev/null) \
         || die "could not parse Forgejo commit author email for $LIVE_HEAD"
-      LIVE_COMMIT_MSG=$(printf '%s' "$commit_json" | jq -r 'if type == "object" and (.commit.message == null or (.commit.message | type) == "string") then (.commit.message // "") else error("bad message") end' 2>/dev/null) \
+      LIVE_COMMIT_MSG=$(printf '%s' "$commit_json" | jq -r 'if type == "object" and (.commit.message | type) == "string" then .commit.message else error("bad message") end' 2>/dev/null) \
         || die "could not parse Forgejo commit message for $LIVE_HEAD"
       ;;
     *)

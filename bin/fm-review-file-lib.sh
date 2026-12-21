@@ -194,12 +194,9 @@ _fm_rf_sha256_12() {  # <text>
 
 # Canonicalize "<harness>:<account>" to a public-safe "<harness>:<alias>".
 # Non-path aliases (e.g. default, ordinary, acct-<12hex>) pass through as-is.
-# Path-like accounts resolve to a matching declared alias in
-# config/claude-accounts when one exists, or otherwise to a deterministic
-# "acct-<12hex>" SHA-256 prefix so no local path or username ever leaves the host.
-fm_review_file_seat_public() {  # <seat> [config-dir]
-  local seat=$1 cfg_dir=${2:-${FM_CONFIG_OVERRIDE:-${FM_HOME:+$FM_HOME/config}}}
-  local harness account norm alias='' hash12
+# Explicit paths always hash, even if ordinary is also declared.
+fm_review_file_seat_public() {  # <seat> [config-dir (ignored for compatibility)]
+  local seat=$1 harness account norm hash12
   _fm_rf_seat_valid "$seat" || return 1
   harness=${seat%%:*}
   account=${seat#*:}
@@ -208,20 +205,8 @@ fm_review_file_seat_public() {  # <seat> [config-dir]
     return 0
   fi
   norm=$(_fm_rf_lower "$(_fm_rf_strip_trailing_slashes "$account")")
-  if [ "$(_fm_rf_lower "$harness")" = claude ] && [ -n "$cfg_dir" ] \
-    && [ -f "$cfg_dir/claude-accounts" ] && [ ! -L "$cfg_dir/claude-accounts" ] \
-    && { [ "$norm" = '~'/.claude ] || { [ -n "${HOME:-}" ] && [ "$norm" = "$(_fm_rf_lower "${HOME%/}/.claude")" ]; }; }; then
-    # shellcheck source=bin/fm-worker-account-lib.sh
-    . "$(dirname "${BASH_SOURCE[0]}")/fm-worker-account-lib.sh"
-    if fm_worker_account_list claude "$cfg_dir" 2>/dev/null | grep -Fx ordinary >/dev/null; then
-      alias=ordinary
-    fi
-  fi
-  if [ -z "$alias" ]; then
-    hash12=$(_fm_rf_sha256_12 "$norm") || return 1
-    alias="acct-$hash12"
-  fi
-  printf '%s:%s' "$harness" "$alias"
+  hash12=$(_fm_rf_sha256_12 "$norm") || return 1
+  printf '%s:acct-%s' "$harness" "$hash12"
 }
 
 _fm_rf_seat_key() {  # <seat> [config-dir]

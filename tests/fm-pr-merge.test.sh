@@ -472,7 +472,10 @@ case "${1:-} ${2:-}" in
         else
           jq -n --arg sha "$(cat "$FM_TEST_GH_HEAD")" \
             '{sha: $sha, commit: {author: {name: "Alex Example", email: "alex@example.invalid"}, message: "feat: test"}}'
-        fi
+        fi | jq 'if env.FM_TEST_MESSAGE == "absent" then del(.commit.message)
+          elif env.FM_TEST_MESSAGE == "null" then .commit.message = null
+          elif env.FM_TEST_MESSAGE == "empty" then .commit.message = ""
+          else . end'
         exit 0
         ;;
       *" repos/"*"/branches/"*)
@@ -607,7 +610,10 @@ case "${1:-} ${2:-}" in
     else
       printf '{"id":"%s","author_name":"Alex Example","author_email":"alex@example.invalid","message":"feat: gl"}\n' \
         "${2##*/}"
-    fi
+    fi | jq 'if env.FM_TEST_MESSAGE == "absent" then del(.message)
+          elif env.FM_TEST_MESSAGE == "null" then .message = null
+          elif env.FM_TEST_MESSAGE == "empty" then .message = ""
+          else . end'
     exit 0
     ;;
   "mr merge")
@@ -754,7 +760,10 @@ case "$endpoint" in
     else
       printf '{"sha":"%s","commit":{"author":{"name":"Alex Example","email":"alex@example.invalid"},"message":"feat: fj"}}\n' \
         "${endpoint##*/}"
-    fi
+    fi | jq 'if env.FM_TEST_MESSAGE == "absent" then del(.commit.message)
+          elif env.FM_TEST_MESSAGE == "null" then .commit.message = null
+          elif env.FM_TEST_MESSAGE == "empty" then .commit.message = ""
+          else . end'
     ;;
   */merge)
     if [ -e "$log_dir/tea-merge-fails" ]; then
@@ -6106,6 +6115,22 @@ format_test_author_block() {  # <head> <tool> <model> <seat> <commit-name> <comm
     --commit-author-name "$5" --commit-author-email "$6"
 }
 
+check_cross_host_messages() {
+  local case_dir=$1 url=$2 head=$3 mode rc
+  for mode in absent null; do
+    rc=0
+    FM_TEST_MESSAGE="$mode" FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 1 "$rc" "$url accepted $mode commit message"
+    assert_grep 'message for cross-host author verification' "$case_dir/stderr" "$url wrong refusal for $mode message"
+    [ ! -e "$case_dir/glab-merge-called" ] && [ ! -e "$case_dir/tea-merge-called" ] || fail "$url attempted merge"
+    if [ -f "$case_dir/gh.log" ]; then
+      assert_no_grep 'pr merge' "$case_dir/gh.log" "$url attempted merge"
+    fi
+  done
+  pass "$url refuses absent and null commit messages before merge"
+}
+
 test_cross_host_github_merge_without_local_meta_and_spoofing_rejection() {
   local case_dir rc url=https://github.com/example/repo/pull/531
   local head=1111111111111111111111111111111111111111
@@ -6133,8 +6158,9 @@ test_cross_host_github_merge_without_local_meta_and_spoofing_rejection() {
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
     "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  check_cross_host_messages "$case_dir" "$url" "$head"
   rc=0
-  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
+  FM_TEST_MESSAGE=empty FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "cross-host-ok: valid cross-host merge should succeed without local meta: $(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 531 example/repo --squash
@@ -6346,8 +6372,9 @@ test_cross_host_gitlab_and_forgejo_merges_verify_commit_author() {
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
     "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  check_cross_host_messages "$case_dir" "$MR_URL" "$MR_HEAD"
   rc=0
-  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$MR_URL" --expected-head "$MR_HEAD" \
+  FM_TEST_MESSAGE=empty FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$MR_URL" --expected-head "$MR_HEAD" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "cross-host-gitlab: valid merge should succeed: $(cat "$case_dir/stderr")"
   [ -e "$case_dir/glab-merge-called" ] || fail "cross-host-gitlab: glab mr merge was not called"
@@ -6384,8 +6411,9 @@ test_cross_host_gitlab_and_forgejo_merges_verify_commit_author() {
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
     "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
+  check_cross_host_messages "$case_dir" "$FJ_URL" "$FJ_HEAD"
   rc=0
-  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$FJ_URL" --expected-head "$FJ_HEAD" \
+  FM_TEST_MESSAGE=empty FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$FJ_URL" --expected-head "$FJ_HEAD" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "cross-host-forgejo: valid merge should succeed: $(cat "$case_dir/stderr")"
   [ -e "$case_dir/tea-merge-called" ] || fail "cross-host-forgejo: tea merge was not called"

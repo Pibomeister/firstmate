@@ -52,6 +52,7 @@ case "${1:-} ${2:-}" in
     ;;
   "api repos/"*)
     [ "${GH_HOST:-}" = github.com ] || exit 1
+    if [ -n "${FM_MOCK_COMMIT:-}" ]; then cat "$FM_MOCK_COMMIT"; exit 0; fi
     head=$(cat "$FM_MOCK_DIR/gh-head")
     name=$(cat "$FM_MOCK_DIR/gh-commit-name")
     email=$(cat "$FM_MOCK_DIR/gh-commit-email")
@@ -65,6 +66,28 @@ case "${1:-} ${2:-}" in
 esac
 SH
   chmod +x "$dir/fakebin/gh"
+}
+
+check_author_messages() {
+  local url=$1 body=$2 field=.commit.message mode rc out
+  [ "$url" != "$MR_URL" ] || field=.message
+  for mode in absent null empty; do
+    jq -n --arg sha "$HEAD_A" --arg name "$GIT_AUTHOR_NAME" --arg email "$GIT_AUTHOR_EMAIL" \
+      --arg mode "$mode" --arg field "$field" '
+      if $field == ".message" then {id:$sha, author_name:$name, author_email:$email}
+      else {sha:$sha, commit:{author:{name:$name, email:$email}}} end
+      | if $mode == "absent" then . else setpath($field[1:] | split("."); if $mode == "null" then null else "" end) end' > "$dir/commit.json"
+    rc=0
+    out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_HEAD="$HEAD_A" FM_MOCK_DIR="$dir" \
+      FM_MOCK_BODY="$body" FM_MOCK_GL_BODY="$body" FM_MOCK_FJ_BODY="$body" FM_MOCK_COMMIT="$dir/commit.json" \
+      bash "$PR_AUTHOR" verify "$url" --expected-head "$HEAD_A" 2>&1) || rc=$?
+    if [ "$mode" = empty ]; then
+      expect_code 0 "$rc" "$url empty message: $out"
+    else
+      expect_code 1 "$rc" "$url $mode message: $out"
+      assert_contains "$out" 'commit message for' "$url wrong refusal: $out"
+    fi
+  done
 }
 
 test_format_from_meta_and_worktree() {
@@ -149,6 +172,7 @@ test_github_record_and_verify_roundtrip_and_spoofing_rejection() {
   assert_contains "$out" "author_model=gemini-neon-high" "verify output missing author_model"
   assert_contains "$out" "commit_author_email=alex@example.invalid" "verify output missing commit_author_email"
 
+  check_author_messages "$URL" "$body_file"
   # Verify with --check-review MUST refuse without a saved review file (never trust PR body alone).
   rc=0
   out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_DIR="$dir" FM_MOCK_BODY="$body_file" \
@@ -220,6 +244,7 @@ case "${1:-} ${2:-}" in
     done
     ;;
   "api projects/"*)
+    if [ -n "${FM_MOCK_COMMIT:-}" ]; then cat "$FM_MOCK_COMMIT"; exit 0; fi
     jq -n --arg id "$FM_MOCK_HEAD" '{id: $id, author_name: "Alex Example", author_email: "alex@example.invalid", message: "feat: gl"}'
     ;;
   *) exit 2 ;;
@@ -236,6 +261,7 @@ case "${1:-} ${2:-}" in
     ;;
   "api --login")
     if printf '%s' "$*" | grep -q '/git/commits/'; then
+      if [ -n "${FM_MOCK_COMMIT:-}" ]; then cat "$FM_MOCK_COMMIT"; exit 0; fi
       jq -n --arg sha "$FM_MOCK_HEAD" '{sha: $sha, commit: {author: {name: "Alex Example", email: "alex@example.invalid"}, message: "feat: fj"}}'
     elif printf '%s' "$*" | grep -q -- '-X PATCH'; then
       body_val=
@@ -266,6 +292,7 @@ SH
   expect_code 0 "$rc" "GitLab verify should succeed: $out"
   assert_contains "$out" "author_tool=agy" "GitLab verify missing author_tool"
 
+  check_author_messages "$MR_URL" "$gl_body"
   # Forgejo record + verify
   rc=0
   out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_HEAD="$HEAD_A" FM_MOCK_FJ_BODY="$fj_body" \
@@ -275,6 +302,7 @@ SH
   out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_HEAD="$HEAD_A" FM_MOCK_FJ_BODY="$fj_body" \
     bash "$PR_AUTHOR" verify "$FJ_URL" --expected-head "$HEAD_A" 2>&1) || rc=$?
   expect_code 0 "$rc" "Forgejo verify should succeed: $out"
+  check_author_messages "$FJ_URL" "$fj_body"
   assert_contains "$out" "author_seat=agy:default" "Forgejo verify missing author_seat"
 
   pass 'fm-pr-author record and verify work across GitLab and Forgejo too'
@@ -316,14 +344,14 @@ test_seat_redaction_path_rejection_removed_flags_meta_fail_closed_and_record_fil
     bash "$PR_AUTHOR" verify "$URL" --expected-head "$head" --meta "$home/state/task-path.meta" 2>&1) || rc=$?
   expect_code 0 "$rc" "R4 verify --meta should match local path meta against redacted PR body seat: $out"
 
-  # R4: declared ordinary alias in config/claude-accounts maps $HOME/.claude to claude:ordinary.
+  # R4: explicit paths remain hashed even with ordinary configured.
   printf 'ordinary\n' > "$home/config/claude-accounts"
   fm_write_meta "$home/state/task-ord.meta" kind=ship harness=claude model=claude-opus \
     "account=$fake_home/.claude"
   rc=0
   out=$(HOME="$fake_home" FM_HOME="$home" bash "$PR_AUTHOR" format --meta "$home/state/task-ord.meta" --worktree "$wt" 2>&1) || rc=$?
-  expect_code 0 "$rc" "R4 format with ordinary alias should succeed: $out"
-  assert_contains "$out" "author_seat=claude:ordinary" "R4: expected claude:ordinary alias"
+  expect_code 0 "$rc" "R4 format with explicit path should succeed: $out"
+  assert_contains "$out" "author_seat=claude:acct-" "R4: expected hashed path"
 
   # R4: explicit raw paths (/, ~, \) in --seat are refused by format and record before any forge call.
   for bad_seat in 'claude:/Users/private-user/.claude' 'claude:~/.claude' 'claude:C:\Users\alice\.claude'; do

@@ -985,7 +985,7 @@ FIELDS
       || { echo "error: could not parse the GitLab commit $live_head author name for cross-host author verification" >&2; return 1; }
     ch_author_email=$(printf '%s' "$ch_commit_json" | jq -r 'if type == "object" and (.author_email | type) == "string" then .author_email else error("bad author_email") end' 2>/dev/null) \
       || { echo "error: could not parse the GitLab commit $live_head author email for cross-host author verification" >&2; return 1; }
-    ch_commit_msg=$(printf '%s' "$ch_commit_json" | jq -r 'if type == "object" and (.message == null or (.message | type) == "string") then (.message // "") else error("bad message") end' 2>/dev/null) \
+    ch_commit_msg=$(printf '%s' "$ch_commit_json" | jq -r 'if type == "object" and (.message | type) == "string" then .message else error("bad message") end' 2>/dev/null) \
       || { echo "error: could not parse the GitLab commit $live_head message for cross-host author verification" >&2; return 1; }
     cross_host_verify_review_file "$live_head" "$ch_body" "$ch_sha" "$ch_author_name" "$ch_author_email" "$ch_commit_msg" || return 1
   else
@@ -1147,7 +1147,7 @@ FIELDS
       || { echo "error: could not parse the Forgejo commit $live_head author name for cross-host author verification" >&2; return 1; }
     ch_author_email=$(printf '%s' "$ch_commit_json" | jq -r 'if type == "object" and (.commit.author.email | type) == "string" then .commit.author.email else error("bad author email") end' 2>/dev/null) \
       || { echo "error: could not parse the Forgejo commit $live_head author email for cross-host author verification" >&2; return 1; }
-    ch_commit_msg=$(printf '%s' "$ch_commit_json" | jq -r 'if type == "object" and (.commit.message == null or (.commit.message | type) == "string") then (.commit.message // "") else error("bad message") end' 2>/dev/null) \
+    ch_commit_msg=$(printf '%s' "$ch_commit_json" | jq -r 'if type == "object" and (.commit.message | type) == "string" then .commit.message else error("bad message") end' 2>/dev/null) \
       || { echo "error: could not parse the Forgejo commit $live_head message for cross-host author verification" >&2; return 1; }
     cross_host_verify_review_file "$live_head" "$ch_body" "$ch_sha" "$ch_author_name" "$ch_author_email" "$ch_commit_msg" || return 1
   else
@@ -1564,7 +1564,7 @@ EOF
       || { echo "error: could not parse the GitHub commit $live_head author name for cross-host author verification" >&2; return 1; }
     ch_author_email=$(printf '%s' "$ch_commit_json" | jq -r 'if type == "object" and (.commit.author.email | type) == "string" then .commit.author.email else error("bad author email") end' 2>/dev/null) \
       || { echo "error: could not parse the GitHub commit $live_head author email for cross-host author verification" >&2; return 1; }
-    ch_commit_msg=$(printf '%s' "$ch_commit_json" | jq -r 'if type == "object" and (.commit.message == null or (.commit.message | type) == "string") then (.commit.message // "") else error("bad message") end' 2>/dev/null) \
+    ch_commit_msg=$(printf '%s' "$ch_commit_json" | jq -r 'if type == "object" and (.commit.message | type) == "string" then .commit.message else error("bad message") end' 2>/dev/null) \
       || { echo "error: could not parse the GitHub commit $live_head message for cross-host author verification" >&2; return 1; }
     cross_host_verify_review_file "$live_head" "$ch_body" "$ch_sha" "$ch_author_name" "$ch_author_email" "$ch_commit_msg" || return 1
   else
