@@ -35,4 +35,4 @@ ok - schema-6 Codex snapshots lacking codex-home/default return unknown rather t
 warning: re-init: ignored --initial-branch=main
 ok - a secondmate reroutes to failover when an above-floor account exists and dispatches with disclosure when all accounts are below floor
 # all fm-worker-account tests passed
-EXIT=0
+exit=0

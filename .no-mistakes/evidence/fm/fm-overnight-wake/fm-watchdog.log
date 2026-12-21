@@ -5,7 +5,7 @@ ok - agent gone: a captain or second mate that takes its lock before the launch 
 ok - restart: a live holder is signaled only when its lock records that process's start time
 ok - agent gone: dead-holder restarts back off 1, 5, then 15 minutes after the previous restart
 ok - frozen ladder: an escalated or disabled restart never leaves queued wakes without a doorbell
-tests/fm-watchdog.test.sh: line 327: 1434017 Killed                     ( trap '' TERM; exec sleep "$WD_FIXTURE_SLEEP" ) > /dev/null 2>&1
+tests/fm-watchdog.test.sh: line 327: 896065 Killed                     ( trap '' TERM; exec sleep "$WD_FIXTURE_SLEEP" ) > /dev/null 2>&1
 ok - escalation: lifts itself after two hours of a live owner with no symptom, and only then
 ok - feedback claim: competing stale recovery preserves the fresh owner
 ok - feedback claim: legacy owners are recovered only after they exit
@@ -50,7 +50,7 @@ ok - council: dry-run withholds actionable prior rulings without deleting them
 ok - council: a live owner is never replaced solely because its lock is old
 ok - council: simultaneous stale readers cannot replace the winning live owner
 ok - council: concurrent decisions never share or retain a seat input file
-cat: /tmp/fm-watchdog-tests.QS7Ggg/home130/prompt.log: No such file or directory
+cat: /tmp/fm-watchdog-tests.NqAUKh/home130/prompt.log: No such file or directory
 ok - council: failed prompt publication cannot run a seat against stale input
 ok - council: file normalization cannot hide split owner-reserved words
 ok - council: one complete metadata header owns replay identity and answers
@@ -106,6 +106,4 @@ ok - restart: lean handoff, new terminal, verified pickup with lock takeover; a 
 ok - captain record: lock pid, real liveness, terminal, and move time; pickup moves it, a pane never proves it
 ok - captain record: a heartbeat written outside the lock owner, as by a detached away daemon, never proves a terminal
 ok - boundary: a home whose restart awaits pickup gets no action until the restart closes
-ok - boundary: a home whose restart awaits pickup gets no quota check either
-ok - boundary: a second mate's limit warning runs no check while its parent's restart awaits pickup
 exit=124

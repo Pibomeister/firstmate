@@ -37,4 +37,4 @@ ok - fm_orca_cli: one in-flight read serves a second caller
 ok - fm_backend_target_exists: Orca existence shares one terminal list
 ok - fm_backend_target_exists: a disabled cache keeps the one-line terminal read
 FM_TEST_COMPLETE
-EXIT=0
+exit=0

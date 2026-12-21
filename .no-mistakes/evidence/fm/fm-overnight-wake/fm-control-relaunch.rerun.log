@@ -1,6 +1,7 @@
 ok - fm-spawn --relaunch: tracked opencode wiring is retired as on main
 ok - fm-control removes the dialog file after exit and after relaunch
 ok - fm-control exit removes the dialog file before it releases the control lock
+ok - control and direct relaunch honor the recorded priority at a full away cap
 ok - fm-control relaunch: a same-harness relaunch replaces the agent in the same endpoint and worktree
 ok - tmux guard refusal preserves the task record and does not launch
 ok - late tmux guard refusal restores the task record and does not launch
@@ -40,23 +41,5 @@ ok - fm-control relaunch: moving off Claude refuses when Claude-specific tooling
 ok - fm-control relaunch: an unreadable claude-account pin refuses the move off Claude
 ok - fm-control relaunch: a claude-tooling exit 2 refuses the move off Claude
 ok - fm-control relaunch: production ignores FM_QUOTA_REROUTE and uses the shipped helper
-Note: switching to '2a094d7161f6c055ed17447fa4c123aa2fa344d5'.
-
-You are in 'detached HEAD' state. You can look around, make experimental
-changes and commit them, and you can discard any commits you make in this
-state without impacting any branches by switching back to a branch.
-
-If you want to create a new branch to retain commits you create, you may
-do so (now or later) by using -c with the switch command. Example:
-
-  git switch -c <new-branch-name>
-
-Or undo this operation with:
-
-  git switch -
-
-Turn off this advice by setting config variable advice.detachedHead to false
-
 not ok - an unchanged seeded home must be allowed to leave Claude
 error: Claude-specific tooling present (worktree .agents/skills/ask-user-authority/SKILL.md); refusing to move rl-seed1 off Claude: expected exit 0, got 1
-exit=1

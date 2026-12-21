@@ -27,4 +27,4 @@ ok - captain presence and quota runway publish derived words only, unknown when 
 ok - the watcher publishes lane facts only for an opted-in home
 ok - real host probes produce a well-formed report
 # all fm-capacity tests passed
-EXIT=0
+exit=0

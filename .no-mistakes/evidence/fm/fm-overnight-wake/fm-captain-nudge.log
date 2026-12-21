@@ -51,4 +51,4 @@ ok - fm-captain-nudge: merge-ready pass re-reads and reclassifies the composer a
 ok - fm-captain-nudge: first-wake merge nudge sets last_nudge_epoch so Enter recovery submits an unsent draft
 ok - fm-captain-nudge: held Orca owner matches by terminal id or handle
 FM_TEST_COMPLETE
-EXIT=0
+exit=0
