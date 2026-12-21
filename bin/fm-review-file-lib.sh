@@ -33,6 +33,9 @@
 # supplied and names harness=, its author must match the cross-host record too;
 # when the local record has an unnamed model while the PR body names a concrete
 # model, both the local different-tool rule and three-way model agreement hold.
+# The forge must return the commit message as a JSON string for trailer checks.
+# An empty string means no trailers. A missing, null, or non-string value
+# leaves the trailers unknown, so author verification fails.
 #
 # PR author provenance block (fm-author-record-v1), embedded once in a PR body:
 #   <!-- fm-author-record-v1
