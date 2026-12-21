@@ -601,12 +601,51 @@ SH
 
 # --- 1. same-harness relaunch -----------------------------------------------
 
+test_recorded_priority_preempts_a_full_away_cap_on_relaunch() {
+  local dir out priority id
+  for priority in 0 4; do
+    id="rl-priority-$$-$priority"
+    herdr_case_or_skip "priority-$priority" "$id" || {
+      echo "skip - Herdr priority relaunch needs jq"
+      return 0
+    }
+    dir=$HERDR_CASE_DIR
+    rm "$dir/fake/herdr-stopped"
+    fm_write_meta "$dir/home/state/ordinary.meta" "kind=ship" "window=fmses:fm-ordinary"
+    FM_HOME="$dir/home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 1 >/dev/null || fail "away entry failed"
+    if out=$(run_spawn "$dir" "$id" --relaunch --harness claude); then fail "ordinary relaunch exceeded the cap"; fi
+    assert_contains "$out" "caps concurrent workers at 1 and 1 ordinary task(s) are live" "expected a full away cap: $out"
+    printf 'priority=%s\n' "$priority" >> "$dir/home/state/$id.meta"
+    if [ "$priority" = 0 ]; then
+      out=$(run_control "$dir" "$id" relaunch --note "resume priority work") || fail "control blocked priority zero: $out"
+    else
+      out=$(run_spawn "$dir" "$id" --relaunch --harness claude) || fail "direct spawn blocked priority four: $out"
+    fi
+    [ -s "$dir/fake/launched-command" ] && [ -f "$dir/fake/herdr-agent-live" ] || fail "priority $priority did not restart"
+    assert_equals "priority=$priority" "$(grep '^priority=' "$dir/home/state/$id.meta")" "relaunch changed the recorded priority"
+  done
+  pass "control and direct relaunch honor the recorded priority at a full away cap"
+}
+
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
   local dir out rc gen_before gen_after launch worker_env
   dir=$(new_case same rl1)
   add_ship_task "$dir" rl1 claude
   gen_before=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/home/state" rl1)
   printf 'busy_gen=%s\n' "$gen_before" >> "$dir/home/state/rl1.meta"
+  FM_HOME="$dir/home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 1 >/dev/null || fail "away entry failed"
+  fm_write_meta "$dir/home/state/priority.meta" "kind=ship" "priority=P0" "window=fmses:fm-priority"
+  if out=$(run_control "$dir" rl1 relaunch --note "at capacity"); then fail "replaced worker over cap"; fi
+  assert_contains "$out" "caps concurrent workers at 1" "missing preflight refusal: $out"
+  [ ! -s "$dir/fake/literal" ] || fail "cap refusal stopped the running agent"
+  rm "$dir/home/state/priority.meta"
+  mkdir "$dir/home/state/.task-set.lock" || fail "refused relaunch leaked its lock"
+  echo "$$" > "$dir/home/state/.task-set.lock/pid"
+  if out=$(run_control "$dir" rl1 relaunch --note "lock held"); then fail "replaced worker during contention"; fi
+  assert_contains "$out" "task set is locked" "missing lock refusal: $out"
+  [ ! -s "$dir/fake/literal" ] || fail "lock refusal stopped the running agent"
+  rm "$dir/home/state/.task-set.lock/pid"
+  rmdir "$dir/home/state/.task-set.lock"
   out=$(run_control "$dir" rl1 relaunch --note "stopped mid-refactor"); rc=$?
   expect_code 0 "$rc" "a same-harness relaunch should succeed"$'\n'"$out"
   assert_contains "$out" "relaunched rl1 harness=claude from=claude" "the outcome should name the transition"
@@ -5386,6 +5425,7 @@ fi
 test_relaunch_off_opencode_removes_tracked_wiring
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
+test_recorded_priority_preempts_a_full_away_cap_on_relaunch
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_tmux_guard_refusal_preserves_relaunch_record
 test_tmux_late_guard_refusal_restores_relaunch_record

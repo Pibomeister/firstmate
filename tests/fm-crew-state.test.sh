@@ -7264,6 +7264,70 @@ with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$NM_HOME/stat
   pass "a fleet snapshot reuses an observation only while the task's no-mistakes run is unchanged"
 }
 
+# A pass whose run batch has outlived FM_NM_SNAPSHOT_TTL by the time a task
+# reaches its lookup must not match an older verdict through that batch: here
+# the pane listing between the batch capture and the lookup is slow, and the run
+# fails meanwhile without any new status line. The lookup rejects the expired
+# batch, so the task is read live and reports the failed run.
+test_fleet_snapshot_reuse_rejects_an_expired_run_batch() {
+  local d=$TMP_ROOT/snap-run-expired head_a head_b first later again
+  reset_fakes
+  mkdir -p "$d/home/state" "$d/home/data" "$d/home/config" "$d/home/projects"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$d/home/data/backlog.md"
+  make_repo_on_branch "$d/wt" fm/ship-a
+  make_repo_on_branch "$d/wt-b" fm/ship-b
+  make_fakebin "$d" >/dev/null
+  mv "$d/fakebin/tmux" "$d/fakebin/tmux.real"
+  cat > "$d/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = list-panes ] && [ -e "$FM_TEST_SLOW_PANES" ] && [ ! -e "$FM_TEST_SLOW_PANES.done" ]; then
+  : > "$FM_TEST_SLOW_PANES.done"
+  python3 -c 'import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db: db.execute("UPDATE runs SET status = '"'"'failed'"'"' WHERE branch = '"'"'fm/ship-a'"'"'")' \
+    "$NM_HOME/state.sqlite"
+  sleep 3 </dev/null >/dev/null 2>&1
+fi
+exec "${0%/*}/tmux.real" "$@"
+SH
+  chmod +x "$d/fakebin/tmux"
+  fm_write_meta "$d/home/state/run-expired.meta" "window=fm:fm-run-expired" "worktree=$d/wt" "kind=ship" "branch=fm/ship-a"
+  printf 'working [at=1700000000]: validating\n' > "$d/home/state/run-expired.status"
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  head_a=$(git -C "$d/wt" rev-parse HEAD)
+  head_b=$(git -C "$d/wt-b" rev-parse HEAD)
+  init_full_nm_sqlite "$NM_HOME/state.sqlite" "$d/wt" "$head_a" "$head_b"
+  run_expired_snapshot() {
+    PATH="$d/fakebin:$PATH" FM_HOME="$d/home" FM_NM_SNAPSHOT_TTL=1 FM_SNAPSHOT_REUSE_SECS=600 \
+      FM_SNAPSHOT_REUSE_MAX_SECS=600 FM_SNAPSHOT_ENDPOINT_TIMEOUT=6 FM_TEST_SLOW_PANES="$d/slow-panes" \
+      "$ROOT/bin/fm-fleet-snapshot.sh" --json \
+      | jq -c '.tasks[0].current_state | [.state, .observed_at]'
+  }
+  first=$(run_expired_snapshot)
+  assert_contains "$first" '"parked"' "the first pass did not report the parked run"
+  [ -s "$d/home/state/.fleet-observation-cache/run-expired.obs" ] || fail "the first pass kept no observation to reuse"
+  sleep 2
+  : > "$d/slow-panes"
+  later=$(run_expired_snapshot)
+  [ -e "$d/slow-panes.done" ] || fail "the slow pane listing never ran between the batch and the lookup"
+  assert_contains "$later" '"failed"' "a lookup after its run batch expired served the older verdict: $first -> $later"
+  # The live verdict must not be stored under the expired batch's key: that key
+  # names the parked run, so a later pass whose fresh batch repeats the parked
+  # run would match it and be served the failed verdict.
+  if [ -e "$d/home/state/.fleet-observation-cache/run-expired.obs" ] \
+    && grep -q '"failed"' "$d/home/state/.fleet-observation-cache/run-expired.obs"; then
+    fail "the live read through an expired run batch was stored under that batch's key"
+  fi
+  python3 -c 'import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db: db.execute("UPDATE runs SET status = '"'"'running'"'"' WHERE branch = '"'"'fm/ship-a'"'"'")' \
+    "$NM_HOME/state.sqlite" || fail "could not restore the parked run"
+  sleep 2
+  again=$(run_expired_snapshot)
+  assert_contains "$again" '"parked"' "a fresh batch for the parked run was served the verdict read through an expired batch: $later -> $again"
+  pass "a lookup whose run batch expired reads the task live instead of matching an older verdict"
+}
+
 # Every home of one account reading one no-mistakes daemon shares its status
 # snapshot (bin/fm-nm-run-lib.sh): a crew read in a second home reuses the
 # first home's capture instead of reading the database again, another daemon's
@@ -8443,6 +8507,7 @@ test_unverifiable_run_selection_reports_unknown
 test_legacy_conflicting_run_records_report_unknown
 test_status_snapshot_readonly_and_shared_across_sweep
 test_fleet_snapshot_reuse_follows_the_run
+test_fleet_snapshot_reuse_rejects_an_expired_run_batch
 test_status_snapshot_shared_across_homes_on_one_host
 test_scout_read_never_runs_the_nm_home_resolver
 test_status_snapshot_preserves_parked_question_and_wait

@@ -75,6 +75,10 @@ export FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
 # that verifies the floor points this at its own fake.
 export FM_QUOTA_FLOOR_BIN=/nonexistent/fm-test-quota-axi
 
+# Keep the watcher's heartbeat off the developer's real ak learn health record.
+# tests/fm-watch-ak-learn.test.sh names its own fixture directory.
+export FM_AK_LEARN_DIR=
+
 # Clear the task-worker marker bin/fm-spawn.sh exports into ship and scout
 # panes. This suite builds git-init fixture repositories whose primary checkout
 # it runs a copied bin/fm-test-run.sh in, and that runner refuses the primary

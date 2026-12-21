@@ -16,10 +16,19 @@ set -u
 # shellcheck source=tests/supervision-host-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/supervision-host-helpers.sh"
 
-test_park_exit_probe_uses_half_second_child_sleeps() {
-  local home host_pid
-  home=$(make_home park-cadence attended)
-  cat > "$home/fakebin/sleep" <<'SH'
+# Whether <log> holds at least <count> naps by <pid>.
+host_naps_at_least() {  # <log> <pid> <count>
+  [ "$(awk -v p="$2" '$1 == p' "$1" 2>/dev/null | wc -l)" -ge "$3" ]
+}
+
+# The parked host probes its arm's exit every half second. Where the shell
+# allows it those waits start no process (bin/fm-wake-lib.sh fm_nap); the Bash
+# 3.2 path, forced here through its test seam, keeps ordinary child sleeps.
+test_park_exit_probe_waits_half_seconds_without_child_sleeps() {
+  local home host_pid mode force want_mode naps
+  for mode in native forced-sleep; do
+    home=$(make_home "park-cadence-$mode" attended)
+    cat > "$home/fakebin/sleep" <<'SH'
 #!/bin/bash
 pid=''
 if [ -f "$FM_HOME/probe-host" ]; then
@@ -30,16 +39,113 @@ if [ -f "$FM_HOME/probe-host" ]; then
 fi
 exec /bin/sleep "$@"
 SH
-  chmod +x "$home/fakebin/sleep"
-  start_host "$home"
-  wait_until 150 watcher_live "$home" || fail "park-cadence: no watcher started"
+    chmod +x "$home/fakebin/sleep"
+    force=
+    want_mode='sleep'
+    if [ "$mode" = forced-sleep ]; then
+      force=1
+    elif path_bash_naps_builtin; then
+      want_mode='builtin'
+    fi
+    FM_TEST_NAP_LOG="$home/naps" FM_TEST_NAP_SLEEP="$force" start_host "$home"
+    wait_until 150 watcher_live "$home" || fail "park-cadence ($mode): no watcher started"
+    host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
+    [ -n "$host_pid" ] || fail "park-cadence ($mode): no recorded host"
+    printf '%s\n' "$host_pid" > "$home/probe-host"
+    : > "$home/naps"
+    wait_until 100 host_naps_at_least "$home/naps" "$host_pid" 4 \
+      || fail "park-cadence ($mode): the host did not keep probing its arm"
+    naps=$(awk -v p="$host_pid" '$1 == p { print $2, $3 }' "$home/naps" | sort -u)
+    [ "$naps" = "0.5 $want_mode" ] || fail "park-cadence ($mode): exit probing waited '$naps', expected '0.5 $want_mode'"
+    if [ "$want_mode" = builtin ]; then
+      [ ! -s "$home/park-sleeps" ] || fail "park-cadence ($mode): the host still started child sleeps: $(sort -u "$home/park-sleeps" | tr '\n' ' ')"
+    else
+      wait_until 100 test -s "$home/park-sleeps" || fail "park-cadence ($mode): no child sleep observed"
+      [ "$(sort -u "$home/park-sleeps")" = 0.5 ] || fail "park-cadence ($mode): exit probing did not use half-second sleeps"
+    fi
+    stop_home_processes "$home"
+  done
+  pass "host: parked child-exit sampling waits half a second, without child sleeps where the shell allows it"
+}
+
+# A TERM that lands in the parked host's wait must still let its cleanup see the
+# arm it stops go away: an arm it never reaps looks alive, so the host would
+# spend its whole ten-second retirement limit and report a failed stop.
+test_term_while_parked_retires_the_arm_and_exits_promptly() {
+  local home host_pid started elapsed
+  home=$(make_home term-parked attended)
+  FM_TEST_NAP_LOG="$home/naps" start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "parked TERM: no watcher started"
   host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
-  [ -n "$host_pid" ] || fail "park-cadence: no recorded host"
-  printf '%s\n' "$host_pid" > "$home/probe-host"
-  wait_until 100 test -s "$home/park-sleeps" || fail "park-cadence: no child sleep observed"
-  [ "$(sort -u "$home/park-sleeps")" = 0.5 ] || fail "park-cadence: exit probing did not use half-second sleeps"
+  [ -n "$host_pid" ] || fail "parked TERM: no recorded host"
+  : > "$home/naps"
+  wait_until 100 host_naps_at_least "$home/naps" "$host_pid" 2 || fail "parked TERM: the host is not waiting"
+  started=$SECONDS
+  kill -TERM "$host_pid"
+  wait_until_deadline 60 host_exited "$home" || fail "parked TERM: the host did not exit"
+  elapsed=$((SECONDS - started))
+  expect_code 143 "$(cat "$home/host.rc")" "parked TERM: a stopped host must exit 143: $(cat "$home/host.out")"
+  [ "$elapsed" -lt 10 ] || fail "parked TERM: the host took ${elapsed}s to stop"
+  assert_absent "$home/state/.supervision-host" "parked TERM: the stopped host left its record"
   stop_home_processes "$home"
-  pass "host: parked child-exit sampling uses ordinary half-second sleeps"
+  pass "host: a TERM while parked retires the arm and exits 143 promptly"
+}
+
+# Print the arm's recorded identity, and the one it answers to now.
+recorded_arm_identity() {  # <home>
+  awk -F '\t' '$1 == "arm" { print $3; exit }' "$1/state/.supervision-host"
+}
+live_arm_identity() {  # <home>
+  FM_HOME="$1" bash -c '. "$1"; fm_pid_identity_line "$2"' _ "$ROOT/bin/fm-wake-lib.sh" \
+    "$(awk -F '\t' '$1 == "arm" { print $2; exit }' "$1/state/.supervision-host")"
+}
+arm_identity_current() {  # <home>
+  local live
+  live=$(live_arm_identity "$1")
+  [ -n "$live" ] && [ "$(recorded_arm_identity "$1")" = "$live" ]
+}
+
+# The host first records its arm between fork and exec, so the record can hold
+# the host's own command line. A re-record that fails after the arm has written
+# output must be retried: a successor host stops an orphaned arm only under its
+# recorded identity.
+test_failed_arm_identity_refresh_is_retried() {
+  local home real_mktemp real_bash
+  home=$(make_home identity-retry attended)
+  real_mktemp=$(command -v mktemp)
+  real_bash=$(command -v bash)
+  # Hold the arm short of its final exec, so its first record is always stale.
+  cat > "$home/fakebin/bash" <<SH
+#!$real_bash
+case "\${1:-}" in */fm-watch-arm.sh) sleep 1 ;; esac
+exec -a bash "$real_bash" "\$@"
+SH
+  chmod +x "$home/fakebin/bash"
+  cat > "$home/fakebin/mktemp" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *.supervision-host.tmp.*)
+    if [ -e "$home/fail-refresh" ]; then
+      printf 'refused\n' >> "$home/refused"
+      exit 1
+    fi
+    ;;
+esac
+exec "$real_mktemp" "\$@"
+SH
+  chmod +x "$home/fakebin/mktemp"
+  : > "$home/fail-refresh"
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "identity retry: no watcher started"
+  wait_until 100 grep -q '^watcher: started pid=' "$home/host.out" || fail "identity retry: the arm wrote no output"
+  sleep 3
+  [ -s "$home/refused" ] || fail "fixture: no refresh of the arm's identity was refused"
+  ! arm_identity_current "$home" || fail "fixture: the arm's identity was recorded despite the refused refreshes"
+  rm -f "$home/fail-refresh"
+  wait_until 100 arm_identity_current "$home" \
+    || fail "identity retry: the arm stayed recorded as '$(recorded_arm_identity "$home")' but is '$(live_arm_identity "$home")'"
+  stop_home_processes "$home"
+  pass "host: a failed refresh of the arm's recorded identity is retried until it is recorded"
 }
 
 test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main() {
@@ -669,7 +775,9 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
 }
 
 fm_test_run \
-  test_park_exit_probe_uses_half_second_child_sleeps \
+  test_park_exit_probe_waits_half_seconds_without_child_sleeps \
+  test_term_while_parked_retires_the_arm_and_exits_promptly \
+  test_failed_arm_identity_refresh_is_retried \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
   test_engine_in_another_time_zone_handles_its_granted_rows \

@@ -1005,7 +1005,7 @@ fhl_resolve_gone() {  # <task>
   fhl_read_kv_file "$HL/episodes/$t.ep" G_
   fhl_read_kv_file "$HL/episodes/$t.sample" G_
   if [ -n "$G_actions" ] && [ -f "$STATE/$t.status" ]; then
-    last=$(last_status_line "$STATE/$t.status")
+    last=$(_fm_latest_status_event "$STATE/$t.status" worker)
     status_line_verb "$last" v
     body=$(fhl_status_body "$last" | fhl_sha)
     if [ "$v" = "done" ]; then
@@ -1190,7 +1190,7 @@ cmd_tick() {
     # an empty record that reads as quiet.
     if [ -f "$status_file" ] && [ -r "$status_file" ] && status_size=$(wc -c < "$status_file" 2>/dev/null); then
       status_size=$(printf '%s' "$status_size" | tr -d ' ')
-      last_line=$(last_status_line "$status_file")
+      last_line=$(_fm_latest_status_event "$status_file" worker)
       status_body=$(fhl_status_body "$last_line" | fhl_sha)
       status_line_verb "$last_line" verb
     else

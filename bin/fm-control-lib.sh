@@ -638,15 +638,6 @@ $out
 EOF
 }
 
-# Each read writes to a file, never a pipe: a tmux client hands its output
-# descriptor to the server, so a stopped server would hold a captured pipe open
-# long after the bound stopped the client.
-_fm_control_tmux_read() {  # <socket> <out-file> <tmux-args...>
-  local sock=$1 file=$2
-  shift 2
-  fm_run_timed 5 env -u TMUX -u TMUX_PANE tmux -S "$sock" "$@" > "$file" 2>&1
-}
-
 # fm_control_tmux_absence_verdict <target> <meta>: the tmux half of the absence
 # proof, from the server identity a tmux spawn records (tmux_socket,
 # tmux_server_pid, tmux_server_identity, tmux_window_id). Read-only: every read
@@ -661,7 +652,7 @@ _fm_control_tmux_read() {  # <socket> <out-file> <tmux-args...>
 #   - Either way, no other same-user process may have its working directory in
 #     the copy (the scanner and the firstmate control scripts above it aside).
 fm_control_tmux_absence_verdict() {  # <target> <meta>
-  local meta=$2 lib sock spid sident wid wt out rc recorded_alive=0 wtc path pathc p holders anc self_chain comm rf scan_budget
+  local meta=$2 lib sock spid sident wid wt out server wtc path pathc p holders anc self_chain comm rf scan_budget
   lib=${BASH_SOURCE[0]}
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed >/dev/null 2>&1 || . "${lib%/*}/fm-timeout-lib.sh"
@@ -678,23 +669,12 @@ fm_control_tmux_absence_verdict() {  # <target> <meta>
     printf 'unproven\ttmux absence cannot be proven from a task record: the record does not carry the endpoint'"'"'s socket identity, and a server-wide window inventory only describes the tmux server this process addresses, so a window absent from it may still be alive on another'
     return 0
   fi
-  if fm_pid_alive "$spid"; then
-    out=$(fm_pid_identity "$spid" 2>/dev/null) || out=
-    if [ -z "$out" ]; then
-      printf 'unproven\tthe recorded tmux server pid %s is alive but its identity could not be read' "$spid"
-      return 0
-    fi
-    [ "$(printf '%s' "$out" | tr '\t\n' '  ')" != "$sident" ] || recorded_alive=1
-  fi
-  rf=$(mktemp "${TMPDIR:-/tmp}/fm-tmux-proof.XXXXXX") || { printf 'unproven\ta scratch file for the tmux reads could not be made'; return 0; }
-  _fm_control_tmux_read "$sock" "$rf" display-message -p '#{pid}'
-  rc=$?
-  out=$(cat "$rf" 2>/dev/null)
-  rm -f "$rf"
-  if [ "$rc" -eq 0 ]; then
-    case "$out" in '' | *[!0-9]*) printf 'unproven\tthe tmux server on %s answered with something other than its pid' "$sock"; return 0 ;; esac
-    if [ "$out" = "$spid" ] && [ "$recorded_alive" -eq 1 ]; then
-      _fm_control_tmux_read "$sock" "$rf" list-windows -a -F '#{window_id}' \
+  server=$(fm_backend_tmux_recorded_server "$sock" "$spid" "$sident")
+  case "$server" in
+    gone) ;;
+    same)
+      rf=$(mktemp "${TMPDIR:-/tmp}/fm-tmux-proof.XXXXXX") || { printf 'unproven\ta scratch file for the tmux reads could not be made'; return 0; }
+      fm_backend_tmux_read_socket "$sock" "$rf" list-windows -a -F '#{window_id}' \
         || { rm -f "$rf"; printf 'unproven\tthe recorded tmux server on %s could not list its windows' "$sock"; return 0; }
       out=$(cat "$rf" 2>/dev/null)
       rm -f "$rf"
@@ -702,7 +682,7 @@ fm_control_tmux_absence_verdict() {  # <target> <meta>
         printf 'unproven\tthe recorded tmux server on %s still has the task'"'"'s window %s, under whatever name' "$sock" "$wid"
         return 0
       fi
-      _fm_control_tmux_read "$sock" "$rf" list-panes -a -F '#{pane_current_path}' \
+      fm_backend_tmux_read_socket "$sock" "$rf" list-panes -a -F '#{pane_current_path}' \
         || { rm -f "$rf"; printf 'unproven\tthe recorded tmux server on %s could not list its panes' "$sock"; return 0; }
       out=$(cat "$rf" 2>/dev/null)
       rm -f "$rf"
@@ -716,23 +696,9 @@ fm_control_tmux_absence_verdict() {  # <target> <meta>
       done <<EOF
 $out
 EOF
-    elif [ "$recorded_alive" -eq 1 ]; then
-      printf 'unproven\tthe recorded tmux server pid %s is still alive while another server answers on %s' "$spid" "$sock"
-      return 0
-    fi
-  elif fm_timed_out "$rc"; then
-    printf 'unproven\tthe tmux server on %s did not answer within its bound' "$sock"
-    return 0
-  else
-    case "$out" in
-      *"no server running"* | *"No such file or directory"* | *"Connection refused"*) ;;
-      *) printf 'unproven\tthe tmux server on %s could not be read: %s' "$sock" "$out"; return 0 ;;
-    esac
-    if [ "$recorded_alive" -eq 1 ]; then
-      printf 'unproven\tthe recorded tmux server pid %s is still alive but its socket %s does not answer' "$spid" "$sock"
-      return 0
-    fi
-  fi
+      ;;
+    *) printf '%s' "$server"; return 0 ;;
+  esac
   # The scan runs from / so its own processes are never holders.
   scan_budget=${FM_CONTROL_CWD_SCAN_BUDGET:-20}
   case "$scan_budget" in '' | *[!0-9]* | 0) scan_budget=20 ;; esac

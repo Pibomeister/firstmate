@@ -1817,8 +1817,8 @@ fi
 ## Worker-declared wait deferral (config/wedge-defer-worker-wait)
 
 The optional local, gitignored `config/wedge-defer-worker-wait` presence flag opts this home into a default-off form of wait evidence in the watcher's wedge timer.
-With it present, a provably-working pane about to escalate is deferred to the `FM_PAUSE_RESURFACE_SECS` recheck cadence when its newest status line is the worker's own still-open `blocked:` or `needs-decision:` line, and the recheck names firstmate and that verb's clearing action instead of reporting a suspected wedge.
-Lines under supervisor-reserved keys do not count, the escalation count does not rise, and any newer status line or a newer acknowledged steering-inbox record ends the deferral, so an answered lane that never resumes returns to the ladder.
+With it present, a provably-working pane about to escalate is deferred to the `FM_PAUSE_RESURFACE_SECS` recheck cadence when its newest non-unread-steer status line is the worker's own still-open `blocked:` or `needs-decision:` line, and the recheck names firstmate and that verb's clearing action instead of reporting a suspected wedge.
+Lines under supervisor-reserved keys do not count, the escalation count does not rise, and any newer non-unread-steer status line or a newer acknowledged steering-inbox record ends the deferral, so an answered lane that never resumes returns to the ladder.
 The away-mode daemon honors the same evidence before it escalates a possible-wedge wake.
 
 With the flag absent the wedge timer spends no read for it and keeps the unchanged escalation schedule, reasons, and `demand-deep-inspection` wording.
@@ -4398,6 +4398,7 @@ FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS=14  # floored elapsed-day threshold at which a
 FM_RECONCILE_REQUEST_MAX_BYTES=1048576   # maximum captured Bearings or fleet snapshot accepted for durable reconcile-notify request publication
 FM_HEARTBEAT=600        # base seconds between heartbeat scans; attended open work is capped at 15 minutes and wakes on no change
 FM_HEARTBEAT_MAX=7200   # heartbeat backoff cap
+FM_AK_LEARN_DIR=        # ak learn runtime directory whose health.json the primary home's heartbeat reads; unset uses ${CLAUDE_CONFIG_DIR:-~/.claude}/agent-kit/learn, set but empty turns the check off; bin/fm-health-lib.sh owns what it reports
 FM_HEARTBEAT_SNAPSHOT_TIMEOUT=120   # seconds bounding the fleet snapshot read inside bin/fm-heartbeat.sh; invalid or zero values use 120
 FM_HEARTBEAT_READ_TIMEOUT=3        # seconds bounding each primary and per-task read that can block inside bin/fm-heartbeat.sh (a function reading only local files runs without it; the script header owns which reads); invalid or zero values use 3
 FM_HEARTBEAT_NM_TIMEOUT=2          # seconds bounding each no-mistakes query inside bin/fm-heartbeat.sh; invalid or zero values use 2
@@ -4412,8 +4413,8 @@ FM_INACTIVE_RECONCILE_SECS=900  # 60..1800-second watcher cadence and inactivity
 FM_INACTIVE_RECONCILE_BUDGET_SECS=10  # 1..30-second scan deadline; wedged-scan kill backstop follows one second later
 FM_CHECK_INTERVAL=300   # seconds between slow checks (authenticated merge polls, custom checks, or Relay dispatch)
 FM_TASK_INBOX_GRACE_SECS=90   # seconds an unhandled steering-inbox message may sit before the watcher attempts doorbell delivery on an idle endpoint; also the minimum spacing between attempts
-FM_TASK_INBOX_RING_MAX=3      # watcher delivery attempts without an acknowledgement before the task surfaces as a stale wake for recovery
-FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS=300   # seconds an unhandled firstmate instruction may sit for a secondmate before the watcher reports it stale once without another interrupt (the record stays on the doorbell ladder and automatic recovery); invalid or empty values use 300
+FM_TASK_INBOX_RING_MAX=1      # watcher re-ring attempts before a final grace period and an unread-steer blocker carrying the steer text (policy in bin/fm-task-inbox-lib.sh)
+FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS=300   # minimum record age in seconds for a one-time secondmate stale wake after the re-ring budget and final grace period, without another interrupt or cancellation of automatic recovery (invalid or empty values use 300)
 FM_TASK_INBOX_BUSY_MAX=2      # consecutive busy-deferred due polls before a stuck-busy stale wake; 1..999999999, at most 9 decimal digits, otherwise 2; policy: bin/fm-task-inbox-lib.sh
 FM_CHECK_TIMEOUT=30     # seconds allowed per slow check script
 FM_MAIL_CHECK_BUDGET=15   # seconds allowed for one standing mail poll; valid 5..25, cut to fit FM_CHECK_TIMEOUT

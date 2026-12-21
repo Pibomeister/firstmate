@@ -649,6 +649,202 @@ test_human_step_key_is_not_an_own_decision_but_still_bounds_the_wait() {
 
 test_human_step_key_is_not_an_own_decision_but_still_bounds_the_wait
 
+# An unread-steer blocker is filed by firstmate about an unacknowledged
+# steering-inbox record (bin/fm-task-inbox-lib.sh), not by the worker waiting
+# on a supervisor answer. It stays in status_open_decisions until closed, while
+# status_own_open_decisions and status_worker_open_wait_verb ignore it.
+test_unread_steer_key_is_not_an_own_decision_or_worker_wait() {
+  local dir f
+  dir=$(case_dir unread-steer-own)
+  f="$dir/task.status"
+  printf 'working: started\nblocked [at=1] [key=unread-steer-001]: unread steer 001.msg: rebase onto main\n' > "$f"
+  assert_equals unread-steer-001 "$(status_open_decisions "$f" | cut -f1)" \
+    "an unread-steer blocker must appear in status_open_decisions"
+  [ -z "$(status_own_open_decisions "$f")" ] \
+    || fail "an unread-steer blocker counted as the task's own open decision: '$(status_own_open_decisions "$f")'"
+  [ -z "$(status_worker_open_wait_verb "$f" || true)" ] \
+    || fail "an unread-steer blocker counted as the worker's own wait verb: '$(status_worker_open_wait_verb "$f")'"
+  printf 'resolved [at=2] [key=unread-steer-001]: unread steer 001.msg acknowledged\n' >> "$f"
+  [ -z "$(status_open_decisions "$f")" ] \
+    || fail "acknowledging the unread-steer blocker did not close it: '$(status_open_decisions "$f")'"
+  pass "an unread-steer blocker stays in open decisions until closed and never counts as a worker-raised decision or wait"
+}
+
+test_unread_steer_key_is_not_an_own_decision_or_worker_wait
+
+test_unread_steer_only_closes_on_matching_ack() {
+  local f kind terminal expected
+  expected=$'unread-steer-001\tblocked\tunread steer 001.msg: review release'
+  for kind in ship scout; do
+    for terminal in "done" "failed"; do
+      f="$(case_dir "unread-$kind-$terminal")/task.status"
+      printf 'kind=%s\n' "$kind" > "${f%.status}.meta"
+      printf '%s\n' 'blocked [key=ordinary]: ordinary task' \
+        'blocked: [key=unread-steer-001] unread steer 001.msg: review release' > "$f"
+      status_open_decisions_incremental "$f" >/dev/null || fail "initial fold failed"
+      printf '%s\n' 'blocked [key=unread-steer-001]: unrelated replacement' \
+        'resolved [key=unread-steer-001]: answered: operator response' \
+        'resolved [key=unread-steer-001]: unread steer 002.msg acknowledged' \
+        'resolved [key=unread-steer-001]: unread steer 001.msg: review release' \
+        'captain-held [key=unread-steer-001]: unread steer 001.msg acknowledged' \
+        "$terminal: task ended" >> "$f"
+      assert_equals "$expected" "$(status_open_decisions "$f")" "only the unread steer survives $kind $terminal"
+      assert_equals "$expected" "$(status_open_decisions_incremental "$f")" "incremental fold lost the blocker"
+      assert_equals blocked "$(status_key_closing_verb "$f" unread-steer-001)" "manual close changed key state"
+      printf 'resolved [key=unread-steer-001]: unread steer 001.msg acknowledged\n' >> "$f"
+      assert_equals '' "$(status_open_decisions_incremental "$f")" "matching acknowledgement must close"
+    done
+  done
+  pass "only matching inbox acknowledgements close unread steers across decision readers"
+}
+
+test_unread_steer_only_closes_on_matching_ack
+
+test_unread_steer_preserves_worker_wait() {
+  local f verb FM_CLASSIFY_RESOLVE_VERB=answered FM_CLASSIFY_EVENT_WINDOW_LINES=1
+  f="$(case_dir unread-wait)/task.status"
+  for verb in blocked needs-decision; do
+    printf '%s [key=dependency]: waiting\nblocked [at=2] [key=unread-steer-001]: read this\n' "$verb" > "$f"
+    assert_equals "$verb" "$(status_worker_open_wait_verb "$f")" "unread steer masked worker wait"
+    printf 'answered [key=unread-steer-001] [at=3]: acknowledged\n' >> "$f"
+    assert_equals "$verb" "$(status_worker_wait_verb "$f")" "acknowledgement masked worker wait"
+    printf 'working: resumed\n' >> "$f"
+    [ -z "$(status_worker_open_wait_verb "$f")" ] || fail "worker progress did not end the wait"
+  done
+  printf 'paused: waiting\nblocked [key=unread-steer-001]: read this\nanswered [key=unread-steer-001]: acknowledged\nanswered [key=other]: ok\n' > "$f"
+  assert_equals 'paused: waiting' "$(status_declared_wait_line "$f")" "unread bookkeeping interrupted the pause scan"
+  pass "unread steer events preserve worker waits until worker progress"
+}
+
+test_unread_steer_preserves_worker_wait
+
+test_terminal_span_keeps_only_surviving_origins() {
+  local f kind terminal record needs
+  local blocker='blocked [key=unread-steer-001]: unread steer 001.msg: check release'
+  for kind in ship scout; do
+    for terminal in "done" "failed"; do
+      f="$(case_dir "span-$kind-$terminal")/task.status"
+      printf 'kind=%s\n' "$kind" > "${f%.status}.meta"
+      printf '%s\n' 'needs-decision [key=release]: approve' "$blocker" "$terminal: shipped" > "$f"
+      assert_equals $'unread-steer-001\t2' "$(_fm_status_open_decision_origins "$f" "$kind")" "closed release origin survived $terminal"
+      status_span_first_actionable_record "$f" 0 record needs || fail "missing $kind terminal span"
+      assert_equals "$blocker ; $terminal: shipped" "$(printf '%s' "$record" | cut -f3-)" "closed decision surfaced after $terminal"
+      assert_equals 0 "$needs" "closed release decision requested an answer"
+    done
+  done
+  pass "ship and scout terminal spans report only surviving decision origins"
+}
+
+test_terminal_span_keeps_only_surviving_origins
+
+test_inbox_events_leave_completion_visible() {
+  local d kind terminal gen
+  for kind in ship scout promoted; do
+    for terminal in "done" "failed"; do
+      d=$(case_dir "finished-$kind-$terminal")
+      if [ "$kind" = promoted ]; then
+        printf 'kind=ship\npromoted_status_lines=1\n' > "$d/task.meta"
+      else
+        printf 'kind=%s\n' "$kind" > "$d/task.meta"
+      fi
+      printf 'working: started\nblocked [key=unread-steer-001]: unread steer 001.msg: check release\n%s: ended\n' "$terminal" > "$d/task.status"
+      fm_task_record_is_finished "$d/task.meta" || fail "open steer retained a finished $kind slot after $terminal"
+      assert_contains "$(status_open_decisions "$d/task.status")" 'unread-steer-001' "completion lost the unread steer"
+      printf 'resolved [key=unread-steer-001]: unread steer 001.msg acknowledged\n' >> "$d/task.status"
+      fm_task_record_is_finished "$d/task.meta" || fail "acknowledgement reclaimed a finished $kind slot"
+      if [ "$kind" = scout ]; then
+        mkdir -p "$d/work"
+        printf 'worktree=%s/work\nwindow=fm:fm-task\nharness=claude\n' "$d" >> "$d/task.meta"
+        printf '#!/bin/sh\necho fm-task\n' > "$d/tmux"
+        chmod +x "$d/tmux"
+        gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d" task)
+        "$ROOT/bin/fm-busy-event.sh" apply "$d" task idle --gen "$gen" --source claude-hook --event stop
+        assert_contains "$(PATH="$d:$PATH" GIT_CEILING_DIRECTORIES="$d" FM_HOME="$d" FM_STATE_OVERRIDE="$d" FM_CREW_STATE_NO_FORGE=1 \
+          "$ROOT/bin/fm-crew-state.sh" task)" "state: $terminal " "late acknowledgement hid $terminal from crew state"
+        FM_HOME="$d" FM_STATE_OVERRIDE="$d" FM_CONTROL_BIN=/usr/bin/true bash -u -c '
+          root=$1 d=$2
+          set --
+          . "$root/bin/fm-watch.sh"
+          crew_auto_relaunch fm-task task 300 dead s1 && exit 1
+          [ ! -e "$d/.crew-relaunch-task" ] || exit 1
+          printf "working: resumed\n" >> "$d/task.status"
+          crew_auto_relaunch fm-task task 300 dead s1
+          [ -s "$d/.crew-relaunch-task" ]
+        ' _ "$ROOT" "$d" || fail "automatic relaunch must wait for worker progress after $terminal"
+      else
+        printf 'working: resumed\n' >> "$d/task.status"
+      fi
+      if fm_task_record_is_finished "$d/task.meta"; then fail "resumed $kind released its slot"; fi
+    done
+  done
+  pass "ship, promoted ship and scout completion survives open and acknowledged steers"
+}
+
+test_handled_steer_ends_only_wedge_deferral() {
+  local d f rec verb
+  for verb in blocked needs-decision; do
+    d=$(case_dir "handled-$verb")
+    f="$d/task.status"
+    mkdir -p "$d/task.inbox/handled"
+    rec="$d/task.inbox/handled/001.msg"
+    printf '%s [key=dependency] [at=1700000100]: waiting\nblocked [key=unread-steer-001] [at=1700000300]: unread steer 001.msg: check release\n' "$verb" > "$f"
+    : > "$rec"
+    fm_touch_epoch 1700000000 "$rec"
+    assert_equals "$verb" "$(status_worker_wait_verb "$f")" "older steer ended a newer worker wait"
+    fm_touch_epoch 1700000200 "$rec"
+    if status_worker_wait_verb "$f" >/dev/null; then fail "blocker append masked the handled answer"; fi
+    printf 'resolved [key=unread-steer-001] [at=1700000400]: unread steer 001.msg acknowledged\n' >> "$f"
+    if status_worker_wait_verb "$f" >/dev/null; then fail "acknowledgement revived wedge deferral"; fi
+    assert_equals "$verb" "$(status_worker_open_wait_verb "$f")" "handled steer closed the worker decision"
+  done
+  pass "a newer handled steer ends wedge deferral while the worker decision stays open"
+}
+
+test_worker_owns_nonnumeric_steer_keys() {
+  local d f key
+  d=$(case_dir named-steer)
+  f="$d/task.status"
+  printf 'kind=ship\n' > "$d/task.meta"
+  for key in unread-steer-recovery unread-steer-001x; do
+    printf 'done: previous work\nblocked [key=%s]: waiting for operator\n' "$key" > "$f"
+    assert_equals "$key" "$(status_own_open_decisions "$f" | cut -f1)" "worker key lost from own decisions"
+    assert_equals blocked "$(status_worker_open_wait_verb "$f")" "worker event hidden by prefix"
+    if fm_task_record_is_finished "$d/task.meta"; then fail "worker blocker hidden from capacity"; fi
+    printf 'done: ended\n' >> "$f"
+    assert_equals '' "$(status_open_decisions "$f")" "terminal retained ordinary worker key"
+    if status_line_is_unread_surface "resolved [key=$key]: answered"; then fail "worker resolution classified as reserved"; fi
+  done
+  pass "only fully numeric unread-steer keys belong to the inbox"
+}
+
+test_inbox_appends_wait_for_complete_lines() (
+  . "$ROOT/bin/fm-task-inbox-lib.sh"
+  local d f rec expected
+  d=$(case_dir interrupted)
+  f="$d/task.status"
+  rec=$(fm_task_inbox_write "$d" task 'review release') || fail "write steer"
+  expected=$'unread-steer-001\tblocked\tunread steer 001.msg: review release'
+  printf 'working: rebasing' > "$f"
+  fm_task_inbox_file_blocker "$d" task "$rec" && fail "filed into partial worker line"
+  printf '\n' >> "$f"
+  assert_fold "$f" '' 'deferred blocker'
+  fm_task_inbox_file_blocker "$d" task "$rec" || fail "retry blocker"
+  assert_fold "$f" "$expected" 'retried blocker'
+  mv "$rec" "$d/task.inbox/handled/"
+  printf 'working: checking' >> "$f"
+  fm_task_inbox_close_acked_blockers "$d" task && fail "closed into partial worker line"
+  printf '\n' >> "$f"
+  assert_fold "$f" "$expected" 'deferred acknowledgement'
+  fm_task_inbox_close_acked_blockers "$d" task || fail "retry acknowledgement"
+  assert_fold "$f" '' 'retried acknowledgement'
+  pass "both decision folds see separate blocker and acknowledgement events after interrupted writes"
+)
+
+test_inbox_appends_wait_for_complete_lines || exit 1
+test_inbox_events_leave_completion_visible
+test_handled_steer_ends_only_wedge_deferral
+test_worker_owns_nonnumeric_steer_keys
+
 # The watcher reads each task's latest event and declared wait every poll
 # through the assigning forms, which scan a log within the read window in the
 # calling shell. They must give the printing reads' exact answers on either

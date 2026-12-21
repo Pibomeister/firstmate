@@ -55,7 +55,7 @@
 #   reach_channels: none
 #   reach_announced: <the one-sentence reach announcement>
 #   spend_max_concurrent_workers: <n>   without --spend, the ordinary worker
-#                                  records this home already holds at entry,
+#                                  count from live-workers at entry,
 #                                  and never fewer than the default
 #                                  (SPEND CAP below)
 #   confirmed: <UTC ISO 8601>       when this mandate was recorded; /afk itself
@@ -126,10 +126,10 @@
 #   fm-afk-contract.sh field <name> [--path <record>]
 #   fm-afk-contract.sh words [--path <record>]
 #   fm-afk-contract.sh validate [--path <record>]  exit 0 when the record is readable and complete
-#   fm-afk-contract.sh live-workers
+#   fm-afk-contract.sh live-workers [--replacing <task-id>]
 #     Print the ordinary worker count this home holds right now (SPEND CAP
-#     below). Reads no record, so it answers before an entry as well as during
-#     one.
+#     below). It reads task records and probes endpoints without requiring
+#     an away record.
 #   fm-afk-contract.sh archive              move the record aside; print its path
 #   fm-afk-contract.sh archived <entered_epoch>   print that archived record's path
 #
@@ -154,14 +154,13 @@
 # both the number written at entry and the counting rule behind it).
 # bin/fm-spawn.sh owns admission against this cap, including its priority
 # exception; the cap is not an absolute bound on concurrent workers.
-# An ordinary worker record for this counting rule is
-# every state/*.meta whose kind is not secondmate and that is not finished
-# (fm_task_record_is_finished in bin/fm-classify-lib.sh owns that predicate:
-# a done or failed status outcome, a recorded PR handoff, or a written scout
-# report releases the slot), counted by
-# fm_afk_contract_live_ordinary_workers and exposed as `live-workers`, which is
-# the one implementation both the entry default and that refusal read, so the
-# two can never count differently.
+# Entry and admission share fm_afk_contract_live_ordinary_workers, exposed
+# as live-workers. It skips secondmates. An ordinary task record reserves a
+# slot while a live process holds its spawn lock, even during replacement.
+# Otherwise finished records (fm_task_record_is_finished in bin/fm-classify-lib.sh)
+# and proven windowless tmux leftovers (fm_backend_windowless_tmux_record)
+# release their slots. Remaining records count unless the backend proves
+# the endpoint dead or missing. Unknown liveness still consumes a slot.
 # Without --spend, entry records the count standing at that moment, so away mode
 # never narrows work already under way; it never records less than
 # FM_AFK_CONTRACT_SPEND_DEFAULT, so an idle home still enters with the ordinary
@@ -218,21 +217,54 @@ fm_afk_contract_entry_allowed() {
   return 1
 }
 
-# The ordinary worker records this home holds right now (the header's SPEND
-# CAP): every state/*.meta whose kind is not secondmate, because a secondmate is
-# a persistent home rather than spend, and that is not finished
-# (fm_task_record_is_finished), because a finished record holds no slot. This
-# is the one implementation of that count, read by the entry default here and
-# by bin/fm-spawn.sh's refusal.
-fm_afk_contract_live_ordinary_workers() {  # [state-dir]
-  local state=${1:-$FM_AFK_CONTRACT_STATE} meta live=0
+# Lazily reach backend endpoint liveness. bin/fm-backend.sh is a canonical lint
+# root in its own right, so keep this an analysis boundary like
+# fm_afk_contract_lock_helpers below.
+fm_afk_contract_backend_helpers() {
+  command -v fm_backend_endpoint_liveness >/dev/null 2>&1 && return 0
+  # shellcheck source=/dev/null
+  . "$FM_AFK_CONTRACT_DIR/fm-backend.sh"
+}
+
+fm_afk_contract_live_ordinary_workers() {
+  local state=${1:-$FM_AFK_CONTRACT_STATE} replacing=${2:-} meta id lock owner backend target dead counted=0 STATE
+  local -a orca_targets=()
+  STATE=$state
   for meta in "$state"/*.meta; do
     [ -f "$meta" ] || continue
+    id=${meta##*/}
+    id=${id%.meta}
+    [ "$id" != "$replacing" ] || continue
     [ "$(grep '^kind=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2-)" != secondmate ] || continue
+    lock="$state/.spawn-$id.lock"
+    if [ -f "$lock/pid" ] && owner=$(cat "$lock/pid") &&
+       fm_afk_contract_lock_helpers && fm_lock_holder_alive "$lock" "$owner"; then
+      counted=$((counted + 1))
+      continue
+    fi
     fm_task_record_is_finished "$meta" && continue
-    live=$((live + 1))
+    counted=$((counted + 1))
+    fm_afk_contract_backend_helpers || continue
+    fm_backend_of_meta_into backend "$meta"
+    if [ "$backend" = orca ]; then
+      target=$(fm_backend_meta_exact_value "$meta" terminal) || continue
+      orca_targets+=("$target")
+      continue
+    fi
+    fm_backend_target_of_meta_into target "$meta" "$backend"
+    if [ -z "$target" ]; then
+      if fm_backend_windowless_tmux_record "$meta" "$id"; then counted=$((counted - 1)); fi
+    elif [ "$backend" = tmux ] && ! fm_afk_contract_lock_helpers; then
+      continue
+    elif [ "$(fm_backend_endpoint_liveness "$backend" "$target" "fm-$id" "$meta")" = dead ]; then
+      counted=$((counted - 1))
+    fi
   done
-  printf '%s\n' "$live"
+  if [ "${#orca_targets[@]}" -gt 0 ] && fm_backend_source orca 2>/dev/null &&
+     dead=$(fm_backend_orca_dead_count "${orca_targets[@]}" 2>/dev/null); then
+    counted=$((counted - dead))
+  fi
+  printf '%s\n' "$counted"
 }
 
 # The cap to record when the captain gave no --spend: the count standing at
@@ -864,8 +896,14 @@ fm_afk_contract_main() {
       path=$(fm_afk_contract_select_path "$@") || { fm_afk_contract_usage >&2; return 2; }
       fm_afk_contract_validate "$path" ;;
     live-workers)
-      [ "$#" -eq 0 ] || { fm_afk_contract_usage >&2; return 2; }
-      fm_afk_contract_live_ordinary_workers ;;
+      if [ "$#" -eq 2 ] && [ "$1" = --replacing ] && [ -n "$2" ]; then
+        fm_afk_contract_live_ordinary_workers "$FM_AFK_CONTRACT_STATE" "$2"
+      elif [ "$#" -eq 0 ]; then
+        fm_afk_contract_live_ordinary_workers
+      else
+        fm_afk_contract_usage >&2
+        return 2
+      fi ;;
     clauses|flags|refused|grants)
       fm_afk_contract_log "'$cmd' was retired with the clause and merge-grant apparatus: the record is the captain's words (read them with 'words' or 'readback')"
       return 2 ;;
