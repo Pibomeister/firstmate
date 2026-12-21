@@ -528,17 +528,22 @@ test_classifier_settings_never_reuse_fold_cursor() {
 }
 
 test_partial_line_never_loses_decision() {
-  local dir state status cursor out ver ident size
+  local dir state status cursor out ver ident size answer
 
   # A torn append read mid-line must leave the cursor on the last complete
   # line boundary, so completing the line folds it whole.
   dir=$(make_case cursor-partial-line); state="$dir/state"; status="$state/task.status"; out="$dir/drain.out"
+  cursor="$state/.task.open-decisions-cursor"
   printf 'kind=ship\n' > "$state/task.meta"
   printf 'needs-dec' > "$status"
-  assert_equals '' "$(classify_inc "$status")" \
-    "a partial line folded as a decision before it was complete"
+  answer=$(classify_inc "$status") || fail "folding a partial opening failed"
+  assert_equals '' "$answer" "a partial line folded as a decision before it was complete"
+  if [ -e "$cursor" ]; then
+    assert_equals 0 "$(sed -n '2s/^offset=//p' "$cursor")" \
+      "the fold persisted a mid-line cursor offset"
+  fi
   assert_equals 0 "$(classify_offset "$status")" \
-    "the fold persisted a mid-line cursor offset"
+    "the offset reader advanced past a partial opening"
   printf 'ision [key=demo]: choose\n' >> "$status"
   assert_equals $'demo\tneeds-decision\tchoose' "$(classify_inc "$status")" \
     "completing a torn line lost its decision"
@@ -547,6 +552,26 @@ test_partial_line_never_loses_decision() {
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain after a torn append failed"
   grep -F 'task [key=demo] needs-decision: choose' "$out" >/dev/null \
     || fail "the drain lost a decision whose line completed after a torn read: $(cat "$out")"
+
+  dir=$(make_case cursor-partial-resolution); state="$dir/state"; status="$state/task.status"
+  cursor="$state/.task.open-decisions-cursor"
+  printf 'kind=ship\n' > "$state/task.meta"
+  printf 'needs-decision [key=demo]: choose\n' > "$status"
+  size=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  printf 'resolved [key=demo]: answered' >> "$status"
+  answer=$(classify_inc "$status") || fail "folding an unterminated resolution failed"
+  assert_equals '' "$answer" "the current fold ignored the unterminated resolution"
+  assert_equals "$size" "$(sed -n '2s/^offset=//p' "$cursor")" \
+    "the cursor did not stop after the complete opening"
+  assert_equals $'demo\tneeds-decision\tchoose' "$(tail -n +4 "$cursor")" \
+    "the persisted set closed the decision before the resolution newline"
+  printf '\n' >> "$status"
+  answer=$(classify_inc "$status") || fail "folding the completed resolution failed"
+  assert_equals '' "$answer" "the completed resolution left the decision open"
+  size=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  assert_equals "$size" "$(sed -n '2s/^offset=//p' "$cursor")" \
+    "the cursor did not advance through the completed resolution"
+  assert_equals '' "$(tail -n +4 "$cursor")" "the persisted set retained the resolved decision"
 
   # A cursor already saved mid-line is not trusted either: reuse verifies the
   # byte before the offset and refolds the whole captured span.
