@@ -71,8 +71,11 @@
 # at most 30 s, so a slow read on a loaded host keeps the window and a reused
 # pid starts a new one. Both starts must predate the first sample even
 # within that tolerance. A gap over 600 s starts a new window.
-# A confirmed RSS below proc_rss_mb resets the window at sampling or
-# recheck, even if the executable name or elapsed time is unavailable.
+# On every sample and recheck, the guard clears the saved window for each
+# PID with confirmed RSS below proc_rss_mb before looking up executable
+# names, even if the table read fails or timing data is incomplete.
+# If the watchdog interrupts that lookup, a rebound still starts a fresh
+# window. An incomplete read cannot authorize a signal or confirm a stop.
 #
 # Status: ok (nothing over a limit), watch (a watched process with no alarm),
 # alarm (swap at or over swap_warn_mb, compressor occupancy at or over
@@ -102,8 +105,8 @@
 # it must predate the window, be at least scratch_stop_secs old and still
 # use at least proc_rss_mb. An unreadable candidate name or Linux executable
 # during classification fails the check and spares that process.
-# An unreadable stop check means stop-failed. It cannot authorize a signal
-# or confirm a stop. A confirmed change before TERM skips the stop.
+# An unreadable stop check means stop-failed. A confirmed change before
+# TERM skips the stop.
 # After a successful first recheck the guard sends TERM to that pid
 # alone, never to a process group or to another process, waits up to 5 s for
 # it to be gone (absent, a zombie, or its pid reused), and sends KILL when the

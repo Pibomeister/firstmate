@@ -1664,7 +1664,8 @@ The guard never names an agent CLI, a supervisor, a multiplexer, an IDE, a brows
 A scratch process has no child processes and is a shell or interpreter running a single-link script from a disposable temp root.
 Protected names and paths are compared without case.
 The script header owns every key and default, the sample log at `state/memory-guard.tsv`, the alarm lines, the stop procedure and its record, and the full protection list.
-[`tests/fm-memory-guard.test.sh`](../tests/fm-memory-guard.test.sh) exercises both readers, the protection list with fixture process tables, the absence of any signal in `observe` and `reap-scratch`, and the `stop-scratch` stop of a real scratch process.
+[`tests/fm-memory-guard.test.sh`](../tests/fm-memory-guard.test.sh) covers both readers, process protections, signal-free checks in `observe` and `reap-scratch`, and real scratch stops in `stop-scratch`.
+Its `test_interrupted_names` case simulates a watchdog cutoff during executable lookup and checks the next sample after RSS rebounds.
 
 ## Host audit (config/host-audit)
 
