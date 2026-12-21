@@ -153,6 +153,8 @@ test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched
   touch "$case_dir/state/$id.kiro-home/session" "$case_dir/state/$id.polytoken-sessions/history" "$case_dir/state/$id.claude-settings.json"
   cp "$case_dir/state/$id.meta" "$case_dir/meta.orig"
   cp "$case_dir/state/$id.status" "$case_dir/status.orig"
+  printf 'mode=plain\nphase=begun at=1797000001\n' > "$case_dir/progress.orig"
+  cp "$case_dir/progress.orig" "$case_dir/state/$id.teardown-progress"
   cp "$case_dir/state/$id.inbox/handled/001.msg" "$case_dir/msg.orig"
 
   mv "$case_dir/state/$id.inbox/handled/001.msg" "$case_dir/state/$id.inbox/001.msg"
@@ -176,6 +178,7 @@ test_retire_archives_merged_pr_and_leaves_worktree_branch_and_endpoint_untouched
 
   # Record left the live set.
   assert_absent "$case_dir/state/$id.meta" "live meta must be removed after retire"
+  cmp -s "$case_dir/progress.orig" "$case_dir/state/$id.teardown-progress" || fail "retirement removed or changed existing teardown progress"
   assert_absent "$case_dir/state/$id.status" "live status must be removed after retire"
   cmp -s "$case_dir/msg.orig" "$case_dir/state/$id.inbox/handled/001.msg" || fail "retirement changed acknowledged steer"
   assert_present "$case_dir/state/$id.kiro-home/session" "worker lost Kiro session"

@@ -5375,7 +5375,9 @@ else
   fi
 fi
 # The task record is gone, so nothing is left to resume.
-rm -f -- "$TEARDOWN_PROGRESS" 2>/dev/null || true
+if [ "$RETIRE" != 1 ]; then
+  rm -f -- "$TEARDOWN_PROGRESS" 2>/dev/null || true
+fi
 if [ "${TEARDOWN_DR_ENABLE:-0}" = 1 ]; then
   teardown_release_slot_locks_and_settle
 else
