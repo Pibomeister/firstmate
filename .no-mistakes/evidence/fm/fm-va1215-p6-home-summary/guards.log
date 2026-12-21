@@ -1,0 +1,41 @@
+fm-home-summary-refresh: summary producer failed with exit 1: fm-fleet-snapshot: task capture failed  in stage backlog (stages: lock-wait@0 producer@0 backlog@0)
+linked meta exit=1 prior ledger unchanged
+fm-home-summary-refresh: summary producer failed with exit 1: fm-fleet-snapshot: task capture failed  in stage backlog (stages: lock-wait@0 producer@0 backlog@0)
+unreadable meta exit=1 prior ledger unchanged
+fm-home-summary-refresh: summary producer failed with exit 1: fm-fleet-snapshot: task capture failed  in stage backlog (stages: lock-wait@0 producer@1 backlog@1)
+linked status exit=1 prior ledger unchanged
+fm-home-summary-refresh: summary producer failed with exit 1: fm-fleet-snapshot: task capture failed  in stage backlog (stages: lock-wait@0 producer@0 backlog@0)
+unreadable status exit=1 prior ledger unchanged
+validator ['bin/fm-home-summary-refresh.sh'] 1 fm-home-summary-refresh: summary producer returned a malformed ledger document in stage validate (stages: lock-wait@0 producer@0 backlog@0 task-observation@0 task-rows@2 contributions@2 summary@2 validate@4)
+
+Removed omitted[] entry while skipped_stale=3. Previous ledger unchanged.
+late ['bin/fm-fleet-snapshot.sh', '--secondmate-home-summary'] 0 
+[{'id': 'decision', 'key': 'cost', 'verb': 'needs-decision', 'summary': 'confirm', 'reason': None, 'source': 'status'}, {'id': 'missing', 'key': 'late', 'verb': 'blocked', 'summary': 'handoff pending', 'reason': None, 'source': 'status'}] {'active_children': 0, 'decisions_open': 2, 'holds': 0, 'queued': 0, 'landed': 0, 'endpoints': 8, 'skipped_stale': 3} [{'surface': 'stale_tasks', 'count': 3}]
+Paused the private lab tmux server. FM_SNAPSHOT_ENDPOINT_TIMEOUT=1
+{
+  "counts": {
+    "active_children": 0,
+    "decisions_open": 0,
+    "holds": 0,
+    "queued": 0,
+    "landed": 0,
+    "endpoints": 1,
+    "skipped_stale": 0
+  },
+  "endpoints": [
+    {
+      "id": "old",
+      "state": "unknown",
+      "source": "none",
+      "endpoint": {
+        "target": "local:old",
+        "exists": null,
+        "agent_alive": "not_checked",
+        "status": "unknown",
+        "observed_at": "2026-12-21T10:46:22Z",
+        "freshness": "fresh"
+      }
+    }
+  ],
+  "omitted": []
+}

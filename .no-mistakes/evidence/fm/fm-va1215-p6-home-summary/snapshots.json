@@ -1,0 +1,229 @@
+{
+  "full_inventory": [
+    "decision",
+    "deputy",
+    "done-pr",
+    "live",
+    "missing",
+    "old",
+    "pr",
+    "remote",
+    "ship-a",
+    "ship-empty",
+    "young"
+  ],
+  "published_summary": {
+    "counts": {
+      "active_children": 0,
+      "decisions_open": 1,
+      "holds": 1,
+      "queued": 0,
+      "landed": 0,
+      "endpoints": 8,
+      "skipped_stale": 3
+    },
+    "omitted": [
+      {
+        "surface": "stale_tasks",
+        "count": 3
+      }
+    ],
+    "valid": false,
+    "invalidity": {
+      "kind": "child_current_unavailable",
+      "ids": [
+        "decision",
+        "deputy",
+        "done-pr",
+        "live",
+        "pr",
+        "remote",
+        "young"
+      ]
+    },
+    "endpoints": [
+      {
+        "id": "decision",
+        "state": "unknown",
+        "source": "none",
+        "endpoint": {
+          "target": "local:decision",
+          "exists": false,
+          "agent_alive": "not_checked",
+          "status": "absent",
+          "observed_at": "2026-12-21T10:47:29Z",
+          "freshness": "fresh"
+        }
+      },
+      {
+        "id": "deputy",
+        "state": "unknown",
+        "source": "none",
+        "endpoint": {
+          "target": "local:deputy",
+          "exists": false,
+          "agent_alive": "dead",
+          "status": "absent",
+          "observed_at": "2026-12-21T10:47:29Z",
+          "freshness": "fresh"
+        }
+      },
+      {
+        "id": "done-pr",
+        "state": "unknown",
+        "source": "none",
+        "endpoint": {
+          "target": "local:done-pr",
+          "exists": false,
+          "agent_alive": "not_checked",
+          "status": "absent",
+          "observed_at": "2026-12-21T10:47:29Z",
+          "freshness": "fresh"
+        }
+      },
+      {
+        "id": "live",
+        "state": "unknown",
+        "source": "none",
+        "endpoint": {
+          "target": "local:live",
+          "exists": true,
+          "agent_alive": "not_checked",
+          "status": "unknown",
+          "observed_at": "2026-12-21T10:47:29Z",
+          "freshness": "fresh"
+        }
+      },
+      {
+        "id": "pr",
+        "state": "unknown",
+        "source": "none",
+        "endpoint": {
+          "target": "local:pr",
+          "exists": false,
+          "agent_alive": "not_checked",
+          "status": "absent",
+          "observed_at": "2026-12-21T10:47:29Z",
+          "freshness": "fresh"
+        }
+      },
+      {
+        "id": "remote",
+        "state": "unknown",
+        "source": "none",
+        "endpoint": {
+          "target": null,
+          "exists": null,
+          "agent_alive": "unknown",
+          "status": "unknown",
+          "observed_at": "2026-12-21T10:47:29Z",
+          "freshness": "fresh"
+        }
+      },
+      {
+        "id": "ship-a",
+        "state": "parked",
+        "source": "run-step",
+        "endpoint": {
+          "target": "local:ship-a",
+          "exists": false,
+          "agent_alive": "not_checked",
+          "status": "absent",
+          "observed_at": "2026-12-21T10:47:29Z",
+          "freshness": "fresh"
+        }
+      },
+      {
+        "id": "young",
+        "state": "unknown",
+        "source": "none",
+        "endpoint": {
+          "target": "local:young",
+          "exists": false,
+          "agent_alive": "not_checked",
+          "status": "absent",
+          "observed_at": "2026-12-21T10:47:29Z",
+          "freshness": "fresh"
+        }
+      }
+    ],
+    "decisions_open": [
+      {
+        "id": "decision",
+        "key": "cost",
+        "verb": "needs-decision",
+        "summary": "confirm",
+        "reason": null,
+        "source": "status"
+      }
+    ],
+    "holds": [
+      {
+        "id": "ship-a",
+        "title": "ship-a",
+        "blocked_by": null,
+        "blocked_by_ids": [],
+        "unresolved_blocker_ids": [],
+        "reason": "parked at review: 1 finding(s) · ask-user: authority decision · findings: scope-check · question: Confirm scope with cap…",
+        "source": "child-state"
+      }
+    ]
+  },
+  "bash_fallback": {
+    "counts": {
+      "active_children": 0,
+      "decisions_open": 1,
+      "holds": 0,
+      "queued": 0,
+      "landed": 0,
+      "endpoints": 8,
+      "skipped_stale": 3
+    },
+    "omitted": [
+      {
+        "surface": "stale_tasks",
+        "count": 3
+      }
+    ],
+    "ids": [
+      "decision",
+      "deputy",
+      "done-pr",
+      "live",
+      "pr",
+      "remote",
+      "ship-a",
+      "young"
+    ]
+  },
+  "parent_disclosure": [
+    {
+      "surface": "secondmate child stale task record(s) skipped: 3",
+      "reveal": "inspect state/*.meta in that home"
+    }
+  ],
+  "repeated_full_reads": [
+    {
+      "id": "ship-a",
+      "current_state": {
+        "state": "parked",
+        "source": "run-step",
+        "detail": "parked at review: 1 finding(s) · ask-user: authority decision · findings: scope-check · question: Confirm scope with captain · parked: 22849862s · run: 01M7SNAPSHOTA0000000000001",
+        "raw": "state: parked · source: run-step · parked at review: 1 finding(s) · ask-user: authority decision · findings: scope-check · question: Confirm scope with captain · parked: 22849862s · run: 01M7SNAPSHOTA0000000000001",
+        "observed_at": "2026-12-21T10:46:01Z",
+        "freshness": "fresh"
+      }
+    },
+    {
+      "id": "ship-a",
+      "current_state": {
+        "state": "parked",
+        "source": "run-step",
+        "detail": "parked at review: 1 finding(s) · ask-user: authority decision · findings: scope-check · question: Confirm scope with captain · parked: 22849862s · run: 01M7SNAPSHOTA0000000000001",
+        "raw": "state: parked · source: run-step · parked at review: 1 finding(s) · ask-user: authority decision · findings: scope-check · question: Confirm scope with captain · parked: 22849862s · run: 01M7SNAPSHOTA0000000000001",
+        "observed_at": "2026-12-21T10:46:01Z",
+        "freshness": "fresh"
+      }
+    }
+  ]
+}
