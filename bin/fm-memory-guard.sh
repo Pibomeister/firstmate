@@ -332,6 +332,19 @@ ps_select() { case "$os" in Darwin) printf '%s\n' -axo ;; *) printf '%s\n' -eo ;
 # executable that really runs. Linux comm is already the executable's name.
 comm_field() { case "$os" in Darwin) printf '%s\n' ucomm ;; *) printf '%s\n' comm ;; esac; }
 
+# A watchdog cutoff during the name lookup must not undo a confirmed drop.
+# Only pid and RSS are needed to end a window, even on an incomplete row.
+reset_drops() {  # raw process table on stdin, optional pid for a recheck
+  [ -s "$SEEN" ] || return 0
+  awk -v lim="$proc_rss_mb" -v pid="${1:-}" '
+    FILENAME == "-" {
+      if ($1 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+$/ && (pid == "" || $1 == pid) && $5 / 1024 < lim) drop[$1] = 1
+      next
+    }
+    !($1 in drop)' - "$SEEN" > "$WORK/remaining" || return 1
+  cmp -s "$WORK/remaining" "$SEEN" || mv -f "$WORK/remaining" "$SEEN"
+}
+
 # Prints pid uid ppid pgid rss_kb etime_secs comm args, tab-separated; comm is
 # the basename of ps comm without the padding macOS adds, and every tab or
 # control byte is a space. With a pid it reads that one process. It sets
@@ -352,12 +365,16 @@ read_procs() {  # <names-scratch-file> [pid]
   READ_TOOK=$((READ_AT - before))
   [ "$READ_TOOK" -ge 0 ] || READ_TOOK=0
   [ "$READ_TOOK" -le "$READ_TOOK_MAX_SECS" ] || READ_TOOK=$READ_TOOK_MAX_SECS
+  [ -n "$table" ] || return 1
+  if ! reset_drops "${2:-}" <<< "$table"; then
+    state_ok=0
+    return 1
+  fi
   if [ -n "${2:-}" ]; then
     ps -ww -o "pid=,$(comm_field)=" -p "$2" > "$1" 2>/dev/null || names=/dev/null
   else
     ps -ww "$sel" "pid=,$(comm_field)=" > "$1" 2>/dev/null || names=/dev/null
   fi
-  [ -n "$table" ] || return 1
   printf '%s\n' "$table" | awk -v names="$names" '
     function secs(e,   d, n, p, t, i) {
       d = 0
@@ -661,13 +678,6 @@ stop_at=0
 : > "$WORK/seen"
 : > "$WORK/sustained"
 : > "$WORK/stop-due"
-reset_drops() {
-  [ -s "$SEEN" ] || return 0
-  awk -F'\t' -v lim="$proc_rss_mb" -v pid="${2:-}" '
-    FILENAME == ARGV[1] { if ((pid == "" || $1 == pid) && $5 / 1024 < lim) drop[$1] = 1; next }
-    !($1 in drop)' "$1" "$SEEN" > "$WORK/remaining" &&
-    mv -f "$WORK/remaining" "$SEEN"
-}
 if [ "$procs_ok" = 1 ]; then
   awk -F'\t' -v now="$now" -v lim="$proc_rss_mb" -v sus="$proc_sustained_secs" -v gap="$WINDOW_GAP_SECS" -v slack="$START_SLACK_SECS" \
       -v took="$read_took" -v stopat="$stop_at" -v seen="$SEEN" -v sout="$WORK/seen" -v susout="$WORK/sustained" -v dueout="$WORK/stop-due" '
@@ -685,8 +695,6 @@ if [ "$procs_ok" = 1 ]; then
     }' "$WORK/procs"
   cp "$WORK/seen" "$WORK/seen-now" 2>/dev/null || : > "$WORK/seen-now"
   mv -f "$WORK/seen" "$SEEN" 2>/dev/null || { echo "memory-guard: cannot write $SEEN" >&2; state_ok=0; }
-elif [ -s "$WORK/procs" ]; then
-  reset_drops "$WORK/procs" || state_ok=0
 fi
 
 watched=0
@@ -761,13 +769,6 @@ recheck() {
   IFS=$'\t' read -r r_uid r_rss r_etime r_comm r_args <<EOF
 $row
 EOF
-  # Preserve other windows and the original sample used for this pass's report.
-  if [ $((r_rss / 1024)) -lt "$proc_rss_mb" ]; then
-    if ! reset_drops "$WORK/recheck" "$1"; then
-      state_ok=0
-      return 2
-    fi
-  fi
   [ "$rc" = 0 ] && [ "$r_comm" != "?" ] || return 2
   start=$((READ_AT - r_etime))
   d=$((start - $2)); [ "$d" -ge 0 ] || d=$((0 - d))

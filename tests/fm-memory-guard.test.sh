@@ -49,6 +49,20 @@ ln -s "$OUT_ROOT/claude-code" "$OUT_ROOT/pkg2"
 cat > "$FAKE/ps" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_FAKE_PS_LOG"
+# Simulate a watchdog cutoff while the guard waits for executable names.
+case "$*" in
+  *comm=*'-p '*) phase=strict ;;
+  *comm=*) phase=sample ;;
+  *) phase= ;;
+esac
+if [ -n "$phase" ] && [ -e "$FM_FAKE_PS_DIR/cut-$phase" ]; then
+  case "$(command -p ps -o args= -p "$PPID")" in
+    *"/fm-memory-guard.sh check")
+      cp "$FM_HOME/state/memory-guard-seen.tsv" "$FM_FAKE_PS_DIR/at-cut"
+      kill -KILL "$PPID" ;;
+  esac
+  exit 1
+fi
 case "$*" in
   *stat=*)
     [ ! -e "$FM_FAKE_PS_DIR/fail-stat" ] || exit 1
@@ -942,6 +956,30 @@ test_drop_without_names() {
   pass "confirmed RSS drops survive failed executable-name reads"
 }
 
+test_interrupted_names() {
+  local phase
+  for phase in sample strict; do
+    stop_window
+    stop_sample 100 430
+    if [ "$phase" = strict ]; then
+      cp "$H/ps/table" "$H/ps/strict"
+      stop_sample 9000 430
+    fi
+    : > "$H/ps/cut-$phase"
+    TMPDIR="$H" guard $((NOW0 + 429))
+    assert_equals 137 "$RC" "guard interrupted during $phase name lookup"
+    assert_absent "$H/state/memory-guard-stops.tsv" "interrupted lookup prevents TERM"
+    rm -f "$H/ps/cut-$phase"
+    stop_sample 9000 431
+    cp "$H/ps/table" "$H/ps/strict"
+    guard $((NOW0 + 430))
+    assert_absent "$H/state/memory-guard-stops.tsv" "rebound after $phase must not signal: $OUT"
+    assert_equals "" "$(cat "$H/ps/at-cut")" "window cleared before $phase name lookup"
+    assert_contains "$(summary)" "status=watch" "rebound starts a fresh window"
+  done
+  pass "RSS drops survive interruption during executable lookup"
+}
+
 test_drop_without_age() {
   local phase
   for phase in table strict after; do
@@ -1313,7 +1351,7 @@ fm_test_run \
   test_slow_process_read_keeps_the_window \
   test_stop_scratch_does_not_signal_a_changed_process \
   test_stop_scratch_spares_live_agents_and_operator_apps \
-  test_recheck_drop test_drop_without_names test_drop_without_age test_missing_candidate_name \
+  test_recheck_drop test_drop_without_names test_interrupted_names test_drop_without_age test_missing_candidate_name \
   test_unreadable_executable test_reused_window test_unreadable_stop \
   test_stop_scratch_stops_only_real_scratch \
   test_stop_scratch_escalates_to_kill \
