@@ -514,45 +514,83 @@ def write_snapshot_atomic(snap_path: str, snap: dict) -> None:
                 pass
 
 
+def read_fresh_repo(snapshot_file: str, db_real: str, candidates, git_layout,
+                    expected_schema_ver: int, expected_user_ver: int, ttl: float):
+    now = time.time()
+    snap = load_cached_snapshot(snapshot_file, db_real, expected_schema_ver, expected_user_ver)
+    if snap is None or not is_fresh(snap.get("repos_captured_at"), ttl, now):
+        return None
+    repo_id = resolve_repo_id(snap["repos"], candidates, git_layout)
+    if not repo_id:
+        try:
+            with closing(connect_ro(db_real)) as confirm_db:
+                repo_id = resolve_repo_id(snap["repos"], candidates, git_layout, confirm_db)
+        except (sqlite3.Error, OSError, ValueError):
+            return None
+    entry = snap["repo_snapshots"].get(repo_id) if repo_id else None
+    if not isinstance(entry, dict) or not is_fresh(entry.get("captured_at"), ttl, now) or not isinstance(entry.get("runs"), list):
+        return None
+    validate_repo_runs(entry["runs"])
+    return snap["repos"], repo_id, entry["runs"], now
+
+
+# Seconds this process may still spend waiting for the snapshot lock, across
+# every repository it reads. Other homes share the lock, so a slow holder must
+# not use up the caller's own time limit.
+_lock_wait_left = 1.0
+
+
+def acquire_snapshot_lock(snapshot_file: str):
+    global _lock_wait_left
+    if not snapshot_file:
+        return None
+    try:
+        parent = os.path.dirname(snapshot_file)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        lock_fh = _open_private_lock(f"{snapshot_file}.lock")
+    except OSError:
+        return None
+    while True:
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock_fh
+        except BlockingIOError:
+            if _lock_wait_left <= 0:
+                break
+        except OSError:
+            break
+        time.sleep(0.05)
+        _lock_wait_left -= 0.05
+    lock_fh.close()
+    return None
+
+
 def load_or_capture_repo(wt: str, snapshot_file: str, db_real: str,
                          expected_schema_ver: int, expected_user_ver: int, ttl: float):
+    """Serve a fresh cached repository without the lock, else capture it.
+
+    Only the lock holder writes the snapshot; a reader that cannot get the lock
+    in time reads the database directly and leaves the snapshot alone.
+    """
     git_layout = resolve_git_layout(wt)
     candidates = get_worktree_candidates(wt, git_layout)
-    repos = None
-    repo_id = None
-    repo_runs = None
-    lock_fh = None
+    cache_args = (snapshot_file, db_real, candidates, git_layout, expected_schema_ver, expected_user_ver, ttl)
+    cached = read_fresh_repo(*cache_args)
+    if cached is not None:
+        return cached
+    lock_fh = acquire_snapshot_lock(snapshot_file)
     try:
-        if snapshot_file:
-            try:
-                parent = os.path.dirname(snapshot_file)
-                if parent:
-                    os.makedirs(parent, exist_ok=True)
-                lock_fh = _open_private_lock(f"{snapshot_file}.lock")
-                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-            except OSError:
-                if lock_fh is not None:
-                    lock_fh.close()
-                    lock_fh = None
+        if lock_fh is not None:
+            cached = read_fresh_repo(*cache_args)
+            if cached is not None:
+                return cached
+        repos, repo_id, repo_runs = capture_repo_from_sqlite(db_real, expected_user_ver, candidates, git_layout)
         now = time.time()
-        snap = load_cached_snapshot(snapshot_file, db_real, expected_schema_ver, expected_user_ver)
-        if snap is not None and is_fresh(snap.get("repos_captured_at"), ttl, now):
-            cached_id = resolve_repo_id(snap["repos"], candidates, git_layout)
-            if not cached_id:
-                try:
-                    with closing(connect_ro(db_real)) as confirm_db:
-                        cached_id = resolve_repo_id(snap["repos"], candidates, git_layout, confirm_db)
-                except (sqlite3.Error, OSError, ValueError):
-                    cached_id = None
-            entry = snap["repo_snapshots"].get(cached_id) if cached_id else None
-            if isinstance(entry, dict) and is_fresh(entry.get("captured_at"), ttl, now) and isinstance(entry.get("runs"), list):
-                repos, repo_id, repo_runs = snap["repos"], cached_id, entry["runs"]
-        if repo_runs is None:
-            repos, repo_id, repo_runs = capture_repo_from_sqlite(db_real, expected_user_ver, candidates, git_layout)
-            if not repo_id:
-                return None, None, None, now
-            validate_repo_runs(repo_runs)
-            now = time.time()
+        if not repo_id:
+            return None, None, None, now
+        validate_repo_runs(repo_runs)
+        if lock_fh is not None:
             snap = load_cached_snapshot(snapshot_file, db_real, expected_schema_ver, expected_user_ver)
             kept = {}
             if snap is not None:
@@ -568,15 +606,10 @@ def load_or_capture_repo(wt: str, snapshot_file: str, db_real: str,
                 "repos": repos,
                 "repo_snapshots": kept,
             })
+        return repos, repo_id, repo_runs, now
     finally:
         if lock_fh is not None:
-            try:
-                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
-            except OSError:
-                pass
             lock_fh.close()
-    validate_repo_runs(repo_runs)
-    return repos, repo_id, repo_runs, now
 
 
 def clean_scalar(val: str) -> str:

@@ -152,6 +152,21 @@ test_waiting_worker_is_not_paused_and_decision_survives() {
   pass "a worker waiting on a captain decision is never paused"
 }
 
+test_late_steer_ack_keeps_finished_scout_ineligible() {
+  local home
+  home=$(make_home late-ack)
+  fm_write_meta "$home/state/scout.meta" "kind=scout" "spawn_gen=s900.1" "backend=tmux" "harness=claude"
+  printf 'scout 9\n' >> "$home/prios"
+  add_worker "$home" active 100 1
+  printf '%s\n' 'blocked [key=unread-steer-001]: unread steer 001.msg: review release' \
+    'done: report filed' 'resolved [key=unread-steer-001]: unread steer 001.msg acknowledged' > "$home/state/scout.status"
+  sustained_pass "$home" late-ack 1000 >/dev/null || fail "sustained load check failed"
+  assert_equals "control active interrupt" "$(cat "$TMP_ROOT/late-ack.log")" "late acknowledgement made a finished scout interruptible"
+  assert_absent "$home/state/load-relief/paused/scout" "a finished scout acquired a pause record"
+  assert_not_contains "$(cat "$home/state/scout.status")" 'paused' "load relief paused a finished scout"
+  pass "a late steer acknowledgement keeps a finished scout out of load relief"
+}
+
 test_finished_pause_record_dropped_without_steer() {
   local home
   home=$(make_home gone)
@@ -816,6 +831,7 @@ test_priority_tie_pauses_newest_dispatch
 test_unprioritized_pauses_first_and_absent_never
 test_pr_ready_lane_is_not_paused
 test_waiting_worker_is_not_paused_and_decision_survives
+test_late_steer_ack_keeps_finished_scout_ineligible
 test_finished_pause_record_dropped_without_steer
 test_tab_separated_max_load1_sets_ceiling
 test_resume_waits_below_hysteresis_and_staggers

@@ -7212,6 +7212,253 @@ EOF
   pass "read-only SQLite status snapshot serves a multi-crew sweep with zero CLI calls and zero DB writes"
 }
 
+# A fleet snapshot reuses a task's recent observation only while its no-mistakes
+# run is unchanged: new activity text alone keeps the reuse, and a run that ends
+# without any new status line is reported by the very next pass.
+test_fleet_snapshot_reuse_follows_the_run() {
+  local d=$TMP_ROOT/snap-run-reuse head_a head_b first again ended
+  reset_fakes
+  mkdir -p "$d/home/state" "$d/home/data" "$d/home/config" "$d/home/projects"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$d/home/data/backlog.md"
+  make_repo_on_branch "$d/wt" fm/ship-a
+  make_repo_on_branch "$d/wt-b" fm/ship-b
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/home/state/run-reuse.meta" "window=fm:fm-run-reuse" "worktree=$d/wt" "kind=ship" "branch=fm/ship-a"
+  printf 'working [at=1700000000]: validating\n' > "$d/home/state/run-reuse.status"
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  head_a=$(git -C "$d/wt" rev-parse HEAD)
+  head_b=$(git -C "$d/wt-b" rev-parse HEAD)
+  init_full_nm_sqlite "$NM_HOME/state.sqlite" "$d/wt" "$head_a" "$head_b"
+  run_reuse_snapshot() {
+    PATH="$d/fakebin:$PATH" FM_HOME="$d/home" FM_NM_SNAPSHOT_TTL=1 FM_SNAPSHOT_REUSE_SECS=600 \
+      FM_SNAPSHOT_REUSE_MAX_SECS=600 "$ROOT/bin/fm-fleet-snapshot.sh" --json \
+      | jq -c '.tasks[0].current_state | [.state, .observed_at]'
+  }
+  run_reuse_sql() {
+    python3 -c 'import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$NM_HOME/state.sqlite" "$1"
+  }
+  first=$(run_reuse_snapshot)
+  assert_contains "$first" '"parked"' "the first pass did not report the parked run"
+  run_reuse_sql "UPDATE step_results SET last_activity = 'reading another file'"
+  sleep 2
+  again=$(run_reuse_snapshot)
+  [ "$again" = "$first" ] || fail "an unchanged run was observed again: $first -> $again"
+  run_reuse_sql "UPDATE runs SET status = 'failed' WHERE branch = 'fm/ship-a'"
+  sleep 2
+  ended=$(run_reuse_snapshot)
+  assert_contains "$ended" '"failed"' "a run that ended without a status line was still reported from the older observation"
+  git -C "$d/wt" commit -q --allow-empty -m "advance past failed run" || fail "could not advance ship HEAD"
+  case "$(run_reuse_snapshot)" in
+    *'"failed"'*|'') fail "the failed run survived a change of HEAD" ;;
+  esac
+  git -C "$d/wt" checkout -q -b fm/moved "$head_a" || fail "could not change the actual branch"
+  run_reuse_sql "UPDATE runs SET branch = 'fm/moved' WHERE branch = 'fm/ship-a'"
+  sleep 2
+  assert_contains "$(run_reuse_snapshot)" '"failed"' "the actual branch's failed run was not read"
+  run_reuse_sql "UPDATE runs SET status = 'running' WHERE branch = 'fm/moved'"
+  sleep 2
+  assert_contains "$(run_reuse_snapshot)" '"parked"' "a batch for the recorded branch hid the actual branch's new verdict"
+  pass "a fleet snapshot reuses an observation only while the task's no-mistakes run is unchanged"
+}
+
+# A pass whose run batch has outlived FM_NM_SNAPSHOT_TTL by the time a task
+# reaches its lookup must not match an older verdict through that batch: here
+# the pane listing between the batch capture and the lookup is slow, and the run
+# fails meanwhile without any new status line. The lookup rejects the expired
+# batch, so the task is read live and reports the failed run.
+test_fleet_snapshot_reuse_rejects_an_expired_run_batch() {
+  local d=$TMP_ROOT/snap-run-expired head_a head_b first later again
+  reset_fakes
+  mkdir -p "$d/home/state" "$d/home/data" "$d/home/config" "$d/home/projects"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$d/home/data/backlog.md"
+  make_repo_on_branch "$d/wt" fm/ship-a
+  make_repo_on_branch "$d/wt-b" fm/ship-b
+  make_fakebin "$d" >/dev/null
+  mv "$d/fakebin/tmux" "$d/fakebin/tmux.real"
+  cat > "$d/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = list-panes ] && [ -e "$FM_TEST_SLOW_PANES" ] && [ ! -e "$FM_TEST_SLOW_PANES.done" ]; then
+  : > "$FM_TEST_SLOW_PANES.done"
+  python3 -c 'import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db: db.execute("UPDATE runs SET status = '"'"'failed'"'"' WHERE branch = '"'"'fm/ship-a'"'"'")' \
+    "$NM_HOME/state.sqlite"
+  sleep 3 </dev/null >/dev/null 2>&1
+fi
+exec "${0%/*}/tmux.real" "$@"
+SH
+  chmod +x "$d/fakebin/tmux"
+  fm_write_meta "$d/home/state/run-expired.meta" "window=fm:fm-run-expired" "worktree=$d/wt" "kind=ship" "branch=fm/ship-a"
+  printf 'working [at=1700000000]: validating\n' > "$d/home/state/run-expired.status"
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  head_a=$(git -C "$d/wt" rev-parse HEAD)
+  head_b=$(git -C "$d/wt-b" rev-parse HEAD)
+  init_full_nm_sqlite "$NM_HOME/state.sqlite" "$d/wt" "$head_a" "$head_b"
+  run_expired_snapshot() {
+    PATH="$d/fakebin:$PATH" FM_HOME="$d/home" FM_NM_SNAPSHOT_TTL=1 FM_SNAPSHOT_REUSE_SECS=600 \
+      FM_SNAPSHOT_REUSE_MAX_SECS=600 FM_SNAPSHOT_ENDPOINT_TIMEOUT=6 FM_TEST_SLOW_PANES="$d/slow-panes" \
+      "$ROOT/bin/fm-fleet-snapshot.sh" --json \
+      | jq -c '.tasks[0].current_state | [.state, .observed_at]'
+  }
+  first=$(run_expired_snapshot)
+  assert_contains "$first" '"parked"' "the first pass did not report the parked run"
+  [ -s "$d/home/state/.fleet-observation-cache/run-expired.obs" ] || fail "the first pass kept no observation to reuse"
+  sleep 2
+  : > "$d/slow-panes"
+  later=$(run_expired_snapshot)
+  [ -e "$d/slow-panes.done" ] || fail "the slow pane listing never ran between the batch and the lookup"
+  assert_contains "$later" '"failed"' "a lookup after its run batch expired served the older verdict: $first -> $later"
+  # The live verdict must not be stored under the expired batch's key: that key
+  # names the parked run, so a later pass whose fresh batch repeats the parked
+  # run would match it and be served the failed verdict.
+  if [ -e "$d/home/state/.fleet-observation-cache/run-expired.obs" ] \
+    && grep -q '"failed"' "$d/home/state/.fleet-observation-cache/run-expired.obs"; then
+    fail "the live read through an expired run batch was stored under that batch's key"
+  fi
+  python3 -c 'import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db: db.execute("UPDATE runs SET status = '"'"'running'"'"' WHERE branch = '"'"'fm/ship-a'"'"'")' \
+    "$NM_HOME/state.sqlite" || fail "could not restore the parked run"
+  sleep 2
+  again=$(run_expired_snapshot)
+  assert_contains "$again" '"parked"' "a fresh batch for the parked run was served the verdict read through an expired batch: $later -> $again"
+  pass "a lookup whose run batch expired reads the task live instead of matching an older verdict"
+}
+
+# Every home of one account reading one no-mistakes daemon shares its status
+# snapshot (bin/fm-nm-run-lib.sh): a crew read in a second home reuses the
+# first home's capture instead of reading the database again, another daemon's
+# database gets its own partition, and an unusable host directory falls back to
+# the per-home copy.
+test_status_snapshot_shared_across_homes_on_one_host() {
+  local d=$TMP_ROOT/snap-host head_a head_b out_1 out_2 cap_1 cap_2 out_3 shared other holder start elapsed out_held out_fresh
+  reset_fakes
+  mkdir -p "$d/home-1/state" "$d/home-2/state"
+  make_repo_on_branch "$d/wt" fm/ship-a
+  make_repo_on_branch "$d/wt-b" fm/ship-b
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/home-1/state/snap-sweep.meta" "window=fm:fm-snap-sweep" "worktree=$d/wt" "kind=ship"
+  fm_write_meta "$d/home-2/state/snap-sweep.meta" "window=fm:fm-snap-sweep" "worktree=$d/wt" "kind=ship"
+  printf 'working [at=1700000000]: validating\n' > "$d/home-1/state/snap-sweep.status"
+  printf 'working [at=1700000000]: validating\n' > "$d/home-2/state/snap-sweep.status"
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  head_a=$(git -C "$d/wt" rev-parse HEAD)
+  head_b=$(git -C "$d/wt-b" rev-parse HEAD)
+  init_full_nm_sqlite "$NM_HOME/state.sqlite" "$d/wt" "$head_a" "$head_b"
+  cat > "$d/fakebin/no-mistakes" <<'EOF'
+#!/usr/bin/env bash
+echo "unexpected-cli-call: $*" >> "${FM_NM_CLI_LOG}"
+exit 99
+EOF
+  chmod +x "$d/fakebin/no-mistakes"
+  export FM_NM_CLI_LOG="$d/nm-cli.log"
+  FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=120 XDG_STATE_HOME="$d/xdg"
+  export FM_NM_SNAPSHOT_TTL FM_CREW_STATE_NM_TIMEOUT XDG_STATE_HOME
+  unset FM_HOST_CACHE
+  local repo_cap='import json,sys; print(json.load(open(sys.argv[1]))["repo_snapshots"][sys.argv[2]]["captured_at"])'
+
+  out_1=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
+  shared=$(ls "$d/xdg/firstmate/host-cache"/nm-status-snapshot.*.json 2>/dev/null)
+  [ "$(printf '%s\n' "$shared" | grep -c .)" = 1 ] || fail "the status snapshot was not written to one host-wide partition: $shared"
+  [ ! -e "$d/home-1/state/.nm-status-snapshot.json" ] || fail "a home kept its own status snapshot beside the host-wide one"
+  cap_1=$(python3 -c "$repo_cap" "$shared" repo-1)
+  out_2=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-2/state" "$CREW_STATE" snap-sweep)
+  cap_2=$(python3 -c "$repo_cap" "$shared" repo-1)
+  [ "$cap_1" = "$cap_2" ] || fail "a second home recaptured the host-wide status snapshot instead of reusing it"
+  [ ! -e "$d/home-2/state/.nm-status-snapshot.json" ] || fail "the second home wrote its own status snapshot"
+  [ ! -e "$d/nm-cli.log" ] || fail "a home fell back to the no-mistakes CLI while the host-wide snapshot was usable"
+  assert_contains "$out_2" 'state: parked' "the second home reads the shared capture's parked run"
+  assert_contains "$out_1" 'run: 01M7SNAPSHOTA0000000000001' "the first home attributes the run"
+  assert_contains "$out_2" 'run: 01M7SNAPSHOTA0000000000001' "the second home attributes the same run from the shared capture"
+
+  mkdir -p "$d/nm-home-2"
+  cp "$NM_HOME/state.sqlite" "$d/nm-home-2/state.sqlite"
+  NM_HOME="$d/nm-home-2" PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-2/state" "$CREW_STATE" snap-sweep >/dev/null
+  other=$(find "$d/xdg/firstmate/host-cache" -name 'nm-status-snapshot.*.json' ! -path "$shared")
+  [ "$(printf '%s\n' "$other" | grep -c .)" = 1 ] || fail "another daemon's database did not get its own host-wide partition"
+  [ "$(python3 -c "$repo_cap" "$shared" repo-1)" = "$cap_1" ] || fail "another daemon's read overwrote the first daemon's partition"
+
+  # A batched pass over one database uses the same partition, and a batch over
+  # two databases, which no single partition covers, uses the per-home copy.
+  batch_preload() {  # <home> <out-dir> <second line's database>
+    printf 'a\t%s\tfm/ship-a\t%s\t50\nb\t%s\tfm/ship-b\t%s\t50\n' \
+      "$d/wt" "$NM_HOME/state.sqlite" "$d/wt" "$3" \
+      | bash -c '. "$1/bin/fm-nm-run-lib.sh"; fm_nm_snapshot_preload_batch 60 "$2" "$3"' _ "$ROOT" "$1/state" "$2"
+    [ -f "$2/a.ok" ] && [ -f "$2/b.ok" ] || fail "the batched status read did not complete"
+  }
+  mkdir -p "$d/home-3/state" "$d/home-4/state"
+  batch_preload "$d/home-3" "$d/batch-one" "$NM_HOME/state.sqlite"
+  [ ! -e "$d/home-3/state/.nm-status-snapshot.json" ] || fail "a batched read of one database kept a per-home snapshot"
+  [ "$(python3 -c "$repo_cap" "$shared" repo-1)" = "$cap_1" ] || fail "a batched read recaptured the host-wide status snapshot"
+  batch_preload "$d/home-4" "$d/batch-two" "$d/nm-home-2/state.sqlite"
+  [ -f "$d/home-4/state/.nm-status-snapshot.json" ] || fail "a batched read of two databases did not use the per-home snapshot"
+
+  # Another home's slow capture holds the shared lock. A read whose repository
+  # is cached and fresh is served without the lock, and a read that needs a new
+  # capture reads the database directly, leaving the shared copy untouched,
+  # instead of waiting on the holder until its own time limit.
+  cp "$shared" "$d/before-lock.json" || fail "could not preserve the shared capture"
+  python3 - "$NM_HOME/state.sqlite" <<'PY' || fail "could not change the database verdict"
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE runs SET status = 'failed' WHERE branch = 'fm/ship-a'")
+PY
+  perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; sleep 90' \
+    "$shared.lock" </dev/null >/dev/null 2>&1 &
+  holder=$!
+  sleep 1
+  start=$(date +%s)
+  out_fresh=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
+  sleep 2
+  out_held=$(PATH="$d/fakebin:$PATH" FM_NM_SNAPSHOT_TTL=1 FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
+  elapsed=$(( $(date +%s) - start ))
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  [ "$elapsed" -lt 30 ] || fail "a read waited ${elapsed}s on another home's hold of the shared snapshot lock"
+  assert_contains "$out_fresh" 'state: parked' "a fresh shared capture was not served while another home held the lock"
+  assert_contains "$out_held" 'state: failed' "an expired read under another home's lock missed the new database verdict"
+  [ ! -e "$d/nm-cli.log" ] || fail "a read under another home's lock fell back to the no-mistakes CLI"
+  cmp "$d/before-lock.json" "$shared" || fail "a read without the lock rewrote the shared snapshot"
+
+  printf 'not a directory\n' > "$d/xdg-file"
+  XDG_STATE_HOME="$d/xdg-file"
+  out_3=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/home-1/state" "$CREW_STATE" snap-sweep)
+  [ -f "$d/home-1/state/.nm-status-snapshot.json" ] || fail "an unusable host cache did not fall back to the per-home snapshot"
+  assert_contains "$out_3" 'state: failed' "the per-home fallback missed the new database verdict"
+  unset FM_NM_SNAPSHOT_TTL FM_CREW_STATE_NM_TIMEOUT FM_NM_CLI_LOG XDG_STATE_HOME
+  export FM_HOST_CACHE=off
+  pass "one host-wide status snapshot serves every home without waiting on another home's capture, with a per-home fallback"
+}
+
+# A scout's read has no no-mistakes run to look up, so it never asks the home's
+# no-mistakes home resolver for a state database.
+test_scout_read_never_runs_the_nm_home_resolver() {
+  local d=$TMP_ROOT/scout-resolver
+  reset_fakes
+  unset NM_HOME
+  mkdir -p "$d/home/state" "$d/home/config"
+  make_repo_on_branch "$d/wt" fm/scout-a
+  make_fakebin "$d" >/dev/null
+  cat > "$d/resolver" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "${0%/*}/resolver.log"
+EOF
+  chmod +x "$d/resolver"
+  printf '%s\n' "$d/resolver" > "$d/home/config/nm-home-resolver"
+  fm_write_meta "$d/home/state/scout-r.meta" "window=fm:fm-scout-r" "worktree=$d/wt" "kind=scout" "branch=fm/scout-a"
+  printf 'working [at=1700000000]: reading\n' > "$d/home/state/scout-r.status"
+  PATH="$d/fakebin:$PATH" FM_HOME="$d/home" FM_STATE_OVERRIDE="$d/home/state" "$CREW_STATE" scout-r >/dev/null
+  [ ! -e "$d/resolver.log" ] || fail "a scout read ran the no-mistakes home resolver: $(cat "$d/resolver.log")"
+  NM_HOME="$TMP_ROOT/no-mistakes-unused"
+  export NM_HOME
+  pass "a scout read never runs the no-mistakes home resolver"
+}
+
 test_status_snapshot_preserves_parked_question_and_wait() {
   local d=$TMP_ROOT/snap-question head out before after since layout read_kind min_wait max_wait elapsed
   reset_fakes
@@ -7517,7 +7764,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute("UPDATE step_results SET status = 'running', findings_json = '', last_activity_at = ?, last_activity = 'agent working' "
                "WHERE run_id = '01M7SNAPSHOTA0000000000001' AND step_name = 'review'", (int(time.time()) - 240,))
 PY
-  snap_status() {  # <snapshot_file>
+  snap_status() {  # <state_dir>
     (
       NM_HOME=$nm_home FM_NM_SNAPSHOT_TTL=0
       # shellcheck source=/dev/null
@@ -7527,14 +7774,14 @@ PY
     )
   }
   local out
-  out=$(snap_status "$d/snap1.json") || fail "snapshot read failed with default quiet warning"
+  out=$(snap_status "$d/snap1") || fail "snapshot read failed with default quiet warning"
   assert_contains "$out" '"agent working"' "step silent 4m is not quiet under the 10m default"
   case "$out" in *'quiet: agent working'*) fail "snapshot marked a 4m-silent step quiet under the 10m default" ;; esac
   printf '# comment\nstep_quiet_warning: "3m"\n' > "$nm_home/config.yaml"
-  out=$(snap_status "$d/snap2.json") || fail "snapshot read failed with 3m quiet warning"
+  out=$(snap_status "$d/snap2") || fail "snapshot read failed with 3m quiet warning"
   assert_contains "$out" '"quiet: agent working"' "step silent 4m is quiet under a configured 3m warning"
   printf 'step_quiet_warning: "soon"\n' > "$nm_home/config.yaml"
-  if snap_status "$d/snap3.json" >/dev/null; then
+  if snap_status "$d/snap3" >/dev/null; then
     fail "unparseable step_quiet_warning did not fall back to the CLI"
   fi
   pass "snapshot quiet marking follows no-mistakes' step_quiet_warning"
@@ -7999,7 +8246,7 @@ EOF
     . "$1/bin/fm-nm-run-lib.sh"
     fm_nm_snapshot_load_worktree "$2" fm/ship-a 10 50 "$3" || exit 1
     printf "%s\n" "$NM_SNAPSHOT_SELECTED_ID"
-  ' _ "$ROOT" "$linked_wt/nested/sub" "$d/state/.nm-status-snapshot.json") \
+  ' _ "$ROOT" "$linked_wt/nested/sub" "$d/state") \
     || fail "snapshot loader failed from nested subdirectory of linked worktree"
   assert_equals "01M7SNAPSHOTA0000000000001" "$out" "nested subdirectory resolves linked worktree repo"
 
@@ -8259,6 +8506,10 @@ test_live_ledger_row_after_selection_reports_unknown
 test_unverifiable_run_selection_reports_unknown
 test_legacy_conflicting_run_records_report_unknown
 test_status_snapshot_readonly_and_shared_across_sweep
+test_fleet_snapshot_reuse_follows_the_run
+test_fleet_snapshot_reuse_rejects_an_expired_run_batch
+test_status_snapshot_shared_across_homes_on_one_host
+test_scout_read_never_runs_the_nm_home_resolver
 test_status_snapshot_preserves_parked_question_and_wait
 test_status_snapshot_schema_version_guard_falls_back_to_daemon
 test_status_snapshot_read_failure_falls_back_to_daemon

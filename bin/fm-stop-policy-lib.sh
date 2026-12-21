@@ -72,9 +72,9 @@ fm_stop_policy_parked() { # <state> <home> <script-dir>
       # shellcheck source=bin/fm-classify-lib.sh
       . "$script_dir/fm-classify-lib.sh"
     fi
-    line=$(last_status_line "${meta%.meta}.status")
+    line=$(_fm_latest_status_event "${meta%.meta}.status" worker)
     status_is_paused_or_captain_held "$line" || return 1
-    line=$(status_current_line "${meta%.meta}.status" '') || return 1
+    line=$(status_current_line "${meta%.meta}.status" '' worker) || return 1
     status_is_paused_or_captain_held "$line" || return 1
   done
   if [ "$seen" -eq 0 ]; then

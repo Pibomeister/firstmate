@@ -1799,6 +1799,88 @@ fm_backend_agent_alive() {  # <backend> <target>
   esac
 }
 
+fm_backend_windowless_tmux_record() (
+  local meta=$1 id=$2 be keys='^terminal=' shape rc=0
+  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
+  case "$(grep -c '^window=' "$meta"):$(fm_meta_get "$meta" window)" in
+    0:|1:) ;;
+    *) return 1 ;;
+  esac
+  case "$(grep -c '^backend=' "$meta"):$(fm_meta_get "$meta" backend)" in
+    0:|1:tmux) ;;
+    *) return 1 ;;
+  esac
+  case "$(grep -c '^spawn_gen=' "$meta"):$(fm_meta_get "$meta" spawn_gen)" in
+    0:|1:legacy-?*) ;;
+    *) return 1 ;;
+  esac
+  for be in $FM_BACKEND_KNOWN; do
+    keys="$keys|^${be}_"
+  done
+  LC_ALL=C grep -Eq "$keys" "$meta" || rc=$?
+  [ "$rc" = 1 ] || return 1
+  shape=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-endpoint-shape.XXXXXX") || return 1
+  rc=0
+  awk '!/^window=/' "$meta" > "$shape" && printf 'window=leftover:fm-%s\n' "$id" >> "$shape" &&
+    fm_backend_validate_task_endpoint "$shape" "$id" 2>/dev/null || rc=1
+  rm -f "$shape"
+  return "$rc"
+)
+
+# fm_backend_endpoint_liveness: read-only three-state endpoint liveness for
+# concurrency-cap accounting:
+#   live    - the backend proved the recorded endpoint is live.
+#   dead    - the backend proved the recorded endpoint is dead or missing.
+#   unknown - liveness could not be read (backend error, unreadable/ambiguous
+#             state, missing CLI, or an adapter that cannot distinguish absence
+#             from a read error).
+# Callers that enforce a concurrency cap count `live` and `unknown` (fail-safe)
+# and exclude only `dead`. Never starts a server or modifies runtime state.
+fm_backend_endpoint_liveness() {
+  local backend=${1:-} target=${2:-} expected_label=${3:-}
+  [ -n "$backend" ] && [ -n "$target" ] || { printf 'unknown'; return 0; }
+  fm_backend_source "$backend" >/dev/null 2>&1 || { printf 'unknown'; return 0; }
+  case "$backend" in
+    tmux|herdr|rex|t3code|tern|hc|orca)
+      local verdict recorded meta=${4:-}
+      case "$backend" in
+        tmux) verdict=$(fm_backend_tmux_record_state "$meta" "$target" 2>/dev/null) || verdict=unknown ;;
+        orca) verdict=$(fm_backend_orca_agent_state "$target" 2>/dev/null) ;;
+        *) verdict=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null) ;;
+      esac
+      case "$backend:$verdict" in
+        rex:alive|rex:dead|rex:missing)
+          if ! recorded=$(fm_backend_meta_exact_value "$meta" rex_server) ||
+             [ "$recorded" != "$(fm_backend_rex_server_endpoint --autostart=false)" ]; then
+            verdict=unknown
+          fi
+          ;;
+      esac
+      case "$verdict" in
+        alive) printf 'live' ;;
+        dead|missing) printf 'dead' ;;
+        *) printf 'unknown' ;;
+      esac
+      ;;
+    zellij|cmux|paseo)
+      local rc=0
+      if [ "$backend" = cmux ]; then
+        fm_backend_cmux_target_ready "$target" "$expected_label" --all-windows >/dev/null 2>&1 || rc=$?
+      else
+        fm_backend_target_exists "$backend" "$target" "$expected_label" >/dev/null 2>&1 || rc=$?
+      fi
+      case "$rc" in
+        0) printf 'live' ;;
+        1) printf 'dead' ;;
+        *) printf 'unknown' ;;
+      esac
+      ;;
+    *)
+      printf 'unknown'
+      ;;
+  esac
+}
+
 # --- native event push (backend-extensible) ---------------------------------
 #
 # The watcher's event-wait splice (bin/fm-watch.sh) is backend-agnostic: it asks
