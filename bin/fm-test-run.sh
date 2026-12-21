@@ -562,6 +562,7 @@ family_for_basename_var() {
     fm-rsi-conflicts.test.sh|fm-rsi-instrument.test.sh|fm-rsi-measure.test.sh|\
     fm-task-records.test.sh|\
     fm-merge-gate.test.sh|fm-merge-review.test.sh|fm-review-diff.test.sh|fm-self-land.test.sh|fm-teardown.test.sh|\
+    fm-teardown-retire.test.sh|\
     fm-closeout.test.sh|fm-task-reap.test.sh|\
     fm-salvage.test.sh|\
     fm-x-mode.test.sh)
@@ -1198,6 +1199,7 @@ tests/fm-task-inbox.test.sh 142283
 tests/fm-task-records.test.sh 599
 tests/fm-tasks-axi.test.sh 3140
 tests/fm-teardown-endpoint-safety.test.sh 59363
+tests/fm-teardown-retire.test.sh 10000
 tests/fm-teardown.test.sh 374320
 tests/fm-terminal-reap.test.sh 18332
 tests/fm-test-fixture-cleanup.test.sh 2235
