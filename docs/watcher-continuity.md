@@ -421,14 +421,16 @@ The recovery proof is owned by `clear_stale_recorded_watcher_lock` in [`bin/fm-w
 An attached arm follows verified identity-matched successors and resolves the same way when that chain ends without one.
 It does this because it holds no handle on the watcher's stdout and cannot read the reason line itself.
 
-The watchdog's managed-hold watcher (`fm-watch.sh --managed-hold`, run by `bin/fm-monitor-watchdog.sh`) never ends its cycle on a wake, so an arm attached to it would follow it forever.
-Such an arm reports main's queued work itself: while the holder is managed-hold, away mode is off, and main has pending wake rows, it prints `check: rearm-resurface` and exits zero, which is how a Claude Stop hook parked on it rewakes the primary.
+The watchdog's managed-hold watcher (`fm-watch.sh --managed-hold`, run by `bin/fm-monitor-watchdog.sh`) keeps its cycle open on a wake.
 Outside away mode, a new foreground arm can attach to the live, identity-matched managed holder even after the guard grace expires.
-An attached arm keeps checking main's queue while the beacon exists and its age stays below the stall bound.
+While away mode is off and the beacon exists below the stall bound, the attached foreground arm checks main's queue on both fresh and stale polls.
 A young lock cannot substitute for a missing or stalled beacon.
+
+Any pending main row, including one without a sequence number, triggers `check: rearm-resurface` and a zero exit so a parked Claude Stop hook can rewake the primary.
+A handling successor (`FM_WATCH_PREDECESSOR_ARM_PID` set) triggers only when the highest pending main sequence exceeds the maximum at attachment, so an unsequenced row alone cannot trigger it.
+The watchdog's own arm (`FM_WATCH_MANAGED_HOLD=1`) never reports queued work this way.
+
 Attachment and queue reporting for a `--grok-hold` watcher still require a fresh beacon.
-The watchdog's own arm (`FM_WATCH_MANAGED_HOLD=1`) never takes this branch.
-A handling successor (`FM_WATCH_PREDECESSOR_ARM_PID` set) reports only rows newer than the highest main row queued when it attached, because its predecessor already delivered those.
 
 ### Terminal-delivery ledger
 
