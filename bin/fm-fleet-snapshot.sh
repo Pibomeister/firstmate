@@ -679,8 +679,14 @@ SNAPSHOT_GIT_PRELOAD_FILE=
 crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
   local id=$1 captured_meta=${2:-} captured_status=${3:-} raw rest state source detail sep
   local js_state='' js_source='' js_detail='' js_raw=''
-  local report=''
-  if [ -f "$SNAPSHOT_TASK_DIR/$id.candidate" ]; then report=--report-no-runs; fi
+  local report='' nm_no_snapshot=${FM_CREW_STATE_NO_SNAPSHOT:-0}
+  local nm_preloaded_dir=${SNAPSHOT_NM_BATCH_DIR:-} nm_preloaded_key=$id
+  if [ -f "$SNAPSHOT_TASK_DIR/$id.candidate" ]; then
+    report=--report-no-runs
+    nm_no_snapshot=1
+    nm_preloaded_dir=''
+    nm_preloaded_key=''
+  fi
   if [ "$SNAPSHOT_CREW_STATE_LOADED" -eq 1 ]; then
     raw=$(
       FM_ROOT_OVERRIDE="$FM_ROOT" \
@@ -691,8 +697,9 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       FM_DATA_OVERRIDE="$DATA" \
       FM_PROJECTS_OVERRIDE="$PROJECTS" \
       FM_CONFIG_OVERRIDE="$CONFIG" \
-      FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
-      FM_NM_PRELOADED_KEY="$id" \
+      FM_CREW_STATE_NO_SNAPSHOT="$nm_no_snapshot" \
+      FM_NM_PRELOADED_DIR="$nm_preloaded_dir" \
+      FM_NM_PRELOADED_KEY="$nm_preloaded_key" \
       FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
       FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
       FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
@@ -709,8 +716,9 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
         FM_DATA_OVERRIDE="$DATA" \
         FM_PROJECTS_OVERRIDE="$PROJECTS" \
         FM_CONFIG_OVERRIDE="$CONFIG" \
-        FM_NM_PRELOADED_DIR="${SNAPSHOT_NM_BATCH_DIR:-}" \
-        FM_NM_PRELOADED_KEY="$id" \
+        FM_CREW_STATE_NO_SNAPSHOT="$nm_no_snapshot" \
+        FM_NM_PRELOADED_DIR="$nm_preloaded_dir" \
+        FM_NM_PRELOADED_KEY="$nm_preloaded_key" \
         FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
         FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
         FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
@@ -1050,7 +1058,7 @@ snapshot_capture_optional() {  # <source> <destination>
   [ -f "$source" ] || return 0
   cp -p -- "$source" "$destination" && return 0
   # Teardown may remove an optional observation after the existence check.
-  if [ ! -e "$source" ]; then
+  if [ ! -L "$source" ] && [ ! -e "$source" ]; then
     rm -f -- "$destination"
     return 0
   fi
@@ -1066,6 +1074,9 @@ snapshot_mark_optional_present() {  # <source> <destination>
 snapshot_task_generation_is_current() {  # <captured-meta> <id>
   local captured_meta=$1 id=$2 current_meta captured_gen current_gen captured_contents current_contents
   current_meta="$STATE/$id.meta"
+  if [ -L "$current_meta" ] && { [ "$OUTPUT_MODE" = secondmate-home-summary ] || [ ! -e "$current_meta" ]; }; then
+    return 1
+  fi
   [ -f "$current_meta" ] || return 1
   fm_meta_get_into captured_gen "$captured_meta" spawn_gen
   if [ -n "$captured_gen" ]; then
@@ -1422,7 +1433,7 @@ snapshot_reuse_prune() {
     id=${entry##*/}
     case "$id" in
       .obs.*) [ ! "$entry" -ot "$SNAPSHOT_TASK_DIR" ] || rm -f -- "$entry" ;;
-      *) [ ! -f "$entry" ] || [ -e "$STATE/${id%.obs}.meta" ] || snapshot_reuse_publish "${id%.obs}" ;;
+      *) [ ! -f "$entry" ] || [ -L "$STATE/${id%.obs}.meta" ] || [ -e "$STATE/${id%.obs}.meta" ] || snapshot_reuse_publish "${id%.obs}" ;;
     esac
   done
 }
@@ -1725,15 +1736,29 @@ snapshot_load_crew_state_lib() {
 
 snapshot_capture_meta_file() {  # <src-meta> <dest-meta> -> 0 ok, 2 unlinked, 1 error
   local meta=$1 captured_meta=$2
+  if [ -L "$meta" ] && { [ "$OUTPUT_MODE" = secondmate-home-summary ] || [ ! -e "$meta" ]; }; then
+    printf 'fm-fleet-snapshot: invalid symlinked metadata record: %s\n' "$meta" >&2
+    rm -f -- "$captured_meta" "$captured_meta.copy-error"
+    return 1
+  fi
   if ! cp -p -- "$meta" "$captured_meta" 2>"$captured_meta.copy-error"; then
     # Teardown may unlink a task after the glob selected it but before cp opens
-    # it. That task is no longer in the inventory; other copy failures remain
-    # fatal rather than silently producing a partial snapshot.
-    if [ ! -e "$meta" ]; then
+    # it. That task is no longer in the inventory; a dangling symlink or other
+    # copy failure remains fatal rather than silently producing a partial snapshot.
+    if [ ! -L "$meta" ] && [ ! -e "$meta" ]; then
       rm -f -- "$captured_meta" "$captured_meta.copy-error"
       return 2
     fi
+    if [ -L "$meta" ]; then
+      printf 'fm-fleet-snapshot: invalid symlinked metadata record: %s\n' "$meta" >&2
+    fi
     cat "$captured_meta.copy-error" >&2
+    rm -f -- "$captured_meta" "$captured_meta.copy-error"
+    return 1
+  fi
+  if [ "$OUTPUT_MODE" = secondmate-home-summary ] && [ -L "$meta" ]; then
+    printf 'fm-fleet-snapshot: invalid symlinked metadata record: %s\n' "$meta" >&2
+    rm -f -- "$captured_meta" "$captured_meta.copy-error"
     return 1
   fi
   rm -f -- "$captured_meta.copy-error"
@@ -1747,9 +1772,9 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
   local out_file=$1 meta id kind remote gen epoch mtime age pr backend target
   : > "$out_file" || return 1
   for meta in "$SNAPSHOT_TASK_DIR"/*.meta; do
-    [ -e "$meta" ] || continue
+    [ -L "$meta" ] || [ -e "$meta" ] || continue
     snapshot_meta_id_into id "$meta"
-    [ -f "$meta" ] && [ -r "$meta" ] || return 1
+    [ ! -L "$meta" ] && [ -f "$meta" ] && [ -r "$meta" ] || return 1
     fm_meta_get_into kind "$meta" kind
     [ -n "$kind" ] || kind=ship
     fm_meta_get_into remote "$meta" remote_host
@@ -1891,8 +1916,9 @@ snapshot_capture_tasks() {
   # Publishers replace metadata atomically, so copying before workers start gives
   # composition one coherent task manifest even if publication or teardown races it.
   for meta in "$STATE"/*.meta; do
-    [ -e "$meta" ] || continue
+    [ -L "$meta" ] || [ -e "$meta" ] || continue
     if [ "$OUTPUT_MODE" = secondmate-home-summary ] && { [ -L "$meta" ] || [ ! -f "$meta" ]; }; then
+      printf 'fm-fleet-snapshot: invalid metadata record: %s\n' "$meta" >&2
       snapshot_task_cleanup
       return 1
     fi
@@ -3486,16 +3512,16 @@ contribution_tasks_json() {
     metas=(${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"})
   else
     for meta in "$STATE"/*.meta; do
-      [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+      [ ! -L "$meta" ] && [ -f "$meta" ] || continue
       metas[${#metas[@]}]=$meta
     done
   fi
   while [ "$idx" -lt "${#metas[@]}" ]; do
     meta=${metas[idx]}
     idx=$((idx + 1))
-    [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+    [ ! -L "$meta" ] && [ -f "$meta" ] || continue
     snapshot_meta_id_into id "$meta"
-    [ -f "$STATE/$id.meta" ] && [ ! -L "$STATE/$id.meta" ] || continue
+    [ ! -L "$STATE/$id.meta" ] && [ -f "$STATE/$id.meta" ] || continue
     merge_authority=unknown
     if fm_merge_authority_resolve "$FM_HOME" "$STATE" "$meta" "$id"; then
       merge_authority=$FM_MERGE_AUTHORITY

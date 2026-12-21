@@ -8208,6 +8208,127 @@ PY
   pass "handed_off runs are supported end-to-end in the SQLite snapshot without CLI fallback"
 }
 
+test_report_no_runs_bypasses_cached_zero_run_snapshot() {
+  local d=$TMP_ROOT/report-no-runs-cache head_fresh out_cached out_preloaded out_empty
+  reset_fakes
+  mkdir -p "$d/state" "$d/preloaded"
+  make_repo_on_branch "$d/wt-fresh" fm/ship-fresh
+  make_repo_on_branch "$d/wt-empty" fm/ship-empty
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/fresh-ship.meta" "window=fm:fm-fresh-ship" "worktree=$d/wt-fresh" "kind=ship" "branch=fm/ship-fresh"
+  fm_write_meta "$d/state/empty-ship.meta" "window=fm:fm-empty-ship" "worktree=$d/wt-empty" "kind=ship" "branch=fm/ship-empty"
+  printf 'working [at=1700000000]: idle\n' > "$d/state/fresh-ship.status"
+  printf 'working [at=1700000000]: idle\n' > "$d/state/empty-ship.status"
+
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  head_fresh=$(git -C "$d/wt-fresh" rev-parse HEAD)
+  python3 - "$NM_HOME/state.sqlite" "$d/wt-fresh" "$d/wt-empty" <<'PY'
+import sqlite3, sys
+db_path, repo_fresh, repo_empty = sys.argv[1:4]
+with sqlite3.connect(db_path) as db:
+    db.executescript("""
+        CREATE TABLE repos (
+            id TEXT PRIMARY KEY,
+            working_path TEXT NOT NULL,
+            default_branch TEXT,
+            created_at INTEGER
+        );
+        CREATE TABLE runs (
+            id TEXT PRIMARY KEY,
+            repo_id TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            head_sha TEXT NOT NULL,
+            status TEXT NOT NULL,
+            pr_url TEXT,
+            gates_json TEXT,
+            error TEXT,
+            awaiting_agent_since INTEGER,
+            created_at INTEGER
+        );
+        CREATE TABLE step_results (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            step_name TEXT NOT NULL,
+            step_order INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            exit_code INTEGER,
+            duration_ms INTEGER,
+            log_path TEXT,
+            findings_json TEXT,
+            error TEXT,
+            started_at INTEGER,
+            round_started_at INTEGER,
+            completed_at INTEGER,
+            last_activity_at INTEGER,
+            last_activity TEXT,
+            agent_pid INTEGER,
+            auto_fix_limit INTEGER,
+            ci_fix_attempts INTEGER,
+            override_reason TEXT,
+            skip_reason TEXT,
+            approval_reason TEXT
+        );
+    """)
+    db.execute("INSERT INTO repos (id, working_path, default_branch, created_at) VALUES ('repo-fresh', ?, 'main', 1775000000)", (repo_fresh,))
+    db.execute("INSERT INTO repos (id, working_path, default_branch, created_at) VALUES ('repo-empty', ?, 'main', 1775000000)", (repo_empty,))
+PY
+
+  # Warm both the on-disk snapshot cache and a preloaded batch with zero runs.
+  FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=60 \
+    PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" fresh-ship >/dev/null
+  [ -f "$d/state/.nm-status-snapshot.json" ] || fail "cached zero-run status snapshot was not populated"
+  printf 'fresh-ship\t%s\tfm/ship-fresh\t%s\t200\n' "$d/wt-fresh" "$NM_HOME/state.sqlite" \
+    | FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 bash -c '
+        . "$1/bin/fm-nm-run-lib.sh"
+        fm_nm_snapshot_preload_batch 60 "$2" "$3"
+      ' _ "$ROOT" "$d/state" "$d/preloaded"
+  [ -f "$d/preloaded/fresh-ship.ok" ] || fail "preloaded zero-run batch was not populated"
+  grep -Fq 'runs_on_current_branch: 0' "$d/preloaded/fresh-ship.status" \
+    || fail "preloaded batch did not record cached zero runs"
+
+  # Start a new no-mistakes run within FM_NM_SNAPSHOT_TTL.
+  python3 - "$NM_HOME/state.sqlite" "$head_fresh" <<'PY'
+import sqlite3, sys
+db_path, head_sha = sys.argv[1:3]
+with sqlite3.connect(db_path) as db:
+    db.execute(
+        "INSERT INTO runs (id, repo_id, branch, head_sha, status, pr_url, gates_json, error, awaiting_agent_since, created_at) "
+        "VALUES ('01M7FRESHSTART000000000001', 'repo-fresh', 'fm/ship-fresh', ?, 'running', '', '', '', 0, 1775000500)",
+        (head_sha,),
+    )
+    db.execute(
+        "INSERT INTO step_results (run_id, step_name, step_order, status, duration_ms, findings_json, log_path, last_activity_at, last_activity, override_reason, skip_reason) "
+        "VALUES ('01M7FRESHSTART000000000001', 'review', 1, 'running', 0, '', '', 1775000501, 'reviewing', '', '')"
+    )
+PY
+
+  # --report-no-runs must bypass both the cached zero-run snapshot and the preloaded zero-run batch.
+  out_cached=$(FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=60 \
+    PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" fresh-ship --report-no-runs)
+  [ "$out_cached" != status-absent ] \
+    || fail "--report-no-runs accepted stale cached zero-run snapshot instead of reading fresh active run"
+  assert_contains "$out_cached" "state: working" "--report-no-runs reports fresh active run state"
+  assert_contains "$out_cached" "source: run-step" "--report-no-runs attributes fresh run to run-step"
+  assert_contains "$out_cached" "run: 01M7FRESHSTART000000000001" "--report-no-runs reports newly started run id"
+
+  out_preloaded=$(FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=60 \
+    FM_NM_PRELOADED_DIR="$d/preloaded" FM_NM_PRELOADED_KEY=fresh-ship \
+    PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" fresh-ship --report-no-runs)
+  [ "$out_preloaded" != status-absent ] \
+    || fail "--report-no-runs accepted stale preloaded zero-run batch instead of reading fresh active run"
+  assert_contains "$out_preloaded" "run: 01M7FRESHSTART000000000001" "--report-no-runs with preloaded batch reports newly started run id"
+
+  # Fresh read still reports status-absent when state.sqlite truly has zero runs on the branch.
+  out_empty=$(FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=60 \
+    PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" empty-ship --report-no-runs)
+  [ "$out_empty" = status-absent ] \
+    || fail "--report-no-runs did not report status-absent for branch with truly zero runs: $out_empty"
+
+  pass "--report-no-runs bypasses cached zero-run snapshots and preloaded batches"
+}
+
 test_status_snapshot_resolve_git_layout_non_bare_linked_and_subdir() {
   local d=$TMP_ROOT/snap-git-layout main_wt linked_wt head out
   reset_fakes
@@ -8523,6 +8644,7 @@ test_status_snapshot_linked_worktree_distinct_main_checkout
 test_status_snapshot_foreign_branch_unknown_status_falls_back_to_cli
 test_status_snapshot_own_branch_unknown_status_falls_back_to_cli
 test_status_snapshot_handed_off_status_supported
+test_report_no_runs_bypasses_cached_zero_run_snapshot
 test_status_snapshot_resolve_git_layout_non_bare_linked_and_subdir
 
 echo "all fm-crew-state tests passed"

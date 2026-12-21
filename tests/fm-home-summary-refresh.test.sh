@@ -1334,6 +1334,180 @@ SH
   pass "inventory errors, unresolved decisions, relaunches and unreadable records prevent stale omission"
 }
 
+test_home_summary_report_no_runs_bypasses_cached_zero_snapshot() {
+  local home fakebin now_iso now_epoch old_epoch head_sha out
+  home="$TMP_ROOT/stale-cached-zero-home"
+  local NM_HOME="$home/nm"
+  export NM_HOME
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects/fresh-ship" "$fakebin" "$NM_HOME"
+  home=$(cd "$home" && pwd -P)
+  NM_HOME="$home/nm"
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'cached-zero\n' > "$home/.fm-secondmate-home"
+  fm_git_init_commit "$home/projects/fresh-ship"
+  git -C "$home/projects/fresh-ship" checkout -q -b fm/fresh-ship
+  head_sha=$(git -C "$home/projects/fresh-ship" rev-parse HEAD)
+  printf '## In flight\n- [ ] fresh-ship - Ship whose run starts within TTL (repo: firstmate) (kind: ship) (since 2026-12-10)\n\n## Queued\n\n## Done\n' \
+    > "$home/data/backlog.md"
+  fm_write_meta "$home/state/fresh-ship.meta" \
+    "window=fmtest:fm-fresh-ship" "worktree=$home/projects/fresh-ship" \
+    "project=firstmate" "harness=claude" "kind=ship" "mode=no-mistakes" \
+    "branch=fm/fresh-ship" "spawn_gen=s${old_epoch}.fs"
+  printf 'working [at=%s]: awaiting validation\n' "$old_epoch" > "$home/state/fresh-ship.status"
+
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+echo "no server running on /tmp/test-socket" >&2
+exit 1
+SH
+  cat > "$fakebin/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+  chmod +x "$fakebin/tmux" "$fakebin/no-mistakes"
+
+  python3 - "$NM_HOME/state.sqlite" "$home/projects/fresh-ship" <<'PY'
+import sqlite3, sys
+db_path, repo_path = sys.argv[1:3]
+with sqlite3.connect(db_path) as db:
+    db.executescript("""
+        CREATE TABLE repos (
+            id TEXT PRIMARY KEY,
+            working_path TEXT NOT NULL,
+            default_branch TEXT,
+            created_at INTEGER
+        );
+        CREATE TABLE runs (
+            id TEXT PRIMARY KEY,
+            repo_id TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            head_sha TEXT NOT NULL,
+            status TEXT NOT NULL,
+            pr_url TEXT,
+            gates_json TEXT,
+            error TEXT,
+            awaiting_agent_since INTEGER,
+            created_at INTEGER
+        );
+        CREATE TABLE step_results (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            step_name TEXT NOT NULL,
+            step_order INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            exit_code INTEGER,
+            duration_ms INTEGER,
+            log_path TEXT,
+            findings_json TEXT,
+            error TEXT,
+            started_at INTEGER,
+            round_started_at INTEGER,
+            completed_at INTEGER,
+            last_activity_at INTEGER,
+            last_activity TEXT,
+            agent_pid INTEGER,
+            auto_fix_limit INTEGER,
+            ci_fix_attempts INTEGER,
+            override_reason TEXT,
+            skip_reason TEXT,
+            approval_reason TEXT
+        );
+    """)
+    db.execute("INSERT INTO repos (id, working_path, default_branch, created_at) VALUES ('repo-1', ?, 'main', 1775000000)", (repo_path,))
+PY
+
+  # Warm the zero-run no-mistakes status snapshot cache within FM_NM_SNAPSHOT_TTL.
+  PATH="$fakebin:$PATH" FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 \
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --json >/dev/null || fail "failed to warm zero-run status snapshot cache"
+  [ -f "$home/state/.nm-status-snapshot.json" ] \
+    || fail "zero-run status snapshot cache file was not written"
+
+  # A no-mistakes run starts within TTL for the stale-candidate ship.
+  python3 - "$NM_HOME/state.sqlite" "$head_sha" <<'PY'
+import sqlite3, sys
+db_path, head_sha = sys.argv[1:3]
+with sqlite3.connect(db_path) as db:
+    db.execute(
+        "INSERT INTO runs (id, repo_id, branch, head_sha, status, pr_url, gates_json, error, awaiting_agent_since, created_at) "
+        "VALUES ('01M7HOMERUN000000000000001', 'repo-1', 'fm/fresh-ship', ?, 'running', '', '', '', 0, 1797335995)",
+        (head_sha,),
+    )
+    db.execute(
+        "INSERT INTO step_results (run_id, step_name, step_order, status, duration_ms, findings_json, log_path, last_activity_at, last_activity, override_reason, skip_reason) "
+        "VALUES ('01M7HOMERUN000000000000001', 'review', 1, 'running', 0, '', '', 1797335998, 'reviewing', '', '')"
+    )
+PY
+
+  out=$(PATH="$fakebin:$PATH" FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 \
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed when verifying candidate against fresh run"
+  jq -e '
+    .counts.skipped_stale == 0
+    and ([.endpoints[].id] == ["fresh-ship"])
+    and any(.active_children[]; .id == "fresh-ship" and .state == "working" and .source == "run-step")
+    and (any(.omitted[]; .surface == "stale_tasks") | not)
+  ' <<< "$out" >/dev/null \
+    || fail "home summary omitted active ship using stale cached zero-run snapshot: $out"
+  pass "home summary bypasses cached zero-run snapshot and retains active ship started within TTL"
+}
+
+test_home_summary_dangling_metadata_symlink_fails_closed() {
+  local home now_iso now_epoch err_out
+  home="$TMP_ROOT/dangling-meta-symlink-home"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'dangling\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  ln -s "$home/state/missing-target.meta" "$home/state/dangling.meta"
+
+  if PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+      "$SNAPSHOT" --secondmate-home-summary > "$home/dangling-summary.json" 2>"$home/dangling-summary.err"; then
+    fail "home summary silently dropped dangling metadata symlink instead of failing closed: $(cat "$home/dangling-summary.json")"
+  fi
+  err_out=$(cat "$home/dangling-summary.err")
+  case "$err_out" in
+    *dangling.meta*|*symlink*|*invalid*|*"task capture failed"*) ;;
+    *) fail "dangling metadata symlink failure lacked disclosure on stderr: $err_out" ;;
+  esac
+
+  if PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+      "$WRITER" > /dev/null 2>"$home/dangling-writer.err"; then
+    fail "home-summary writer published a ledger despite a dangling metadata symlink"
+  fi
+  [ ! -e "$home/state/home-summary.json" ] \
+    || fail "home-summary writer wrote home-summary.json despite a dangling metadata symlink"
+
+  if PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+      "$SNAPSHOT" --json > "$home/dangling-full.json" 2>"$home/dangling-full.err"; then
+    fail "full --json snapshot silently dropped dangling metadata symlink: $(cat "$home/dangling-full.json")"
+  fi
+
+  rm -f "$home/state/dangling.meta"
+  PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary > "$home/clean-summary.json" \
+    || fail "home summary failed after removing dangling metadata symlink"
+  jq -e '.valid == true and .counts.endpoints == 0' "$home/clean-summary.json" >/dev/null \
+    || fail "home summary did not recover to valid empty inventory after removing dangling symlink: $(cat "$home/clean-summary.json")"
+  pass "dangling metadata symlink is caught and disclosed rather than silently dropped with valid=true"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -1616,6 +1790,8 @@ test_busy_summary_retries_are_paced
 test_busy_summary_pacing_survives_watcher_relaunch
 test_home_summary_skips_stale_records_and_discloses_count
 test_home_summary_stale_probe_error_never_skips
+test_home_summary_report_no_runs_bypasses_cached_zero_snapshot
+test_home_summary_dangling_metadata_symlink_fails_closed
 
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false

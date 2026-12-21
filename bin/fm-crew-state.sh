@@ -27,9 +27,10 @@
 #   state: <working|parked|done|blocked|paused|failed|unknown> · source: <run-step|pane|status-log|remote-endpoint|none> · <detail>
 #
 # For home-summary candidates, <id> --report-no-runs returns the single line
-# `status-absent` instead when status confirms zero runs on the crew branch.
-# This lets the snapshot reuse the run check without treating an unavailable
-# status read as evidence of absence.
+# `status-absent` instead when a fresh status read confirms zero runs on the
+# crew branch, bypassing cached status snapshots and preloaded batches.
+# This lets the snapshot reuse the run check without treating a cached zero or
+# an unavailable status read as evidence of absence.
 #
 # A run-step reading whose run came from inventory selection ends its detail
 # with a `run: <id>` field naming that run, and a terminal one appends
@@ -1168,6 +1169,14 @@ NM_SNAPSHOT_ACTIVE=0
 # Scouts and secondmates never drive a no-mistakes validation of their own
 # worktree, so skip the lookup for them and read state from pane/log directly.
 if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/null 2>&1; then
+  local FM_CREW_STATE_NO_SNAPSHOT=${FM_CREW_STATE_NO_SNAPSHOT:-0}
+  local FM_NM_PRELOADED_DIR=${FM_NM_PRELOADED_DIR:-}
+  local FM_NM_PRELOADED_KEY=${FM_NM_PRELOADED_KEY:-}
+  if [ "${2:-}" = --report-no-runs ]; then
+    FM_CREW_STATE_NO_SNAPSHOT=1
+    FM_NM_PRELOADED_DIR=''
+    FM_NM_PRELOADED_KEY=''
+  fi
   if fm_nm_snapshot_load_worktree "$WT" "$CREW_BRANCH" "$NM_TIMEOUT" "$FM_CREW_STATE_RUNS_LIMIT" "$STATE" \
     && { [ -z "$NM_SNAPSHOT_SELECTED_ID" ] || ! fm_nm_run_is_active "$NM_SNAPSHOT_STATUS_OUT" \
       || fm_nm_head_matches_worktree "$WT" "$(strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")"; }; then
