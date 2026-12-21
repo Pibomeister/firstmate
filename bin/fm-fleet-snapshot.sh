@@ -300,8 +300,13 @@ usage: fm-fleet-snapshot.sh --json
        fm-fleet-snapshot.sh --secondmate-home-summary
 
 Print a structured snapshot of the firstmate fleet.
-JSON is the stable machine-readable output contract. The default snapshot
-refreshes only its parent-side remote-summary cache as an observational side effect.
+JSON is the stable machine-readable output contract. Its only writes are
+observational caches: the parent-side remote-summary cache under
+FM_SNAPSHOT_CACHE_DIR, the home-local shared-observation lock and results that
+overlapping equivalent readers share, the per-task observation cache under
+state/.fleet-observation-cache, and the no-mistakes run status cache
+(state/.nm-status-snapshot.json, or its per-user host-wide copy when one
+database covers the read). It never writes backlog, status, or task records.
 
 --contribution-input emits the canonical local backlog/tasks ownership pair only,
 without worker observations or cross-home collection.
@@ -332,11 +337,18 @@ Each local per-task current-state read is bounded by FM_SNAPSHOT_CREW_STATE_TIME
 (default 10 seconds); a read that hits the bound reports state unknown. Local task
 observations and task rows run concurrently, up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY
 (default: the online CPU count, and at least 2), and a finished task frees
-its slot at once. A task whose metadata, status log, turn-ended marker, and
-no-mistakes run are unchanged reuses its last completed observation for FM_SNAPSHOT_REUSE_SECS
-(default 30; 0 turns reuse off) and serves it while a detached refresh runs up
-to FM_SNAPSHOT_REUSE_MAX_SECS (default 120); such rows keep the observed_at of
-the pass that read them, and a row served past the fresh window is "stale". FM_SNAPSHOT_STAGE_FD, when set,
+its slot at once. A local task whose metadata, status log, busy record and
+generation (.busy-state, .busy-gen), turn-ended marker, recorded turn starts
+(turn-start marker, steer records, and the inbox doorbell's .ring-state),
+status classifier vocabulary, and FM_CREW_STATE_ settings are unchanged reuses
+its last completed observation for FM_SNAPSHOT_REUSE_SECS (default 30; 0 turns
+reuse off) and serves it while a detached refresh runs up to
+FM_SNAPSHOT_REUSE_MAX_SECS (default 120). A ship task reuses only when its
+branch and HEAD are unchanged and this pass's no-mistakes run batch for that
+worktree is still valid and inside its capture window (FM_NM_SNAPSHOT_TTL) with
+an unchanged run; otherwise it reads live. Reused rows keep the observed_at of
+the pass that read them, and a row served past the fresh window is "stale".
+FM_SNAPSHOT_STAGE_FD, when set,
 names an open append descriptor that receives one stage-name and seconds-since-start
 line per stage boundary.
 Remote secondmate endpoint liveness is not probed by this command.
@@ -463,7 +475,7 @@ if [ -d "$STATE" ]; then
   # requests, even when they happen to use the same home and output mode.
   SNAPSHOT_FLIGHT_VIEW=$({
     printf '%s\n' "$SCRIPT_DIR" "$FM_ROOT" "$DATA" "$CONFIG" "$PROJECTS"
-    for snapshot_var in ${!FM_SNAPSHOT_@} ${!FM_CLASSIFY_@}; do
+    for snapshot_var in ${!FM_SNAPSHOT_@} ${!FM_CLASSIFY_@} ${!FM_CAPTAIN_RE@}; do
       case "$snapshot_var" in (FM_SNAPSHOT_STAGE_FD|FM_SNAPSHOT_STAGE_BASE|FM_SNAPSHOT_FLIGHT_WAIT) continue ;; esac
       printf '%s=%s\n' "$snapshot_var" "${!snapshot_var}"
     done
@@ -471,12 +483,22 @@ if [ -d "$STATE" ]; then
     # authoritative local inputs changed during collection needs a fresh pass;
     # it must not share the earlier pass merely because its mode is the same.
     perl -e '
-      for my $dir (@ARGV) {
+      my @dirs = @ARGV;
+      while (defined(my $dir = shift @dirs)) {
+        my $inbox = $dir =~ /\.inbox(?:\/handled)?\z/;
+        # A symlinked inbox or handled directory holds no steer records, here
+        # and in the observation key (snapshot_observation_key).
+        next if $inbox && -l $dir;
         opendir(my $dh, $dir) or next;
         for my $name (sort readdir($dh)) {
           next if $name eq "." || $name eq "..";
-          next if $dir eq $ARGV[0] && $name !~ /\.(?:meta|status|turn-ended)$/;
           my $path = "$dir/$name";
+          if ($dir eq $ARGV[0]) {
+            if ($name =~ /\.inbox\z/) { push @dirs, $path, "$path/handled" if -d $path && !-l $path; next; }
+            next if $name !~ /\.(?:meta|status|turn-ended|turn-start|busy-gen|busy-state)$/;
+          } elsif ($inbox) {
+            next unless $name =~ /\.msg\z/ || ($name eq ".ring-state" && $dir !~ /\/handled\z/);
+          }
           my @s = lstat($path);
           print "$path\0", join(":", @s[0,1,2,7,9,10]), "\n" if @s;
         }
@@ -1051,9 +1073,18 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 # used to repeat them for every task on every call. A completed local
 # observation is kept in the home-private state/.fleet-observation-cache/<id>.obs,
 # keyed by code root, task id, captured metadata and status log, busy generation
-# and record, turn-ended marker, and FM_CREW_STATE_ settings except the shared
-# daemon answer. Ship tasks also require the actual branch and HEAD and a
-# successful run batch for that worktree and branch. Missing or mismatched
+# and record, turn-ended marker, the recorded turn starts the Codex classifier
+# reads (fm_busy_codex_native_turn_state: the turn-start marker, the doorbell
+# ladder's .ring-state, and every pending or handled steer record), the
+# effective status classifier vocabulary (SNAPSHOT_CLASSIFIER_IDENTITY), and
+# FM_CREW_STATE_ settings except the shared daemon answer. Ship tasks also
+# require the actual branch and HEAD and a successful run batch that
+# fm_nm_snapshot_load_worktree would accept for that worktree, branch, database,
+# and runs limit; a lookup and a store each further require that batch to be
+# inside its capture TTL, so a task reaching lookup after its batch expired
+# reads live rather than matching an older verdict, and a live read whose batch
+# expired before it is stored drops the entry instead of storing its verdict
+# under the expired batch's key. Missing or mismatched
 # inputs force a live read. The run key ignores parked duration and free-form
 # activity text but retains the quiet/active distinction. A later pass whose key
 # matches reuses it while it is at most FM_SNAPSHOT_REUSE_SECS old (default 30),
@@ -1074,23 +1105,55 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 SNAPSHOT_REUSE_DIR="$STATE/.fleet-observation-cache"
 SNAPSHOT_REUSE_LOCK="$SNAPSHOT_REUSE_DIR/.revalidate.lock"
 
+# The effective status classifier vocabulary (bin/fm-classify-lib.sh) every
+# current-state read of this pass applies, so a reading taken under one
+# declared-wait, captain-held, or resolve verb, reserved key prefix set, or
+# captain pattern is never served to a reader that would classify differently.
+SNAPSHOT_CLASSIFIER_IDENTITY="paused=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
+captain-held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
+resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+reserved=${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}
+captain-re=${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT}"
+
+# A ship task's reuse inputs: sets branch and head (the caller's) from the pass's
+# git preload and confirms the pass's run batch for the task is one
+# fm-crew-state.sh's read would accept (fm_nm_snapshot_preload_eligible) for
+# that worktree, branch, database, and runs limit. <check-fresh>=1 also requires
+# the batch to be inside its capture TTL. The key skips that test, so the key
+# of a live read whose batch expired still matches its pre-read key; lookup and
+# publication each require the batch to be fresh (snapshot_observation_batch_fresh)
+# before they serve or store an observation under that key.
+snapshot_observation_ship_batch() {  # <captured-meta> <id> <check-fresh>
+  local wt runs_limit
+  case "$2" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+  [ -n "$SNAPSHOT_NM_BATCH_DIR" ] || return 1
+  fm_meta_get_into wt "$1" worktree
+  FM_GIT_PRELOAD_FILE=$SNAPSHOT_GIT_PRELOAD_FILE fm_nm_worktree_git_preloaded_into "$wt" branch head || return 1
+  [ -n "$branch" ] && [ -n "$head" ] || return 1
+  runs_limit=${FM_CREW_STATE_RUNS_LIMIT:-200}
+  case "$runs_limit" in ''|*[!0-9]*) runs_limit=200 ;; esac
+  fm_nm_snapshot_preload_eligible "$SNAPSHOT_NM_BATCH_DIR/$2" "$wt" "$branch" "$runs_limit" \
+    "$(fm_nm_state_db "$wt")" "$3"
+}
+
+# 0 when a lookup may serve a stored observation: always for a task with no run
+# batch, and for a ship task only while its batch is still eligible and fresh.
+snapshot_observation_batch_fresh() {  # <captured-meta> <id>
+  local kind branch='' head=''
+  fm_meta_get_into kind "$1" kind
+  [ "${kind:-ship}" != ship ] || snapshot_observation_ship_batch "$1" "$2" 1
+}
+
 snapshot_observation_key() {  # <captured-meta> <id> <captured-status>
-  local wt kind branch='' head='' batch_wt='' batch_branch='' batch_meta
+  local kind branch='' head=''
   fm_meta_get_into kind "$1" kind
   if [ "${kind:-ship}" = ship ]; then
-    fm_meta_get_into wt "$1" worktree
-    FM_GIT_PRELOAD_FILE=$SNAPSHOT_GIT_PRELOAD_FILE fm_nm_worktree_git_preloaded_into "$wt" branch head || return 1
-    [ -n "$branch" ] && [ -n "$head" ] || return 1
-    [ -n "$SNAPSHOT_NM_BATCH_DIR" ] || return 1
-    batch_meta="$SNAPSHOT_NM_BATCH_DIR/$2.meta"
-    [ -f "$SNAPSHOT_NM_BATCH_DIR/$2.ok" ] && [ -f "$batch_meta" ] && [ ! -L "$batch_meta" ] || return 1
-    IFS=$'\t' read -r batch_wt batch_branch _ < "$batch_meta" || true
-    [ "$batch_wt" = "$wt" ] && [ "$batch_branch" = "$branch" ] || return 1
+    snapshot_observation_ship_batch "$1" "$2" 0 || return 1
   fi
   perl -MDigest::MD5 -e '
-    my ($root, $id, $meta, $status, $state, $runs, $branch, $head) = @ARGV;
+    my ($root, $id, $meta, $status, $state, $runs, $branch, $head, $classifier) = @ARGV;
     my $d = Digest::MD5->new;
-    $d->add("v2\0$root\0$id\0$branch\0$head\0");
+    $d->add("v3\0$root\0$id\0$branch\0$head\0classifier\0$classifier\0");
     for my $f ($meta, $status) {
       if (open(my $h, "<", $f)) { binmode $h; $d->addfile($h); $d->add("\0present\0"); }
       else { $d->add("\0absent\0"); }
@@ -1107,6 +1170,24 @@ snapshot_observation_key() {  # <captured-meta> <id> <captured-status>
     }
     my @s = lstat("$state/$id.turn-ended");
     $d->add(@s ? join(":", @s[0, 1, 7, 9]) : "no-turn-marker");
+    # Every recorded turn start fm_busy_codex_native_turn_state compares that
+    # marker against: a typed steer touches only the turn-start marker, and a
+    # doorbell adds a steer record and its ladder state.
+    @s = lstat("$state/$id.turn-start");
+    $d->add("\0turn-start\0", @s ? join(":", @s[0, 1, 7, 9]) : "none");
+    for my $dir ("$state/$id.inbox", "$state/$id.inbox/handled") {
+      $d->add("\0steers\0$dir\0");
+      # As in the single-flight view, a symlinked inbox (and so its handled
+      # directory) or handled directory holds no steer records.
+      last if -l $dir;
+      opendir(my $dh, $dir) or next;
+      my @names = sort grep { /\.msg\z/ || ($_ eq ".ring-state" && $dir !~ m{/handled\z}) } readdir $dh;
+      closedir $dh;
+      for my $name (@names) {
+        my @m = lstat("$dir/$name");
+        $d->add("$name=", @m ? join(":", @m[0, 1, 7, 9]) : "gone", "\0");
+      }
+    }
     for my $part ($runs eq "" ? () : qw(status selected select ci_log)) {
       open(my $h, "<", "$runs.$part") or next;
       binmode $h;
@@ -1126,7 +1207,8 @@ snapshot_observation_key() {  # <captured-meta> <id> <captured-status>
       grep { /^FM_CREW_STATE_/ && $_ ne "FM_CREW_STATE_NM_DAEMON_OVERRIDE" } keys %ENV));
     print $d->hexdigest;
   ' "$SCRIPT_DIR" "$2" "$1" "$3" "$STATE" \
-    "${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_NM_BATCH_DIR/$2}" "$branch" "$head" 2>/dev/null
+    "${SNAPSHOT_NM_BATCH_DIR:+$SNAPSHOT_NM_BATCH_DIR/$2}" "$branch" "$head" \
+    "$SNAPSHOT_CLASSIFIER_IDENTITY" 2>/dev/null
 }
 
 # Sets reuse_verdict (fresh|stale|miss), and on a hit writes <current-file> and
@@ -1337,6 +1419,7 @@ prefetch_task_observations() {  # <meta> <id>
     if [ "$FM_SNAPSHOT_REUSE_SECS" -gt 0 ]; then
       reuse_key=$(snapshot_observation_key "$meta" "$id" "$status_capture") || reuse_key=
       [ -z "$reuse_key" ] || [ -n "${SNAPSHOT_REUSE_FORCE_LIVE:-}" ] \
+        || ! snapshot_observation_batch_fresh "$meta" "$id" \
         || snapshot_reuse_lookup "$reuse_key" "$id" "$current_file"
     fi
   fi
@@ -1406,9 +1489,16 @@ EOF_PROBE
     agent_alive=unknown
   fi
   printf 'endpoint_exists=%s\nagent_alive=%s\n' "$endpoint_exists" "$agent_alive" > "$endpoint_file" || current_rc=1
+  # The key of a ship task names its run batch, so a live read is stored under
+  # it only while that batch is still eligible and fresh: a batch that expired
+  # before the lookup, during the read, or before a detached refresh (which
+  # skips the lookup) no longer describes the run the live read saw, and storing
+  # that verdict under the batch's key would serve it to a later pass whose
+  # fresh batch repeats the older run. Such a read drops any stored entry.
   if [ -n "$current_pid" ] && { [ -n "$reuse_key" ] || [ -f "$SNAPSHOT_REUSE_DIR/$id.obs" ]; }; then
     [ -n "$observe_epoch" ] && [ "$current_rc" -eq 0 ] && snapshot_task_generation_is_current "$meta" "$id" \
-      && [ "$reuse_key" = "$(snapshot_observation_key "$meta" "$id" "$status_capture")" ] || observe_epoch=
+      && [ "$reuse_key" = "$(snapshot_observation_key "$meta" "$id" "$status_capture")" ] \
+      && snapshot_observation_batch_fresh "$meta" "$id" || observe_epoch=
     snapshot_reuse_store "$reuse_key" "$id" "$observe_epoch" "$observe_iso" "$current_file" "$endpoint_exists" "$agent_alive"
   fi
   return "$current_rc"

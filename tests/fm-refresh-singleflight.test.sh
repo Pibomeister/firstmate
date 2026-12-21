@@ -518,6 +518,64 @@ SH
   pass "snapshot read fan-out follows the host's CPU count, never its load, with an explicit override that also bounds the stale refresh"
 }
 
+# A Codex worker's verdict (fm_busy_codex_native_turn_state) turns on recorded
+# turn starts that never touch its status log, busy record, or turn-ended
+# marker: a typed steer touches only the turn-start marker, and a doorbell adds a
+# steer record. Each must invalidate a stored reading, and so must a change of
+# the status classifier vocabulary, since a "paused" reading taken under one
+# declared-wait verb is wrong for a reader configured with another.
+test_snapshot_reuse_follows_turn_starts_and_classifier_vocabulary() {
+  local fixture_home="$TMP_ROOT/turn-start-reuse" mirror="$TMP_ROOT/turn-start-reuse-code"
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_HOME/entries"
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/codex.meta"
+  printf 'paused: fixture pause\n' > "$fixture_home/state/codex.status"
+  : > "$fixture_home/state/codex.turn-ended"
+  touch -t 202001010000 "$fixture_home/state/codex.turn-ended"
+  turn_start_pass() {
+    FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=600 FM_SNAPSHOT_REUSE_MAX_SECS=600 \
+      "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "turn-start snapshot failed"
+    wc -l < "$fixture_home/entries" | tr -d ' '
+  }
+  : > "$fixture_home/entries"
+  [ "$(turn_start_pass)" = 1 ] || fail "the first pass did not read the task"
+  [ "$(turn_start_pass)" = 1 ] || fail "an unchanged task was read again"
+  # A typed steer: only the turn-start marker appears.
+  : > "$fixture_home/state/codex.turn-start"
+  touch -t 202001010100 "$fixture_home/state/codex.turn-start"
+  [ "$(turn_start_pass)" = 2 ] || fail "a new turn-start marker served the cached paused reading"
+  [ "$(turn_start_pass)" = 2 ] || fail "an unchanged turn-start marker was read again"
+  # A later typed steer touches the same marker again.
+  touch -t 202001010200 "$fixture_home/state/codex.turn-start"
+  [ "$(turn_start_pass)" = 3 ] || fail "a touched turn-start marker served the cached paused reading"
+  # A doorbell steer record and its ladder state.
+  mkdir -p "$fixture_home/state/codex.inbox/handled"
+  printf 'steer\n' > "$fixture_home/state/codex.inbox/0001.msg"
+  [ "$(turn_start_pass)" = 4 ] || fail "a pending steer record served the cached paused reading"
+  : > "$fixture_home/state/codex.inbox/.ring-state"
+  [ "$(turn_start_pass)" = 5 ] || fail "doorbell ladder state served the cached paused reading"
+  mv "$fixture_home/state/codex.inbox/0001.msg" "$fixture_home/state/codex.inbox/handled/0001.msg"
+  [ "$(turn_start_pass)" = 6 ] || fail "a handled steer record served the cached paused reading"
+  [ "$(turn_start_pass)" = 6 ] || fail "unchanged steer records were read again"
+  # Another declared-wait verb, then the default again: each misses.
+  FM_CLASSIFY_PAUSED_VERB=holding FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=600 FM_SNAPSHOT_REUSE_MAX_SECS=600 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "custom-verb snapshot failed"
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 7 ] || fail "a reading taken under the default paused verb was served under another"
+  [ "$(turn_start_pass)" = 8 ] || fail "a reading taken under a custom paused verb was served under the default"
+  # The default spelled out is the same vocabulary as the default left unset.
+  FM_CLASSIFY_PAUSED_VERB=paused FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=600 FM_SNAPSHOT_REUSE_MAX_SECS=600 \
+    "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null || fail "explicit-default snapshot failed"
+  [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 8 ] || fail "the explicit default paused verb missed the unset default's reading"
+  pass "recorded turn starts and the classifier vocabulary each invalidate a stored reading"
+}
+
 test_snapshot_modes_and_failures_remain_independent() {
   local fixture_home="$TMP_ROOT/modes" mirror="$TMP_ROOT/mode-code" first second first_rc=0 second_rc=0
   make_flight_home "$fixture_home"
@@ -591,6 +649,47 @@ SH
   [ "$(wc -l < "$fixture_home/entries" | tr -d ' ')" = 2 ] || fail "a changed-input caller shared the obsolete observation"
   jq -e '.tasks[0].hints.open_decisions | any(.key == "changed")' "$fixture_home/second.json" >/dev/null || fail "coalescing hid a decision that predated the second request"
   pass "a status change before an overlapping request forces its own fresh serialized observation"
+}
+
+# A typed steer that lands while a pass is collecting touches only the Codex
+# turn-start marker, and a doorbell adds only a steer record; a reader that
+# arrives after either, or under another captain pattern, must not be served
+# the pass that predates it.
+# shellcheck disable=SC2016  # each change command expands when overlapping_pass evals it
+test_snapshot_turn_start_during_collection_requires_a_fresh_pass() {
+  local fixture_home="$TMP_ROOT/turn-start-flight" mirror="$TMP_ROOT/turn-start-flight-code" first second
+  make_flight_home "$fixture_home"
+  mirror_bin "$mirror"
+  rm "$mirror/bin/fm-crew-state.sh"
+  cat > "$mirror/bin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'entry\n' >> "$FM_HOME/entries"
+sleep 1
+printf 'state: paused · source: status-log · fixture pause\n'
+SH
+  chmod +x "$mirror/bin/fm-crew-state.sh"
+  printf 'kind=scout\nproject=fixture\n' > "$fixture_home/state/codex.meta"
+  printf 'paused: fixture pause\n' > "$fixture_home/state/codex.status"
+  overlapping_pass() {  # <change-command> [env assignment]
+    : > "$fixture_home/entries"
+    FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=0 "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null &
+    first=$!
+    wait_for_entry "$fixture_home/entries"
+    eval "$1"
+    env ${2:+"$2"} FM_HOME="$fixture_home" FM_SNAPSHOT_REUSE_SECS=0 "$mirror/bin/fm-fleet-snapshot.sh" --json > /dev/null &
+    second=$!
+    wait "$first" || fail "the pass before the change failed"
+    wait "$second" || fail "the pass after the change failed"
+    wc -l < "$fixture_home/entries" | tr -d ' '
+  }
+  [ "$(overlapping_pass ':')" = 1 ] || fail "an unchanged overlapping reader did not share the running pass"
+  [ "$(overlapping_pass ': > "$fixture_home/state/codex.turn-start"')" = 2 ] \
+    || fail "a reader after a typed steer shared the pass that predates it"
+  [ "$(overlapping_pass 'mkdir -p "$fixture_home/state/codex.inbox"; printf "steer\n" > "$fixture_home/state/codex.inbox/0001.msg"')" = 2 ] \
+    || fail "a reader after a doorbell steer shared the pass that predates it"
+  [ "$(overlapping_pass ':' 'FM_CAPTAIN_RE=^skipper')" = 2 ] \
+    || fail "a reader under another captain pattern shared the pass taken under the default"
+  pass "a steer or captain-pattern change before an overlapping request forces its own fresh observation"
 }
 
 test_snapshot_preserves_stage_descriptor_and_recovers_dead_owner() {
@@ -861,8 +960,10 @@ else
   test_snapshot_refresh_respects_newer_observations
   test_snapshot_stale_observation_is_served_while_revalidating
   test_snapshot_read_fanout_follows_host_load
+  test_snapshot_reuse_follows_turn_starts_and_classifier_vocabulary
   test_snapshot_modes_and_failures_remain_independent
   test_snapshot_change_during_collection_requires_a_fresh_pass
+  test_snapshot_turn_start_during_collection_requires_a_fresh_pass
   test_snapshot_preserves_stage_descriptor_and_recovers_dead_owner
   test_contribution_inventory_does_not_wait_for_worker_probes
   test_snapshot_detached_probe_cannot_hold_output_capture_open
