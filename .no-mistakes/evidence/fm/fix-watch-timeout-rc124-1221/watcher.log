@@ -1,0 +1,9 @@
+Bash 3.2.57(1)-release
+timeout (GNU coreutils) 9.12
+ok - a timed-out custom check surfaces its timeout and earlier output on installed and fallback timeout paths
+installed-timeout
+check: custom.check.sh: finding before the cut timed out after 1s
+fallback-timeout
+check: custom.check.sh: finding before the cut timed out after 1s
+ordinary exit 7
+check: custom.check.sh: ordinary finding
