@@ -24,20 +24,21 @@
 # state/<id>.backlog-close first, so a process killed between the halves leaves
 # the next session start enough to finish it once physical cleanup is verified.
 # An interrupted return leaves both the marker and task record for teardown retry.
-# Plain teardown can resume an Orca ship after its worktree and selector are
-# gone, when the forge confirms the recorded PR merged at the recorded head.
-# This path closes the endpoint and retires records without removing a
-# worktree or branch. A present worktree still passes the ordinary checks.
-# Progress record: once every non-destructive check has passed, teardown
-# writes state/<id>.teardown-progress (spawn_gen, worktree, backend,
-# orca_worktree_id, and mode plain, force, or release), then appends one
-# `phase=<name> at=<epoch>` line as each phase completes: begun,
+# Teardown records progress in state/<id>.teardown-progress. A new record
+# starts with spawn_gen, worktree, backend, orca_worktree_id and mode
+# (plain, force or release). Teardown appends a `phase=<name> at=<epoch>`
+# line for each applicable phase: begun (resumed on a progress-based retry),
 # processes-reaped, worktree-removed, parent-reported, records-exported,
-# status-retired, cleanup-verified. It is removed with the task record. The
-# same resume path also runs under plain teardown, with no forge check, when
-# that record shows a plain or forced teardown of this same spawn_gen, copy,
-# and Orca selector recorded worktree-removed, and the path and selector are
-# confirmed gone. Without such a record a missing Orca worktree still refuses.
+# status-retired, cleanup-verified. Normal cleanup removes the progress
+# record after removing the task record. --retire leaves progress untouched.
+# Plain teardown can resume an Orca ship only after confirming that both
+# the recorded path and selector are gone. It skips the forge check if a
+# plain or force record matches spawn_gen, worktree, backend and
+# orca_worktree_id exactly and shows worktree-removed. Otherwise the forge
+# must confirm that the recorded PR merged at the recorded head.
+# Resume closes the endpoint and rechecks absence before retiring records
+# without removing a worktree or branch. A present worktree still passes
+# the ordinary checks.
 # Spinning teardown (#501): on macOS /bin/bash 3.2 a teardown has been seen
 # at ~99% CPU with no children, stuck inside one word expansion
 # (expand_word_internal -> realloc) while receiving signals continuously, so
