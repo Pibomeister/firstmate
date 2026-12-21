@@ -149,7 +149,7 @@ test_block_and_malformed_files_refuse() {
 test_local_target_uses_its_own_path() {
   local home
   home=$(make_home local)
-  expect_refused local-missing "data/review-file/local/task-r/$HEAD_A.review" "$home" local:task-r "$HEAD_A"
+  expect_refused local-missing 'no exact-head non-author review file exists' "$home" local:task-r "$HEAD_A"
   fm_test_review_file "$home" local:task-r "$HEAD_A" >/dev/null
   expect_ok local "$home" local:task-r "$HEAD_A"
   # A pull request's review does not stand for a local landing, or the reverse.
@@ -503,51 +503,42 @@ test_public_seat_redaction_aliasing_and_backward_compat() {
   local pub_path pub_path2 pub_ord pub_named block out rc=0
   mkdir -p "$home/state" "$home/data" "$home/config" "$fake_home/.claude"
 
-  # R4: raw local path hashes deterministically to claude:acct-<12hex>, never leaking path or username.
   pub_path=$(FM_HOME="$home" bash -c '
-    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
-    fm_review_file_seat_public "claude:/Users/private-user/.claude-work"' _ "$ROOT") \
-    || fail 'seat-redaction: fm_review_file_seat_public failed'
+    . "$1/bin/fm-review-file-lib.sh" && fm_review_file_seat_public claude:/accounts/work-a' _ "$ROOT")
+  assert_equals "claude:acct-ae92277d099c" "$pub_path" "SHA-256 prefix of /accounts/work-a without newline"
   pub_path2=$(FM_HOME="$home" bash -c '
-    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
-    fm_review_file_seat_public "claude:/Users/private-user/.claude-work/"' _ "$ROOT") \
-    || fail 'seat-redaction: trailing slash normalization failed'
-  assert_equals "$pub_path" "$pub_path2" "trailing slash should hash to same canonical seat"
-  case "$pub_path" in
-    claude:acct-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
-    *) fail "seat-redaction: expected claude:acct-<12hex>, got $pub_path" ;;
-  esac
-  case "$pub_path" in
-    *private-user*|*claude-work*|*/*) fail "seat-redaction: leaked local path in $pub_path" ;;
-  esac
+    . "$1/bin/fm-review-file-lib.sh" && fm_review_file_seat_public claude:/Accounts/Work-A/' _ "$ROOT")
+  assert_equals "$pub_path" "$pub_path2" "case and trailing slash must preserve identity"
+  pub_path2=$(FM_HOME="$home" bash -c '
+    . "$1/bin/fm-review-file-lib.sh" && fm_review_file_seat_public claude:/accounts/work-b' _ "$ROOT") || fail 'second account failed'
+  [ "$pub_path" != "$pub_path2" ] || fail 'distinct accounts collapsed'
 
-  # R4: declared ordinary / named alias in config/claude-accounts resolves cleanly.
-  printf 'ordinary\nwork-alias=/accounts/work-secret\n/accounts/unnamed-dir\n' > "$home/config/claude-accounts"
+  printf 'ordinary\n/accounts/work-a\n' > "$home/config/claude-accounts"
   pub_ord=$(HOME="$fake_home" FM_HOME="$home" bash -c '
-    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
-    fm_review_file_seat_public "claude:$HOME/.claude"' _ "$ROOT") \
-    || fail 'seat-redaction: ordinary alias resolution failed'
-  assert_equals "claude:ordinary" "$pub_ord" "HOME/.claude with ordinary declared should map to claude:ordinary"
-
+    . "$1/bin/fm-review-file-lib.sh" && fm_review_file_seat_public "claude:$HOME/.CLAUDE/"' _ "$ROOT")
+  assert_equals "claude:ordinary" "$pub_ord" "declared ordinary must match case variants"
+  printf 'alias=/accounts/work-a\nother\t/accounts/work-a\n' > "$home/config/claude-accounts"
   pub_named=$(FM_HOME="$home" bash -c '
-    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
-    fm_review_file_seat_public "claude:/accounts/work-secret"' _ "$ROOT") \
-    || fail 'seat-redaction: named alias resolution failed'
-  assert_equals "claude:work-alias" "$pub_named" "declared named alias should map to claude:work-alias"
+    . "$1/bin/fm-review-file-lib.sh" && fm_review_file_seat_public claude:/accounts/work-a' _ "$ROOT")
+  assert_equals "$pub_path" "$pub_named" "unsupported declarations must not change seat identity"
 
-  # R4: local meta with account=/Users/private-user/.claude-work matches BOTH
-  # legacy review file holding the raw path AND new review file holding claude:acct-<12hex>,
-  # while refusing same-seat reviewer even when reviewer mixes raw path and hash!
   fm_write_meta "$home/state/task-r.meta" kind=ship harness=claude model=claude-opus \
-    account=/Users/private-user/.claude-work
+    account=/accounts/Work-A
   fm_test_review_file "$home" "$URL" "$HEAD_A" \
     tool=codex model=gpt-5.4 seat=codex:default \
     author_tool=claude author_model=claude-opus "author_seat=$pub_path" >/dev/null
   expect_ok redacted-review-matches-local-path-meta "$home" "$URL" "$HEAD_A"
+  fm_test_review_file "$home" "$URL" "$HEAD_A" \
+    tool=codex model=gpt-5.4 seat=codex:/accounts/work-b \
+    author_tool=claude author_model=claude-opus author_seat=claude:/accounts/WORK-A >/dev/null
+  out=$(check "$home" "$URL" "$HEAD_A") || fail "legacy path review failed: $out"
+  assert_contains "$out" "seat codex:acct-" "reviewer must use a public seat"
+  assert_contains "$out" "seat $pub_path" "author must use a public seat"
+  case "$out" in *"$home"*|*/accounts/*) fail 'local proof exposed a path' ;; esac
 
   # Reviewer using the raw local path when author seat is redacted (or vice versa) MUST refuse as same seat.
   fm_test_review_file "$home" "$URL" "$HEAD_A" \
-    tool=claude model=claude-sonnet seat=claude:/Users/private-user/.claude-work \
+    tool=claude model=claude-sonnet seat=claude:/accounts/work-a \
     author_tool=claude author_model=claude-opus "author_seat=$pub_path" >/dev/null
   expect_refused mixed-raw-vs-hash-same-seat "is the author's seat" "$home" "$URL" "$HEAD_A"
 
@@ -570,6 +561,7 @@ test_public_seat_redaction_aliasing_and_backward_compat() {
       fm_author_record_format "$2" claude claude-opus "$3" "Alex Example" "alex@example.invalid" \
         || { printf "%s\n" "$FM_AUTHOR_RECORD_ERROR"; exit 1; }' _ "$ROOT" "$HEAD_A" "$bad_seat") || rc=$?
     expect_code 1 "$rc" "format must refuse raw path seat $bad_seat"
+    case "$out" in *"$bad_seat"*) fail 'format exposed rejected seat' ;; esac
     assert_contains "$out" "must not contain a local path" "format error did not cite local path for $bad_seat"
   done
 
@@ -693,6 +685,13 @@ test_trailer_scan_scoped_to_trailer_section_and_local_whitespace_commit_author()
   # must NOT trigger false trailer rejection when the final paragraph has no contradiction.
   msg=$'fix: explain trailers\n\nEarlier body paragraph discusses:\nFM-Author-Tool: claude\nCo-Authored-By: Claude <noreply@anthropic.com>\n\nSigned-off-by: Alex Example <alex@example.invalid>'
   expect_cross_host_ok r7-body-prose-ignored "$home" "$URL" "$HEAD_A" "$block" \
+    "$HEAD_A" "Alex Example" "alex@example.invalid" "$msg"
+
+  msg=$'subject\n\nThis example appears in the final paragraph.\nFM-Author-Tool: claude'
+  expect_cross_host_ok final-prose "$home" "$URL" "$HEAD_A" "$block" \
+    "$HEAD_A" "Alex Example" "alex@example.invalid" "$msg"
+  msg=$'subject\n\nNotes: example\n FM-Author-Tool: claude'
+  expect_cross_host_ok continuation "$home" "$URL" "$HEAD_A" "$block" \
     "$HEAD_A" "Alex Example" "alex@example.invalid" "$msg"
 
   # R7: single-paragraph subject mentioning FM-Author-Tool is not a trailer block.

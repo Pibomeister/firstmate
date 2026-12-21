@@ -134,7 +134,7 @@ resolve_author_identity() {
       die_usage "--meta cannot be combined with --tool, --model, or --seat"
     fi
     fm_review_file_author "$OPT_META" \
-      || die "task record $OPT_META cannot be read or names no author harness"
+      || die "task record cannot be read or names no author harness"
     OPT_TOOL=$FM_REVIEW_FILE_AUTHOR_TOOL
     OPT_MODEL=${FM_REVIEW_FILE_AUTHOR_MODEL:-default}
     OPT_SEAT=$FM_REVIEW_FILE_AUTHOR_SEAT
@@ -142,7 +142,7 @@ resolve_author_identity() {
     [ -n "$OPT_TOOL" ] && [ -n "$OPT_MODEL" ] && [ -n "$OPT_SEAT" ] \
       || die_usage "specify --meta <file> or all of --tool, --model, and --seat"
     if _fm_rf_seat_has_private_path "$OPT_SEAT"; then
-      die "author_seat \"$OPT_SEAT\" must not contain a local path (/, ~, or \\); use an alias or derive it via --meta"
+      die "author_seat must not contain a local path (/, ~, or \\); use an alias or derive it via --meta"
     fi
   fi
 }
@@ -159,11 +159,11 @@ validate_standalone_record_file() {  # <file>
       [ -n "$trimmed" ] || continue
       if [ "$trimmed" = "<!-- $FM_AUTHOR_RECORD_FORMAT" ]; then
         block_count=$((block_count + 1))
-        [ "$block_count" -eq 1 ] || die "record file $file contains multiple $FM_AUTHOR_RECORD_FORMAT blocks"
+        [ "$block_count" -eq 1 ] || die "record file contains multiple $FM_AUTHOR_RECORD_FORMAT blocks"
         in_block=1
         continue
       fi
-      die "record file $file must contain only a standalone $FM_AUTHOR_RECORD_FORMAT block"
+      die "record file must contain only a standalone $FM_AUTHOR_RECORD_FORMAT block"
     else
       if [ "$trimmed" = '-->' ]; then
         in_block=0
@@ -171,23 +171,23 @@ validate_standalone_record_file() {  # <file>
     fi
   done < "$file"
   [ "$block_count" -eq 1 ] && [ "$in_block" -eq 0 ] \
-    || die "record file $file must contain one closed $FM_AUTHOR_RECORD_FORMAT block"
+    || die "record file must contain one closed $FM_AUTHOR_RECORD_FORMAT block"
 }
 
 resolve_worktree_commit() {
   local wt_head wt_name wt_email
   [ -n "$OPT_WORKTREE" ] || return 0
-  [ -d "$OPT_WORKTREE" ] || die "worktree directory not found: $OPT_WORKTREE"
+  [ -d "$OPT_WORKTREE" ] || die "worktree directory not found"
   if [ -z "$OPT_HEAD" ]; then
     wt_head=$(git -C "$OPT_WORKTREE" rev-parse HEAD 2>/dev/null) \
-      || die "could not resolve HEAD in worktree $OPT_WORKTREE"
+      || die "could not resolve HEAD in worktree"
     OPT_HEAD=$wt_head
   fi
   fm_pr_head_valid "$OPT_HEAD" || die "invalid head commit sha \"$OPT_HEAD\""
   wt_name=$(git -C "$OPT_WORKTREE" show -s --format=%an "$OPT_HEAD" 2>/dev/null) \
-    || die "could not read commit author name for $OPT_HEAD in $OPT_WORKTREE"
+    || die "could not read commit author name for $OPT_HEAD in worktree"
   wt_email=$(git -C "$OPT_WORKTREE" show -s --format=%ae "$OPT_HEAD" 2>/dev/null) \
-    || die "could not read commit author email for $OPT_HEAD in $OPT_WORKTREE"
+    || die "could not read commit author email for $OPT_HEAD in worktree"
   if [ -n "$OPT_COMMIT_NAME" ] \
     && [ "$(_fm_rf_lower "$(_fm_rf_trim "$OPT_COMMIT_NAME")")" != "$(_fm_rf_lower "$(_fm_rf_trim "$wt_name")")" ]; then
     die "--commit-author-name \"$OPT_COMMIT_NAME\" disagrees with commit $OPT_HEAD author \"$wt_name\""
@@ -337,7 +337,7 @@ case "$SUBCMD" in
     parse_author_opts true "$@"
     if [ -n "$OPT_RECORD_FILE" ]; then
       [ ! -L "$OPT_RECORD_FILE" ] && [ -f "$OPT_RECORD_FILE" ] && [ -r "$OPT_RECORD_FILE" ] \
-        || die "record file is not a readable regular file: $OPT_RECORD_FILE"
+        || die "record file is not a readable regular file"
       validate_standalone_record_file "$OPT_RECORD_FILE"
       RECORD_BLOCK=$(cat "$OPT_RECORD_FILE")
       fm_author_record_parse_body "$RECORD_BLOCK" || die "$FM_AUTHOR_RECORD_ERROR"
@@ -355,13 +355,13 @@ case "$SUBCMD" in
         || die "$FM_AUTHOR_RECORD_ERROR"
     fi
     [ ! -L "$BODY_FILE" ] && [ -f "$BODY_FILE" ] && [ -r "$BODY_FILE" ] \
-      || die "body file is not a readable regular file: $BODY_FILE"
+      || die "body file is not a readable regular file"
     TMP_BODY=$(mktemp "${BODY_FILE}.fm-author.XXXXXX") || die "could not create temporary body file"
     trap 'rm -f -- "${TMP_BODY:-}"' EXIT
     if ! fm_author_record_upsert_body "$BODY_FILE" "$RECORD_BLOCK" > "$TMP_BODY"; then
       die "$FM_AUTHOR_RECORD_ERROR"
     fi
-    mv -f -- "$TMP_BODY" "$BODY_FILE" || die "could not update $BODY_FILE"
+    mv -f -- "$TMP_BODY" "$BODY_FILE" || die "could not update body file"
     TMP_BODY=
     ;;
 
@@ -434,7 +434,7 @@ case "$SUBCMD" in
     fi
     if [ -n "$OPT_META" ]; then
       [ ! -L "$OPT_META" ] && [ -f "$OPT_META" ] && [ -r "$OPT_META" ] \
-        || die "the local task record $OPT_META is missing or not a readable regular file"
+        || die "the local task record is missing or not a readable regular file"
     fi
     forge_read_pr_and_commit
     if [ -n "$OPT_EXPECTED_HEAD" ] && [ "$LIVE_HEAD" != "$OPT_EXPECTED_HEAD" ]; then

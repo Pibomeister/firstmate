@@ -199,7 +199,7 @@ _fm_rf_sha256_12() {  # <text>
 # "acct-<12hex>" SHA-256 prefix so no local path or username ever leaves the host.
 fm_review_file_seat_public() {  # <seat> [config-dir]
   local seat=$1 cfg_dir=${2:-${FM_CONFIG_OVERRIDE:-${FM_HOME:+$FM_HOME/config}}}
-  local harness account norm accounts_file line alias='' entry_name entry_path hash12
+  local harness account norm alias='' hash12
   _fm_rf_seat_valid "$seat" || return 1
   harness=${seat%%:*}
   account=${seat#*:}
@@ -207,45 +207,15 @@ fm_review_file_seat_public() {  # <seat> [config-dir]
     printf '%s:%s' "$harness" "$account"
     return 0
   fi
-  norm=$(_fm_rf_strip_trailing_slashes "$account")
-  accounts_file=${cfg_dir:+$cfg_dir/claude-accounts}
-  if [ -n "$accounts_file" ] \
-    && [ "$(_fm_rf_lower "$harness")" = claude ] \
-    && [ ! -L "$accounts_file" ] && [ -f "$accounts_file" ] && [ -r "$accounts_file" ]; then
-    while IFS= read -r line || [ -n "$line" ]; do
-      line=${line%$'\r'}
-      case "$line" in '' | '#'*) continue ;; esac
-      if [ "$line" = ordinary ]; then
-        # shellcheck disable=SC2088 # Literal tilde path comparison.
-        if [ "$norm" = '~/.claude' ] \
-          || { [ -n "${HOME:-}" ] && [ "$norm" = "${HOME%/}/.claude" ]; }; then
-          alias=ordinary
-          break
-        fi
-        continue
-      fi
-      entry_name=''
-      entry_path=''
-      case "$line" in
-        *=*)
-          entry_name=${line%%=*}
-          entry_path=${line#*=}
-          ;;
-        *$'\t'*)
-          entry_name=${line%%$'\t'*}
-          entry_path=${line#*$'\t'}
-          ;;
-      esac
-      if [ -n "$entry_name" ] && [ -n "$entry_path" ] \
-        && _fm_rf_tool_valid "$entry_name" \
-        && ! _fm_rf_account_has_private_path "$entry_name"; then
-        entry_path=$(_fm_rf_strip_trailing_slashes "$entry_path")
-        if [ "$entry_path" = "$norm" ]; then
-          alias=$entry_name
-          break
-        fi
-      fi
-    done < "$accounts_file"
+  norm=$(_fm_rf_lower "$(_fm_rf_strip_trailing_slashes "$account")")
+  if [ "$(_fm_rf_lower "$harness")" = claude ] && [ -n "$cfg_dir" ] \
+    && [ -f "$cfg_dir/claude-accounts" ] && [ ! -L "$cfg_dir/claude-accounts" ] \
+    && { [ "$norm" = '~'/.claude ] || { [ -n "${HOME:-}" ] && [ "$norm" = "$(_fm_rf_lower "${HOME%/}/.claude")" ]; }; }; then
+    # shellcheck source=bin/fm-worker-account-lib.sh
+    . "$(dirname "${BASH_SOURCE[0]}")/fm-worker-account-lib.sh"
+    if fm_worker_account_list claude "$cfg_dir" 2>/dev/null | grep -Fx ordinary >/dev/null; then
+      alias=ordinary
+    fi
   fi
   if [ -z "$alias" ]; then
     hash12=$(_fm_rf_sha256_12 "$norm") || return 1
@@ -293,7 +263,8 @@ _fm_rf_commit_identity_tool() {  # <name> <email>
 
 # The last value of one key in a task record, as the merge gates read pr=.
 _fm_rf_meta_get() {  # <meta> <key>
-  sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] || return 1
+  awk -v prefix="$2=" 'index($0, prefix) == 1 { value = substr($0, length(prefix)+1) } END { print value }' "$1" 2>/dev/null
 }
 
 fm_review_file_author() {  # <meta>
@@ -302,10 +273,9 @@ fm_review_file_author() {  # <meta>
   FM_REVIEW_FILE_AUTHOR_MODEL=
   FM_REVIEW_FILE_AUTHOR_SEAT=
   FM_REVIEW_FILE_AUTHOR_CONFIG_DIR=
-  [ ! -L "$meta" ] && [ -f "$meta" ] && [ -r "$meta" ] || return 2
-  harness=$(_fm_rf_meta_get "$meta" harness)
-  model=$(_fm_rf_meta_get "$meta" model)
-  account=$(_fm_rf_meta_get "$meta" account)
+  harness=$(_fm_rf_meta_get "$meta" harness) || return 2
+  model=$(_fm_rf_meta_get "$meta" model) || return 2
+  account=$(_fm_rf_meta_get "$meta" account) || return 2
   [ -n "$harness" ] || return 1
   if [ -n "${FM_CONFIG_OVERRIDE:-}" ]; then
     cfg_dir=$FM_CONFIG_OVERRIDE
@@ -387,15 +357,15 @@ fm_author_record_format() {  # <head> <tool> <model> <seat> <commit-name> <commi
     return 1
   fi
   if _fm_rf_has_cntrl "$seat" || ! _fm_rf_seat_valid "$seat"; then
-    FM_AUTHOR_RECORD_ERROR="invalid author_seat \"$seat\", expected <harness>:<alias>"
+    FM_AUTHOR_RECORD_ERROR="invalid author_seat, expected <harness>:<alias>"
     return 1
   fi
   if _fm_rf_seat_has_private_path "$seat"; then
-    FM_AUTHOR_RECORD_ERROR="author_seat \"$seat\" must not contain a local path (/, ~, or \\); use an alias or derive it via --meta"
+    FM_AUTHOR_RECORD_ERROR="author_seat must not contain a local path (/, ~, or \\); use an alias or derive it via --meta"
     return 1
   fi
   if ! _fm_rf_seat_matches_tool "$seat" "$tool"; then
-    FM_AUTHOR_RECORD_ERROR="author_seat \"$seat\" does not match author_tool \"$tool\""
+    FM_AUTHOR_RECORD_ERROR="author_seat does not match author_tool \"$tool\""
     return 1
   fi
   if [ -z "$commit_name" ] || _fm_rf_has_cntrl "$commit_name"; then
@@ -523,15 +493,15 @@ EOF_BODY
     return 1
   fi
   if ! _fm_rf_seat_valid "$f_seat"; then
-    FM_AUTHOR_RECORD_ERROR="the PR body author record names author_seat \"$f_seat\", which is not <harness>:<alias>"
+    FM_AUTHOR_RECORD_ERROR="the PR body author record names author_seat, which is not <harness>:<alias>"
     return 1
   fi
   if _fm_rf_seat_has_private_path "$f_seat"; then
-    FM_AUTHOR_RECORD_ERROR="the PR body author record names author_seat \"$f_seat\", which contains a local path (/, ~, or \\)"
+    FM_AUTHOR_RECORD_ERROR="the PR body author record names author_seat, which contains a local path (/, ~, or \\)"
     return 1
   fi
   if ! _fm_rf_seat_matches_tool "$f_seat" "$f_tool"; then
-    FM_AUTHOR_RECORD_ERROR="the PR body author record names author_seat \"$f_seat\", which does not match author_tool \"$f_tool\""
+    FM_AUTHOR_RECORD_ERROR="the PR body author record names author_seat, which does not match author_tool \"$f_tool\""
     return 1
   fi
   case "$f_commit_email" in
@@ -554,7 +524,7 @@ fm_author_record_upsert_body() {  # <body-file> <record-block>
   local in_block=0 block_count=0 had_content=0 out=''
   FM_AUTHOR_RECORD_ERROR=
   if [ -L "$body_file" ] || [ ! -f "$body_file" ] || [ ! -r "$body_file" ]; then
-    FM_AUTHOR_RECORD_ERROR="the body file $body_file is not a readable regular file"
+    FM_AUTHOR_RECORD_ERROR="the body file is not a readable regular file"
     return 1
   fi
   while IFS= read -r line || [ -n "$line" ]; do
@@ -602,27 +572,22 @@ _fm_rf_commit_trailer_section() {  # <commit-message>
   printf '%s\n' "$1" | awk '
     {
       sub(/\r$/, "")
-      if ($0 ~ /^[[:space:]]*$/) {
-        if (in_para) {
-          para_count++
-          last_para = cur_para
-          cur_para = ""
-          in_para = 0
-        }
-      } else {
-        cur_para = (in_para ? cur_para "\n" $0 : $0)
-        in_para = 1
-      }
-    }
-    END {
-      if (in_para) {
+      if ($0 ~ /^[[:space:]]*$/) { in_para = 0; next }
+      if (!in_para) {
         para_count++
-        last_para = cur_para
+        in_para = 1
+        trailers = ""
+        invalid = 0
       }
-      if (para_count >= 2) {
-        print last_para
-      }
+      if ($0 ~ /^[[:alnum:]-]+[ \t]*:/) {
+        sub(/[ \t]*:/, ":")
+        trailers = trailers (trailers ? "\n" : "") $0
+      } else if (trailers && $0 ~ /^[ \t]/) {
+        sub(/^[ \t]+/, "")
+        trailers = trailers " " $0
+      } else invalid = 1
     }
+    END { if (para_count >= 2 && !invalid) print trailers }
   '
 }
 
@@ -729,10 +694,13 @@ EOF_MSG
     return 1
   fi
   if [ -n "$tr_seat" ]; then
-    tr_seat_key=$(_fm_rf_seat_key "$tr_seat" "${FM_REVIEW_FILE_AUTHOR_CONFIG_DIR:-}" 2>/dev/null) || tr_seat_key=$(_fm_rf_lower "$tr_seat")
-    claimed_seat_key=$(_fm_rf_seat_key "$claimed_seat" "${FM_REVIEW_FILE_AUTHOR_CONFIG_DIR:-}" 2>/dev/null) || claimed_seat_key=$(_fm_rf_lower "$claimed_seat")
+    tr_seat_key=$(_fm_rf_seat_key "$tr_seat" "${FM_REVIEW_FILE_AUTHOR_CONFIG_DIR:-}") || {
+      _FM_RF_PROBLEM="commit $head has an invalid FM-Author-Seat trailer"
+      return 1
+    }
+    claimed_seat_key=$(_fm_rf_lower "$claimed_seat")
     if [ "$tr_seat_key" != "$claimed_seat_key" ]; then
-      _FM_RF_PROBLEM="commit $head trailer FM-Author-Seat names \"$tr_seat\", contradicting the PR author record's author_seat \"$claimed_seat\""
+      _FM_RF_PROBLEM="commit $head trailer FM-Author-Seat names \"$tr_seat_key\", contradicting the PR author record's author_seat \"$claimed_seat\""
       return 1
     fi
   fi
@@ -744,7 +712,7 @@ EOF_MSG
 fm_author_record_verify_commit() {  # <head> <pr-body> <commit-sha> <commit-name> <commit-email> [commit-message] [meta]
   local head=$1 pr_body=$2 commit_sha=$3 commit_name=$4 commit_email=$5
   local commit_message=${6-} meta=${7-}
-  local meta_rc=0 meta_tool='' meta_model='' meta_seat='' model_norm
+  local meta_rc=1 meta_tool='' meta_model='' meta_seat='' model_norm
   local record_seat_key='' meta_seat_key=''
   FM_REVIEW_FILE_REFUSAL=
   FM_REVIEW_FILE_AUTHOR_TOOL=
@@ -766,6 +734,14 @@ fm_author_record_verify_commit() {  # <head> <pr-body> <commit-sha> <commit-name
     FM_REVIEW_FILE_REFUSAL="the PR author record binds head \"$FM_AUTHOR_RECORD_HEAD\", not the merge's expected head $head"
     return 1
   fi
+  if [ -n "$meta" ]; then
+    meta_rc=0
+    fm_review_file_author "$meta" || meta_rc=$?
+    if [ "$meta_rc" -eq 2 ]; then
+      FM_REVIEW_FILE_REFUSAL="the local task record is missing or not a readable regular file"
+      return 1
+    fi
+  fi
   if ! _fm_rf_check_commit_provenance "$head" "$commit_sha" "$commit_name" "$commit_email" "$commit_message" \
     "$FM_AUTHOR_RECORD_TOOL" "$FM_AUTHOR_RECORD_MODEL" "$FM_AUTHOR_RECORD_SEAT" \
     "$FM_AUTHOR_RECORD_COMMIT_AUTHOR_NAME" "$FM_AUTHOR_RECORD_COMMIT_AUTHOR_EMAIL"; then
@@ -780,54 +756,46 @@ fm_author_record_verify_commit() {  # <head> <pr-body> <commit-sha> <commit-name
   # fails closed. A readable record without harness= (tracking meta) defers to
   # cross-host proof. A readable record naming harness= remains ground truth:
   # cross-host provenance can never contradict or weaken a local record.
-  if [ -n "$meta" ]; then
-    meta_rc=0
-    fm_review_file_author "$meta" || meta_rc=$?
-    if [ "$meta_rc" -eq 2 ]; then
-      FM_REVIEW_FILE_REFUSAL="the local task record $meta is missing or not a readable regular file"
+  if [ "$meta_rc" -eq 0 ]; then
+    meta_tool=$FM_REVIEW_FILE_AUTHOR_TOOL
+    meta_model=$FM_REVIEW_FILE_AUTHOR_MODEL
+    meta_seat=$FM_REVIEW_FILE_AUTHOR_SEAT
+    if [ "$(_fm_rf_lower "$FM_AUTHOR_RECORD_TOOL")" != "$(_fm_rf_lower "$meta_tool")" ]; then
+      FM_REVIEW_FILE_REFUSAL="the PR author record names author_tool \"$FM_AUTHOR_RECORD_TOOL\", but the local task record names $meta_tool"
       return 1
     fi
-    if [ "$meta_rc" -eq 0 ]; then
-      meta_tool=$FM_REVIEW_FILE_AUTHOR_TOOL
-      meta_model=$FM_REVIEW_FILE_AUTHOR_MODEL
-      meta_seat=$FM_REVIEW_FILE_AUTHOR_SEAT
-      if [ "$(_fm_rf_lower "$FM_AUTHOR_RECORD_TOOL")" != "$(_fm_rf_lower "$meta_tool")" ]; then
-        FM_REVIEW_FILE_REFUSAL="the PR author record names author_tool \"$FM_AUTHOR_RECORD_TOOL\", but the local task record names $meta_tool"
-        return 1
-      fi
-      record_seat_key=$(_fm_rf_seat_key "$FM_AUTHOR_RECORD_SEAT" "$FM_REVIEW_FILE_AUTHOR_CONFIG_DIR") || {
-        FM_REVIEW_FILE_REFUSAL="the PR author record names an invalid author_seat \"$FM_AUTHOR_RECORD_SEAT\""
-        return 1
-      }
-      meta_seat_key=$(_fm_rf_seat_key "$meta_seat" "$FM_REVIEW_FILE_AUTHOR_CONFIG_DIR") || {
-        FM_REVIEW_FILE_REFUSAL="the local task record names an invalid author_seat \"$meta_seat\""
-        return 1
-      }
-      if [ "$record_seat_key" != "$meta_seat_key" ]; then
-        FM_REVIEW_FILE_REFUSAL="the PR author record names author_seat \"$FM_AUTHOR_RECORD_SEAT\", but the local task record names $meta_seat"
-        return 1
-      fi
-      if [ -n "$meta_model" ]; then
-        if [ "$(_fm_rf_lower "$FM_AUTHOR_RECORD_MODEL")" != "$(_fm_rf_lower "$meta_model")" ]; then
-          FM_REVIEW_FILE_REFUSAL="the PR author record names author_model \"$FM_AUTHOR_RECORD_MODEL\", but the local task record names $meta_model"
-          return 1
-        fi
-        FM_REVIEW_FILE_AUTHOR_TOOL=$meta_tool
-        FM_REVIEW_FILE_AUTHOR_MODEL=$meta_model
-        FM_REVIEW_FILE_AUTHOR_SEAT=$meta_seat
-        FM_REVIEW_FILE_REQUIRE_DIFF_TOOL=false
-      else
-        # Local record has an unnamed model: preserve the different-tool rule
-        # AND still enforce concrete PR-body model agreement when the PR body
-        # names one.
-        FM_REVIEW_FILE_AUTHOR_TOOL=$meta_tool
-        FM_REVIEW_FILE_AUTHOR_MODEL=$model_norm
-        FM_REVIEW_FILE_AUTHOR_SEAT=$meta_seat
-        FM_REVIEW_FILE_REQUIRE_DIFF_TOOL=true
-        FM_REVIEW_FILE_DIFF_TOOL_SOURCE="the local task record"
-      fi
-      return 0
+    record_seat_key=$(_fm_rf_seat_key "$FM_AUTHOR_RECORD_SEAT" "$FM_REVIEW_FILE_AUTHOR_CONFIG_DIR") || {
+      FM_REVIEW_FILE_REFUSAL="the PR author record names an invalid author_seat \"$FM_AUTHOR_RECORD_SEAT\""
+      return 1
+    }
+    meta_seat_key=$(_fm_rf_seat_key "$meta_seat" "$FM_REVIEW_FILE_AUTHOR_CONFIG_DIR") || {
+      FM_REVIEW_FILE_REFUSAL="the local task record names an invalid author_seat \"$meta_seat\""
+      return 1
+    }
+    if [ "$record_seat_key" != "$meta_seat_key" ]; then
+      FM_REVIEW_FILE_REFUSAL="the PR author record names author_seat \"$FM_AUTHOR_RECORD_SEAT\", but the local task record names $meta_seat"
+      return 1
     fi
+    if [ -n "$meta_model" ]; then
+      if [ "$(_fm_rf_lower "$FM_AUTHOR_RECORD_MODEL")" != "$(_fm_rf_lower "$meta_model")" ]; then
+        FM_REVIEW_FILE_REFUSAL="the PR author record names author_model \"$FM_AUTHOR_RECORD_MODEL\", but the local task record names $meta_model"
+        return 1
+      fi
+      FM_REVIEW_FILE_AUTHOR_TOOL=$meta_tool
+      FM_REVIEW_FILE_AUTHOR_MODEL=$meta_model
+      FM_REVIEW_FILE_AUTHOR_SEAT=$meta_seat
+      FM_REVIEW_FILE_REQUIRE_DIFF_TOOL=false
+    else
+      # Local record has an unnamed model: preserve the different-tool rule
+      # AND still enforce concrete PR-body model agreement when the PR body
+      # names one.
+      FM_REVIEW_FILE_AUTHOR_TOOL=$meta_tool
+      FM_REVIEW_FILE_AUTHOR_MODEL=$model_norm
+      FM_REVIEW_FILE_AUTHOR_SEAT=$meta_seat
+      FM_REVIEW_FILE_REQUIRE_DIFF_TOOL=true
+      FM_REVIEW_FILE_DIFF_TOOL_SOURCE="the local task record"
+    fi
+    return 0
   fi
 
   FM_REVIEW_FILE_AUTHOR_TOOL=$FM_AUTHOR_RECORD_TOOL
@@ -853,42 +821,42 @@ _fm_rf_file_ok() {  # <file> <target> <head> [commit-name] [commit-email] [sourc
   local f_format='' f_target='' f_head='' f_tool='' f_model='' f_seat=''
   local f_author_tool='' f_author_model='' f_author_seat='' f_verdict=''
   local f_commit_name='' f_commit_email=''
-  local want got file_author_seat_key expected_author_seat_key reviewer_seat_key
+  local want got file_author_seat_key expected_author_seat_key reviewer_public_seat
   local diff_tool_source=${FM_REVIEW_FILE_DIFF_TOOL_SOURCE:-$source_label}
   _FM_RF_PROBLEM=
   if [ -L "$file" ] || [ ! -f "$file" ] || [ ! -r "$file" ]; then
-    _FM_RF_PROBLEM="the review file $file is not a readable regular file"
+    _FM_RF_PROBLEM="the review file is not a readable regular file"
     return 1
   fi
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
     case "$line" in '' | '#'*) continue ;; esac
     if ! [[ "$line" =~ ^([a-z_]+)=(.+)$ ]]; then
-      _FM_RF_PROBLEM="the review file $file has a line that is not key=value"
+      _FM_RF_PROBLEM="the review file has a line that is not key=value"
       return 1
     fi
     key=${BASH_REMATCH[1]}
     value=${BASH_REMATCH[2]}
     if _fm_rf_has_cntrl "$value"; then
-      _FM_RF_PROBLEM="the review file $file has a control character in $key"
+      _FM_RF_PROBLEM="the review file has a control character in $key"
       return 1
     fi
     value=$(_fm_rf_trim "$value")
     case "$key:$value" in
       format: | target: | head: | tool: | model: | seat: | author_tool: | author_model: | author_seat: | verdict:)
-        _FM_RF_PROBLEM="the review file $file names an empty $key"
+        _FM_RF_PROBLEM="the review file names an empty $key"
         return 1
         ;;
       commit_author_name: | commit_author_email:)
         if [ -n "$req_commit_name" ] || [ -n "$req_commit_email" ]; then
-          _FM_RF_PROBLEM="the review file $file names an empty $key"
+          _FM_RF_PROBLEM="the review file names an empty $key"
           return 1
         fi
         ;;
     esac
     case "$seen" in
       *" $key "*)
-        _FM_RF_PROBLEM="the review file $file names $key twice"
+        _FM_RF_PROBLEM="the review file names $key twice"
         return 1
         ;;
     esac
@@ -912,57 +880,57 @@ _fm_rf_file_ok() {  # <file> <target> <head> [commit-name] [commit-email] [sourc
     case "$seen" in
       *" $key "*) ;;
       *)
-        _FM_RF_PROBLEM="the review file $file names no $key"
+        _FM_RF_PROBLEM="the review file names no $key"
         return 1
         ;;
     esac
   done
   [ "$f_format" = "$FM_REVIEW_FILE_FORMAT" ] || {
-    _FM_RF_PROBLEM="the review file $file is format \"$f_format\", not $FM_REVIEW_FILE_FORMAT"
+    _FM_RF_PROBLEM="the review file is format \"$f_format\", not $FM_REVIEW_FILE_FORMAT"
     return 1
   }
   want=$(_fm_rf_target_key "$target") || want=
   got=$(_fm_rf_target_key "$f_target") || got=
   [ -n "$want" ] && [ "$got" = "$want" ] || {
-    _FM_RF_PROBLEM="the review file $file reviewed target \"$f_target\", not $target"
+    _FM_RF_PROBLEM="the review file reviewed target \"$f_target\", not $target"
     return 1
   }
   [ "$f_head" = "$head" ] || {
-    _FM_RF_PROBLEM="the review file $file reviewed head \"$f_head\", not the merge's expected head $head"
+    _FM_RF_PROBLEM="the review file reviewed head \"$f_head\", not the merge's expected head $head"
     return 1
   }
   case "$f_verdict" in
     APPROVE | APPROVE-WITH-NONBLOCKING) ;;
     BLOCK)
-      _FM_RF_PROBLEM="the review file $file says BLOCK at head $head"
+      _FM_RF_PROBLEM="the review file says BLOCK at head $head"
       return 1
       ;;
     *)
-      _FM_RF_PROBLEM="the review file $file has verdict \"$f_verdict\", not APPROVE, APPROVE-WITH-NONBLOCKING, or BLOCK"
+      _FM_RF_PROBLEM="the review file has verdict \"$f_verdict\", not APPROVE, APPROVE-WITH-NONBLOCKING, or BLOCK"
       return 1
       ;;
   esac
   if [ -n "$req_commit_name" ] || [ -n "$req_commit_email" ]; then
     [ -n "$f_commit_name" ] || {
-      _FM_RF_PROBLEM="the cross-host review file $file names no commit_author_name"
+      _FM_RF_PROBLEM="the cross-host review file names no commit_author_name"
       return 1
     }
     [ -n "$f_commit_email" ] || {
-      _FM_RF_PROBLEM="the cross-host review file $file names no commit_author_email"
+      _FM_RF_PROBLEM="the cross-host review file names no commit_author_email"
       return 1
     }
     if [ "$(_fm_rf_lower "$f_commit_name")" != "$(_fm_rf_lower "$(_fm_rf_trim "$req_commit_name")")" ] \
       || [ "$(_fm_rf_lower "$f_commit_email")" != "$(_fm_rf_lower "$(_fm_rf_trim "$req_commit_email")")" ]; then
-      _FM_RF_PROBLEM="the review file $file names commit author \"$f_commit_name <$f_commit_email>\", but commit $head is authored by \"$req_commit_name <$req_commit_email>\""
+      _FM_RF_PROBLEM="the review file names commit author \"$f_commit_name <$f_commit_email>\", but commit $head is authored by \"$req_commit_name <$req_commit_email>\""
       return 1
     fi
   fi
   [ "$(_fm_rf_lower "$f_author_tool")" = "$(_fm_rf_lower "$FM_REVIEW_FILE_AUTHOR_TOOL")" ] || {
-    _FM_RF_PROBLEM="the review file $file names author tool \"$f_author_tool\", but $source_label names $FM_REVIEW_FILE_AUTHOR_TOOL"
+    _FM_RF_PROBLEM="the review file names author tool \"$f_author_tool\", but $source_label names $FM_REVIEW_FILE_AUTHOR_TOOL"
     return 1
   }
   file_author_seat_key=$(_fm_rf_seat_key "$f_author_seat" "${FM_REVIEW_FILE_AUTHOR_CONFIG_DIR:-}") || {
-    _FM_RF_PROBLEM="the review file $file names author seat \"$f_author_seat\", which is not <harness>:<account>"
+    _FM_RF_PROBLEM="the review file names an author seat which is not <harness>:<account>"
     return 1
   }
   expected_author_seat_key=$(_fm_rf_seat_key "$FM_REVIEW_FILE_AUTHOR_SEAT" "${FM_REVIEW_FILE_AUTHOR_CONFIG_DIR:-}") || {
@@ -970,7 +938,7 @@ _fm_rf_file_ok() {  # <file> <target> <head> [commit-name] [commit-email] [sourc
     return 1
   }
   [ "$file_author_seat_key" = "$expected_author_seat_key" ] || {
-    _FM_RF_PROBLEM="the review file $file names author seat \"$f_author_seat\", but $source_label names $FM_REVIEW_FILE_AUTHOR_SEAT"
+    _FM_RF_PROBLEM="the review file names author seat \"$file_author_seat_key\", but $source_label names $FM_REVIEW_FILE_AUTHOR_SEAT"
     return 1
   }
   if [ "${FM_REVIEW_FILE_REQUIRE_DIFF_TOOL:-false}" = true ] || [ -z "$FM_REVIEW_FILE_AUTHOR_MODEL" ]; then
@@ -981,13 +949,13 @@ _fm_rf_file_ok() {  # <file> <target> <head> [commit-name] [commit-email] [sourc
   fi
   if [ -n "$FM_REVIEW_FILE_AUTHOR_MODEL" ]; then
     [ "$(_fm_rf_lower "$f_author_model")" = "$(_fm_rf_lower "$FM_REVIEW_FILE_AUTHOR_MODEL")" ] || {
-      _FM_RF_PROBLEM="the review file $file names author model \"$f_author_model\", but $source_label names $FM_REVIEW_FILE_AUTHOR_MODEL"
+      _FM_RF_PROBLEM="the review file names author model \"$f_author_model\", but $source_label names $FM_REVIEW_FILE_AUTHOR_MODEL"
       return 1
     }
   fi
   case "$(_fm_rf_lower "$f_model")" in
     - | default)
-      _FM_RF_PROBLEM="the review file $file names no concrete reviewer model, so it cannot prove the reviewer is not the author"
+      _FM_RF_PROBLEM="the review file names no concrete reviewer model, so it cannot prove the reviewer is not the author"
       return 1
       ;;
   esac
@@ -995,22 +963,17 @@ _fm_rf_file_ok() {  # <file> <target> <head> [commit-name] [commit-email] [sourc
     _FM_RF_PROBLEM="the reviewer's model $f_model is the author's model; a non-author model must review"
     return 1
   }
-  _fm_rf_seat_valid "$f_seat" || {
-    _FM_RF_PROBLEM="the review file $file names seat \"$f_seat\", which is not <harness>:<account>"
+  reviewer_public_seat=$(fm_review_file_seat_public "$f_seat" "${FM_REVIEW_FILE_AUTHOR_CONFIG_DIR:-}") || {
+    _FM_RF_PROBLEM="the review file names an invalid seat, which is not <harness>:<account>"
     return 1
   }
-  reviewer_seat_key=$(_fm_rf_seat_key "$f_seat" "${FM_REVIEW_FILE_AUTHOR_CONFIG_DIR:-}") || {
-    _FM_RF_PROBLEM="the review file $file names seat \"$f_seat\", which is not <harness>:<account>"
+  [ "$(_fm_rf_lower "$reviewer_public_seat")" != "$expected_author_seat_key" ] || {
+    _FM_RF_PROBLEM="the reviewer's seat $reviewer_public_seat is the author's seat; a non-author seat must review"
     return 1
   }
-  [ "$reviewer_seat_key" != "$expected_author_seat_key" ] || {
-    _FM_RF_PROBLEM="the reviewer's seat $f_seat is the author's seat; a non-author seat must review"
-    return 1
-  }
+  FM_REVIEW_FILE_PROOF="review file: $f_verdict at $head by $f_tool/$f_model on seat $reviewer_public_seat; author $FM_REVIEW_FILE_AUTHOR_TOOL/${FM_REVIEW_FILE_AUTHOR_MODEL:-unnamed model} on seat $FM_REVIEW_FILE_AUTHOR_SEAT"
   if [ -n "$req_commit_name" ]; then
-    FM_REVIEW_FILE_PROOF="cross-host review file $file: $f_verdict at $head by $f_tool/$f_model on seat $f_seat; author $FM_REVIEW_FILE_AUTHOR_TOOL/${FM_REVIEW_FILE_AUTHOR_MODEL:-unnamed model} on seat $FM_REVIEW_FILE_AUTHOR_SEAT; commit author $f_commit_name <$f_commit_email>"
-  else
-    FM_REVIEW_FILE_PROOF="review file $file: $f_verdict at $head by $f_tool/$f_model on seat $f_seat; author $FM_REVIEW_FILE_AUTHOR_TOOL/${FM_REVIEW_FILE_AUTHOR_MODEL:-unnamed model} on seat $FM_REVIEW_FILE_AUTHOR_SEAT"
+    FM_REVIEW_FILE_PROOF="cross-host $FM_REVIEW_FILE_PROOF; commit author $f_commit_name <$f_commit_email>"
   fi
 }
 
@@ -1026,7 +989,7 @@ fm_review_file_check() {  # <target> <head> <meta>
     return 1
   fi
   if ! fm_review_file_author "$meta"; then
-    FM_REVIEW_FILE_REFUSAL="the task record $meta cannot be read or names no author harness, so a non-author review cannot be proven"
+    FM_REVIEW_FILE_REFUSAL="the task record cannot be read or names no author harness, so a non-author review cannot be proven"
     return 1
   fi
   [ -n "$FM_REVIEW_FILE_AUTHOR_MODEL" ] || FM_REVIEW_FILE_REQUIRE_DIFF_TOOL=true
@@ -1042,7 +1005,7 @@ fm_review_file_check() {  # <target> <head> <meta>
     return 1
   fi
   # shellcheck disable=SC2034 # The merge scripts that source this library print it.
-  FM_REVIEW_FILE_REFUSAL="no exact-head non-author review file exists at $file (tool, model, seat, author, head $head, and verdict, saved before the merge)"
+  FM_REVIEW_FILE_REFUSAL="no exact-head non-author review file exists (tool, model, seat, author, head $head, and verdict, saved before the merge)"
   return 1
 }
 
@@ -1074,7 +1037,7 @@ fm_review_file_preflight_cross_host() {  # <target> <head> [meta]
     meta_rc=0
     fm_review_file_author "$meta" || meta_rc=$?
     if [ "$meta_rc" -eq 2 ]; then
-      FM_REVIEW_FILE_REFUSAL="the local task record $meta is missing or not a readable regular file"
+      FM_REVIEW_FILE_REFUSAL="the local task record is missing or not a readable regular file"
       return 1
     fi
   fi
@@ -1083,11 +1046,11 @@ fm_review_file_preflight_cross_host() {  # <target> <head> [meta]
     return 1
   }
   if [ ! -e "$file" ] && [ ! -L "$file" ]; then
-    FM_REVIEW_FILE_REFUSAL="no exact-head non-author review file exists at $file (tool, model, seat, author, commit_author_name, commit_author_email, head $head, and verdict, saved before the merge)"
+    FM_REVIEW_FILE_REFUSAL="no exact-head non-author review file exists (tool, model, seat, author, commit_author_name, commit_author_email, head $head, and verdict, saved before the merge)"
     return 1
   fi
   if [ -L "$file" ] || [ ! -f "$file" ] || [ ! -r "$file" ]; then
-    FM_REVIEW_FILE_REFUSAL="the review file $file is not a readable regular file"
+    FM_REVIEW_FILE_REFUSAL="the review file is not a readable regular file"
     return 1
   fi
   while IFS= read -r line || [ -n "$line" ]; do
@@ -1117,27 +1080,27 @@ fm_review_file_preflight_cross_host() {  # <target> <head> [meta]
     fi
   else
     if ! _fm_rf_tool_valid "$f_author_tool"; then
-      FM_REVIEW_FILE_REFUSAL="the review file $file names no valid author_tool"
+      FM_REVIEW_FILE_REFUSAL="the review file names no valid author_tool"
       return 1
     fi
     if ! _fm_rf_seat_valid "$f_author_seat" || ! _fm_rf_seat_matches_tool "$f_author_seat" "$f_author_tool"; then
-      FM_REVIEW_FILE_REFUSAL="the review file $file names author_seat \"$f_author_seat\", which does not match author_tool \"$f_author_tool\""
+      FM_REVIEW_FILE_REFUSAL="the review file names author_seat, which does not match author_tool \"$f_author_tool\""
       return 1
     fi
     FM_REVIEW_FILE_AUTHOR_TOOL=$f_author_tool
     FM_REVIEW_FILE_AUTHOR_MODEL=$model_norm
     FM_REVIEW_FILE_AUTHOR_SEAT=$(fm_review_file_seat_public "$f_author_seat") || {
-      FM_REVIEW_FILE_REFUSAL="the review file $file names invalid author_seat \"$f_author_seat\""
+      FM_REVIEW_FILE_REFUSAL="the review file names invalid author_seat"
       return 1
     }
     [ -n "$model_norm" ] || FM_REVIEW_FILE_REQUIRE_DIFF_TOOL=true
   fi
   if [ -z "$f_commit_name" ]; then
-    FM_REVIEW_FILE_REFUSAL="the cross-host review file $file names no commit_author_name"
+    FM_REVIEW_FILE_REFUSAL="the cross-host review file names no commit_author_name"
     return 1
   fi
   if [ -z "$f_commit_email" ]; then
-    FM_REVIEW_FILE_REFUSAL="the cross-host review file $file names no commit_author_email"
+    FM_REVIEW_FILE_REFUSAL="the cross-host review file names no commit_author_email"
     return 1
   fi
   if _fm_rf_file_ok "$file" "$target" "$head" "$f_commit_name" "$f_commit_email" "$preflight_source"; then
@@ -1178,6 +1141,6 @@ fm_review_file_check_cross_host() {  # <target> <head> <pr-body> <commit-sha> <c
     return 1
   fi
   # shellcheck disable=SC2034 # The merge scripts that source this library print it.
-  FM_REVIEW_FILE_REFUSAL="no exact-head non-author review file exists at $file (tool, model, seat, author, commit_author_name, commit_author_email, head $head, and verdict, saved before the merge)"
+  FM_REVIEW_FILE_REFUSAL="no exact-head non-author review file exists (tool, model, seat, author, commit_author_name, commit_author_email, head $head, and verdict, saved before the merge)"
   return 1
 }

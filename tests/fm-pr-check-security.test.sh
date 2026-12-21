@@ -2158,6 +2158,9 @@ test_gerrit_arming_records_no_patch_set_revision() {
   local dir state rc out
   dir=$(make_case gerrit-arming)
   state="$dir/home/state"
+  if fm_pr_cross_host_lock_path "$state" https://gerrit.example/c/group/apps/console/+/4201 >/dev/null; then
+    fail "Gerrit must not have a cross-host merge lock"
+  fi
   ln -sf "$REAL_JQ" "$dir/fakebin/jq"
 
   write_task_meta "$dir" task-rev

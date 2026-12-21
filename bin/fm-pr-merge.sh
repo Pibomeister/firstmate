@@ -161,7 +161,7 @@
 # because there is no established translation from a gh/glab-style flag into
 # a Forgejo API field yet.
 #
-# Without a task, --cross-host uses a control lock keyed by the canonical URL.
+# --cross-host uses a control lock keyed by the canonical URL.
 # With a task, the task's existing per-task control lock
 # serializes the captain-hold check through the forge command. A still-held or
 # unreadable row refuses before that command, so a captain approval must be
@@ -683,20 +683,25 @@ cross_host_verify_review_file() {  # <head> <pr-body> <commit-sha> <commit-name>
   printf 'verified: exact-head non-author review: %s\n' "$FM_REVIEW_FILE_PROOF" >&2
 }
 
-# Task-less --cross-host must never bypass a local task's captain holds,
+# --cross-host must never bypass a local task's captain holds,
 # recorded author, or lifecycle lock when this home already tracks the PR.
 refuse_cross_host_if_local_task_tracks_pr() {
   local target_key meta_file meta_pr meta_key local_id
-  target_key=$(_fm_rf_target_key "$URL") || return 0
+  target_key=$(_fm_rf_target_key "$URL") || return 1
+  [ -r "$STATE" ] && [ -x "$STATE" ] || return 1
   for meta_file in "$STATE"/*.meta; do
-    [ -f "$meta_file" ] && [ ! -L "$meta_file" ] || continue
-    meta_pr=$(_fm_rf_meta_get "$meta_file" pr)
+    [ "$meta_file" != "$META" ] || continue
+    [ "$meta_file" != "$STATE/*.meta" ] || [ -e "$meta_file" ] || [ -L "$meta_file" ] || continue
+    meta_pr=$(_fm_rf_meta_get "$meta_file" pr) || {
+      echo "error: cannot establish local PR ownership from unreadable task metadata" >&2
+      return 1
+    }
     [ -n "$meta_pr" ] || continue
     meta_key=$(_fm_rf_target_key "$meta_pr" 2>/dev/null) || continue
     if [ "$meta_key" = "$target_key" ]; then
       local_id=${meta_file##*/}
       local_id=${local_id%.meta}
-      printf 'error: refusing to merge %s in task-less --cross-host mode: local task %s already tracks this pull request; re-run with %s %s --cross-host\n' \
+      printf 'error: refusing to merge %s in --cross-host mode: local task %s already tracks this pull request; re-run with %s %s --cross-host\n' \
         "$URL" "$local_id" "$local_id" "$URL" >&2
       return 1
     fi
@@ -704,23 +709,48 @@ refuse_cross_host_if_local_task_tracks_pr() {
   return 0
 }
 
+require_released_captain_hold() {
+  [ "$HAS_TASK" = true ] || return 0
+  local hold_status=0
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-captain-hold.sh" open "$ID" --distinguish-absent || hold_status=$?
+  case "$hold_status" in
+    0)
+      echo "error: task $ID is still held for the captain; release it before merging" >&2
+      return 1
+      ;;
+    1|3) return 0 ;;
+    *)
+      echo "error: could not determine whether task $ID is still held for the captain; refusing to merge" >&2
+      return 1
+      ;;
+  esac
+}
+
 MERGE_CONTROL_LOCK=
+MERGE_URL_LOCK=
 MERGE_META_LOCK=
 merge_control_cleanup() {
   [ -z "$MERGE_META_LOCK" ] || fm_lock_release "$MERGE_META_LOCK" || true
   fm_afk_contract_lock_release || true
+  [ -z "$MERGE_URL_LOCK" ] || fm_lock_release "$MERGE_URL_LOCK" || true
+  MERGE_URL_LOCK=
   [ -z "$MERGE_CONTROL_LOCK" ] || fm_lock_release "$MERGE_CONTROL_LOCK" || true
+  MERGE_CONTROL_LOCK=
 }
 trap merge_control_cleanup EXIT
 if [ "$HAS_TASK" = true ]; then
   MERGE_CONTROL_LOCK="$STATE/.control-$ID.lock"
-else
-  MERGE_CONTROL_LOCK=$(fm_pr_cross_host_lock_path "$STATE" "$URL") || {
+  fm_lock_acquire_wait "$MERGE_CONTROL_LOCK"
+fi
+if [ "$CROSS_HOST" = true ]; then
+  MERGE_URL_LOCK=$(fm_pr_cross_host_lock_path "$STATE" "$URL") || {
     echo "error: could not derive cross-host control lock for $URL" >&2
     exit 1
   }
+  fm_lock_acquire_wait "$MERGE_URL_LOCK"
+  refuse_cross_host_if_local_task_tracks_pr || exit 1
 fi
-fm_lock_acquire_wait "$MERGE_CONTROL_LOCK"
 if [ "$HAS_TASK" = true ]; then
   if ! fm_backlog_meta_spawn_gen_optional "$META" "$STATE"; then
     echo "error: task $ID changed while waiting to merge; refusing: $FM_BACKLOG_TRANSITION_ERROR" >&2
@@ -730,8 +760,7 @@ if [ "$HAS_TASK" = true ]; then
     echo "error: task $ID changed incarnation while waiting to merge; refusing" >&2
     exit 1
   fi
-else
-  refuse_cross_host_if_local_task_tracks_pr || exit 1
+  require_released_captain_hold || exit 1
 fi
 
 # A pinned head is checked for its exact-head non-author review under the lock
@@ -1755,24 +1784,6 @@ record_pr_metadata() {
   }
 }
 
-require_released_captain_hold() {
-  [ "$HAS_TASK" = true ] || return 0
-  local hold_status=0
-  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-    "$SCRIPT_DIR/fm-captain-hold.sh" open "$ID" --distinguish-absent || hold_status=$?
-  case "$hold_status" in
-    0)
-      echo "error: task $ID is still held for the captain; release it before merging" >&2
-      return 1
-      ;;
-    1|3) return 0 ;;
-    *)
-      echo "error: could not determine whether task $ID is still held for the captain; refusing to merge" >&2
-      return 1
-      ;;
-  esac
-}
-
 FM_PR_MERGE_AUTHORITY=
 # The authority read. bin/fm-merge-authority-lib.sh owns what the away-posture
 # record's presence means; this function owns what a merge run may do about it,
@@ -1875,7 +1886,10 @@ refuse_github_queue_while_away() {
 require_recorded_pr_identity() {
   [ "$HAS_TASK" = true ] || return 0
   local existing
-  existing=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
+  existing=$(_fm_rf_meta_get "$META" pr) || {
+    echo "error: cannot read task PR identity" >&2
+    return 1
+  }
   [ -n "$existing" ] || return 0
   [ "$existing" = "$URL" ] && return 0
   # Parsed in a subshell so FM_PR_* stays the new URL's identity for every
@@ -2048,9 +2062,10 @@ gitlab_confirm_merged() {
 # boundary right before forge submission (after forge preflight reads finish),
 # closing concurrent registration or hold races across GitHub, GitLab, and Forgejo.
 require_pre_submit_local_guards() {
-  if [ "$HAS_TASK" = false ]; then
+  if [ "$CROSS_HOST" = true ]; then
     refuse_cross_host_if_local_task_tracks_pr || return 1
-  else
+  fi
+  if [ "$HAS_TASK" = true ]; then
     require_recorded_pr_identity || return 1
     require_released_captain_hold || return 1
   fi
@@ -2084,7 +2099,6 @@ require_current_away_authority || away_status=$?
 [ "$away_status" -eq 0 ] || exit "$away_status"
 require_recorded_pr_identity || exit 1
 record_pr_metadata || exit 1
-require_released_captain_hold || exit 1
 
 # Accepted confused-agent-grade limitation, as in bin/fm-lease-lib.sh, not an
 # oversight: if this lock-owning shell dies while its gh or glab child lives,
@@ -2133,7 +2147,6 @@ case "$PROVIDER" in
     away_status=0
     require_current_away_authority || away_status=$?
     [ "$away_status" -eq 0 ] || exit "$away_status"
-    require_pre_submit_local_guards || exit 1
     refuse_github_queue_while_away || exit 2
     if [ "$FM_PR_GITHUB_BEHIND" = true ]; then
       echo "error: $URL is behind its base; this merge never updates its source branch, because the updated head would have no exact-head non-author review file: update the branch, save a review file for the new head, then merge" >&2
@@ -2213,6 +2226,7 @@ case "$PROVIDER" in
         exit 1
       fi
     fi
+    require_pre_submit_local_guards || exit 1
     merge_status=0
     if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ]; then
       if [ -n "${FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE:-}" ]; then
@@ -2231,13 +2245,9 @@ case "$PROVIDER" in
     if [ "$merge_status" -eq 0 ]; then
       FM_PR_GITHUB_MERGE_ACCEPTED=true
       persist_accepted_merge_authority || exit 1
-      fm_afk_contract_lock_release || true
-      fm_lock_release "$MERGE_CONTROL_LOCK" || true
-      MERGE_CONTROL_LOCK=
+      merge_control_cleanup
     else
-      fm_afk_contract_lock_release || true
-      fm_lock_release "$MERGE_CONTROL_LOCK" || true
-      MERGE_CONTROL_LOCK=
+      merge_control_cleanup
       [ -z "$merge_output" ] || printf '%s\n' "$merge_output" >&2
       if github_read_outcome; then
         if [ "$FM_PR_GITHUB_MERGED" != true ] && [ "$FM_PR_GITHUB_QUEUED" != true ]; then
@@ -2297,15 +2307,11 @@ case "$PROVIDER" in
     GITLAB_HOST="$FM_PR_HOST" glab mr merge "$PR_NUMBER" -R "$PROJECT_URL" \
       --sha "$FM_PR_MERGE_HEAD" --yes "$@" "${gitlab_merge_args[@]+"${gitlab_merge_args[@]}"}" || merge_status=$?
     if [ "$merge_status" -ne 0 ]; then
-      fm_afk_contract_lock_release || true
-      fm_lock_release "$MERGE_CONTROL_LOCK" || true
-      MERGE_CONTROL_LOCK=
+      merge_control_cleanup
       exit "$merge_status"
     fi
     persist_accepted_merge_authority || exit 1
-    fm_afk_contract_lock_release || true
-    fm_lock_release "$MERGE_CONTROL_LOCK" || true
-    MERGE_CONTROL_LOCK=
+    merge_control_cleanup
     gitlab_confirm_rc=0
     gitlab_confirm_merged || gitlab_confirm_rc=$?
     if [ "$gitlab_confirm_rc" -ne 0 ]; then
@@ -2349,17 +2355,13 @@ case "$PROVIDER" in
       forgejo_confirm_attempt=$((forgejo_confirm_attempt + 1))
     done
     if [ "$forgejo_confirm_rc" -ne 0 ]; then
-      fm_afk_contract_lock_release || true
-      fm_lock_release "$MERGE_CONTROL_LOCK" || true
-      MERGE_CONTROL_LOCK=
+      merge_control_cleanup
       [ -z "$merge_output" ] || printf 'error: > %s\n' "$merge_output" >&2
       echo "error: Forgejo did not confirm $URL as merged" >&2
       exit 1
     fi
     persist_accepted_merge_authority || exit 1
-    fm_afk_contract_lock_release || true
-    fm_lock_release "$MERGE_CONTROL_LOCK" || true
-    MERGE_CONTROL_LOCK=
+    merge_control_cleanup
     ;;
   *)
     echo "error: invalid PR merge request" >&2

@@ -156,7 +156,7 @@ test_github_record_and_verify_roundtrip_and_spoofing_rejection() {
 
   # Save a matching cross-host review file -> verify --check-review passes!
   fm_test_review_file "$home" "$URL" "$HEAD_A" \
-    tool=codex model=gpt-5.4 seat=codex:m4 \
+    tool=codex model=gpt-5.4 seat=codex:/accounts/work-a \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
     "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
@@ -164,6 +164,9 @@ test_github_record_and_verify_roundtrip_and_spoofing_rejection() {
     bash "$PR_AUTHOR" verify "$URL" --expected-head "$HEAD_A" --check-review 2>&1) || rc=$?
   expect_code 0 "$rc" "verify --check-review should pass with saved review file: $out"
   assert_contains "$out" "review_proof=cross-host review file" "verify output missing review_proof"
+
+  assert_contains "$out" "on seat codex:acct-ae92277d099c" "verify must publish the reviewer alias"
+  case "$out" in *"$home"*|*/accounts/*) fail 'verify exposed a path' ;; esac
 
   # Spoof the PR body to claim a different author_tool -> verify --check-review refuses!
   sed 's/^author_tool=agy$/author_tool=claude/; s/^author_seat=agy:default$/author_seat=claude:default/' \
@@ -326,6 +329,7 @@ test_seat_redaction_path_rejection_removed_flags_meta_fail_closed_and_record_fil
     out=$(bash "$PR_AUTHOR" format --head "$head" --tool claude --model claude-opus --seat "$bad_seat" \
       --commit-author-name "Alex Example" --commit-author-email "alex@example.invalid" 2>&1) || rc=$?
     expect_code 1 "$rc" "R4 format must reject raw path --seat $bad_seat"
+    case "$out" in *"$bad_seat"*) fail "format exposed a rejected path" ;; esac
     assert_contains "$out" "must not contain a local path" "R4 format refusal did not name local path"
 
     : > "$dir/gh.log"
@@ -333,6 +337,7 @@ test_seat_redaction_path_rejection_removed_flags_meta_fail_closed_and_record_fil
     out=$(PATH="$dir/fakebin:$BASE_PATH" FM_HOME="$home" FM_MOCK_DIR="$dir" FM_MOCK_BODY="$body_file" \
       bash "$PR_AUTHOR" record "$URL" --tool claude --model claude-opus --seat "$bad_seat" 2>&1) || rc=$?
     expect_code 1 "$rc" "R4 record must reject raw path --seat $bad_seat"
+    case "$out" in *"$bad_seat"*) fail "record exposed a rejected path" ;; esac
     [ ! -s "$dir/gh.log" ] || fail "R4 record called gh despite raw path --seat $bad_seat"
   done
 

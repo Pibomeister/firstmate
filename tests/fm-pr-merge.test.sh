@@ -1067,7 +1067,7 @@ test_merge_needs_an_exact_head_non_author_review() {
     "review-file-pinned-missing: the refusal did not name the review file"
   [ ! -s "$case_dir/gh.log" ] && [ ! -s "$case_dir/gh-axi.log" ] \
     || fail "review-file-pinned-missing: the forge was called before the review was checked"
-  assert_no_grep '^pr=' "$case_dir/state/task-x1.meta" \
+  assert_no_grep 'pr=' "$case_dir/state/task-x1.meta" \
     "review-file-pinned-missing: a refused merge recorded its pull request"
 
   # A review of another head never stands for the live head.
@@ -3969,6 +3969,7 @@ test_expected_head_keeps_existing_refusals() {
     "$ROOT/bin/fm-captain-hold.sh" hold task-x1 --reason "captain merge approval pending" \
     > "$case_dir/hold.out" 2> "$case_dir/hold.err" \
     || fail "expected-head-hold: could not hold the task: $(cat "$case_dir/hold.err")"
+  cp "$case_dir/state/task-x1.meta" "$case_dir/before-hold-merge"
   set +e
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/214 \
     --expected-head "$head" \
@@ -3978,8 +3979,10 @@ test_expected_head_keeps_existing_refusals() {
   expect_code 1 "$rc" "expected-head-hold: a captain hold must still refuse"
   assert_grep 'still held for the captain' "$case_dir/stderr" \
     "expected-head-hold: the hold refusal was skipped"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    "expected-head-hold: gh pr merge ran while the task was held"
+  [ ! -s "$case_dir/gh.log" ] && [ ! -s "$case_dir/gh-axi.log" ] || fail "held task reached the forge"
+  cmp -s "$case_dir/before-hold-merge" "$case_dir/state/task-x1.meta" || fail "held task metadata changed"
+  [ ! -e "$case_dir/state/task-x1.check.sh" ] && [ ! -e "$case_dir/state/task-x1.pr-poll" ] \
+    && [ ! -e "$case_dir/state/task-x1.pr-poll-registration" ] || fail "held task armed a poll"
 
   case_dir=$(make_gitlab_case expected-head-review discussions=false)
   set +e
@@ -6458,7 +6461,7 @@ test_cross_host_gitlab_taskless_confirmation_refuses_without_poll_claim() {
 test_cross_host_concurrent_pr_registration_caught_under_lock_on_all_forges() {
   local case_dir rc url=https://github.com/example/repo/pull/534
   local head=4444444444444444444444444444444444444444
-  local block lock_path bg_pid
+  local block bg_pid
 
   # R2a: GitHub task-less --cross-host catches concurrent pr= registration during forge reads before merge.
   case_dir=$(make_case r2-github-race)
@@ -6533,10 +6536,7 @@ SH
     "R2c Forgejo: refusal did not name raced local task"
   [ ! -e "$case_dir/tea-merge-called" ] || fail "R2c Forgejo: tea merge ran despite concurrent pr= registration"
 
-  # R2d: Shared URL lock blocks task-less --cross-host while pr= is being registered;
-  # once released, merge refuses immediately under the lock with ZERO forge calls!
   case_dir=$(make_case r2-shared-lock-wait)
-  rm -f "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" "$head"
   block=$(format_test_author_block "$head" agy gemini-neon-high agy:default "Alex Example" "alex@example.invalid")
   write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Alex Example" "alex@example.invalid"
@@ -6544,23 +6544,62 @@ SH
     tool=codex model=gpt-5.4 seat=codex:m4 \
     author_tool=agy author_model=gemini-neon-high author_seat=agy:default \
     "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
-  lock_path=$(bash -c '. "$1/bin/fm-pr-lib.sh" && fm_pr_cross_host_lock_path "$2" "$3"' \
-    _ "$ROOT" "$case_dir/state" "$url") || fail "R2d: could not derive shared cross-host lock path"
-  mkdir -p "$lock_path"
-  printf '%s\n' "$$" > "$lock_path/pid"
-  : > "$case_dir/gh.log"
-  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" &
+  cat > "$case_dir/on-forge-commit-read.sh" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_TEST_CASE/reading"
+while [ ! -f "$FM_TEST_CASE/contended" ] && [ "$SECONDS" -lt 15 ]; do sleep 0.05; done
+SH
+  mkdir "$case_dir/register"
+  cat > "$case_dir/register/cat" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  */.control-cross-host-*.lock/pid) : > "$FM_TEST_CASE/contended" ;;
+esac
+exec /bin/cat "$@"
+SH
+  chmod +x "$case_dir/on-forge-commit-read.sh" "$case_dir/register/cat"
+  (
+    deadline=$((SECONDS + 20))
+    while [ ! -f "$case_dir/reading" ]; do
+      [ "$SECONDS" -lt "$deadline" ] || exit 1
+      sleep 0.05
+    done
+    PATH="$case_dir/register:$case_dir/fakebin:$BASE_PATH" FM_HOME="$case_dir/home" \
+      FM_STATE_OVERRIDE="$case_dir/state" FM_TEST_CASE="$case_dir" FM_TEST_GH_LOG="$case_dir/register.log" \
+      FM_TEST_GH_VIEW_JSON="$case_dir/github-view.json" FM_TEST_GH_HEAD="$case_dir/github-head" \
+      "$ROOT/bin/fm-pr-check.sh" task-x1 "$url"
+  ) > "$case_dir/registration" 2>&1 &
   bg_pid=$!
-  sleep 0.2
-  printf 'kind=ship\nharness=claude\npr=%s\n' "$url" > "$case_dir/state/task-locked.meta"
-  rm -rf "$lock_path"
   rc=0
-  wait "$bg_pid" || rc=$?
-  expect_code 1 "$rc" "R2d: task-less --cross-host waiting on shared lock must refuse once pr= is written"
-  assert_grep 'local task task-locked already tracks this pull request' "$case_dir/stderr" \
-    "R2d: refusal did not name local task registered under lock"
-  [ ! -s "$case_dir/gh.log" ] || fail "R2d: forge was called despite local task registered before lock handoff"
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" --expected-head "$head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  wait "$bg_pid" || fail "registration failed: $(cat "$case_dir/registration")"
+  expect_code 0 "$rc" "merge should finish before competing registration: $(cat "$case_dir/stderr")"
+  [ -f "$case_dir/contended" ] || fail "registration never waited on the active merge"
+  [ -f "$case_dir/meta-at-merge" ] || fail "missing metadata snapshot at submission"
+  assert_no_grep 'pr=' "$case_dir/meta-at-merge" "registration overlapped submission"
+  assert_grep "pr=$url" "$case_dir/state/task-x1.meta" "registration did not resume"
+
+  fm_write_meta "$case_dir/state/task-b.meta" kind=ship "worktree=$case_dir/wt"
+  : > "$case_dir/gh.log"
+  rc=0
+  FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-b "$url" --cross-host \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "second task must not bypass the registered owner"
+  assert_grep 'local task task-x1 already tracks' "$case_dir/stderr" "owner not identified"
+  [ ! -s "$case_dir/gh.log" ] || fail "duplicate task reached forge"
+  assert_no_grep 'pr=' "$case_dir/state/task-b.meta" "duplicate task registered"
+
+  chmod 000 "$case_dir/state/task-x1.meta"
+  if [ ! -r "$case_dir/state/task-x1.meta" ]; then
+    rc=0
+    FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" --cross-host "$url" \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 1 "$rc" "unreadable ownership must refuse"
+    assert_grep 'unreadable task metadata' "$case_dir/stderr" "missing ownership diagnostic"
+    [ ! -s "$case_dir/gh.log" ] || fail "unreadable ownership reached forge"
+  fi
+  chmod 600 "$case_dir/state/task-x1.meta"
 
   pass "local tracked-PR and captain-hold guards run under the shared lock boundary across GitHub, GitLab, and Forgejo"
 }
@@ -6582,20 +6621,20 @@ test_cross_host_r1_r3_r4_regressions() {
     "model=claude-opus" \
     "account=/accounts/work-a"
   add_gh_mocks "$case_dir" "$head"
-  pub_seat=$(FM_HOME="$case_dir/home" bash -c '
-    . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
-    fm_review_file_seat_public "claude:/accounts/work-a"' _ "$ROOT") \
-    || fail "R4 merge: could not derive public seat"
+  pub_seat=claude:acct-ae92277d099c
   block=$(format_test_author_block "$head" claude claude-opus "$pub_seat" "Alex Example" "alex@example.invalid")
   write_github_cross_host_fixtures "$case_dir" "$head" "$block" "Alex Example" "alex@example.invalid"
   fm_test_review_file "$case_dir/home" "$url" "$head" \
-    tool=codex model=gpt-5.4 seat=codex:m4 \
+    tool=codex model=gpt-5.4 seat=codex:/accounts/work-b \
     author_tool=claude author_model=claude-opus "author_seat=$pub_seat" \
     "commit_author_name=Alex Example" "commit_author_email=alex@example.invalid" >/dev/null
   rc=0
   FM_TEST_NO_REVIEW_FILE=1 run_pr_merge "$case_dir" task-x1 "$url" --cross-host --expected-head "$head" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "R4 merge: redacted PR seat must match local path account: $(cat "$case_dir/stderr")"
+
+  assert_no_grep "$case_dir" "$case_dir/stderr" "merge proof exposed the review path"
+  assert_no_grep '/accounts/' "$case_dir/stderr" "merge proof exposed an account"
 
   # R1a: local meta model=default + concrete PR body model MUST refuse different-tool same-model reviewer at preflight!
   case_dir=$(make_case r1-preflight-same-model)
