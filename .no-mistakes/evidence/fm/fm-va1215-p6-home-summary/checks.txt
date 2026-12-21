@@ -1,0 +1,7 @@
+not ok - terminated worker retained its validator
+ok - real Bash worker TERM preserves direct status and best-effort diagnostics
+not ok - the digest never accounted for the dead-secondmate relaunch (missing: 'dead-secondmate relaunch')
+error: cannot locate harness process in ancestry
+ok - real tmux: server creation drops task-scoped FM variables and retains tuning and non-FM values
+duplicate session: firstmate
+not ok - real tmux: default supervisor session failed

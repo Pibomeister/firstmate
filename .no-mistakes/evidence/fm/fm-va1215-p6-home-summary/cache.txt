@@ -1,0 +1,32 @@
+runs_on_current_branch: 0
+Before insert, crew --report-no-runs
+status-absent
+After inserting running review 01M7HOMERUN000000000000001, disk
+state: working · source: run-step · validating (running) · run: 01M7HOMERUN000000000000001
+After inserting running review 01M7HOMERUN000000000000001, preload
+state: working · source: run-step · validating (running) · run: 01M7HOMERUN000000000000001
+{
+  "valid": true,
+  "counts": {
+    "active_children": 1,
+    "decisions_open": 0,
+    "holds": 0,
+    "queued": 0,
+    "landed": 0,
+    "endpoints": 1,
+    "skipped_stale": 0
+  },
+  "active_children": [
+    {
+      "id": "fresh-ship",
+      "kind": "ship",
+      "state": "working",
+      "repo": "firstmate",
+      "name": "Ship whose run starts within TTL",
+      "source": "run-step",
+      "doing": "validating (running) · run: 01M7HOMERUN000000000000001"
+    }
+  ],
+  "omitted": []
+}
+Elapsed 4 seconds, TTL 60 seconds

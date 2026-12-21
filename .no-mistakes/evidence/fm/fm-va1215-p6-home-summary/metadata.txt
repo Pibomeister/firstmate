@@ -1,0 +1,57 @@
+bin/fm-fleet-snapshot.sh --secondmate-home-summary exit=1 stdout_bytes=       0
+fm-fleet-snapshot: invalid metadata record: <lab>/state/record.meta
+fm-fleet-snapshot: task capture failed
+bin/fm-fleet-snapshot.sh --json exit=1 stdout_bytes=       0
+fm-fleet-snapshot: invalid symlinked metadata record: <lab>/state/record.meta
+fm-fleet-snapshot: task capture failed
+bin/fm-fleet-snapshot.sh --contribution-input exit=1 stdout_bytes=       0
+fm-fleet-snapshot: invalid symlinked metadata record: <lab>/state/record.meta
+fm-fleet-snapshot: contribution task read failed
+Writer exit=1 ledger absent
+Replace regular file with dangling link at copy
+bin/fm-fleet-snapshot.sh --json exit=1 stdout_bytes=       0
+fm-fleet-snapshot: invalid symlinked metadata record: <lab>/state/record.meta
+cp: <lab>/state/record.meta: No such file or directory
+fm-fleet-snapshot: task capture failed
+Unlink during copy --json
+[
+  "backlog",
+  "contributions",
+  "fm_home",
+  "generated",
+  "main_inventory",
+  "roots",
+  "schema",
+  "scout_reports",
+  "secondmate_current",
+  "secondmate_guidance",
+  "secondmate_landed",
+  "session",
+  "tasks"
+]
+Replace regular file with dangling link at copy
+bin/fm-fleet-snapshot.sh --secondmate-home-summary exit=1 stdout_bytes=       0
+fm-fleet-snapshot: invalid symlinked metadata record: <lab>/state/record.meta
+cp: <lab>/state/record.meta: No such file or directory
+fm-fleet-snapshot: task capture failed
+Unlink during copy --secondmate-home-summary
+{
+  "valid": true,
+  "counts": {
+    "active_children": 0,
+    "decisions_open": 0,
+    "holds": 0,
+    "queued": 0,
+    "landed": 0,
+    "endpoints": 0,
+    "skipped_stale": 0
+  }
+}
+{
+  "backlog": {
+    "path": "<lab>/data/backlog.md",
+    "present": true,
+    "records": []
+  },
+  "tasks": []
+}
