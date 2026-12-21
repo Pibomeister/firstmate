@@ -35,9 +35,8 @@
 # and first sighting of a stale hash, never on every wake, so the per-wake triage
 # stays cheap. status_open_decisions_incremental (see "incremental (cursor-backed)
 # open-decisions fold" below) also writes: it persists a per-status-file byte
-# cursor and folded open-set as a side effect, so a per-drain fleet-wide scan
-# stays bounded by new appends instead of re-reading each task's whole lifetime
-# log every time. status_home_appends_record writes the per-task home-owned
+# cursor and folded open-set so a drain can skip previously folded lines.
+# status_home_appends_record writes the per-task home-owned
 # append ledger (see "home-owned status-append ledger" below) so the wake scan
 # can treat this home's own bookkeeping bytes as already owned.
 # crew_worktree_written_since reads the task's meta file and walks a bounded slice
@@ -1591,19 +1590,15 @@ EOF
 # fleet-wide scan using that whole-file function would pay that cost for every
 # task on every wake, which grows unbounded as tasks run longer and accumulate
 # status history. status_open_decisions_incremental and scan_open_decisions_incremental
-# below are the bounded-cost siblings used for that per-drain path: each call
-# reads only the bytes appended to a status file since its own last call (a
-# persisted per-file byte cursor) and folds just those new lines into a
-# persisted running open-set, via the exact same _fm_decision_fold_line rule
-# status_open_decisions uses - so the two strategies can never disagree on what
-# is open. Cost is bounded by NEW appends since the last drain, not by the
-# status file's total lifetime size.
+# use the same _fm_decision_fold_line rule as status_open_decisions.
+# With a valid cursor they fold only the bytes after the last saved newline.
+# An unterminated final line counts toward this call's answer but stays out
+# of the saved set so the next call can fold the entire line again.
 #
 # Correctness invariant (unchanged from the whole-file fold): cursor advancement,
 # age, and being buried under later appends never drop an open decision - the
-# persisted open-set carries every still-open key forward across calls regardless
-# of how much new unrelated log content has since been folded in. Only a line the
-# shared fold rule retires removes one.
+# saved set carries every key still open at its offset. Only a line the
+# shared fold rule treats as a close can retire a key.
 #
 # The cursor format is `version` (FM_OPEN_DECISIONS_FOLD_VERSION plus the task
 # kind and a fingerprint of the fold-relevant classifier settings, as
@@ -1614,25 +1609,18 @@ EOF
 # Optional timed views use separate cursors: `.timed` with version suffix
 # `:timed3`, or `.timed-all` with `:timed-all3` to age keyless events and retain opening identities.
 # status_open_decisions_incremental owns their row format.
-# A long fold also saves a cursor at a whole-line boundary every 64 lines, so a
-# caller stopped at a deadline resumes from its last checkpoint.
+# A long fold normally checkpoints every 64 complete lines for deadline retries.
 # FM_OPEN_DECISIONS_FOLD_VERSION must be bumped whenever
 # _fm_decision_fold_line semantics change, so persisted state from an older
-# interpretation is discarded and rebuilt from byte 0; the kind suffix does the
-# same when a task kind changes, because kind changes the fold below.
+# interpretation is discarded and rebuilt from byte 0. The kind and fingerprint
+# fields invalidate the cursor when the task kind or fold settings change.
 #
-# Cursor invalidation is deliberately minimal, matching how status files are
-# ACTUALLY used in this repo: every one is created once (`>`) and only ever
-# appended to (`>>`) - never replaced, renamed, or rewritten in place. So the
-# ways a cursor can go stale are a fold-version mismatch, a shrink (truncated),
-# or the file at this path being a different file than before
-# (replaced/rotated/recreated), which a changed device+inode makes an O(1) check
-# via a single `stat` call - no content hashing, no re-reading the consumed
-# prefix. Any signal falls back to a full re-fold of the whole current file from
-# byte 0 - byte for byte what status_open_decisions itself would compute - and
-# rewrites the cursor from that clean baseline. A same-inode, same-size,
-# in-place byte edit is NOT detected; that is a deliberately accepted gap
-# because no code path in this repo ever does that to a status file.
+# A version or file identity mismatch, a mid-line offset, or an offset past
+# the captured endpoint forces a refold from byte 0 through that endpoint.
+# If the same file still extends to a saved offset beyond the capture, skip
+# both checkpoints and the final write to preserve the newer reader's progress.
+# Status logs are append-only. The identity, size and boundary checks cannot
+# detect arbitrary same-size edits in place that preserve the checked newline.
 #
 # The other real failure mode is OUR OWN read failing (a stat/wc/tail I/O
 # error), not a malformed writer: every such read here is checked, and on
@@ -2111,12 +2099,10 @@ _fm_open_decisions_write_cursor() {  # <cursor> <version> <offset> <ident> <open
 # Incremental sibling of scan_open_decisions: same fleet-wide directory walk and
 # output shape ("<task>\t<key>\t<verb>\t<note>" per open decision), but folds
 # each task's status log through status_open_decisions_incremental instead of
-# the whole-file status_open_decisions, so a fleet-wide per-drain scan stays
-# bounded by new appends rather than total lifetime log size across every task.
+# the whole-file status_open_decisions.
 # Past _FM_OPEN_DECISIONS_DEADLINE it returns 124 before folding another task,
 # but only once this call has moved some task's cursor after the deadline: each
-# folded task already committed its own cursor, so a retry resumes past it, and
-# an unchanged prefix of warm tasks can never use the whole bound on every retry.
+# retry can reuse saved progress even if a task still has an unfinished line.
 scan_open_decisions_incremental() {  # <state>
   local state=$1 f task open line exclude fold_rc late=0 before
   exclude=$(status_scan_parent_channel_exclude "$state")
