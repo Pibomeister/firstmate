@@ -1,0 +1,14 @@
+merge-authority-rebound-metadata
+ok - registration waits for merge authority and cannot inherit it
+register-now observed
+contended observed
+serialized observed
+pr=pull/2
+check: merge landed: task-a pull/2 external
+merge-authority-retirement-replacement
+ok - poll retirement preserves a replacement authority record
+register-now observed
+contended observed
+serialized observed
+pr=pull/2
+check: merge landed: task-a pull/2

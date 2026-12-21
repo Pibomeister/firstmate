@@ -1,0 +1,24 @@
+GitHub input=absent exit=1
+error: could not parse GitHub commit message for aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+GitHub input=null exit=1
+error: could not parse GitHub commit message for aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+GitHub input=number exit=1
+error: could not parse GitHub commit message for aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+GitHub input=empty exit=0
+author_seat=agy:default
+GitLab input=absent exit=1
+error: could not parse GitLab commit message for aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+GitLab input=null exit=1
+error: could not parse GitLab commit message for aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+GitLab input=number exit=1
+error: could not parse GitLab commit message for aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+GitLab input=empty exit=0
+author_seat=agy:default
+Forgejo input=absent exit=1
+error: could not parse Forgejo commit message for aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Forgejo input=null exit=1
+error: could not parse Forgejo commit message for aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Forgejo input=number exit=1
+error: could not parse Forgejo commit message for aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Forgejo input=empty exit=0
+author_seat=agy:default

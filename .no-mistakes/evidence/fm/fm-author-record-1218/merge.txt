@@ -1,0 +1,22 @@
+input=absent exit=1
+error: could not parse the GitHub commit 1111111111111111111111111111111111111111 message for cross-host author verification
+input=null exit=1
+error: could not parse the GitHub commit 1111111111111111111111111111111111111111 message for cross-host author verification
+input=number exit=1
+error: could not parse the GitHub commit 1111111111111111111111111111111111111111 message for cross-host author verification
+GitHub input=empty exit=0
+pr merge
+input=absent exit=1
+error: could not parse the GitLab commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa message for cross-host author verification
+input=null exit=1
+error: could not parse the GitLab commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa message for cross-host author verification
+input=number exit=1
+error: could not parse the GitLab commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa message for cross-host author verification
+GitLab input=empty exit=0 merge-marker=present
+input=absent exit=1
+error: could not parse the Forgejo commit cccccccccccccccccccccccccccccccccccccccc message for cross-host author verification
+input=null exit=1
+error: could not parse the Forgejo commit cccccccccccccccccccccccccccccccccccccccc message for cross-host author verification
+input=number exit=1
+error: could not parse the Forgejo commit cccccccccccccccccccccccccccccccccccccccc message for cross-host author verification
+Forgejo input=empty exit=0 merge-marker=present

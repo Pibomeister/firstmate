@@ -1,0 +1,4 @@
+declared author_seat=claude:ordinary
+default-path author_seat=claude:acct-c060a4b3fea2
+other-path author_seat=claude:acct-189315d5d2c6
+default-path author_seat=claude:acct-c060a4b3fea2
