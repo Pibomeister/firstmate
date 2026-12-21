@@ -3566,6 +3566,7 @@ SH
 contend_for_registration() {
   local dir=$1 url_b=$2
   . "$ROOT/bin/fm-timeout-lib.sh"
+  # shellcheck disable=SC2016 # Expand variables in the child shell.
   fm_run_timed 60 env FM_TEST_REBIND=1 FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$dir/root" \
     FM_CONFIG_OVERRIDE="$dir/home/config" FM_TEST_GUARD_LOG="$dir/guard.log" \
     PATH="$dir/fakebin:$BASE_PATH" bash -c '
