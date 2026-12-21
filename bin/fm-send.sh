@@ -169,7 +169,9 @@
 # OPEN DECISIONS record closes at answer time and never depends on the busy
 # worker writing a matching resolved line. For ordinary keys the payload is
 # "resolved [key=<key>]: answered: <capped excerpt>" before the emission-time
-# handling owned by bin/fm-classify-lib.sh. A reserved key
+# handling owned by bin/fm-classify-lib.sh. That library refuses --resolve-key
+# for unread-steer-<digits> because only the inbox can confirm pickup.
+# An answerable reserved key
 # (pending-reply-* or claim-refuted-*; bin/fm-classify-lib.sh's reserved-key
 # guard) is closed with the owning library's vocabulary note
 # (fm_pending_reply_close_note_for_key / fm_pending_reply_resolved_note, or

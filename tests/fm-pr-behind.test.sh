@@ -268,8 +268,12 @@ test_steer_after_done_is_probed() {
   done_at=$(( $(date +%s) - 600 ))
   fixture steered
   publish fix1
-  printf 'done [at=%s]: PR %s\n' "$done_at" "$PR" >> "$S/$TASK.status"
   steer "$(iso $(( done_at - 60 )))" handled
+  {
+    printf 'blocked [key=unread-steer-001]: unread steer 001.msg: please address the review\n'
+    printf 'done [at=%s]: PR %s\n' "$done_at" "$PR"
+    printf 'resolved [key=unread-steer-001]: unread steer 001.msg acknowledged\n'
+  } >> "$S/$TASK.status"
   scan
   assert_equals 0 "$(calls)" "steer older than done: no relaunch"
   assert_equals "" "$(events)" "steer older than done: never probed"

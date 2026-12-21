@@ -279,7 +279,7 @@ file_mtime() {
 # this script's paused/resolved [key=load-relief] bookkeeping, so a done or
 # failed that lands just before one of those appends is still seen.
 latest_verb() {
-  status_line_verb "$(last_status_line_without_key "$STATE/$1.status" load-relief)"
+  status_line_verb "$(last_status_line_without_key "$STATE/$1.status" load-relief worker)"
 }
 
 # own_terminal <id>: the worker's own latest line is done or failed; no
