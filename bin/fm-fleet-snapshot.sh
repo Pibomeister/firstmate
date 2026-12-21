@@ -1100,7 +1100,10 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 # Per-task observation reuse. A task's current-state read and endpoint probe
 # are the expensive part of a pass, and every caller in a home - the heartbeat
 # ledger, the home-summary refresh, secondmate reconcile, fleet view, bearings -
-# used to repeat them for every task on every call. A completed local
+# used to repeat them for every task on every call. Home summaries bypass
+# observation lookup for tasks marked .stale or .candidate because cached
+# rows cannot establish the omission conditions described in the header.
+# A completed local
 # observation is kept in the home-private state/.fleet-observation-cache/<id>.obs,
 # keyed by code root, task id, captured metadata and status log, busy generation
 # and record, turn-ended marker, the recorded turn starts the Codex classifier

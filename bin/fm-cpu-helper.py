@@ -19,7 +19,9 @@ Subcommands:
 Write & failure contract:
   - All file writes use _atomic_write_private (mode 0600, refuses symlink targets, atomic os.replace).
   - All private directories use _ensure_private_dir (mode 0700, refuses symlinks).
-  - Fails closed with non-zero exit so shell callers fall back to their legacy bash/jq paths.
+  - A non-zero stale-prescreen exit stops home-summary collection. The shell
+    uses the Bash prescreen only when python3 or this helper is unavailable.
+  - Other subcommands return non-zero on failure so callers can fall back to Bash/jq.
 """
 
 import base64
