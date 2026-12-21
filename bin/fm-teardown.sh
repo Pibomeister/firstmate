@@ -26,16 +26,24 @@
 # An interrupted return leaves both the marker and task record for teardown retry.
 # Teardown records progress in state/<id>.teardown-progress. A new record
 # starts with spawn_gen, worktree, backend, orca_worktree_id and mode
-# (plain, force or release). Teardown appends a `phase=<name> at=<epoch>`
+# (plain, force or release). Only publishing this header or validating a
+# progress-based resume permits appends. If publication fails, cleanup
+# continues without appending to an older record.
+# Teardown appends a `phase=<name> at=<epoch>`
 # line for each applicable phase: begun (resumed on a progress-based retry),
 # processes-reaped, worktree-removed, parent-reported, records-exported,
 # status-retired, cleanup-verified. Normal cleanup removes the progress
 # record after removing the task record. --retire leaves progress untouched.
 # Plain teardown can resume an Orca ship only after confirming that both
 # the recorded path and selector are gone. It skips the forge check if a
-# plain or force record matches spawn_gen, worktree, backend and
-# orca_worktree_id exactly and shows worktree-removed. Otherwise the forge
-# must confirm that the recorded PR merged at the recorded head.
+# plain or force record matches the nonempty spawn_gen and worktree,
+# backend and orca_worktree_id exactly and shows worktree-removed.
+# A NUL byte, an unterminated line, an unknown or repeated header field,
+# or any malformed phase invalidates the whole record. Each phase must
+# use a listed name and a decimal timestamp with no trailing text.
+# Without valid progress proof, only a non-local-only ship outside cleanup
+# recovery can resume, and GitHub or Forgejo must confirm the recorded
+# PR URL and merged head match the task record.
 # Resume closes the endpoint and rechecks absence before retiring records
 # without removing a worktree or branch. A present worktree still passes
 # the ordinary checks.
