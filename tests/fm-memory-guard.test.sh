@@ -49,6 +49,12 @@ ln -s "$OUT_ROOT/claude-code" "$OUT_ROOT/pkg2"
 cat > "$FAKE/ps" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_FAKE_PS_LOG"
+emit_table() {
+  cat "$FM_FAKE_PS_DIR/$1" || exit 1
+  [ ! -e "$FM_FAKE_PS_DIR/fail-$1" ] || exit 1
+  if [ -e "$FM_FAKE_PS_DIR/empty-clock-$1" ]; then : > "$FM_FAKE_CLOCK"; fi
+  if [ -e "$FM_FAKE_PS_DIR/restore-clock-$1" ]; then printf '%s\n' "$FM_MEMORY_GUARD_NOW" > "$FM_FAKE_CLOCK"; fi
+}
 # Simulate a watchdog cutoff while the guard waits for executable names.
 case "$*" in
   *comm=*'-p '*) phase=strict ;;
@@ -71,9 +77,9 @@ case "$*" in
   *etime=*'-p '*)
     if [ -e "$FM_FAKE_PS_DIR/controlled" ]; then
       if [ -s "$FM_HOME/state/memory-guard-stops.tsv" ]; then
-        cat "$FM_FAKE_PS_DIR/after"
+        emit_table after
       else
-        cat "$FM_FAKE_PS_DIR/strict"
+        emit_table strict
       fi
       exit $?
     fi
@@ -95,7 +101,7 @@ esac
 case "$*" in
   *comm=*) cat "$FM_FAKE_PS_DIR/comm"; [ ! -e "$FM_FAKE_PS_DIR/fail-sample-names" ] ;;
   *)
-    cat "$FM_FAKE_PS_DIR/table"
+    emit_table table
     # A slow read: the test clock moves on while the table is read.
     if [ -n "${FM_FAKE_PS_ADVANCE:-}" ] && [ -n "${FM_FAKE_CLOCK:-}" ]; then
       c=$(head -n 1 "$FM_FAKE_CLOCK")
@@ -980,34 +986,50 @@ test_interrupted_names() {
   pass "RSS drops survive interruption during executable lookup"
 }
 
-test_drop_without_age() {
-  local phase
-  for phase in table strict after; do
-    stop_window
-    stop_sample 100 430
+test_drop_on_incomplete_read() {
+  local phase fault
+  check_incomplete_drop restore-clock table
+  for fault in age fail empty-clock; do
+    for phase in table strict after; do
+      check_incomplete_drop "$fault" "$phase"
+    done
+  done
+  pass "confirmed drops reset the window on incomplete age, table and clock reads"
+}
+
+check_incomplete_drop() {
+  local fault=$1 phase=$2
+  stop_window
+  stop_sample 100 430
+  if [ "$fault" = age ]; then
     awk '{$6 = "?"; print}' "$H/ps/table" > "$H/ps/unknown-age"
     mv "$H/ps/unknown-age" "$H/ps/$phase"
-    if [ "$phase" != table ]; then stop_sample 9000 430; fi
-    guard $((NOW0 + 429))
-    if [ "$phase" = table ]; then
-      assert_equals 1 "$RC" "an incomplete sample fails: $OUT"
-    else
-      action_has "stop-failed:$HOLD_PID" || fail "unknown age at $phase must fail the stop: $OUT"
-    fi
-    if [ "$phase" = after ]; then
-      assert_equals "signal TERM
-stop-failed it could not be checked before KILL" "$(stop_rows "$HOLD_PID")" "unknown age prevents escalation and stop confirmation"
-    else
-      assert_absent "$H/state/memory-guard-stops.tsv" "unknown age prevents TERM"
-    fi
-    stop_sample 9000 431
-    cp "$H/ps/table" "$H/ps/strict"
-    cp "$H/ps/table" "$H/ps/after"
-    guard $((NOW0 + 430))
-    assert_equals 0 "$RC" "a rebound after a drop at $phase must earn a new window: $OUT"
-    assert_contains "$(summary)" "status=watch" "the rebound is watched without stopping"
-  done
-  pass "a confirmed RSS drop resets the window even without process age"
+  else
+    if [ "$phase" != table ]; then cp "$H/ps/table" "$H/ps/$phase"; fi
+    : > "$H/ps/$fault-$phase"
+  fi
+  if [ "$phase" != table ]; then stop_sample 9000 430; fi
+  printf '%s\n' "$((NOW0 + 429))" > "$H/clock"
+  if [ "$fault" = restore-clock ]; then : > "$H/clock"; fi
+  CLOCK_FILE=$H/clock guard $((NOW0 + 429))
+  rm -f "$H/ps/$fault-$phase"
+  if [ "$phase" = table ]; then
+    assert_equals 1 "$RC" "an incomplete sample fails: $OUT"
+  else
+    action_has "stop-failed:$HOLD_PID" || fail "$fault at $phase must fail the stop: $OUT"
+  fi
+  if [ "$phase" = after ]; then
+    assert_equals "signal TERM
+stop-failed it could not be checked before KILL" "$(stop_rows "$HOLD_PID")" "$fault prevents escalation and stop confirmation"
+  else
+    assert_absent "$H/state/memory-guard-stops.tsv" "$fault prevents TERM"
+  fi
+  stop_sample 9000 431
+  cp "$H/ps/table" "$H/ps/strict"
+  cp "$H/ps/table" "$H/ps/after"
+  guard $((NOW0 + 430))
+  assert_equals 0 "$RC" "a rebound after a drop at $phase must earn a new window: $OUT"
+  assert_contains "$(summary)" "status=watch" "the rebound is watched without stopping"
 }
 
 test_missing_candidate_name() {
@@ -1351,7 +1373,7 @@ fm_test_run \
   test_slow_process_read_keeps_the_window \
   test_stop_scratch_does_not_signal_a_changed_process \
   test_stop_scratch_spares_live_agents_and_operator_apps \
-  test_recheck_drop test_drop_without_names test_interrupted_names test_drop_without_age test_missing_candidate_name \
+  test_recheck_drop test_drop_without_names test_interrupted_names test_drop_on_incomplete_read test_missing_candidate_name \
   test_unreadable_executable test_reused_window test_unreadable_stop \
   test_stop_scratch_stops_only_real_scratch \
   test_stop_scratch_escalates_to_kill \

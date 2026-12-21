@@ -353,23 +353,25 @@ reset_drops() {  # raw process table on stdin, optional pid for a recheck
 READ_AT=
 READ_TOOK=0
 read_procs() {  # <names-scratch-file> [pid]
-  local sel table before names=$1
+  local sel table before names=$1 complete=1
   sel=$(ps_select)
-  before=$(clock)
+  before=$(clock) || complete=0
   if [ -n "${2:-}" ]; then
-    table=$(ps -ww -o pid=,uid=,ppid=,pgid=,rss=,etime=,args= -p "$2" 2>/dev/null) || return 1
+    table=$(ps -ww -o pid=,uid=,ppid=,pgid=,rss=,etime=,args= -p "$2" 2>/dev/null)
   else
-    table=$(ps -ww "$sel" pid=,uid=,ppid=,pgid=,rss=,etime=,args= 2>/dev/null) || return 1
-  fi
-  READ_AT=$(clock)
-  READ_TOOK=$((READ_AT - before))
-  [ "$READ_TOOK" -ge 0 ] || READ_TOOK=0
-  [ "$READ_TOOK" -le "$READ_TOOK_MAX_SECS" ] || READ_TOOK=$READ_TOOK_MAX_SECS
+    table=$(ps -ww "$sel" pid=,uid=,ppid=,pgid=,rss=,etime=,args= 2>/dev/null)
+  fi || complete=0
+  READ_AT=$(clock) || complete=0
   [ -n "$table" ] || return 1
   if ! reset_drops "${2:-}" <<< "$table"; then
     state_ok=0
     return 1
   fi
+  [ "$complete" = 1 ] || return 1
+  [[ $before =~ ^[1-9][0-9]{0,17}$ && $READ_AT =~ ^[1-9][0-9]{0,17}$ ]] || return 1
+  READ_TOOK=$((READ_AT - before))
+  [ "$READ_TOOK" -ge 0 ] || READ_TOOK=0
+  [ "$READ_TOOK" -le "$READ_TOOK_MAX_SECS" ] || READ_TOOK=$READ_TOOK_MAX_SECS
   if [ -n "${2:-}" ]; then
     ps -ww -o "pid=,$(comm_field)=" -p "$2" > "$1" 2>/dev/null || names=/dev/null
   else
