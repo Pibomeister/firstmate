@@ -1,0 +1,8 @@
+Base b48de8e --check-coverage
+FM_TEST_COVERAGE ok total=487 parallel=26 parallel_max_ms=1418942 parallel_imbalance_ms=589 parallel_unhinted=0 serial=444 serial_shards=29 serial_unhinted=6 serial_max_ms=767996 serial_budget_ms=780000 serial_oversized=0 herdr=17
+Target --check-coverage
+FM_TEST_COVERAGE ok total=487 parallel=26 parallel_max_ms=1418942 parallel_imbalance_ms=589 parallel_unhinted=0 serial=444 serial_shards=29 serial_unhinted=6 serial_max_ms=768961 serial_budget_ms=780000 serial_oversized=0 herdr=17
+Target --list-scheduled tests/fm-memory-guard.test.sh tests/fm-mcp-reap.test.sh tests/fm-merge-gate.test.sh
+tests/fm-merge-gate.test.sh
+tests/fm-memory-guard.test.sh
+tests/fm-mcp-reap.test.sh

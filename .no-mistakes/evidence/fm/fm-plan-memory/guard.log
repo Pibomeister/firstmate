@@ -1,0 +1,91 @@
+fm-memory-guard.sh - host memory, swap, and compressor monitoring that names a
+runaway process and, only in mode=stop-scratch, stops a runaway scratch one.
+
+Usage:
+  fm-memory-guard.sh check [--json] [--observe]
+      Record and report one sample. Manual checks use the configured mode.
+      In stop-scratch mode, a check can send TERM and then KILL.
+      --observe prevents stopping for this pass. Observe is the default.
+      --json prints one JSON object instead of the text lines.
+  fm-memory-guard.sh --help
+
+ observe pid 63621
+check {} exit 0 memory-guard: status=watch swap_used_mb=43553 top_pid=63621 top_rss_mb=98 top_comm=node mode=observe action=none
+memory-guard-seen.tsv 63621	1797860530	1797860533	1797860533	1
+worker exit still alive
+check {} exit 3 memory-guard: status=alarm swap_used_mb=43553 top_pid=63621 top_rss_mb=98 top_comm=node mode=observe action=none
+MEMORY_GUARD_ALARM: pid 63621 (node) has held 98 MB, at or over 40 MB, for 2 s (limit 2 s). Mode observe: nothing was stopped.
+memory-guard-seen.tsv 63621	1797860530	1797860533	1797860535	1
+worker exit still alive
+check --observe {} exit 3 memory-guard: status=alarm swap_used_mb=43553 top_pid=63621 top_rss_mb=98 top_comm=node mode=observe action=none
+memory-guard-seen.tsv 63621	1797860530	1797860533	1797860536	1
+worker exit still alive
+check {} exit 3 memory-guard: status=alarm swap_used_mb=43553 top_pid=63621 top_rss_mb=98 top_comm=node mode=stop-scratch action=stopped:63621
+MEMORY_GUARD_ALARM: pid 63621 (node) has held 98 MB, at or over 40 MB, for 4 s (limit 2 s). Mode stop-scratch: disposable scratch, stopped with TERM.
+memory-guard-seen.tsv 63621	1797860530	1797860533	1797860537	1
+memory-guard-stops.tsv 1797860539	63621	1797860530	node	signal	TERM
+1797860541	63621	1797860530	node	stopped	TERM
+worker exit -15
+
+ age pid 88503
+injected prior occupant 88503	1797860537	1797860538	1797860540	0
+check {} exit 0 memory-guard: status=watch swap_used_mb=43553 top_pid=88503 top_rss_mb=98 top_comm=node mode=stop-scratch action=none
+memory-guard-seen.tsv 88503	1797860541	1797860542	1797860542	1
+worker exit still alive
+fm-memory-guard.sh - host memory, swap, and compressor monitoring that names a
+runaway process and, only in mode=stop-scratch, stops a runaway scratch one.
+
+Usage:
+  fm-memory-guard.sh check [--json] [--observe]
+      Record and report one sample. Manual checks use the configured mode.
+      In stop-scratch mode, a check can send TERM and then KILL.
+      --observe prevents stopping for this pass. Observe is the default.
+      --json prints one JSON object instead of the text lines.
+  fm-memory-guard.sh --help
+
+ drop pid 27442
+check {} exit 0 memory-guard: status=watch swap_used_mb=44052 top_pid=27442 top_rss_mb=98 top_comm=node mode=stop-scratch action=none
+memory-guard-seen.tsv 27442	1797860610	1797860613	1797860613	0
+worker exit still alive
+low RSS KiB 47584
+check {'NO_NAMES': 'yes'} exit 1 memory-guard: the process table could not be read
+memory-guard: status=ok swap_used_mb=44052 top_pid=- top_rss_mb=- top_comm=- mode=stop-scratch action=none
+memory-guard-seen.tsv (empty)
+worker exit still alive
+check {} exit 0 memory-guard: status=watch swap_used_mb=44052 top_pid=27442 top_rss_mb=97 top_comm=node mode=stop-scratch action=none
+memory-guard-seen.tsv 27442	1797860610	1797860621	1797860621	0
+worker exit still alive
+check {} exit 3 memory-guard: status=alarm swap_used_mb=44052 top_pid=27442 top_rss_mb=97 top_comm=node mode=stop-scratch action=stop-failed:27442
+MEMORY_GUARD_ALARM: pid 27442 (node) has held 97 MB, at or over 70 MB, for 3 s (limit 2 s). Mode stop-scratch: disposable scratch, but the stop failed (it changed after TERM and was not signalled again); the next pass tries again.
+memory-guard-seen.tsv (empty)
+memory-guard-stops.tsv 1797860626	27442	1797860610	node	signal	TERM
+1797860634	27442	1797860610	node	stop-failed	it changed after TERM and was not signalled again
+worker exit still alive
+check {} exit 0 memory-guard: status=watch swap_used_mb=44052 top_pid=27442 top_rss_mb=96 top_comm=node mode=stop-scratch action=none
+memory-guard-seen.tsv 27442	1797860610	1797860636	1797860636	0
+memory-guard-stops.tsv 1797860626	27442	1797860610	node	signal	TERM
+1797860634	27442	1797860610	node	stop-failed	it changed after TERM and was not signalled again
+worker exit still alive
+
+ lost pid 93645
+check {} exit 0 memory-guard: status=watch swap_used_mb=44052 top_pid=93645 top_rss_mb=98 top_comm=node mode=stop-scratch action=none
+memory-guard-seen.tsv 93645	1797860637	1797860640	1797860640	1
+worker exit still alive
+check {} exit 3 memory-guard: status=alarm swap_used_mb=44052 top_pid=93645 top_rss_mb=98 top_comm=node mode=stop-scratch action=stop-failed:93645
+MEMORY_GUARD_ALARM: pid 93645 (node) has held 98 MB, at or over 70 MB, for 3 s (limit 2 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked after TERM); the next pass tries again.
+memory-guard-seen.tsv 93645	1797860637	1797860640	1797860643	1
+memory-guard-stops.tsv 1797860645	93645	1797860637	node	signal	TERM
+1797860645	93645	1797860637	node	stop-failed	it could not be checked after TERM
+worker exit still alive
+
+ escalate pid 10516
+check {} exit 0 memory-guard: status=watch swap_used_mb=44052 top_pid=10516 top_rss_mb=97 top_comm=node mode=stop-scratch action=none
+memory-guard-seen.tsv 10516	1797860645	1797860649	1797860649	1
+worker exit still alive
+check {} exit 3 memory-guard: status=alarm swap_used_mb=44052 top_pid=10516 top_rss_mb=97 top_comm=node mode=stop-scratch action=stopped:10516
+MEMORY_GUARD_ALARM: pid 10516 (node) has held 97 MB, at or over 70 MB, for 3 s (limit 2 s). Mode stop-scratch: disposable scratch, stopped with KILL after it ignored TERM.
+memory-guard-seen.tsv 10516	1797860645	1797860649	1797860652	1
+memory-guard-stops.tsv 1797860653	10516	1797860645	node	signal	TERM
+1797860662	10516	1797860645	node	signal	KILL
+1797860668	10516	1797860645	node	stopped	KILL
+worker exit -9
