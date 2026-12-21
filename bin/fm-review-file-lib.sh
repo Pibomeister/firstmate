@@ -4,7 +4,8 @@
 # No merge lands without a review, saved before the merge, of the exact head
 # the merge lands, by a reviewer whose model and seat both differ from the
 # author's. bin/fm-pr-merge.sh, bin/fm-merge-local.sh, and bin/fm-self-land.sh
-# call fm_review_file_check before any merge write and refuse when it fails.
+# require fm_review_file_check before merging, except that fm-pr-merge.sh
+# uses fm_review_file_check_cross_host for --cross-host merges.
 # There is no waiver flag.
 #
 # Callers source bin/fm-pr-lib.sh first and set FM_HOME.

@@ -4,9 +4,9 @@
 # Writes and verifies the fm-author-record-v1 block owned by
 # bin/fm-review-file-lib.sh so a pull or merge request authored on one host can
 # prove an independent non-author review on another host without hand-writing a
-# local task record. Never trusts a PR body alone: record and verify always
-# cross-check against the live head commit read from the forge (and optional
-# local task metadata or saved review file).
+# local task record. Both record and verify check the block against the live
+# head commit read from the forge. Only verify --check-review also checks
+# the saved review file.
 #
 # Usage:
 #   fm-pr-author.sh format
