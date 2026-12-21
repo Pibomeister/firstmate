@@ -1,10 +1,9 @@
-probe:fm-a bash
-probe:fm-b tmux
-beat mtime ns 1797806410260127218
-beat mtime ns 1797806710470749426
-beat mtime ns 1797806710594749428
-beat mtime ns 1797806710714749430
-beat mtime ns 1797806710766749430
-batch exit=0
-.churn-since-probe_fm-a
-.churn-since-probe_fm-b
+0: fm-a- (1 panes) [100x30] [layout {"V":2,"L":{"t":"p","w":100,"h":30,"x":0,"y":0,"a":true,"i":0,"I":"%0"}}] @0
+1: fm-b* (1 panes) [100x30] [layout {"V":2,"L":{"t":"p","w":100,"h":30,"x":0,"y":0,"a":true,"i":0,"I":"%1"}}] @1 (active)
+observed heartbeat ns 1797841764616976625
+observed heartbeat ns 1797841764737235000
+observed heartbeat ns 1797841764860503000
+observed heartbeat ns 1797841764900995000
+batch rc=0 heartbeat check=0
+.churn-since-lab_fm-a
+.churn-since-lab_fm-b

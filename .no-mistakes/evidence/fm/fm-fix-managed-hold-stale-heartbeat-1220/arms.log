@@ -1,17 +1,19 @@
-managed-hold-fresh-stale
-watcher: attached pid=740020 (beacon 10s)
+0: fm-a- (1 panes) [100x30] [layout {"V":2,"L":{"t":"p","w":100,"h":30,"x":0,"y":0,"a":true,"i":0,"I":"%0"}}] @0
+1: fm-b* (1 panes) [100x30] [layout {"V":2,"L":{"t":"p","w":100,"h":30,"x":0,"y":0,"a":true,"i":0,"I":"%1"}}] @1 (active)
+healthy, unsequenced
+watcher: attached pid=18065 (beacon 0s)
 check: rearm-resurface
-1797800830	1	check	fixture-fresh-stale	check: fixture fresh-arm wake
-managed-hold-stale-beacon
-watcher: attached pid=734806 (beacon 0s)
+predecessor floor
+still attached with old and truncated rows
+watcher: attached pid=18065 (beacon 1s)
 check: rearm-resurface
-1797800819	1	check	fixture-stale-beacon	check: fixture stale-beacon wake
-managed-hold-successor
-watcher: attached pid=746329 (beacon 0s)
+attached before stale
+age=11 grace=4 stall=600
+watcher: attached pid=18065 (beacon 1s)
 check: rearm-resurface
-1797800844	1	check	fixture-delivered	check: fixture delivered wake
-1797800847	2	check	fixture-newer	check: fixture newer wake
-managed-hold-unsequenced
-watcher: attached pid=741523 (beacon 0s)
+new arm during stale, unsequenced
+watcher: attached pid=18065 (beacon 11s)
 check: rearm-resurface
-truncated-row
+  PID STAT COMM
+18065 T    bash
+.validation544/arms.sh: line 11: 18065 Terminated: 15          FM_WATCH_MANAGED_HOLD=1 bin/fm-watch.sh --managed-hold > "$lab/watch"

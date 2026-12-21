@@ -1,0 +1,7 @@
+0: fm-a- (1 panes) [100x30] [layout {"V":2,"L":{"t":"p","w":100,"h":30,"x":0,"y":0,"a":true,"i":0,"I":"%0"}}] @0
+1: fm-b* (1 panes) [100x30] [layout {"V":2,"L":{"t":"p","w":100,"h":30,"x":0,"y":0,"a":true,"i":0,"I":"%1"}}] @1 (active)
+complete missing endpoint=dead
+TERM result=unknown
+STOP result=unknown
+injecting SIGTERM after tmux verdict
+injecting SIGSTOP after tmux verdict

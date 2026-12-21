@@ -1,20 +1,11 @@
-Bash 3.2.57(1)-release private tmux pid 94793
-read_elapsed=0
-watcher_capture tmux lab:fm-a 40 fm-a; echo "$?:$WATCHER_CAPTURE" => '0:lab-ready' 5.23 seconds
-normal crew: state: unknown · source: pane · harness state unavailable (unknown missing)
-private tmux suspended, 2 second read budgets
-read_elapsed=3
-watcher_capture tmux lab:fm-a 40 fm-a; echo "$?:$WATCHER_CAPTURE" => '124:' 8.09 seconds
-read_elapsed=3
-watcher_agent_alive lab:fm-a => 'unknown' 7.35 seconds
-read_elapsed=4
-fm_secondmate_liveness_probe "$STATE/peer.meta" peer poll; echo "$FM_SM_LIVE_STATUS/$FM_SM_LIVE_STATE/$FM_SM_LIVE_KILL" => 'skipped/unreadable/0' 7.23 seconds
-read_elapsed=4
-crew_state_line a => '' 7.57 seconds
-batch progress beat 1797791224927597027 3.32 s
-batch progress beat 1797791228669873000 6.86 s
-batch progress beat 1797791233072420000 11.28 s
-batch exit 0 churn rc=1
-resumed tmux
-read_elapsed=0
-watcher_capture tmux lab:fm-a 40 fm-a; echo "$?:$WATCHER_CAPTURE" => '0:lab-ready' 3.91 seconds
+0: fm-a- (1 panes) [100x30] [layout {"V":2,"L":{"t":"p","w":100,"h":30,"x":0,"y":0,"a":true,"i":0,"I":"%0"}}] @0
+1: fm-b* (1 panes) [100x30] [layout {"V":2,"L":{"t":"p","w":100,"h":30,"x":0,"y":0,"a":true,"i":0,"I":"%1"}}] @1 (active)
+bound=1
+000 resolves to 20
+fast capture=pane-A
+before stop=relaunchable/missing
+paused server capture rc=124 bytes=0 elapsed=2
+crew read=[]
+busy=[unknown capture-failed]
+agent=[unknown]
+recheck=relaunchable/missing kill=0 reason=

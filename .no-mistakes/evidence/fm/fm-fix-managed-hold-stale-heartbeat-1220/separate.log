@@ -1,0 +1,17 @@
+0: fm-a- (1 panes) [100x30] [layout {"V":2,"L":{"t":"p","w":100,"h":30,"x":0,"y":0,"a":true,"i":0,"I":"%0"}}] @0
+1: fm-b* (1 panes) [100x30] [layout {"V":2,"L":{"t":"p","w":100,"h":30,"x":0,"y":0,"a":true,"i":0,"I":"%1"}}] @1 (active)
+bound=1
+000 resolves to 20
+fast capture=pane-A
+before stop=relaunchable/missing
+agent=[unknown]
+elapsed=2s (server resumes at 8s)
+poll=skipped/unreadable kill=0
+elapsed=2s (server resumes at 8s)
+recheck=deferred/unreadable kill=0 reason=endpoint read 'unreadable' when re-read under its lifecycle lock (endpoint probe unreadable (backend=tmux)); nothing was closed or relaunched
+elapsed=3s (server resumes at 8s)
+busy=[unknown capture-failed]
+elapsed=8s (server resumes at 8s)
+after resume=pane-A
+timeout status=124 descendant=57851
+descendant gone
