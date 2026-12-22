@@ -11,6 +11,10 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 RUNNER="$ROOT/bin/fm-test-run.sh"
+BOARD_ASSETS=".agents/skills/bearings/assets"
+BOARD_TEMPLATE="$BOARD_ASSETS/board-template.html"
+CLAUDE_DIR=".claude"
+CLAUDE_SKILLS="$CLAUDE_DIR/skills"
 
 # This file often runs inside a served machine-wide queue ticket. Fixture runs
 # model a direct run unless a case passes its own FM_TEST_QUEUE_HELD, so the
@@ -123,6 +127,9 @@ init_changed_fixture_repo() {
     fm-quota-choose.test.sh \
     fm-pi-watch-extension.test.sh \
     fm-pi-windows-shell-invocation.test.sh \
+    fm-pstack-verify-hook.test.sh \
+    fm-calm-claude-mod.test.sh \
+    fm-bearings-board-render.test.sh \
     fm-afk-return.test.sh \
     fm-bearings-snapshot.test.sh \
     fm-backend-cmux.test.sh \
@@ -172,12 +179,19 @@ init_changed_fixture_repo() {
   printf '# .pi/extensions/fm-primary-pi-watch.ts\n' >>"$repo/tests/fm-pi-watch-extension.test.sh"
   mkdir -p \
     "$repo/.agents/skills/example" \
+    "$repo/$BOARD_ASSETS" \
     "$repo/.agents/skills/harness-adapters/references/common" \
-    "$repo/.claude" "$repo/.pi/extensions" "$repo/docs" "$repo/src"
+    "$repo/$CLAUDE_DIR" "$repo/.pi/extensions" "$repo/docs" "$repo/src"
   : >"$repo/.agents/skills/example/SKILL.md"
+  printf 'board template\n' >"$repo/$BOARD_TEMPLATE"
+  printf 'test -f %s\n' "$BOARD_TEMPLATE" >>"$repo/tests/fm-bearings-board-render.test.sh"
+  printf 'test -e %s\n' "$CLAUDE_SKILLS" >>"$repo/tests/fm-calm-claude-mod.test.sh"
   : >"$repo/.agents/skills/harness-adapters/SKILL.md"
   : >"$repo/.agents/skills/harness-adapters/references/common/dispatch.md"
   : >"$repo/.claude/settings.json"
+  : >"$repo/$CLAUDE_SKILLS"
+  mkdir -p "$repo/.claude/mods/firstmate-calm/hooks"
+  : >"$repo/.claude/mods/firstmate-calm/hooks/hooks.json"
   : >"$repo/.pi/extensions/fm-primary-pi-watch.ts"
   : >"$repo/.pi/extensions/fm-primary-turnend-guard.ts"
   mkdir -p "$repo/.pi/extensions/lib"
@@ -346,8 +360,40 @@ test_changed_remote_inheritance_selects_generation_contract() {
   pass "changed inheritance sender, receiver and counter select the focused generation contract"
 }
 
+test_changed_non_ascii_seed() {
+  local tmp repo listed seed_path
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-non-ascii.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo"
+  git -C "$repo" config core.quotePath true
+  printf '#!/usr/bin/env bash\n' >"$repo/tests/fm-ci-select.test.sh"
+  git -C "$repo" add tests/fm-ci-select.test.sh
+  (fm_git_identity && git -C "$repo" commit -qm classifier)
+
+  printf '\n' >>"$repo/tests/fm-ci-select.test.sh"
+  case "$(uname -s)" in
+    MINGW*|MSYS*) seed_path=.agents/skills/afk/café.md ;;
+    *) seed_path='.agents/skills/afk/café"guide.md' ;;
+  esac
+  mkdir -p "$repo/.agents/skills/afk"
+  printf 'seed\n' >"$repo/$seed_path"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-quota-choose.test.sh" \
+    "an untracked quoted seed selects drift coverage alongside a test edit"
+  git -C "$repo" add "$seed_path" tests/fm-ci-select.test.sh
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-quota-choose.test.sh" \
+    "a staged non-ASCII seed selects drift coverage alongside a test edit"
+  (fm_git_identity && git -C "$repo" commit -qm seed)
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD~1)
+  assert_contains "$listed" "tests/fm-quota-choose.test.sh" \
+    "a committed quoted seed selects drift coverage alongside a test edit"
+  rm -rf "$tmp"
+  pass "Git path quoting preserves non-ASCII seed coverage"
+}
+
 test_changed_dependency_selection_and_unmapped_failure() {
-  local tmp repo listed rc
+  local tmp repo listed rc seed_path
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-changed.XXXXXX")
   repo="$tmp/repo"
   init_changed_fixture_repo "$repo"
@@ -434,6 +480,48 @@ test_changed_dependency_selection_and_unmapped_failure() {
     "seed catalog selects relaunch coverage"
   git -C "$repo" add bin/fm-claude-seed.manifest
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm seed-catalog-change
+
+  # Every Claude seed prefix must select the quota chooser suite, whose
+  # seed-catalog drift check is the only guard that keeps
+  # bin/fm-claude-seed.manifest honest when a seeded file changes.
+  for seed_path in \
+    .agents/skills/example/SKILL.md \
+    "$BOARD_TEMPLATE" \
+    .agents/skills/harness-adapters/references/common/dispatch.md \
+    .claude/settings.json \
+    "$CLAUDE_SKILLS" \
+    .claude/mods/firstmate-calm/hooks/hooks.json; do
+    printf '\n' >>"$repo/$seed_path"
+    listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+    assert_contains "$listed" "tests/fm-quota-choose.test.sh" \
+      "seed file $seed_path selects seed-catalog drift coverage"
+    case "$seed_path" in
+      "$BOARD_TEMPLATE")
+        assert_contains "$listed" "tests/fm-bearings-board-render.test.sh" "board edits retain render coverage"
+        assert_not_contains "$listed" "tests/fm-test-run.test.sh" "board edits skip the runner suite"
+        ;;
+      "$CLAUDE_SKILLS")
+        assert_contains "$listed" "tests/fm-calm-claude-mod.test.sh" "skills edits retain Calm autoload coverage"
+        assert_not_contains "$listed" "tests/fm-pi-windows-shell-invocation.test.sh" "skills edits skip Windows shell coverage"
+        assert_not_contains "$listed" "tests/fm-session-start.test.sh" "skills edits skip session bootstrap"
+        ;;
+      .claude/settings.json)
+        assert_contains "$listed" "tests/fm-pi-windows-shell-invocation.test.sh" "settings retain Windows shell coverage"
+        assert_contains "$listed" "tests/fm-pstack-verify-hook.test.sh" "settings retain pstack coverage"
+        assert_contains "$listed" "tests/fm-session-start.test.sh" "settings retain session bootstrap"
+        ;;
+    esac
+    git -C "$repo" add "$seed_path"
+    git -C "$repo" -c user.name=test -c user.email=test@example.invalid \
+      commit -qm "seed-file-change: $seed_path"
+  done
+
+  git -C "$repo" mv "$BOARD_TEMPLATE" docs/board-template.html
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-quota-choose.test.sh" "staged move to docs removes a seed"
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm move-seed-to-docs
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD~1)
+  assert_contains "$listed" "tests/fm-quota-choose.test.sh" "committed move to docs removes a seed"
 
   printf '\n' >>"$repo/bin/fm-quota-axi-lib.sh"
   listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
@@ -1041,7 +1129,7 @@ esac
 exec "$REAL_GIT" "$@"
 SH
   chmod +x "$fake_bin/git"
-  for listing in 'diff --name-only HEAD~1...HEAD' 'diff --name-only HEAD' 'ls-files --others --exclude-standard'; do
+  for listing in 'diff -z --name-only --no-renames HEAD~1...HEAD' 'diff -z --name-only --no-renames HEAD' 'ls-files -z --others --exclude-standard'; do
     set +e
     (cd "$repo" && PATH="$fake_bin:$PATH" REAL_GIT="$real_git" FAIL_GIT_LISTING="$listing" \
       FM_TEST_RUN_QUEUE=off bin/fm-test-run.sh --changed --base HEAD~1) >"$tmp/out" 2>"$tmp/err"
@@ -1855,6 +1943,28 @@ test_changed_shared_fixture_selects_its_readers() {
   esac
   git -C "$repo" add tests/shared-probe-fixture.sh
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm fixture-change
+
+  git -C "$repo" mv tests/shared-probe-fixture.sh tests/renamed-probe-helpers.sh
+  rc=0
+  (cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD) >"$tmp/out" 2>"$tmp/err" || rc=$?
+  [ "$rc" -eq 2 ] || fail "unread new helper returned $rc"
+  grep -Fq 'no changed-test mapping for source path: tests/renamed-probe-helpers.sh' "$tmp/err" \
+    || fail "expected refusal for the new helper: $(cat "$tmp/err")"
+  for script in fm-pr-merge.test.sh fm-secondmate-safety.test.sh; do
+    printf '#!/usr/bin/env bash\n. tests/lib.sh\n. tests/renamed-probe-helpers.sh\n' >"$repo/tests/$script"
+  done
+  git -C "$repo" add tests
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD) || fail "staged helper rename refused"
+  assert_contains "$listed" "tests/fm-pr-merge.test.sh" "staged rename selects the pr-forge reader"
+  assert_contains "$listed" "tests/fm-secondmate-safety.test.sh" "staged rename selects the secondmate reader"
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm rename-helper
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD~1) || fail "committed helper rename refused"
+  assert_contains "$listed" "tests/fm-pr-merge.test.sh" "committed rename selects the pr-forge reader"
+  assert_contains "$listed" "tests/fm-secondmate-safety.test.sh" "committed rename selects the secondmate reader"
+  rm "$repo/tests/renamed-probe-helpers.sh"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD) || fail "removed helper refused"
+  assert_contains "$listed" "tests/fm-pr-merge.test.sh" "removed helper still selects remaining readers"
+  git -C "$repo" checkout -q -- tests/renamed-probe-helpers.sh
 
   printf '\n' >>"$repo/tests/unread-thing.sh"
   set +e
@@ -3390,6 +3500,7 @@ test_task_marker_refuses_the_primary_checkout
 test_changed_runner_surfaces_select_their_family
 test_shell_line_ending_policy_selects_runner_contract
 test_changed_remote_inheritance_selects_generation_contract
+test_changed_non_ascii_seed
 test_changed_dependency_selection_and_unmapped_failure
 test_changed_cursor_overlay_mapping_is_narrow
 test_changed_ci_select_selects_its_contract_tests
