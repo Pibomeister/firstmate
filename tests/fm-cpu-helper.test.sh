@@ -469,6 +469,17 @@ test_stale_prescreen_classification() {
   printf 'done: PR https://gitlab.example/o/r/-/merge_requests/42 checks green\n' > "$st/gitlab.status"
   printf 'done: PR https://forgejo.example/o/r/pulls/42 checks green\n' > "$st/forgejo.status"
   printf 'done: PR https://gerrit.example/c/project/+/42 published for review\n' > "$st/gerrit.status"
+  printf 'backend=tmux\nspawn_gen=s%s.ga\n' "$old_epoch" > "$st/gitlab-at-colon.meta"
+  printf 'done [at=10:30]: PR https://gitlab.example/o/r/-/merge_requests/42 checks green\n' > "$st/gitlab-at-colon.status"
+  printf 'backend=tmux\nspawn_gen=s%s.fa\n' "$old_epoch" > "$st/forgejo-at-colon.meta"
+  printf 'done [at=10:30]: PR https://forgejo.example/o/r/pulls/42 checks green\n' > "$st/forgejo-at-colon.status"
+  printf 'backend=tmux\nspawn_gen=s%s.ra\n' "$old_epoch" > "$st/gerrit-at-colon.meta"
+  printf 'done [at=10:30]: PR https://gerrit.example/c/project/+/42 published for review\n' > "$st/gerrit-at-colon.status"
+  printf 'backend=tmux\nspawn_gen=s%s.ka\n' "$old_epoch" > "$st/done-key-at-colon.meta"
+  printf 'done [at=10:30] [key=ship-1]: PR https://gitlab.example/o/r/-/merge_requests/99 ready\n' > "$st/done-key-at-colon.status"
+  printf 'backend=tmux\nspawn_gen=s%s.kb\n' "$old_epoch" > "$st/done-note-key-at-colon.meta"
+  printf 'done [at=10:30]: [key=ship-2] PR https://forgejo.example/o/r/pulls/99 ready\n' > "$st/done-note-key-at-colon.status"
+  printf 'backend=tmux\ntmux_window_id=@42\nspawn_gen=s%s.wid\n' "$old_epoch" > "$st/tmux-wid-only.meta"
   printf 'window=fm:fm-f\nbackend=tmux\nspawn_gen=s%s.f\n' "$old_epoch" > "$st/old-working-pr-only.meta"
   printf 'working: saw https://github.com/o/r/pull/3\ndone: finished\n' > "$st/old-working-pr-only.status"
   printf 'window=fm:fm-g\nbackend=tmux\nkind=secondmate\nspawn_gen=s%s.g\n' "$old_epoch" > "$st/old-secondmate.meta"
@@ -498,6 +509,12 @@ want = {
     "gitlab": ("keep", "", ""),
     "forgejo": ("keep", "", ""),
     "gerrit": ("keep", "", ""),
+    "gitlab-at-colon": ("keep", "", ""),
+    "forgejo-at-colon": ("keep", "", ""),
+    "gerrit-at-colon": ("keep", "", ""),
+    "done-key-at-colon": ("keep", "", ""),
+    "done-note-key-at-colon": ("keep", "", ""),
+    "tmux-wid-only": ("probe", "tmux", "@42"),
     "old-working-pr-only": ("probe", "tmux", "fm:fm-f"),
     "old-secondmate": ("keep", "", ""),
     "old-remote": ("keep", "", ""),

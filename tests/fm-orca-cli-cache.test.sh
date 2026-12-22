@@ -717,6 +717,86 @@ test_truncated_list_is_not_absence() {
   pass "fm_orca_terminal_exists: a truncated list is not absence"
 }
 
+run_ids_fresh() {
+  PATH="$CASE/fakebin:$PATH" \
+    FM_ORCA_CLI_CACHE="$CACHE_SWITCH" \
+    FM_ORCA_CLI_CACHE_TTL="$CACHE_TTL" \
+    FM_ORCA_CLI_CACHE_DIR="$FM_ORCA_CLI_CACHE_DIR" \
+    FM_ORCA_LOG="$LOG" \
+    FM_ORCA_COUNT="$COUNT" \
+    FM_ORCA_LIST="$LIST" \
+    FM_ORCA_LIST_EXIT="$FM_ORCA_LIST_EXIT" \
+    bash -c '. "$1"; fm_orca_terminal_ids_fresh' _ "$ROOT/bin/fm-orca-cli-cache.sh"
+}
+
+test_inconsistent_total_count_is_not_absence() {
+  local rc payload
+  for payload in \
+    '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[],"truncated":false,"total_count":1}}' \
+    '{"ok":true,"result":{"terminals":[],"truncated":false,"count":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":"term-a"}],"truncated":false,"totalCount":2}}' \
+    '{"ok":false,"result":{"terminals":[],"truncated":false,"totalCount":0}}'; do
+    setup_case inconsistent-count
+    CACHE_SWITCH=1
+    printf '%s\n' "$payload" > "$LIST"
+    rc=0
+    run_exists term-missing || rc=$?
+    assert_equals 2 "$rc" "inconsistent list treated as absence: $payload"
+    rc=0
+    run_ids_fresh >/dev/null || rc=$?
+    assert_equals 2 "$rc" "fresh list accepted inconsistent payload: $payload"
+  done
+  pass "fm_orca_terminal_exists: inconsistent count or ok:false is not absence"
+}
+
+test_malformed_or_duplicate_terminal_identity_is_not_absence() {
+  local rc payload
+  for payload in \
+    '{"ok":true,"result":{"terminals":[{"title":"no-id"}],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":""}],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":"bad\nid"}],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":"term-a"},{"handle":"term-a"}],"truncated":false,"totalCount":2}}' \
+    '{"ok":true,"result":{"terminals":[null],"truncated":false,"totalCount":1}}'; do
+    setup_case bad-identity
+    CACHE_SWITCH=1
+    printf '%s\n' "$payload" > "$LIST"
+    rc=0
+    run_exists term-missing || rc=$?
+    assert_equals 2 "$rc" "malformed/duplicate terminal identity treated as absence: $payload"
+    rc=0
+    run_ids_fresh >/dev/null || rc=$?
+    assert_equals 2 "$rc" "fresh list accepted malformed/duplicate identity: $payload"
+  done
+  setup_case same-handle-id
+  CACHE_SWITCH=1
+  printf '%s\n' '{"ok":true,"result":{"terminals":[{"handle":"term-a","id":"term-a"}],"truncated":false,"totalCount":1}}' > "$LIST"
+  rc=0
+  run_exists term-a || rc=$?
+  assert_equals 0 "$rc" "entry with matching handle and id was rejected"
+  rc=0
+  run_exists term-missing || rc=$?
+  assert_equals 1 "$rc" "consistent list with matching handle and id did not report absence"
+  pass "fm_orca_terminal_exists: malformed or duplicate identities are not absence"
+}
+
+test_terminal_ids_fresh_bypasses_stale_cache() {
+  local rc out
+  setup_case fresh-list
+  CACHE_SWITCH=1
+  CACHE_TTL=60
+  printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":0}}' > "$LIST"
+  rc=0
+  run_exists term-new || rc=$?
+  assert_equals 1 "$rc" "initial empty list did not report absence"
+  printf '%s\n' '{"ok":true,"result":{"terminals":[{"handle":"term-new","id":"id-new"}],"truncated":false,"totalCount":1}}' > "$LIST"
+  out=$(run_ids_fresh) || fail "fresh terminal list failed on valid updated payload"
+  assert_contains "$out" "term-new" "fresh terminal list replayed stale cached empty list"
+  assert_contains "$out" "id-new" "fresh terminal list omitted terminal id"
+  assert_equals 2 "$(calls)" "fresh terminal list did not bypass the cache"
+  pass "fm_orca_terminal_ids_fresh: bypasses stale cached terminal list"
+}
+
 test_disabled_cache_skips_list_and_invalidate() {
   local rc
   setup_case disabled
@@ -875,6 +955,9 @@ fm_test_run \
   test_terminal_exists_shares_one_list \
   test_terminal_exists_absent_on_a_complete_list \
   test_truncated_list_is_not_absence \
+  test_inconsistent_total_count_is_not_absence \
+  test_malformed_or_duplicate_terminal_identity_is_not_absence \
+  test_terminal_ids_fresh_bypasses_stale_cache \
   test_disabled_cache_skips_list_and_invalidate \
   test_timed_call_keeps_the_rest_of_its_function \
   test_test_seam_keeps_cache_off_until_forced \

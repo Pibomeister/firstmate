@@ -1938,8 +1938,30 @@ def cmd_heartbeat_publish(args: list) -> int:
     return 0
 
 
+def _status_unstamped(line: str) -> str:
+    # Mirror bin/fm-classify-lib.sh:_fm_status_unstamped (lines 724-735):
+    # strip every [at=...] tag occurring before the first head/note colon so
+    # colons inside timestamps (e.g. [at=10:30]) never move the note boundary.
+    rest = line
+    keep = []
+    while True:
+        start = rest.find("[at=")
+        if start == -1:
+            break
+        end = rest.find("]", start + 4)
+        if end == -1:
+            break
+        before = rest[:start]
+        if ":" in before:
+            break
+        keep.append(before[:-1] if before.endswith(" ") else before)
+        rest = rest[end + 1:]
+    return "".join(keep) + rest
+
+
 def _status_line_verb(line: str) -> str:
-    head = line.split(":", 1)[0]
+    unstamped = _status_unstamped(line)
+    head = unstamped.split(":", 1)[0]
     head = head.split("[", 1)[0]
     head = head.strip()
     if "corr=" in head:
@@ -1949,6 +1971,20 @@ def _status_line_verb(line: str) -> str:
             kept = [t for t in toks[1:] if not CORR_TOKEN_RE.match(t)]
             head = " ".join([first] + kept)
     return head
+
+
+def _status_line_note(line: str) -> str:
+    # Mirror bin/fm-classify-lib.sh:_fm_status_line_note_into (lines 953-968).
+    unstamped = _status_unstamped(line)
+    if ":" not in unstamped:
+        return unstamped
+    head_part, _, note = unstamped.partition(":")
+    note = note.lstrip()
+    if not re.search(r"\[key=[^\]]+\]", head_part):
+        km = re.match(r"\[key=([A-Za-z0-9._-]+)\]\s*", note)
+        if km:
+            note = note[km.end():]
+    return note
 
 
 def _status_done_pr_url(status_path: str) -> str:
@@ -1963,11 +1999,11 @@ def _status_done_pr_url(status_path: str) -> str:
         return ""
     if not last_done:
         return ""
-    note = last_done.partition(":")[2].lstrip()
-    handoff = re.match(r"(?:\[key=[^\]]+\]\s*)?PR (https?://\S+)", note)
+    note = _status_line_note(last_done)
+    handoff = re.match(r"PR (https?://\S+)", note)
     if handoff:
         return handoff.group(1)
-    urls = PR_URL_RE.findall(last_done)
+    urls = PR_URL_RE.findall(note)
     return urls[-1] if urls else ""
 
 
@@ -2040,6 +2076,8 @@ def cmd_stale_prescreen(args: list) -> int:
                 target = m["t3_thread_id"]
             else:
                 target = m.get("window") or ""
+                if backend == "tmux" and not target and m.get("tmux_window_id"):
+                    target = m["tmux_window_id"]
             if _has_ctrl(backend) or _has_ctrl(target):
                 rows.append(f"keep\x1f{tid}\x1f\x1f\n")
                 continue

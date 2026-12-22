@@ -1516,6 +1516,285 @@ test_home_summary_dangling_metadata_symlink_fails_closed() {
   pass "dangling metadata symlink is caught and disclosed rather than silently dropped with valid=true"
 }
 
+test_home_summary_stale_tmux_identity_and_live_server_retained() {
+  local home fakebin now_iso now_epoch old_epoch self_ident out
+  home="$TMP_ROOT/stale-tmux-identity-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects/renamed-ship" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'tmux-id\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fm_git_init_commit "$home/projects/renamed-ship"
+  git -C "$home/projects/renamed-ship" checkout -q -b fm/renamed-ship
+
+  self_ident=$(bash -c '. "$1"; id=$(fm_pid_identity "$2") && printf "%s" "$id" | tr "\t\n" "  "' _ "$ROOT/bin/fm-wake-lib.sh" "$$")
+  [ -n "$self_ident" ] || fail "could not read current shell pid identity"
+
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-panes)
+    if [ "${TMUX_MODE:-live}" = absent ]; then
+      echo "no server running on /tmp/test-socket" >&2
+      exit 1
+    fi
+    printf 'other-sess\037@42\0371\037%%42\0370\037renamed-scout-win\n'
+    printf 'fmtest\037@43\0372\037%%43\0370\037renamed-ship-win\n'
+    printf 'other-sess\037@44\0373\037%%44\0370\037wid-only-win\n'
+    ;;
+  display-message)
+    if [ "${TMUX_MODE:-live}" = absent ]; then
+      echo "no server running on /tmp/test-socket" >&2
+      exit 1
+    fi
+    printf '%s\n' "${TMUX_LIVE_PID:-999999}"
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$fakebin/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+printf 'current_branch: fm/renamed-ship\nruns_on_current_branch: 0\n'
+SH
+  chmod +x "$fakebin/tmux" "$fakebin/no-mistakes"
+
+  # 1. Renamed/moved scout (@42), zero-run renamed ship (@43), targetless wid-only (@44),
+  #    malformed wid, incomplete server identity, live replacement-server conflict, and truly gone (@99).
+  fm_write_meta "$home/state/renamed-scout.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:old-scout-name" "tmux_window_id=@42" \
+    "spawn_gen=s${old_epoch}.rs"
+  fm_write_meta "$home/state/renamed-ship.meta" \
+    "kind=ship" "backend=tmux" "window=fmtest:old-ship-name" "tmux_window_id=@43" \
+    "worktree=$home/projects/renamed-ship" "branch=fm/renamed-ship" "mode=no-mistakes" \
+    "spawn_gen=s${old_epoch}.rsh"
+  fm_write_meta "$home/state/wid-only.meta" \
+    "kind=scout" "backend=tmux" "tmux_window_id=@44" "spawn_gen=s${old_epoch}.wo"
+  fm_write_meta "$home/state/bad-wid.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:gone-bad-wid" "tmux_window_id=not-a-wid" \
+    "spawn_gen=s${old_epoch}.bw"
+  fm_write_meta "$home/state/partial-srv.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:gone-partial" "tmux_server_pid=12345" \
+    "spawn_gen=s${old_epoch}.ps"
+  fm_write_meta "$home/state/other-live-srv.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:gone-other-srv" "tmux_window_id=@77" \
+    "tmux_server_pid=$$" "tmux_server_identity=$self_ident" "spawn_gen=s${old_epoch}.ols"
+  fm_write_meta "$home/state/truly-gone.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:truly-gone" "tmux_window_id=@99" \
+    "tmux_server_pid=999999" "tmux_server_identity=same-server" "spawn_gen=s${old_epoch}.tg"
+
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    TMUX_MODE=live TMUX_LIVE_PID=999999 \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed on tmux identity checks"
+  jq -e '
+    .counts.skipped_stale == 1
+    and ([.endpoints[].id] | sort) == ["bad-wid","other-live-srv","partial-srv","renamed-scout","renamed-ship","wid-only"]
+  ' <<< "$out" >/dev/null \
+    || fail "renamed/moved/live-server tmux tasks were falsely skipped: $out"
+
+  # 2. Socket absent ("no server running"): live recorded server PID+identity must stay retained,
+  #    while a recycled/mismatched server identity is skipped.
+  rm -f "$home/state"/*.meta
+  fm_write_meta "$home/state/unlinked-live.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:unlinked-live" "tmux_window_id=@50" \
+    "tmux_server_pid=$$" "tmux_server_identity=$self_ident" "spawn_gen=s${old_epoch}.ul"
+  fm_write_meta "$home/state/recycled-srv.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:recycled-srv" "tmux_window_id=@51" \
+    "tmux_server_pid=$$" "tmux_server_identity=different-earlier-process" "spawn_gen=s${old_epoch}.rc"
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    TMUX_MODE=absent \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed on unlinked tmux server check"
+  jq -e '
+    .counts.skipped_stale == 1
+    and ([.endpoints[].id]) == ["unlinked-live"]
+  ' <<< "$out" >/dev/null \
+    || fail "unlinked live tmux server was skipped or recycled server was not skipped: $out"
+
+  pass "tmux_window_id and live recorded tmux server identity prevent false stale omission"
+}
+
+test_home_summary_stale_orca_requires_fresh_consistent_list() {
+  local home fakebin now_iso now_epoch old_epoch out payload
+  home="$TMP_ROOT/stale-orca-list-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$home/cache" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'orca-list\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+
+  cat > "$fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = "terminal list --json --limit 5000" ] || exit 1
+cat "${FM_ORCA_LIST_FILE:?}"
+SH
+  chmod +x "$fakebin/orca"
+
+  fm_write_meta "$home/state/orca-live.meta" \
+    "kind=scout" "backend=orca" "terminal=term-live" "spawn_gen=s${old_epoch}.ol"
+
+  for payload in \
+    '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"title":"missing-id"}],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":"term-other"},{"handle":"term-other"}],"truncated":false,"totalCount":2}}'; do
+    printf '%s\n' "$payload" > "$home/list.json"
+    out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_TTL=60 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+      FM_ORCA_LIST_FILE="$home/list.json" \
+      FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+      "$SNAPSHOT" --secondmate-home-summary) \
+      || fail "home summary failed on untrusted Orca list: $payload"
+    jq -e '.counts.skipped_stale == 0 and [.endpoints[].id] == ["orca-live"]' <<< "$out" >/dev/null \
+      || fail "untrusted Orca list falsely skipped orca-live ($payload): $out"
+  done
+
+  # Warm a stale cached empty Orca list, then publish term-live in the live list.
+  printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":0}}' > "$home/list.json"
+  PATH="$fakebin:$PATH" FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_TTL=60 \
+    FM_ORCA_CLI_CACHE_DIR="$home/cache" FM_ORCA_LIST_FILE="$home/list.json" \
+    bash -c '. "$1"; fm_orca_terminal_exists term-live' _ "$ROOT/bin/fm-orca-cli-cache.sh" >/dev/null 2>&1 || true
+  printf '%s\n' '{"ok":true,"result":{"terminals":[{"handle":"term-live"}],"truncated":false,"totalCount":1}}' > "$home/list.json"
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_TTL=60 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+    FM_ORCA_LIST_FILE="$home/list.json" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed when bypassing stale cached Orca list"
+  jq -e '.counts.skipped_stale == 0 and [.endpoints[].id] == ["orca-live"]' <<< "$out" >/dev/null \
+    || fail "home summary trusted stale cached empty Orca list and skipped term-live: $out"
+
+  # Fresh consistent list omitting term-live does skip the stale record.
+  printf '%s\n' '{"ok":true,"result":{"terminals":[{"handle":"term-other"}],"truncated":false,"totalCount":1}}' > "$home/list.json"
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_TTL=60 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+    FM_ORCA_LIST_FILE="$home/list.json" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed on fresh consistent Orca list"
+  jq -e '.counts.skipped_stale == 1 and .endpoints == []' <<< "$out" >/dev/null \
+    || fail "fresh consistent Orca list did not skip confirmed-absent stale task: $out"
+
+  pass "Orca stale screening requires fresh, count-consistent lists with valid unique identities"
+}
+
+test_home_summary_stale_same_gen_meta_edit_reloads_status() {
+  local home fakebin now_iso now_epoch old_epoch out
+  home="$TMP_ROOT/stale-same-gen-reload-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects/trigger-ship" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'same-gen\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fm_git_init_commit "$home/projects/trigger-ship"
+  git -C "$home/projects/trigger-ship" checkout -q -b fm/trigger-ship
+
+  fm_write_meta "$home/state/trigger-ship.meta" \
+    "kind=ship" "backend=tmux" "window=fmtest:fm-trigger-ship" \
+    "worktree=$home/projects/trigger-ship" "branch=fm/trigger-ship" "mode=no-mistakes" \
+    "spawn_gen=s${old_epoch}.ts"
+  fm_write_meta "$home/state/edited-scout.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:fm-edited-scout" \
+    "spawn_gen=s${old_epoch}.es"
+
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+echo "no server running on /tmp/test-socket" >&2
+exit 1
+SH
+  # During the ship run check (after initial capture, before snapshot_filter_stale_metas),
+  # perform a same-generation metadata edit AND append a new keyed blocker to edited-scout.
+  cat > "$fakebin/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+if [ ! -f "$FM_HOME/mutated" ]; then
+  : > "$FM_HOME/mutated"
+  printf 'note=same-gen-edit\n' >> "$FM_HOME/state/edited-scout.meta"
+  printf 'blocked [key=same-gen-blocker]: waiting on approval\n' >> "$FM_HOME/state/edited-scout.status"
+fi
+printf 'current_branch: fm/trigger-ship\nruns_on_current_branch: 0\n'
+SH
+  chmod +x "$fakebin/tmux" "$fakebin/no-mistakes"
+
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed after same-generation meta and status edit"
+  jq -e '
+    .counts.skipped_stale == 1
+    and [.endpoints[].id] == ["edited-scout"]
+    and any(.decisions_open[]; .id == "edited-scout" and .key == "same-gen-blocker" and .verb == "blocked")
+  ' <<< "$out" >/dev/null \
+    || fail "same-generation metadata edit dropped newly appended keyed blocker: $out"
+  pass "same-generation metadata edit still reloads changed status and surfaces open decisions"
+}
+
+test_home_summary_stale_prescreen_unstamps_colon_at_handoffs() {
+  local home fakebin now_iso now_epoch old_epoch out
+  home="$TMP_ROOT/stale-colon-at-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'colon-at\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+
+  fm_write_meta "$home/state/gitlab-done.meta" "kind=scout" "backend=tmux" "spawn_gen=s${old_epoch}.gl"
+  printf 'done [at=10:30]: PR https://gitlab.example/o/r/-/merge_requests/42 checks green\n' \
+    > "$home/state/gitlab-done.status"
+  fm_write_meta "$home/state/forgejo-done.meta" "kind=scout" "backend=tmux" "spawn_gen=s${old_epoch}.fj"
+  printf 'done [at=10:30]: PR https://forgejo.example/o/r/pulls/42 checks green\n' \
+    > "$home/state/forgejo-done.status"
+  fm_write_meta "$home/state/gerrit-done.meta" "kind=scout" "backend=tmux" "spawn_gen=s${old_epoch}.gr"
+  printf 'done [at=10:30]: PR https://gerrit.example/c/project/+/42 published for review\n' \
+    > "$home/state/gerrit-done.status"
+
+  out=$(PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed on colon-stamped PR handoffs"
+  jq -e '
+    .counts.skipped_stale == 0
+    and ([.endpoints[].id] | sort) == ["forgejo-done","gerrit-done","gitlab-done"]
+  ' <<< "$out" >/dev/null \
+    || fail "colon-stamped GitLab/Forgejo/Gerrit done handoffs were falsely skipped: $out"
+  pass "stale prescreen unstamps [at=HH:MM] before parsing explicit PR handoffs"
+}
+
+test_home_summary_stale_check_has_no_timed_wrapper() {
+  local body
+  body=$(awk '
+    /^snapshot_(tmux_recorded_server_gone|preload_orca_terminals|check_stale_task)\(\)/ { p=1 }
+    p { print }
+    p && /^}$/ { p=0 }
+  ' "$SNAPSHOT")
+  [ -n "$body" ] || fail "could not extract stale endpoint check functions from $SNAPSHOT"
+  case "$body" in
+    *fm_run_timed*|*SIGTERM*|*SIGKILL*|*'kill '*)
+      fail "stale endpoint screening still contains a forbidden timeout or signal wrapper: $body" ;;
+  esac
+  pass "stale endpoint screening reuses observations with no timeout or signal wrappers"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -1800,6 +2079,11 @@ test_home_summary_skips_stale_records_and_discloses_count
 test_home_summary_stale_probe_error_never_skips
 test_home_summary_report_no_runs_bypasses_cached_zero_snapshot
 test_home_summary_dangling_metadata_symlink_fails_closed
+test_home_summary_stale_tmux_identity_and_live_server_retained
+test_home_summary_stale_orca_requires_fresh_consistent_list
+test_home_summary_stale_same_gen_meta_edit_reloads_status
+test_home_summary_stale_prescreen_unstamps_colon_at_handoffs
+test_home_summary_stale_check_has_no_timed_wrapper
 
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false

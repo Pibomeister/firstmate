@@ -1617,10 +1617,13 @@ snapshot_preload_nm_batch() {
 
 SNAPSHOT_PRE_TMUX_PANES_FILE=
 SNAPSHOT_PRE_TMUX_TAIL40_DIR=
+SNAPSHOT_TMUX_SERVER_PID=
+SNAPSHOT_ORCA_TERMINALS_FILE=
 snapshot_preload_tmux_panes() {
   local idx=0 meta remote backend need_tmux=0 out_file="$SNAPSHOT_TASK_DIR/tmux-panes.list"
   SNAPSHOT_TMUX_PANES_FILE=
   SNAPSHOT_TMUX_TAIL40_DIR=
+  SNAPSHOT_TMUX_SERVER_PID=
   if [ -n "$SNAPSHOT_PRE_TMUX_PANES_FILE" ] && [ -f "$SNAPSHOT_PRE_TMUX_PANES_FILE" ]; then
     SNAPSHOT_TMUX_PANES_FILE=$SNAPSHOT_PRE_TMUX_PANES_FILE
     [ -z "$SNAPSHOT_PRE_TMUX_TAIL40_DIR" ] || [ ! -d "$SNAPSHOT_PRE_TMUX_TAIL40_DIR" ] || SNAPSHOT_TMUX_TAIL40_DIR=$SNAPSHOT_PRE_TMUX_TAIL40_DIR
@@ -1649,6 +1652,16 @@ snapshot_preload_tmux_panes() {
     done < "$out_file" || return 0
     if [ -s "$out_file" ] && [ -z "$session$window_id$window_index$pane_id$pane_index$window_name" ]; then
       SNAPSHOT_TMUX_PANES_FILE=$out_file
+      if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
+        local live_spid=''
+        if LC_ALL=C tmux display-message -p '#{pid}' > "$out_file.pid" 2>/dev/null; then
+          IFS= read -r live_spid < "$out_file.pid" || live_spid=''
+          case "$live_spid" in
+            ''|0*|*[!0-9]*) ;;
+            *) SNAPSHOT_TMUX_SERVER_PID=$live_spid ;;
+          esac
+        fi
+      fi
     fi
   elif [ "$?" -eq 1 ] && [ "$OUTPUT_MODE" = secondmate-home-summary ] &&
       [ ! -s "$out_file" ] && fm_backend_source tmux &&
@@ -1798,6 +1811,9 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
     fi
     fm_backend_of_meta_into backend "$meta"
     fm_backend_target_of_meta_into target "$meta" "$backend"
+    if [ "$backend" = tmux ] && [ -z "$target" ]; then
+      fm_meta_get_into target "$meta" tmux_window_id
+    fi
     if [[ "$backend$target" == *[[:cntrl:]]* ]]; then
       printf 'keep\037%s\037\037\n' "$id" >> "$out_file"
     elif [ -z "$target" ]; then
@@ -1808,42 +1824,102 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
   done
 }
 
-snapshot_stale_endpoint_state() {
-  local backend=$1 target=$2 rc=0 session
-  case "$backend" in
-    tmux)
-      case "$target" in @*|%*|*:*:*) return 1 ;; esac
-      session=${target%%:*}
-      [ -n "${session#=}" ] && fm_backend_source tmux || return 1
-      fm_backend_tmux_window_inventory "=${session#=}" >/dev/null || rc=$?
-      [ "$rc" -eq 2 ] && printf missing
-      ;;
-    orca)
-      fm_backend_source orca || return 1
-      fm_backend_orca_terminal_exists "$target" || rc=$?
-      [ "$rc" -eq 1 ] && printf missing
-      ;;
-    *) fm_backend_agent_state "$backend" "$target" ;;
+# Verify a recorded tmux server process is not still alive (either on an
+# unlinked socket or behind a different server now answering on the socket)
+# using read-only process inspection (no signals, no timeout wrappers).
+# Returns 0 only when no conflicting live server identity remains; returns 1
+# to retain the task whenever server identity is incomplete, unreadable, or alive.
+snapshot_tmux_recorded_server_gone() {  # <meta> [live-server-pid]
+  local meta=$1 live_pid=${2:-} spid='' sident='' cur_ident='' proc_root
+  fm_meta_get_into spid "$meta" tmux_server_pid
+  fm_meta_get_into sident "$meta" tmux_server_identity
+  if [ -z "$spid" ] && [ -z "$sident" ]; then
+    return 0
+  fi
+  if [ -z "$spid" ] || [ -z "$sident" ]; then
+    return 1
+  fi
+  case "$spid" in
+    ''|0*|*[!0-9]*) return 1 ;;
   esac
+  if [ -n "$live_pid" ] && [ "$live_pid" = "$spid" ]; then
+    return 0
+  fi
+  declare -F fm_pid_identity >/dev/null 2>&1 || return 1
+  proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
+  if [ -d "$proc_root/$spid" ]; then
+    cur_ident=$(fm_pid_identity "$spid" 2>/dev/null || true)
+    [ -n "$cur_ident" ] || return 1
+    [ "$(printf '%s' "$cur_ident" | tr '\t\n' '  ')" != "$sident" ] || return 1
+    return 0
+  fi
+  command -v ps >/dev/null 2>&1 || return 1
+  if LC_ALL=C ps -p "$spid" -o pid= >/dev/null 2>&1; then
+    cur_ident=$(fm_pid_identity "$spid" 2>/dev/null || true)
+    [ -n "$cur_ident" ] || return 1
+    [ "$(printf '%s' "$cur_ident" | tr '\t\n' '  ')" != "$sident" ] || return 1
+  fi
+  return 0
+}
+
+snapshot_preload_orca_terminals() {  # <prescreen-tsv>
+  local prescreen_file=$1 bucket id backend target need_orca=0 out_file="$SNAPSHOT_TASK_DIR/orca-terminals.list"
+  SNAPSHOT_ORCA_TERMINALS_FILE=
+  while IFS=$'\x1f' read -r bucket id backend target; do
+    if [ "$bucket" = probe ] && [ "$backend" = orca ]; then
+      need_orca=1
+      break
+    fi
+  done < "$prescreen_file" || return 0
+  [ "$need_orca" -eq 1 ] || return 0
+  fm_backend_source orca || return 0
+  if fm_orca_terminal_ids_fresh > "$out_file" 2>/dev/null; then
+    SNAPSHOT_ORCA_TERMINALS_FILE=$out_file
+  else
+    rm -f -- "$out_file"
+  fi
 }
 
 snapshot_check_stale_task() {
-  local bucket=$1 id=$2 backend=$3 target=$4 kind decisions meta="$SNAPSHOT_TASK_DIR/$2.meta" rc=0 state sock
+  local bucket=$1 id=$2 backend=$3 target=$4 kind='' decisions='' meta="$SNAPSHOT_TASK_DIR/$2.meta" rc=0 sock='' wid=''
   if [ "$backend" = tmux ]; then
     fm_meta_get_into sock "$meta" tmux_socket
     if [ -n "$sock" ]; then
       fm_backend_source tmux || return 0
       [ "$(fm_backend_tmux_canonical_socket "$sock")" = "$(fm_backend_tmux_addressed_socket)" ] || return 0
     fi
+    fm_meta_get_into wid "$meta" tmux_window_id
+    if [ -n "$wid" ]; then
+      case "$wid" in
+        @[0-9]*)
+          case "${wid#@}" in *[!0-9]*) return 0 ;; esac
+          ;;
+        *) return 0 ;;
+      esac
+    fi
+    snapshot_tmux_recorded_server_gone "$meta" "$SNAPSHOT_TMUX_SERVER_PID" || return 0
   fi
   if [ "$bucket" = probe ]; then
-    if [ "$backend" = tmux ] && [ -n "$SNAPSHOT_TMUX_PANES_FILE" ]; then
-      fm_tmux_preload_target_exists "$target" "$SNAPSHOT_TMUX_PANES_FILE" || rc=$?
-      [ "$rc" -eq 1 ] || return 0
-    else
-      state=$(fm_run_timed_fn "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" snapshot_stale_endpoint_state "$backend" "$target" 2>/dev/null) || return 0
-      [ "$state" = missing ] || return 0
-    fi
+    case "$backend" in
+      tmux)
+        [ -n "$SNAPSHOT_TMUX_PANES_FILE" ] || return 0
+        rc=0
+        fm_tmux_preload_target_exists "$target" "$SNAPSHOT_TMUX_PANES_FILE" || rc=$?
+        [ "$rc" -eq 1 ] || return 0
+        if [ -n "$wid" ] && [ "$wid" != "$target" ]; then
+          rc=0
+          fm_tmux_preload_target_exists "$wid" "$SNAPSHOT_TMUX_PANES_FILE" || rc=$?
+          [ "$rc" -eq 1 ] || return 0
+        fi
+        ;;
+      orca)
+        [ -n "$SNAPSHOT_ORCA_TERMINALS_FILE" ] && [ -f "$SNAPSHOT_ORCA_TERMINALS_FILE" ] || return 0
+        ! grep -Fqx -- "$target" "$SNAPSHOT_ORCA_TERMINALS_FILE" || return 0
+        ;;
+      *)
+        return 0
+        ;;
+    esac
   fi
   fm_meta_get_into kind "$meta" kind
   status_open_decisions_into decisions "$SNAPSHOT_TASK_DIR/$id.status" "${kind:-ship}" || return 1
@@ -1863,6 +1939,7 @@ snapshot_prescreen_stale_metas() {
   else
     snapshot_prescreen_stale_bash "$prescreen_file" || return 1
   fi
+  snapshot_preload_orca_terminals "$prescreen_file"
 
   snapshot_window_reset
   while IFS=$'\x1f' read -r bucket id backend target; do
@@ -1875,22 +1952,31 @@ snapshot_prescreen_stale_metas() {
 }
 
 snapshot_filter_stale_metas() {
-  local meta id status_file captured
+  local meta id status_file captured meta_same status_same
   local -a retained=()
   for meta in ${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"}; do
     snapshot_meta_id_into id "$meta"
-    if [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ] &&
-        [ ! -L "$STATE/$id.meta" ] && cmp -s "$meta" "$STATE/$id.meta"; then
+    if [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ]; then
+      meta_same=0
+      if [ ! -L "$STATE/$id.meta" ] && cmp -s "$meta" "$STATE/$id.meta"; then
+        meta_same=1
+      fi
       status_file="$STATE/$id.status"
       captured="$SNAPSHOT_TASK_DIR/$id.status"
       [ ! -L "$status_file" ] && { [ ! -e "$status_file" ] || [ -f "$status_file" ]; } || return 1
+      status_same=0
       if { [ ! -e "$status_file" ] && [ ! -e "$captured" ]; } || cmp -s "$status_file" "$captured"; then
+        status_same=1
+      fi
+      if [ "$meta_same" -eq 1 ] && [ "$status_same" -eq 1 ]; then
         SNAPSHOT_SKIPPED_STALE_IDS[SNAPSHOT_SKIPPED_STALE_COUNT]=$id
         SNAPSHOT_SKIPPED_STALE_COUNT=$((SNAPSHOT_SKIPPED_STALE_COUNT + 1))
         continue
       fi
-      rm -f -- "$captured" || return 1
-      if snapshot_task_generation_is_current "$meta" "$id"; then
+      if ! snapshot_task_generation_is_current "$meta" "$id"; then
+        rm -f -- "$captured" || return 1
+      elif [ "$status_same" -eq 0 ]; then
+        rm -f -- "$captured" || return 1
         snapshot_capture_optional "$status_file" "$captured" || return 1
         if ! snapshot_task_generation_is_current "$meta" "$id"; then
           rm -f -- "$captured" || return 1
