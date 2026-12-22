@@ -15,7 +15,7 @@
 #   dead        - no agent remains in a pane, or T3 reports a failed run
 #   missing     - the endpoint itself is gone
 #   ambiguous   - backend inventory could not prove either way
-#   unreadable  - backend state exists but could not be parsed
+#   unreadable  - backend state could not be retrieved or parsed
 #   unverified  - the endpoint is recorded under a session this home does not
 #                 own, so probing is not authorized
 #
@@ -58,7 +58,8 @@
 # mate at once. The respawn it starts runs under this hold rather than taking
 # the lock again. That lock is only tried, never waited on: a busy lock or a
 # re-read that is no longer relaunchable defers the relaunch with nothing
-# closed, and the next check decides again.
+# closed, and the next check decides again, except the t3code unproved-close
+# re-read fm_secondmate_liveness_relaunch records as a failed attempt.
 # Lock order is liveness, per-home relaunch, lifecycle; bin/fm-teardown.sh
 # takes lifecycle before liveness, and both sides only try the second lock.
 # The attempt ledger (.secondmate-relaunch-<id>, one line per attempt plus one
@@ -144,8 +145,9 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 #   FM_SM_LIVE_STATUS  silent | alive | relaunchable | skipped; the relaunch
 #                      below also sets deferred
 #   FM_SM_LIVE_STATE   the raw classifier/state word
-#   FM_SM_LIVE_KILL    1 when relaunch must first kill a confirmed-dead local
-#                      endpoint (its shell husk occupies the name)
+#   FM_SM_LIVE_KILL    1 when replacement requires closing a dead local pane
+#                      or proving a missing T3 thread closed
+#   FM_SM_LIVE_T3_TARGET  local T3 thread ID observed by this probe, else empty
 #   FM_SM_LIVE_RESUME  1 when relaunch continues the endpoint in place instead
 #                      of replacing it: a T3 thread whose last run failed is
 #                      still readable and takes a new turn on its own
@@ -163,6 +165,7 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   local meta=$1 id=$2 mode=$3
   FM_SM_LIVE_STATUS=skipped FM_SM_LIVE_STATE=unknown FM_SM_LIVE_KILL=0 FM_SM_LIVE_RESUME=0
+  FM_SM_LIVE_T3_TARGET=''
   FM_SM_LIVE_CAUSE='' FM_SM_LIVE_WHERE='' FM_SM_LIVE_REASON='' FM_SM_LIVE_LINE=''
   local window harness remote_host remote_rc out agent_state readiness_reason route_out remote_backend expected_remote_backend
   window=$(fm_meta_get "$meta" window)
@@ -256,6 +259,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   backend=$(fm_backend_of_meta "$meta")
   target=$(fm_backend_target_of_meta "$meta")
   [ -n "$target" ] || target="$window"
+  [ "$backend" != t3code ] || FM_SM_LIVE_T3_TARGET=$target
   agent_state=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null) || agent_state=unreadable
   case "$harness" in
     claude|codex|opencode|pi|pi-signed|grok|kimi|omp) ;;
@@ -314,6 +318,11 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
 # nothing is killed or spawned, no attempt is recorded, FM_SM_LIVE_STATE holds
 # the re-read state when one was taken, and the caller treats it as a quiet
 # wait for the next check, not as a failure.
+# One exception applies when the probe found a missing T3 thread and the
+# locked re-read finds that same thread unreadable. The read is the first
+# step in proving closure, so record an attempt and a failed outcome without
+# issuing a kill. An unreadable replacement still defers without spending
+# the mate's relaunch budget.
 # On t3code a close that cannot be proven stops there: the thread and its
 # metadata stay as recorded, the verdict becomes skipped, and nothing is
 # spawned, because a second thread beside a live one is the duplicate
@@ -330,6 +339,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
 # Caller holds the liveness lock and owns reporting.
 fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
   local meta=$1 id=$2 timeout=${3:-} relaunch_lock control_lock wait_seconds recheck_reason rc=0
+  local prior_status=$FM_SM_LIVE_STATUS prior_kill=$FM_SM_LIVE_KILL prior_target=$FM_SM_LIVE_T3_TARGET
   FM_SM_LIVE_OUT='' FM_SM_LIVE_RC=0
   if ! fm_secondmate_liveness_recent_attempts "$id" 0 >/dev/null; then
     FM_SM_LIVE_STATUS=skipped
@@ -357,6 +367,25 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
   fm_secondmate_liveness_probe "$meta" "$id" poll
   if [ "$FM_SM_LIVE_STATUS" != relaunchable ]; then
     recheck_reason=$FM_SM_LIVE_REASON
+    if [ "$prior_status" = relaunchable ] && [ "$prior_kill" = 1 ] \
+      && [ -n "$prior_target" ] && [ "$FM_SM_LIVE_STATE" = unreadable ] \
+      && [ "$FM_SM_LIVE_T3_TARGET" = "$prior_target" ]; then
+      if ! fm_secondmate_liveness_ledger_add "$id" attempt; then
+        fm_lock_release "$control_lock" || true
+        fm_lock_release "$relaunch_lock" || true
+        FM_SM_LIVE_STATUS=skipped
+        FM_SM_LIVE_REASON="relaunch ledger $STATE/.secondmate-relaunch-$id is unwritable; endpoint left $FM_SM_LIVE_STATE"
+        FM_SM_LIVE_RC=1
+        return 1
+      fi
+      fm_secondmate_liveness_ledger_add "$id" failed || true
+      FM_SM_LIVE_STATUS=skipped
+      fm_lock_release "$control_lock" || true
+      fm_lock_release "$relaunch_lock" || true
+      FM_SM_LIVE_REASON="could not prove the old t3code endpoint $prior_target closed; it and its record are left in place, not replaced"
+      FM_SM_LIVE_RC=1
+      return 1
+    fi
     fm_lock_release "$control_lock" || true
     fm_lock_release "$relaunch_lock" || true
     FM_SM_LIVE_STATUS=deferred
