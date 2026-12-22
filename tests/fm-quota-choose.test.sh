@@ -49,6 +49,13 @@ SCHEMA5_PAIR="$LAB/schema5-pair.json"
 SCHEMA6_KEYLESS="$LAB/schema6-keyless.json"
 SCHEMA6_DUPLICATE="$LAB/schema6-duplicate.json"
 SCHEMA6_TOON="$LAB/schema6-quota.toon"
+MODELPOOLS_TOON="$LAB/modelpools-quota.toon"
+MODELPOOLS6_TOON="$LAB/modelpools6-quota.toon"
+MODELPOOLS_ZERO_TOON="$LAB/modelpools-zero-quota.toon"
+MODELPOOLS_EMPTY_TOON="$LAB/modelpools-empty-quota.toon"
+MODELPOOLS_SHORT_TOON="$LAB/modelpools-short-quota.toon"
+MODELPOOLS_FIELDS_TOON="$LAB/modelpools-fields-quota.toon"
+FUTURE_SECTION_TOON="$LAB/future-section-quota.toon"
 FAKEBIN="$LAB/fakebin"
 CALLS="$LAB/calls"
 
@@ -728,6 +735,163 @@ TOON
 out=$(call_choose --snapshot "$SCHEMA6_TOON" --candidate claude:default --candidate codex:default --candidate cursor:default)
 [ "$out" = "cursor default" ] || fail "schema 6 TOON snapshot returned: $out"
 ok "schema 6 TOON with the accountKey column is accepted"
+
+# quota-axi prints an optional modelPools block between quota and exhaustion
+# naming each scope's model matchers. It carries no headroom, so the decoder
+# validates and skips it; the quota rows beside it still decide.
+cat > "$MODELPOOLS_TOON" <<'TOON'
+bin: ~/.local/bin/quota-axi
+description: Report local agent-provider quota windows for routing-aware agents
+generatedAt: "2030-01-01T00:00:00Z"
+quota[2]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  droid,droid_core,60,0.6,through_reset,high,weekly,"2030-01-02T00:00:00Z"
+  claude,all_models,50,-1,through_reset,high,weekly,"2030-01-02T00:00:00Z"
+modelPools[3]{provider,scope,models,observed}:
+  droid,droid_core,glm-5.3-flash + glm-5.3 + kimi-k3,2026-11-11
+  droid,other_models,claude-* + gpt-* + gemini-* + grok-*,2026-11-11
+  cursor,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[0]:
+help[1]:
+  Run `quota-axi --full` for windows, pace, reserve, and account evidence
+TOON
+out=$(call_choose --snapshot "$MODELPOOLS_TOON" --candidate claude:default)
+[ "$out" = "claude default" ] || fail "TOON with a modelPools section returned: $out"
+ok "default TOON with a modelPools section is accepted"
+
+cat > "$MODELPOOLS6_TOON" <<'TOON'
+bin: ~/.local/bin/quota-axi
+description: Report local agent-provider quota windows for routing-aware agents
+generatedAt: "2030-01-01T00:00:00Z"
+quota[1]{provider,accountKey,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  cursor,default,all_models,24,0.3917,projected_exhaustion,established,auto_usage,"2030-01-12T00:00:00Z"
+modelPools[1]{provider,accountKey,scope,models,observed}:
+  cursor,default,"pool:api",claude-* + gpt-* + gemini-* + codex-*,2026-11-11
+exhaustion[0]:
+attention[0]:
+help[1]:
+  Run `quota-axi --full` for windows, pace, reserve, and account evidence
+TOON
+out=$(call_choose --snapshot "$MODELPOOLS6_TOON" --candidate cursor:default)
+[ "$out" = "cursor default" ] || fail "schema 6 TOON with a modelPools section returned: $out"
+ok "schema 6 TOON with a modelPools section is accepted"
+
+cat > "$MODELPOOLS_ZERO_TOON" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[0]:
+modelPools[1]{provider,scope,models,observed}:
+  droid,droid_core,glm-5.3-flash,2026-11-11
+exhaustion[0]:
+attention[0]:
+TOON
+if out=$(call_choose --snapshot "$MODELPOOLS_ZERO_TOON" --candidate claude:default 2>/dev/null); then
+  fail "zero-row TOON with a modelPools section unexpectedly dispatched"
+fi
+[ "$out" = "none" ] || fail "zero-row TOON with a modelPools section returned: $out"
+ok "zero-row TOON with a modelPools section has no positive quota"
+
+cat > "$MODELPOOLS_EMPTY_TOON" <<'TOON'
+bin: ~/.local/bin/quota-axi
+description: Report local agent-provider quota windows for routing-aware agents
+generatedAt: "2030-01-01T00:00:00Z"
+quota[1]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  claude,all_models,50,-1,through_reset,high,weekly,"2030-01-02T00:00:00Z"
+modelPools[0]:
+exhaustion: []
+attention: []
+help[1]:
+  Run `quota-axi --full` for windows, pace, reserve, and account evidence
+TOON
+out=$(call_choose --snapshot "$MODELPOOLS_EMPTY_TOON" --candidate claude:default)
+[ "$out" = "claude default" ] || fail "TOON with an empty modelPools section returned: $out"
+ok "default TOON with an empty modelPools section is accepted"
+
+cat > "$MODELPOOLS_SHORT_TOON" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[1]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  claude,all_models,50,-1,through_reset,high,weekly,"2030-01-02T00:00:00Z"
+modelPools[2]{provider,scope,models,observed}:
+  droid,droid_core,glm-5.3-flash,2026-11-11
+exhaustion[0]:
+attention[0]:
+TOON
+cat > "$MODELPOOLS_FIELDS_TOON" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[1]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  claude,all_models,50,-1,through_reset,high,weekly,"2030-01-02T00:00:00Z"
+modelPools[1]{provider,scope,models,observed}:
+  droid,droid_core,glm-5.3-flash
+exhaustion[0]:
+attention[0]:
+TOON
+cat > "$FUTURE_SECTION_TOON" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[1]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  claude,all_models,50,-1,through_reset,high,weekly,"2030-01-02T00:00:00Z"
+futurePools[1]{provider,scope,models,observed}:
+  droid,droid_core,glm-5.3-flash,2026-11-11
+exhaustion[0]:
+attention[0]:
+TOON
+for malformed_toon in \
+  "$MODELPOOLS_SHORT_TOON" \
+  "$MODELPOOLS_FIELDS_TOON" \
+  "$FUTURE_SECTION_TOON"; do
+  if err=$(call_choose --snapshot "$malformed_toon" --candidate claude:default 2>&1); then
+    fail "malformed or unknown TOON section unexpectedly dispatched: $malformed_toon"
+  fi
+  [ "$err" = "error: invalid quota-axi snapshot" ] \
+    || fail "malformed or unknown TOON section returned: $err"
+done
+ok "short, under-fielded, or unknown TOON sections fail closed"
+
+snap="$LAB/check-pools.toon"
+for field in 'claude,all_models' 'droid,other_models'; do
+  sed "s/^  $field,.*/  $field,\"unterminated,2026-11-11/" "$MODELPOOLS_TOON" > "$snap"
+  if err=$(call_choose --snapshot "$snap" --candidate claude:default 2>&1); then
+    fail "unterminated field after $field dispatched"
+  fi
+  [ "$err" = "error: invalid quota-axi snapshot" ] || fail "unterminated field after $field returned $err"
+done
+
+pools5='modelPools[1]{provider,scope,models,observed}:
+  droid,core,glm,2026-11-11'
+pools6='modelPools[1]{provider,accountKey,scope,models,observed}:
+  droid,work,core,glm,2026-11-11'
+counted5='attention[1]{provider,scope,kind,detail,remedy}:
+  droid,core,unknown,missing,retry'
+counted6='attention[1]{provider,accountKey,scope,kind,detail,remedy}:
+  droid,work,core,unknown,missing,retry'
+inline5='attention: [{"provider":"droid","scope":"core","kind":"unknown","detail":"missing","remedy":"retry"}]'
+inline6='attention: [{"provider":"droid","accountKey":"work","scope":"core","kind":"unknown","detail":"missing","remedy":"retry"}]'
+for pools in "$pools5" "$pools6"; do
+  for attention in "$counted5" "$counted6" "$inline5" "$inline6" 'attention[0]:' 'attention: []'; do
+    printf '%s\n' 'bin: quota-axi' 'generatedAt: "2030-01-01T00:00:00Z"' 'quota[0]:' \
+      "$pools" 'exhaustion[0]:' "$attention" > "$snap"
+    if out=$(call_choose --snapshot "$snap" --candidate claude:default 2>&1); then
+      fail "zero quota dispatched: $out"
+    fi
+    case "$pools|$attention" in
+      "$pools5|$counted6"|"$pools5|$inline6"|"$pools6|$counted5"|"$pools6|$inline5")
+        [ "$out" = "error: invalid quota-axi snapshot" ] || fail "mixed schemas returned $out"
+        ;;
+      *)
+        [ "$out" = "none" ] || fail "matching schemas returned $out"
+        schema=5
+        [ "$pools" != "$pools6" ] || schema=6
+        # shellcheck source=/dev/null
+        (. "$BIN/fm-quota-axi-lib.sh" && fm_quota_toon_to_json < "$snap") |
+          jq -e --argjson schema "$schema" '.schemaVersion == $schema' >/dev/null ||
+          fail "zero quota lost schema $schema for $attention"
+        ;;
+    esac
+  done
+done
+ok "TOON rejects unterminated rows and preserves zero-quota pool schemas"
 
 [ "$(wc -l < "$CALLS" | tr -d '[:space:]')" = 1 ] || fail "helper took an additional quota snapshot"
 ok "helper reuses the captured quota snapshot"
