@@ -1532,6 +1532,68 @@ test_busy_heartbeat_launch_retries_at_next_poll() {
   pass "a busy heartbeat launch retries at the next poll"
 }
 
+# A failed launch must say why. The stub first fails with more stderr than one
+# entry may hold and leaves a child holding that stderr open, then exits busy,
+# then succeeds. Launches after the first prove the ticker was not blocked, and
+# the other two outcomes must stay out of the log.
+test_failed_heartbeat_launch_is_logged_without_blocking() {
+  local home stub runs log holder i=0
+  home=$(make_home watch-failure-log)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  log="$home/state/.heartbeat-ledger.log"
+  runs="$TMP_ROOT/watch-failure-log.runs"
+  : > "$runs"
+  # A full log, so this run's one entry is the one that cuts it back.
+  while [ "$i" -lt 200 ]; do
+    printf 'old %s\n' "$i"
+    i=$((i + 1))
+  done > "$log"
+  stub="$TMP_ROOT/watch-failure-log-heartbeat.sh"
+  {
+    printf '#!/usr/bin/env bash\nruns=%q\nholder=%q\n' "$runs" "$home/holder.pid"
+    cat <<'SH'
+echo run >> "$runs"
+case "$(wc -l < "$runs" | tr -d ' ')" in
+  1)
+    printf 'x%.0s' {1..5000} >&2
+    printf '\nfixture: jq is required\n' >&2
+    command -p sleep 60 &
+    echo "$!" > "$holder"
+    exit 7
+    ;;
+  2) echo 'busy noise' >&2; exit 75 ;;
+  *) echo 'success noise' >&2; exit 0 ;;
+esac
+SH
+  } > "$stub"
+  chmod +x "$stub"
+  fm_test_track_watcher_state "$home/state"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=1 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$stub" \
+    "$WATCH" > "$home/watch.out" 2> "$home/watch.err" &
+  WATCH_PID=$!
+  i=0
+  while [ "$(launch_count watch-failure-log)" -lt 4 ] && [ "$i" -lt 300 ]; do
+    command -p sleep 0.1
+    i=$((i + 1))
+  done
+  holder=$(cat "$home/holder.pid" 2>/dev/null) || fail "the failing launch never ran"
+  kill -0 "$holder" 2>/dev/null || fail "the fixture's stderr holder ended before the later launches"
+  kill -KILL "$holder" 2>/dev/null
+  kill -TERM "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+  [ "$(launch_count watch-failure-log)" -ge 4 ] \
+    || fail "a failed launch whose child held stderr open blocked the ticker"
+  assert_equals 1 "$(grep -c 'exit=' "$log")" "only the failed launch should be logged"
+  assert_equals 100 "$(wc -l < "$log" | tr -d ' ')" "the failure log was not cut back to its newest lines"
+  tail -n 1 "$log" | grep -Eq '^\[[0-9TZ:-]+\] exit=7 stderr=x+ fixture: jq is required ?$' \
+    || fail "the failed launch did not record its exit code and last stderr: $(tail -n 1 "$log" | tail -c 200)"
+  [ "$(tail -n 1 "$log" | wc -c)" -le 1100 ] || fail "one failure entry was not bounded"
+  pass "a failed heartbeat launch leaves one bounded log entry and never blocks the ticker"
+}
+
 test_failed_heartbeat_publications_keep_retry_interval() {
   local home stub generated mode i bad
   for mode in expired recent; do
@@ -2436,6 +2498,7 @@ test_a_relevant_change_collects_without_waiting_for_idle 0.2
 test_a_change_under_load_waits_for_the_throttled_idle_due
 test_rearmed_ticker_anchors_due_to_last_publication
 test_busy_heartbeat_launch_retries_at_next_poll
+test_failed_heartbeat_launch_is_logged_without_blocking
 test_failed_heartbeat_publications_keep_retry_interval
 test_status_change_collects_before_grace_without_a_wake
 test_changes_inside_the_min_gap_coalesce
