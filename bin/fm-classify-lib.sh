@@ -35,9 +35,8 @@
 # and first sighting of a stale hash, never on every wake, so the per-wake triage
 # stays cheap. status_open_decisions_incremental (see "incremental (cursor-backed)
 # open-decisions fold" below) also writes: it persists a per-status-file byte
-# cursor and folded open-set as a side effect, so a per-drain fleet-wide scan
-# stays bounded by new appends instead of re-reading each task's whole lifetime
-# log every time. status_home_appends_record writes the per-task home-owned
+# cursor and folded open-set so a drain can skip previously folded lines.
+# status_home_appends_record writes the per-task home-owned
 # append ledger (see "home-owned status-append ledger" below) so the wake scan
 # can treat this home's own bookkeeping bytes as already owned.
 # crew_worktree_written_since reads the task's meta file and walks a bounded slice
@@ -1591,44 +1590,37 @@ EOF
 # fleet-wide scan using that whole-file function would pay that cost for every
 # task on every wake, which grows unbounded as tasks run longer and accumulate
 # status history. status_open_decisions_incremental and scan_open_decisions_incremental
-# below are the bounded-cost siblings used for that per-drain path: each call
-# reads only the bytes appended to a status file since its own last call (a
-# persisted per-file byte cursor) and folds just those new lines into a
-# persisted running open-set, via the exact same _fm_decision_fold_line rule
-# status_open_decisions uses - so the two strategies can never disagree on what
-# is open. Cost is bounded by NEW appends since the last drain, not by the
-# status file's total lifetime size.
+# use the same _fm_decision_fold_line rule as status_open_decisions.
+# With a valid cursor they fold only the bytes after the last saved newline.
+# An unterminated final line counts toward this call's answer but stays out
+# of the saved set so the next call can fold the entire line again.
 #
 # Correctness invariant (unchanged from the whole-file fold): cursor advancement,
 # age, and being buried under later appends never drop an open decision - the
-# persisted open-set carries every still-open key forward across calls regardless
-# of how much new unrelated log content has since been folded in. Only a line the
-# shared fold rule retires removes one.
+# saved set carries every key still open at its offset. Only a line the
+# shared fold rule treats as a close can retire a key.
 #
 # The cursor format is `version` (FM_OPEN_DECISIONS_FOLD_VERSION plus the task
-# kind, as `<n>:<kind>`), `offset`, `ident`, then the folded open set.
+# kind and a fingerprint of the fold-relevant classifier settings, as
+# `<n>:<kind>:<fingerprint>`), `offset`, `ident`, then the folded open set.
+# A nonzero offset is only ever persisted at a complete-line (newline)
+# boundary, and a reused nonzero offset is trusted only when the byte before
+# it is still a newline.
 # Optional timed views use separate cursors: `.timed` with version suffix
 # `:timed3`, or `.timed-all` with `:timed-all3` to age keyless events and retain opening identities.
 # status_open_decisions_incremental owns their row format.
-# A long fold also saves a cursor at a whole-line boundary every 64 lines, so a
-# caller stopped at a deadline resumes from its last checkpoint.
+# A long fold normally checkpoints every 64 complete lines for deadline retries.
 # FM_OPEN_DECISIONS_FOLD_VERSION must be bumped whenever
 # _fm_decision_fold_line semantics change, so persisted state from an older
-# interpretation is discarded and rebuilt from byte 0; the kind suffix does the
-# same when a task kind changes, because kind changes the fold below.
+# interpretation is discarded and rebuilt from byte 0. The kind and fingerprint
+# fields invalidate the cursor when the task kind or fold settings change.
 #
-# Cursor invalidation is deliberately minimal, matching how status files are
-# ACTUALLY used in this repo: every one is created once (`>`) and only ever
-# appended to (`>>`) - never replaced, renamed, or rewritten in place. So the
-# ways a cursor can go stale are a fold-version mismatch, a shrink (truncated),
-# or the file at this path being a different file than before
-# (replaced/rotated/recreated), which a changed device+inode makes an O(1) check
-# via a single `stat` call - no content hashing, no re-reading the consumed
-# prefix. Any signal falls back to a full re-fold of the whole current file from
-# byte 0 - byte for byte what status_open_decisions itself would compute - and
-# rewrites the cursor from that clean baseline. A same-inode, same-size,
-# in-place byte edit is NOT detected; that is a deliberately accepted gap
-# because no code path in this repo ever does that to a status file.
+# A version or file identity mismatch, a mid-line offset, or an offset past
+# the captured endpoint forces a refold from byte 0 through that endpoint.
+# If the same file still extends to a saved offset beyond the capture, skip
+# both checkpoints and the final write to preserve the newer reader's progress.
+# Status logs are append-only. The identity, size and boundary checks cannot
+# detect arbitrary same-size edits in place that preserve the checked newline.
 #
 # The other real failure mode is OUR OWN read failing (a stat/wc/tail I/O
 # error), not a malformed writer: every such read here is checked, and on
@@ -1685,10 +1677,49 @@ _fm_open_decisions_cursor_path_into() {  # <out-var> <status-file>
 # 12: unread-steer key reservation narrowed strictly to unread-steer-<digits>
 # so non-numeric unread-steer-* keys stay ordinary worker keys; cursors folded
 # under the broader prefix rule are discarded.
+# 13: the persisted version now also carries a fingerprint of the resolve verb,
+# held-transfer verb, and reserved key prefixes, and a nonzero offset is
+# trusted only on a complete-line boundary, so cursors folded under other
+# classifier settings or saved mid-line are discarded.
 # Version 4 was already spent on the bracketed-tag parser change above, and a
 # cursor persisted under that reading predates this one, so it must still be
 # discarded and rebuilt from byte 0 under the new reading.
-FM_OPEN_DECISIONS_FOLD_VERSION=12
+FM_OPEN_DECISIONS_FOLD_VERSION=13
+
+# The effective classifier settings that change how status lines fold or read.
+# The fleet snapshot's observation reuse keys on this full identity, while the
+# decision-fold cursor keys on the fold-relevant subset fingerprinted below.
+_fm_classifier_identity_into() {  # <out-var>
+  printf -v "$1" 'paused=%s\ncaptain-held=%s\nresolve=%s\nreserved=%s\ncaptain-re=%s' \
+    "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}" \
+    "${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}" \
+    "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}" \
+    "${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}" \
+    "${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT}"
+}
+
+# Hex fingerprint of the settings _fm_decision_fold_line reads, so a cursor
+# folded under one resolve verb, held-transfer verb, or reserved-prefix set is
+# never reused by a reader that would fold the same bytes differently.
+_fm_open_decisions_fold_fingerprint_into() {  # <out-var>
+  _fm_hex_nul_join_into "$1" \
+    "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}" \
+    "${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}" \
+    "${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}"
+}
+
+# The persisted fold version for <kind> and the optional timed view, carrying
+# the classifier-settings fingerprint every cursor producer and consumer must
+# agree on before an offset or folded set may be reused.
+_fm_open_decisions_fold_version_into() {  # <out-var> <kind> [timed|timed-all]
+  local __fofv_fp
+  _fm_open_decisions_fold_fingerprint_into __fofv_fp
+  case "${3:-}" in
+    timed) printf -v "$1" '%s:%s:%s:timed3' "$FM_OPEN_DECISIONS_FOLD_VERSION" "$2" "$__fofv_fp" ;;
+    timed-all) printf -v "$1" '%s:%s:%s:timed-all3' "$FM_OPEN_DECISIONS_FOLD_VERSION" "$2" "$__fofv_fp" ;;
+    *) printf -v "$1" '%s:%s:%s' "$FM_OPEN_DECISIONS_FOLD_VERSION" "$2" "$__fofv_fp" ;;
+  esac
+}
 
 # Portable device:inode identity for the rotation/recreation check below.
 _fm_open_decisions_file_ident() {  # <file> -> strongest available identity
@@ -1822,10 +1853,30 @@ _fm_status_read_span() {  # <status-file> <start-offset> <byte-length>
   ' "$f" "$start" "$length"
 }
 
+# 0 when <offset> in <status-file> starts a line: offset 0, or the byte right
+# before it is a newline. 1 when that byte is anything else, so reusing the
+# offset would resume mid-line. 2 when the byte could not be read, which
+# callers treat as their ordinary read failure, never as a clean boundary.
+_fm_status_offset_on_line_boundary() {  # <status-file> <offset>
+  local scratch size byte
+  case "$2" in ''|*[!0-9]*) return 2 ;; esac
+  [ "$2" -gt 0 ] || return 0
+  scratch=$(_fm_status_scratch_path "$(_fm_open_decisions_cursor_path "$1").boundary.$$")
+  _fm_status_read_span "$1" "$(($2 - 1))" 1 > "$scratch" 2>/dev/null \
+    || { rm -f "$scratch"; return 2; }
+  size=$(LC_ALL=C wc -c < "$scratch" 2>/dev/null) || { rm -f "$scratch"; return 2; }
+  size=${size//[[:space:]]/}
+  [ "$size" = 1 ] || { rm -f "$scratch"; return 2; }
+  byte=$(LC_ALL=C command cat "$scratch" 2>/dev/null; printf '.') || { rm -f "$scratch"; return 2; }
+  rm -f "$scratch"
+  [ "$byte" = $'\n.' ]
+}
+
 status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed|timed-all] [strict]
   local f=$1 captured_end=${2:-} cf offset ident open='' trusted_open='' cursor_data first rest offset_line ident_line
   local version='' size actual_size cur_ident resolve held chunk_file chunk_size line cursor_dirty=0
   local kind fold_version timed=${3:-} read_rc=0 folded='' folded_lines=0 event_offset
+  local persist_offset='' persist_open loop_rc boundary_rc cursor_ahead=0
   case "$timed" in ''|timed|timed-all) ;; *) return 2 ;; esac
   # `strict` makes every read failure below return 3 instead of 0, for a caller
   # that must not read the already-trusted set (empty without a cursor) as the
@@ -1833,7 +1884,7 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
   case "${4:-}" in '') ;; strict) read_rc=3 ;; *) return 2 ;; esac
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return "$read_rc"
   kind=$(_fm_status_kind "$f")
-  fold_version="$FM_OPEN_DECISIONS_FOLD_VERSION:$kind"
+  _fm_open_decisions_fold_version_into fold_version "$kind" "$timed"
   cf=$(_fm_open_decisions_cursor_path "$f")
   # A separate cursor keeps the ordinary presentation view byte-compatible.
   # Timed rows are <key> TAB <verb> TAB <epoch-or-unknown> TAB
@@ -1842,8 +1893,8 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
   # identity plus original line byte offset, distinguishing malformed reopens without inventing
   # a clock value. The suffix retires older row formats and epoch rules.
   case "$timed" in
-    timed) cf="$cf.timed"; fold_version="$fold_version:timed3" ;;
-    timed-all) cf="$cf.timed-all"; fold_version="$fold_version:timed-all3" ;;
+    timed) cf="$cf.timed" ;;
+    timed-all) cf="$cf.timed-all" ;;
   esac
   offset=0
   ident=''
@@ -1906,11 +1957,32 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
     size=$actual_size
   fi
 
-  if [ -z "$version" ] || [ -z "$ident" ] || [ "$ident" != "$cur_ident" ] || [ "$offset" -gt "$actual_size" ]; then
+  if [ "$ident" = "$cur_ident" ] && [ "$offset" -gt "$size" ] && [ "$offset" -le "$actual_size" ]; then
+    cursor_ahead=1
+  fi
+  if [ -z "$version" ] || [ -z "$ident" ] || [ "$ident" != "$cur_ident" ] || [ "$offset" -gt "$size" ]; then
     offset=0
     open=''
     trusted_open=''
     cursor_dirty=1
+  fi
+
+  # A nonzero offset saved mid-line (a torn append read before its newline
+  # landed) would resume inside that line and lose it for good once the rest
+  # arrives, so reuse it only on a complete-line boundary; anything else
+  # refolds the whole captured span from byte 0.
+  if [ "$offset" -gt 0 ]; then
+    boundary_rc=0
+    _fm_status_offset_on_line_boundary "$f" "$offset" || boundary_rc=$?
+    if [ "$boundary_rc" -eq 2 ]; then
+      printf '%s' "$trusted_open"
+      return "$read_rc"
+    elif [ "$boundary_rc" -ne 0 ]; then
+      offset=0
+      open=''
+      trusted_open=''
+      cursor_dirty=1
+    fi
   fi
 
   if [ "$offset" -lt "$size" ]; then
@@ -1933,7 +2005,19 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
     held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
     event_offset=$offset
     # shellcheck disable=SC2094 # The deadline exit removes the chunk only before returning; the open descriptor stays valid.
-    while IFS= read -r line || [ -n "$line" ]; do
+    while :; do
+      loop_rc=0
+      IFS= read -r line || loop_rc=$?
+      [ "$loop_rc" -eq 0 ] || [ -n "$line" ] || break
+      if [ "$loop_rc" -ne 0 ]; then
+        # Trailing bytes with no newline yet: fold them for this call's answer
+        # (the whole-file fold counts them too) but persist only through the
+        # last complete line, so the next call refolds this line whole once
+        # the rest of it lands instead of resuming inside it.
+        persist_open=$open
+        _fm_status_byte_length "$line"
+        persist_offset=$((size - _FM_STATUS_BYTE_LENGTH))
+      fi
       if [ "$timed" = timed-all ]; then
         _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind" "$timed" "$cur_ident:$event_offset"
         _fm_status_byte_length "$line"
@@ -1941,6 +2025,7 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
       else
         _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind" "$timed"
       fi
+      [ "$loop_rc" -eq 0 ] || break
       folded="$folded$line"$'\n'
       folded_lines=$((folded_lines + 1))
       # A long cold fold saves whole-line progress every 64 lines, so a caller
@@ -1952,8 +2037,10 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
         _fm_status_byte_length "$folded"
         if [ "$((offset + _FM_STATUS_BYTE_LENGTH))" -lt "$size" ]; then
           offset=$((offset + _FM_STATUS_BYTE_LENGTH))
-          _fm_open_decisions_write_cursor "$cf" "$fold_version" "$offset" "$cur_ident" "$open" \
-            || true
+          if [ "$cursor_ahead" -eq 0 ]; then
+            _fm_open_decisions_write_cursor "$cf" "$fold_version" "$offset" "$cur_ident" "$open" \
+              || true
+          fi
           if _fm_open_decisions_deadline_passed; then
             rm -f "$chunk_file"
             return 124
@@ -1964,11 +2051,14 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
       fi
     done < "$chunk_file"
     rm -f "$chunk_file"
-    offset=$size
     cursor_dirty=1
   fi
-  if [ "$cursor_dirty" -eq 1 ]; then
-    _fm_open_decisions_write_cursor "$cf" "$fold_version" "$offset" "$cur_ident" "$open" || return 1
+  if [ "$cursor_dirty" -eq 1 ] && [ "$cursor_ahead" -eq 0 ]; then
+    if [ -z "$persist_offset" ]; then
+      persist_offset=$size
+      persist_open=$open
+    fi
+    _fm_open_decisions_write_cursor "$cf" "$fold_version" "$persist_offset" "$cur_ident" "$persist_open" || return 1
   fi
   printf '%s' "$open"
 }
@@ -2009,12 +2099,10 @@ _fm_open_decisions_write_cursor() {  # <cursor> <version> <offset> <ident> <open
 # Incremental sibling of scan_open_decisions: same fleet-wide directory walk and
 # output shape ("<task>\t<key>\t<verb>\t<note>" per open decision), but folds
 # each task's status log through status_open_decisions_incremental instead of
-# the whole-file status_open_decisions, so a fleet-wide per-drain scan stays
-# bounded by new appends rather than total lifetime log size across every task.
+# the whole-file status_open_decisions.
 # Past _FM_OPEN_DECISIONS_DEADLINE it returns 124 before folding another task,
 # but only once this call has moved some task's cursor after the deadline: each
-# folded task already committed its own cursor, so a retry resumes past it, and
-# an unchanged prefix of warm tasks can never use the whole bound on every retry.
+# retry can reuse saved progress even if a task still has an unfinished line.
 scan_open_decisions_incremental() {  # <state>
   local state=$1 f task open line exclude fold_rc late=0 before
   exclude=$(status_scan_parent_channel_exclude "$state")
@@ -2979,7 +3067,7 @@ scan_open_decisions_snapshot() {  # <state> <task-and-endpoint-snapshot>
   if [ -z "${FM_STATUS_IDENTITY_READER:-}" ] && [ -z "${FM_STATUS_SIZE_READER:-}" ] \
     && [ -z "${FM_STATUS_SPAN_READER:-}" ] && [ -z "${FM_OPEN_DECISIONS_READ_PROBE:-}" ] \
     && command -v perl >/dev/null 2>&1; then
-    local stat_out dev_ino size mtime epoch birth rest idx=0 cur_ident batch_out tag r_task r_rest
+    local stat_out dev_ino size mtime epoch birth rest idx=0 cur_ident batch_out tag r_task r_rest fold_fp
     local -a tasks=() endpoints=() idents=() files=() cur_idents=() cur_sizes=()
     while IFS=$'\t' read -r task endpoint ident; do
       [ -n "$task" ] || continue
@@ -3004,9 +3092,10 @@ EOF
 $stat_out
 EOF
       if [ "$idx" -eq "${#files[@]}" ]; then
+        _fm_open_decisions_fold_fingerprint_into fold_fp
         batch_out=$(
-          LC_ALL=C perl -e '
-            my ($state, $fold_ver) = @ARGV;
+          LC_ALL=C perl -MFcntl=:DEFAULT -e '
+            my ($state, $fold_ver, $fold_fp) = @ARGV;
             while (defined(my $row = <STDIN>)) {
               $row =~ s/\r?\n\z//;
               my ($task, $ep, $snap_ident, $ci, $cs) = split /\t/, $row, 5;
@@ -3029,7 +3118,7 @@ EOF
                   $kind = ($k eq "ship" || $k eq "scout" || $k eq "secondmate") ? $k : "unknown";
                 }
               }
-              my $want_ver = "$fold_ver:$kind";
+              my $want_ver = "$fold_ver:$kind:$fold_fp";
               my $cf = "$state/.$task.open-decisions-cursor";
               if (-l $cf || !-f $cf || !-r $cf) {
                 print "M\t$task\t$ep\t$snap_ident\n";
@@ -3048,6 +3137,23 @@ EOF
                 print "M\t$task\t$ep\t$snap_ident\n";
                 next;
               }
+              if ($ep > 0) {
+                my $bok = 0;
+                if (sysopen(my $bf, $sf, O_RDONLY | O_NOFOLLOW)) {
+                  my $pos = sysseek($bf, $ep - 1, 0);
+                  if (defined($pos) && $pos == $ep - 1) {
+                    my $b = "";
+                    my $r = sysread($bf, $b, 1);
+                    $bok = 1 if defined($r) && $r == 1 && $b eq "\n";
+                  }
+                  close $bf;
+                }
+                if (!$bok) {
+                  close $fh;
+                  print "M\t$task\t$ep\t$snap_ident\n";
+                  next;
+                }
+              }
               while (defined(my $ol = <$fh>)) {
                 $ol =~ s/\r?\n\z//;
                 next if $ol eq "";
@@ -3055,7 +3161,7 @@ EOF
               }
               close $fh;
             }
-          ' "$state" "$FM_OPEN_DECISIONS_FOLD_VERSION" <<EOF
+          ' "$state" "$FM_OPEN_DECISIONS_FOLD_VERSION" "$fold_fp" <<EOF
 $(
   idx=0
   while [ "$idx" -lt "${#files[@]}" ]; do
@@ -3143,13 +3249,14 @@ EOF
 # they are not open decisions and are not persisted in the folded open-set.
 
 # Read the per-task decision-fold offset for classification ownership.
-# A fold-version mismatch, identity mismatch, or offset past the current size
-# falls back to 0. This offset is not a presentation receipt.
+# A fold-version mismatch (settings fingerprint included), identity mismatch,
+# offset past the current size, or a mid-line offset falls back to 0. This
+# offset is not a presentation receipt.
 status_open_decisions_cursor_offset() {  # <status-file>
   local f=$1 cf offset=0 ident='' version='' cursor_data first rest open=''
-  local offset_line ident_line cur_ident size fold_version
+  local offset_line ident_line cur_ident size fold_version boundary_rc
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
-  fold_version="$FM_OPEN_DECISIONS_FOLD_VERSION:$(_fm_status_kind "$f")"
+  _fm_open_decisions_fold_version_into fold_version "$(_fm_status_kind "$f")"
   cf=$(_fm_open_decisions_cursor_path "$f")
   if [ -e "$cf" ] || [ -L "$cf" ]; then
     [ -f "$cf" ] && [ -r "$cf" ] && [ ! -L "$cf" ] || return 1
@@ -3197,6 +3304,15 @@ status_open_decisions_cursor_offset() {  # <status-file>
   if [ -z "$version" ] || [ -z "$ident" ] || [ "$ident" != "$cur_ident" ] || [ "$offset" -gt "$size" ]; then
     offset=0
     open=''
+  fi
+  if [ "$offset" -gt 0 ]; then
+    boundary_rc=0
+    _fm_status_offset_on_line_boundary "$f" "$offset" || boundary_rc=$?
+    [ "$boundary_rc" -ne 2 ] || return 1
+    if [ "$boundary_rc" -ne 0 ]; then
+      offset=0
+      open=''
+    fi
   fi
   if [ -n "${FM_STATUS_CURSOR_SNAPSHOT_FILE:-}" ]; then
     {

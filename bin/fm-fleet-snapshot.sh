@@ -1109,11 +1109,8 @@ SNAPSHOT_REUSE_LOCK="$SNAPSHOT_REUSE_DIR/.revalidate.lock"
 # current-state read of this pass applies, so a reading taken under one
 # declared-wait, captain-held, or resolve verb, reserved key prefix set, or
 # captain pattern is never served to a reader that would classify differently.
-SNAPSHOT_CLASSIFIER_IDENTITY="paused=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
-captain-held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
-resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
-reserved=${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}
-captain-re=${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT}"
+SNAPSHOT_CLASSIFIER_IDENTITY=
+_fm_classifier_identity_into SNAPSHOT_CLASSIFIER_IDENTITY
 
 # A ship task's reuse inputs: sets branch and head (the caller's) from the pass's
 # git preload and confirms the pass's run batch for the task is one
