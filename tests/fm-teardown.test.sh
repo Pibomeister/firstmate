@@ -807,6 +807,10 @@ case "${1:-} ${2:-}" in
   "terminal show")
     printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","ptyId":"","worktreePath":"%s","exitCause":{"kind":"exited"}}}}\n' "$4" "${FM_ORCA_RECORDED_PATH:?}" ;;
   "terminal list")
+    if [ "${FM_ORCA_GONE:-0}" = 1 ]; then
+      printf '{"ok":true,"result":{"terminals":[]}}\n'
+      exit 0
+    fi
     closed_file="$FM_ORCA_SWEEP_LOG.closed"
     touch "$closed_file"
     if [ "${FM_ORCA_RELIST_FAIL:-0}" = 1 ]; then
@@ -829,6 +833,10 @@ case "${1:-} ${2:-}" in
         printf '{"ok":true,"result":{"terminals":[%s]}}\n' "$local_terms" ;;
     esac ;;
   "terminal close")
+    if [ "${FM_ORCA_GONE:-0}" = 1 ]; then
+      printf '{"ok":false,"error":{"code":"selector_not_found"}}\n'
+      exit 1
+    fi
     case "$*" in *"${FM_ORCA_FAIL_HANDLE:-__none__}"*) printf '{"ok":false,"error":{"code":"x","message":"close failed"}}\n'; exit 1 ;; esac
     env=local
     [ "${5:-}" != --environment ] || env=$6
@@ -841,6 +849,54 @@ case "${1:-} ${2:-}" in
 esac
 SH
   chmod +x "$case_dir/fakebin/orca"
+}
+
+test_orca_guarded_endpoint_cleanup() {
+  local case_dir rc scenario work gone failed relist record
+  for scenario in gone failed extra relist; do
+    gone=0 failed='' relist=0
+    case "$scenario" in
+      gone) gone=1 ;;
+      failed) failed=term-task-x1 ;;
+      extra) failed=term-local-extra ;;
+      relist) relist=1 ;;
+    esac
+    for work in landed dirty untracked unpushed; do
+      case "$scenario:$work" in extra:landed|relist:landed|gone:*|failed:*) ;; *) continue ;; esac
+      case_dir=$(make_case "orca-$scenario-$work")
+      add_lsof_no_holder "$case_dir"
+      configure_orca_sweep_case "$case_dir"
+      wt_commit_file "$case_dir" tracked original
+      [ "$work" = unpushed ] || land_shippable_commit "$case_dir"
+      case "$work" in
+        dirty) echo edit >> "$case_dir/wt/tracked" ;;
+        untracked) touch "$case_dir/wt/new" ;;
+      esac
+      rc=0
+      FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+        FM_ORCA_GONE=$gone FM_ORCA_FAIL_HANDLE=$failed FM_ORCA_RELIST_FAIL=$relist \
+        run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+      if [ "$work" != landed ]; then
+        [ "$rc" -ne 0 ] && [ -f "$case_dir/state/task-x1.meta" ] && [ -d "$case_dir/wt" ] \
+          || fail "$scenario: teardown did not preserve $work work"
+        ! grep -Eq 'terminal close|worktree rm' "$case_dir/orca.log" || fail "$work reached cleanup"
+        continue
+      fi
+      expect_code 0 "$rc" "$scenario: $(cat "$case_dir/stderr")"
+      assert_absent "$case_dir/wt" "$scenario: landed copy remains"
+      assert_absent "$case_dir/state/task-x1.meta" "$scenario: task remains"
+      ! grep -q -- '--force' "$case_dir/orca.log" || fail "$scenario: forced removal"
+      if [ "$gone" = 1 ]; then
+        assert_no_grep "may still be live" "$case_dir/stderr" "gone terminal reported live"
+      else
+        assert_grep "may still be live" "$case_dir/stderr" "$scenario: missing close warning"
+        record=$(find "$case_dir/state" -name 'task-x1.orca-unclosed.*' | head -1)
+        assert_grep "term-task-x1" "$record" "$scenario: missing durable terminal identity"
+        assert_grep "may still be live" "$record" "$scenario: missing durable warning"
+      fi
+    done
+  done
+  pass "guarded Orca cleanup tolerates gone or unclosed endpoints only after landed-work checks"
 }
 
 test_orca_teardown_sweeps_task_terminals_on_every_environment() {
@@ -7406,6 +7462,7 @@ test_orca_term_after_removal_releases_locks
 test_orca_selector_not_found_with_present_path_refuses_and_retains_records
 test_orca_other_remove_error_is_visible_and_retains_records
 test_orca_teardown_sweeps_task_terminals_on_every_environment
+test_orca_guarded_endpoint_cleanup
 test_orca_teardown_refuses_when_a_swept_terminal_will_not_close
 test_orca_rejects_malformed_progress
 test_orca_release_preserves_stale_progress

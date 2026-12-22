@@ -799,6 +799,16 @@ fm_backend_orca_kill() {  # <terminal-id>
   fm_orca_cli terminal close --terminal "$1" --json >/dev/null 2>&1 || true
 }
 
+# Plain teardown needs the close result even when no worktree remains to sweep.
+fm_backend_orca_close_recorded() {  # <terminal-id>
+  local out rc=0
+  out=$(fm_orca_cli terminal close --terminal "$1" --json 2>/dev/null) || rc=$?
+  if [ "$rc" = 0 ] && printf '%s' "$out" | fm_backend_orca_json_ok 2>/dev/null; then
+    return 0
+  fi
+  [ "$(printf '%s' "$out" | fm_backend_orca_error_code)" = selector_not_found ]
+}
+
 # fm_backend_orca_close_worktree_terminals: close every Orca terminal whose
 # worktree path is <path> on the local Orca, and count matching terminals on
 # every saved paired Orca environment (`orca environment list`). On a paired
@@ -823,13 +833,14 @@ fm_backend_orca_kill() {  # <terminal-id>
 # is still listed after its close or its session could not be proved dead;
 # exit 2 when an environment or terminal list could not be read completely,
 # so the caller can warn that the counts are a floor; exit 3 when the
-# post-close re-list itself could not be read, so the caller must refuse
-# rather than report a close it never verified.
-fm_backend_orca_close_worktree_terminals() {  # <worktree-path> [recorded-terminal-handle]
+# post-close re-list itself could not be read. With --details, include the
+# candidate handles and their environments on an unconfirmed sweep.
+fm_backend_orca_close_worktree_terminals() {  # <worktree-path> [recorded-terminal-handle] [--details]
   fm_backend_orca_tool_check || return 2
   command -v node >/dev/null 2>&1 || return 2
   local target=$1 recorded=${2:-} envs env list closed=0 env_count=0 remote_matched=0 rc=0 matches handles proves h relist remaining
   local -a env_args
+  local candidates=
   envs=$(orca environment list --json 2>/dev/null | node -e '
 let d; try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
 if (!d || d.ok === false || !d.result || !Array.isArray(d.result.environments)) process.exit(1);
@@ -855,6 +866,9 @@ for (const t of d.result.terminals) {
 }' "$target" "$env" "$recorded") || { [ "$rc" != 0 ] || rc=2; continue; }
     handles=$(printf '%s\n' "$matches" | sed -n 's/^close //p')
     proves=$(printf '%s\n' "$matches" | sed -n 's/^prove //p')
+    if [ "${3:-}" = --details ] && [ -n "$handles$proves" ]; then
+      candidates="$candidates $env:[${handles//$'\n'/,} ${proves//$'\n'/,}]"
+    fi
     remote_matched=$((remote_matched + $(printf '%s\n' "$matches" | grep -c '^match ')))
     if [ -n "$proves" ]; then
       # Only a session proved dead or missing is this task's to close; any
@@ -894,6 +908,9 @@ local
 $envs
 EOF
   printf 'closed=%s environments=%s remote_matched=%s\n' "$closed" "$env_count" "$remote_matched"
+  if [ "$rc" = 1 ] || [ "$rc" = 3 ]; then
+    [ -z "$candidates" ] || printf 'close candidates:%s\n' "$candidates"
+  fi
   return "$rc"
 }
 

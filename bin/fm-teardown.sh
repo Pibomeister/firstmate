@@ -9,7 +9,7 @@
 # A task with no task record but a lane-preflight reservation
 # (state/<id>.lane-reserve) is a held lane that never launched: teardown only
 # releases that reservation (bin/fm-lane-preflight-lib.sh fm_lane_release).
-# An endpoint whose close could not do its job REFUSES before any record naming
+# Except for plain Orca teardown below, a failed close REFUSES before any record naming
 # it is removed: those records are the only thing that names what survived, so
 # reporting such a close as a completed cleanup strands the endpoint instead of
 # merely leaving it behind. endpoint_close_refusal below owns that refusal and
@@ -232,12 +232,12 @@
 # another host does not prove this task owns that terminal
 # (bin/backends/orca.sh's fm_backend_orca_close_worktree_terminals owns the
 # proof); it prints the closed count and warns about path-only remote
-# matches left to that host's own cleanup. A session that is not proved dead
-# or missing, a terminal still listed after its close, or a post-close
-# listing that could not be read refuses. An environment that cannot be
-# listed at all only warns that the count is a floor, because the recorded
-# endpoint is already closed and Orca's own worktree removal remains the
-# guard for the workspace it owns.
+# matches left to that host's own cleanup. Plain Orca task teardown signals
+# no leaked processes. A failed recorded close or unconfirmed sweep warns
+# and writes state/<id>.orca-unclosed.<suffix> before cleanup continues.
+# Orca worktree removal runs without force and its refusals remain binding.
+# Forced teardown still refuses an unconfirmed sweep. An unreadable initial
+# environment list only warns that the count is a floor.
 # A Herdr presentation journal never authorizes cleanup. Teardown still closes
 # only the exact task pane from ordinary endpoint metadata and never calls
 # `workspace close`. It retires the non-authoritative journal only when a
@@ -4805,6 +4805,12 @@ if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
   }
 fi
 
+GUARDED_ORCA=0
+if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ] && [ "$FORCE" != --force ] && [ "$RELEASE" = 0 ] && [ "$RETIRE" = 0 ]; then
+  GUARDED_ORCA=1
+  TEARDOWN_NO_KILL=1
+fi
+
 # The initial landed/discard-work checks above have passed (or --force skipped
 # them). Fix 1 and Fix 2 (see script header) run here, unconditionally on
 # --force, and before branch deletion or worktree return - a still-parked run or a
@@ -5037,7 +5043,29 @@ fi
 # Fix 3 (see script header): sweep remote job workers abandoned by an already
 # pruned code root. Best effort - a sweep failure never blocks this teardown.
 # A release or retire signals nothing, so it leaves that sweep to ordinary teardown.
-[ "$RELEASE" = 1 ] || [ "$RETIRE" = 1 ] || "$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true
+[ "$RELEASE" = 1 ] || [ "$RETIRE" = 1 ] || [ "$GUARDED_ORCA" = 1 ] || "$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true
+
+# Preserve a reconciliation target independently of optional task archives.
+orca_unclosed_warning() {
+  local record warning
+  warning="warning: Orca endpoint for $ID (recorded terminal $T, worktree $WT, spawn_gen=$TEARDOWN_META_SPAWN_GEN) may still be live: $1"
+  printf '%s\n' "$warning" >&2
+  if ! record=$(mktemp "$STATE/$ID.orca-unclosed.XXXXXX") || ! printf '%s\n' "$warning" > "$record"; then
+    echo "error: cannot preserve the Orca close warning for $ID; retaining metadata" >&2
+    return 1
+  fi
+  echo "teardown: saved Orca close warning in $record" >&2
+}
+
+teardown_close_orca_terminal() {
+  if [ "$GUARDED_ORCA" = 1 ]; then
+    fm_backend_orca_tool_check || return 1
+    fm_backend_orca_close_recorded "$T" || orca_unclosed_warning "recorded terminal could not be closed"
+  else
+    fm_backend_kill "$BACKEND" "$T" "$(meta_value "$META" zellij_tab_id)" "fm-$ID" \
+      || endpoint_close_refusal "$ID" "$BACKEND" "$T" 0
+  fi
+}
 
 # A t3code thread is stopped and archived BEFORE its slot goes back to the pool
 # or, for a secondmate, before its home is removed: a live thread whose
@@ -5059,8 +5087,7 @@ fi
 if [ "$RETIRE" = 1 ]; then
   :
 elif [ "$ORCA_CLEANUP_RESUME" = 1 ]; then
-  fm_backend_kill "$BACKEND" "$T" "$(meta_value "$META" zellij_tab_id)" "fm-$ID" \
-    || { endpoint_close_refusal "$ID" "$BACKEND" "$T" 0; exit 1; }
+  teardown_close_orca_terminal || exit 1
   fm_backend_orca_worktree_confirmed_gone "$ORCA_WORKTREE_ID" "$WT" || {
     echo "REFUSED: Orca worktree absence for $ID could no longer be verified; preserving metadata." >&2
     exit 1
@@ -5097,14 +5124,13 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   [ "$RELEASE" = 1 ] \
     || fm_backend_orca_safe_delete_created_branch "$orca_branch_repo" "$orca_created_branch" "$BASE_BRANCH" || true
   if [ -n "$T_ORCA" ] && [ "$RELEASE" != 1 ]; then
-    fm_backend_kill "$BACKEND" "$T" "$(meta_value "$META" zellij_tab_id)" "fm-$ID" \
-      || { endpoint_close_refusal "$ID" "$BACKEND" "$T" 0; exit 1; }
+    teardown_close_orca_terminal || exit 1
   fi
   # The header owns which terminals this sweep closes and when it refuses
   # or only warns. The recorded handle is what proves a remote close.
   if [ "$RELEASE" != 1 ] && [ -n "$WT" ] && [ -d "$WT" ] && fm_backend_source orca; then
     orca_sweep_rc=0
-    orca_sweep_out=$(fm_backend_orca_close_worktree_terminals "$WT" "$T_ORCA") || orca_sweep_rc=$?
+    orca_sweep_out=$(fm_backend_orca_close_worktree_terminals "$WT" "$T_ORCA" --details) || orca_sweep_rc=$?
     orca_remote_matched=$(printf '%s' "$orca_sweep_out" | sed -n 's/.*remote_matched=\([0-9]*\).*/\1/p')
     case "$orca_remote_matched" in ''|*[!0-9]*) orca_remote_matched=0 ;; esac
     if [ "$orca_remote_matched" -gt 0 ]; then
@@ -5114,13 +5140,18 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
       0) printf 'teardown: %s Orca terminal(s) closed across %s environment(s) for task %s\n' \
            "$(printf '%s' "$orca_sweep_out" | sed -n 's/^closed=\([0-9]*\).*/\1/p')" \
            "$(printf '%s' "$orca_sweep_out" | sed -n 's/.*environments=\([0-9]*\).*/\1/p')" "$ID" ;;
-      1|3) endpoint_close_refusal "$ID" "$BACKEND" "worktree:$WT" 0; exit 1 ;;
+      1|3)
+        if [ "$GUARDED_ORCA" != 1 ]; then
+          endpoint_close_refusal "$ID" "$BACKEND" "worktree:$WT" 0
+          exit 1
+        fi
+        orca_unclosed_warning "could not confirm terminal closure ($orca_sweep_out)" || exit 1 ;;
       *) echo "warning: could not list every Orca environment for task $ID; its terminal count is a floor ($orca_sweep_out)" >&2 ;;
     esac
   fi
   orca_remove_error=
   orca_remove_args=()
-  [ "$RELEASE" != 1 ] || orca_remove_args=(--no-force)
+  [ "$FORCE" = --force ] || orca_remove_args=(--no-force)
   if orca_remove_error=$(fm_backend_remove_worktree "$BACKEND" "$ORCA_WORKTREE_ID" "$WT" \
       ${orca_remove_args[@]+"${orca_remove_args[@]}"} 2>&1); then
     [ -z "$orca_remove_error" ] || printf '%s\n' "$orca_remove_error" >&2
