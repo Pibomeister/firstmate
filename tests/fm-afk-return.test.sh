@@ -35,6 +35,7 @@ install_runner() {  # <case-dir>
   # The return brief's durable sources: the posture-record owner, the outcome
   # store owner, and the backlog reader with its tasks-axi probe.
   cp "$ROOT/bin/fm-afk-contract.sh" "$dir/bin/"
+  cp "$ROOT/bin/fm-backend.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-branch-outcome.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-tasks-axi-lib.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-hold-reason-lib.sh" "$dir/bin/"
@@ -1848,6 +1849,24 @@ test_missing_final_archive_keeps_retained_contract_gated() {
   pass "the retained contract epoch requires its final archive on every check"
 }
 
+test_fixture_entry_excludes_windowless_workers() {
+  local dir i out spend
+  dir="$TMP_ROOT/fixture-entry-spend"
+  install_runner "$dir"
+  # Five unfinished legacy records with no endpoint must not raise the default
+  # cap of four. This exercises the backend helpers loaded lazily at entry.
+  for i in 1 2 3 4 5; do
+    printf 'kind=ship\nbackend=tmux\nproject=%s\nworktree=%s\n' \
+      "$dir/project" "$dir/worktree-$i" > "$dir/home/state/leftover-$i.meta"
+  done
+  out=$(contract_in "$dir" enter --words 'fixture backend accounting' 2>&1) \
+    || fail "fixture entry failed: $out"
+  spend=$(contract_in "$dir" field spend_max_concurrent_workers) \
+    || fail 'fixture entry did not record its spend cap'
+  [ "$spend" = 4 ] || fail "windowless fixture records raised the default spend cap to $spend: $out"
+  pass 'return fixture entry uses backend accounting to exclude windowless workers'
+}
+
 # Quiet is attended: retained detail is data, and historical blockers stay open.
 test_quiet_exit_retains_detail_without_away_gate() {
   local dir out archive rc
@@ -1918,8 +1937,9 @@ test_quiet_archive_and_presentation_interruptions() {
   grep -qx 'crash-order detail' "$dir/home/state/.subsuper-escalations" || fail 'pre-archive buffer lost'
   [ ! -e "$dir/home/state/.quiet-exit-receipt" ] || fail 'receipt preceded archive'
   rm "$dir/home/state/.subsuper-digests"
-  # A closed consumer interrupts presentation AFTER receipt persistence on macOS too.
-  FM_HOME="$dir/home" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
+  # Invoke Bash directly: a Rust-based env shebang launcher can reopen closed
+  # stdout as /dev/null before Bash starts, defeating the failure injection.
+  FM_HOME="$dir/home" "$BASH" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
   rc=$?
   [ "$rc" -ne 0 ] || fail 'presentation failure reported success'
   [ -f "$dir/home/state/.quiet-exit-receipt" ] || fail 'presentation failure lost receipt'
@@ -1938,7 +1958,7 @@ test_quiet_reentry_refuses_unfinished_exit() {
     FM_HOME="$dir/home" FM_AFK_MODE=quiet "$dir/bin/fm-afk-contract.sh" enter >/dev/null
     printf 'quiet\n%s\n' "$(date +%s)" > "$dir/home/state/.afk"
     printf 'first session detail\n' > "$dir/home/state/.subsuper-escalations"
-    FM_HOME="$dir/home" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
+    FM_HOME="$dir/home" "$BASH" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
     rc=$?
     [ "$rc" -ne 0 ] || fail 'interrupted presentation reported success'
     [ -f "$dir/home/state/.quiet-exit-pending" ] || fail 'interruption lost pending exit'
@@ -2014,6 +2034,7 @@ if [ "$#" -gt 0 ]; then
 fi
 
 test_return_preserves_receipted_output_after_late_failure
+test_fixture_entry_excludes_windowless_workers
 test_quiet_exit_retains_detail_without_away_gate
 test_quiet_receipt_failure_preserves_original_buffer
 test_quiet_archive_and_presentation_interruptions
