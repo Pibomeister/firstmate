@@ -442,7 +442,10 @@ cmd_send_stdin() {
   local id=$1 delivery_mode=${2:-} message
   [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage
   IFS= read -r -d '' message < /dev/stdin || :
-  [ -n "${message//[[:space:]]/}" ] || die "remote steer message must be nonempty"
+  case "$message" in
+    *[![:space:]]*) ;;
+    *) die "remote steer message must be nonempty" ;;
+  esac
   cmd_send_body "$id" "$message" "$delivery_mode"
 }
 

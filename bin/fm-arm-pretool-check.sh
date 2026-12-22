@@ -12,7 +12,7 @@
 # It never executes, sources, evaluates, or expands the submitted command.
 # See docs/arm-pretool-check.md for the complete contract and validation record.
 #
-# A Codex payload (stdin mode, no --claude or --cursor) first passes the
+# A Codex payload (stdin without --claude, --cursor, or --agy) first passes the
 # secondmate steering-inbox guard, whose policy bin/fm-secondmate-inbox-guard.sh
 # owns: it rides this already-trusted registration because a new
 # .codex/hooks.json entry makes codex ask for hook-trust review at launch. Its
@@ -58,7 +58,6 @@ set -u
 
 CMD=""
 CMD_SET=0
-BACKGROUND=""
 CLAUDE_MODE=0
 CURSOR_MODE=0
 AGY_MODE=0
@@ -95,11 +94,9 @@ while [ "$#" -gt 0 ]; do
       ;;
     --background)
       [ "$#" -gt 1 ] || { echo "error: --background requires a value" >&2; exit 2; }
-      BACKGROUND=$2
       shift 2
       ;;
     --background=*)
-      BACKGROUND=${1#--background=}
       shift
       ;;
     --claude)
@@ -152,36 +149,36 @@ render_deny() {
 }
 
 if [ "$CMD_SET" -eq 0 ]; then
-  PAYLOAD=$(cat 2>/dev/null || true)
-  [ -n "$PAYLOAD" ] || exit 0
   command -v jq >/dev/null 2>&1 || exit 0
-  # Live-guard capture switch: only the payload's top-level key names, never
-  # a value, so a real harness payload shape can be recorded without its content.
-  if [ -n "${FM_PRETOOL_PAYLOAD_KEYS_FILE:-}" ]; then
-    printf '%s' "$PAYLOAD" | jq -c 'keys' >> "$FM_PRETOOL_PAYLOAD_KEYS_FILE" 2>/dev/null || true
-  fi
-  # shellcheck source=bin/fm-hook-host-lib.sh
-  . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/fm-hook-host-lib.sh"
-  # Cursor's own registration passes --cursor. Without it a Cursor-delivered
-  # payload is the Claude-settings duplicate Cursor also loads, already
-  # evaluated by that registration, so this copy allows without re-classifying.
-  if [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ] && fm_hook_payload_is_foreign_host "$PAYLOAD"; then
-    exit 0
-  fi
-  if [ "$CLAUDE_MODE" -eq 0 ] && [ "$CURSOR_MODE" -eq 0 ]; then
-    GUARD=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/fm-secondmate-inbox-guard.sh
-    if HOOK_ROOT=$(pwd -P 2>/dev/null) \
-      && INBOX_REASON=$(printf '%s' "$PAYLOAD" | "$GUARD" "$HOOK_ROOT" 2>/dev/null) && [ -n "$INBOX_REASON" ]; then
-      CODE=secondmate-inbox
-      REASON=$INBOX_REASON
-      render_deny
+  # Let jq read agy stdin directly unless another consumer needs a copy.
+  CMD_FILTER='(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)'
+  if [ "$AGY_MODE" -eq 1 ] && [ -z "${FM_PRETOOL_PAYLOAD_KEYS_FILE:-}" ]; then
+    CMD=$(jq -r "$CMD_FILTER" 2>/dev/null) || exit 0
+  else
+    PAYLOAD=$(cat 2>/dev/null || true)
+    [ -n "$PAYLOAD" ] || exit 0
+    # Live-guard capture switch: only the payload's top-level key names, never
+    # a value, so a real harness payload shape can be recorded without its content.
+    if [ -n "${FM_PRETOOL_PAYLOAD_KEYS_FILE:-}" ]; then
+      printf '%s' "$PAYLOAD" | jq -c 'keys' >> "$FM_PRETOOL_PAYLOAD_KEYS_FILE" 2>/dev/null || true
     fi
+    if [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ]; then
+      # Ignore duplicate registrations delivered by a foreign host.
+      # shellcheck source=bin/fm-hook-host-lib.sh
+      . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/fm-hook-host-lib.sh"
+      fm_hook_payload_is_foreign_host "$PAYLOAD" && exit 0
+    fi
+    if [ "$CLAUDE_MODE" -eq 0 ] && [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ]; then
+      GUARD=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/fm-secondmate-inbox-guard.sh
+      if HOOK_ROOT=$(pwd -P 2>/dev/null) \
+        && INBOX_REASON=$(printf '%s' "$PAYLOAD" | "$GUARD" "$HOOK_ROOT" 2>/dev/null) && [ -n "$INBOX_REASON" ]; then
+        CODE=secondmate-inbox
+        REASON=$INBOX_REASON
+        render_deny
+      fi
+    fi
+    CMD=$(printf '%s' "$PAYLOAD" | jq -r "$CMD_FILTER" 2>/dev/null) || exit 0
   fi
-  CMD=$(printf '%s' "$PAYLOAD" | jq -r '(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)' 2>/dev/null) || exit 0
-  [ -n "$CMD" ] || exit 0
-  # Kept for transport parity only.
-  # shellcheck disable=SC2034
-  BACKGROUND=$(printf '%s' "$PAYLOAD" | jq -r '(.toolInput.background // .tool_input.background // false)' 2>/dev/null) || BACKGROUND=false
 fi
 
 [ -n "$CMD" ] || exit 0

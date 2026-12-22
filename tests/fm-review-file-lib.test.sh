@@ -57,6 +57,42 @@ test_approving_non_author_file_passes() {
   pass 'an approving review file from another model and seat at the exact head passes'
 }
 
+test_all_exact_head_reviews_must_approve() {
+  local home dir first second
+  home=$(make_home two-seats)
+  dir="$home/data/pr-reviews"
+  mkdir -p "$dir"
+  second="$dir/Example_Repo_12_$HEAD_A.review"
+  first=$(fm_test_review_file "$home" "$URL" "$HEAD_A" verdict=APPROVE-WITH-NONBLOCKING)
+  expect_ok first-only "$home" "$URL" "$HEAD_A"
+  mv "$(fm_test_review_file "$home" "$URL" "$HEAD_B" verdict=BLOCK)" "$dir/Example_Repo_12_$HEAD_B.review"
+  expect_ok older-block "$home" "$URL" "$HEAD_A"
+  sed 's/^seat=.*/seat=codex:other/' "$first" > "$second"
+  assert_contains "$(check "$home" "$URL" "$HEAD_A")" "ok review file $first:" 'both approvals must report the canonical proof'
+  fm_test_review_file "$home" "$URL" "$HEAD_A" verdict=BLOCK >/dev/null
+  expect_refused first-block "$first says BLOCK" "$home" "$URL" "$HEAD_A"
+  mv "$first" "$dir/Example_Other_12_$HEAD_A.review"
+  expect_refused second-only "no exact-head non-author review file exists at $first" "$home" "$URL" "$HEAD_A"
+  fm_test_review_file "$home" "$URL" "$HEAD_A" verdict=APPROVE-WITH-NONBLOCKING >/dev/null
+  expect_ok unrelated-repo-block "$home" "$URL" "$HEAD_A"
+  sed 's/^verdict=.*/verdict=BLOCK/;s/^seat=.*/seat=codex:other/' "$first" > "$second"
+  expect_refused second-block "$second says BLOCK" "$home" https://github.com/example/repo/pull/12 "$HEAD_A"
+  sed 's/^author_seat=.*/author_seat=claude:other/' "$first" > "$second"
+  expect_refused second-author 'but the task record names claude:default' "$home" "$URL" "$HEAD_A"
+  pass 'all reviews for the same target and head must approve and match the task author'
+}
+
+test_dot_prefixed_review_can_block() {
+  local home first second url=https://gitlab.com/.Example/Repo/-/merge_requests/12
+  home=$(make_home dot-prefix)
+  mkdir -p "$home/data/pr-reviews"
+  first=$(fm_test_review_file "$home" "$url" "$HEAD_A") || fail 'could not write the canonical GitLab review'
+  second="$home/data/pr-reviews/.Example_Repo_12_$HEAD_A.review"
+  sed 's/^verdict=.*/verdict=BLOCK/' "$first" > "$second"
+  expect_refused dot-prefix "$second says BLOCK" "$home" "$url" "$HEAD_A"
+  pass 'a dot-prefixed forge path still checks the matching second review'
+}
+
 test_missing_file_refuses() {
   local home
   home=$(make_home missing)
@@ -203,8 +239,8 @@ test_blank_identity_value_refuses() {
   pass 'a review file with a blank or space-only required value refuses the merge'
 }
 
-fm_test_run test_approving_non_author_file_passes test_missing_file_refuses \
-  test_other_head_refuses test_same_model_or_seat_refuses \
+fm_test_run test_approving_non_author_file_passes test_all_exact_head_reviews_must_approve test_missing_file_refuses \
+  test_dot_prefixed_review_can_block test_other_head_refuses test_same_model_or_seat_refuses \
   test_author_fields_must_match_the_task_record test_block_and_malformed_files_refuse \
   test_local_target_uses_its_own_path test_unnamed_author_model_needs_another_tool \
   test_malformed_reviewer_seat_refuses test_blank_identity_value_refuses

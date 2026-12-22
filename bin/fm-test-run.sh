@@ -218,15 +218,18 @@
 # smaller, so it is accepted, named on stderr, and counted as serial_oversized;
 # only splitting that script shrinks it. Neither figure is an execution timeout
 # or proof of observed headroom: refresh growing files from CI measurements.
-# --changed is conservative: it over-selects related families rather than
-# under-selecting, and never expands to the complete suite unless --all. The one
-# place it is deliberately narrow is a bin/ path with no curated family: a test
-# that names it is selected as that SCRIPT, because the reference is per-script
-# evidence. Consumer bin/ scripts still resolve through the curated map, so
-# recorded family-level coupling still expands to the whole family.
+# --changed favors related families and never expands to the complete suite.
+# It checks both paths of a rename so moving a file out of the Claude seed
+# tree still selects the catalog drift check in fm-quota-choose.test.sh.
+# Seed changes add that script to the tests normally selected for the path.
+# For a bin/ path with no curated family, a direct test reference selects
+# only the script that names it. The curated map still selects whole
+# families for bin/ scripts that consume that path.
 # tests/lib.sh, tests/fixtures.sh, tests/*-helpers.sh, tests/*-common.sh and
-# tests/*-fixture.sh are shared files that map to the suites naming them; a
-# fixture under tests/fixtures/<dir>/ or a recorded capture under
+# tests/*-fixture.sh map to suites that name them, even after removal.
+# With no readers, --changed rejects a helper that still exists (including
+# a dangling symlink) but skips a removed path so a rename can retire it.
+# A fixture under tests/fixtures/<dir>/ or a recorded capture under
 # tests/captures/<dir>/ is mapped by that directory instead. Curated family
 # arms above those also name individual tests/ files explicitly.
 set -eu
@@ -1329,6 +1332,12 @@ tests/fm-stall-watch.test.sh 125000
 tests/fm-task-inbox-receipts.test.sh 15000
 tests/fm-unblock.test.sh 10000
 tests/fm-wake-drain-latency.test.sh 10000
+tests/fm-agent-chrome.test.sh 12837
+tests/fm-handoff-reconcile.test.sh 27350
+tests/fm-kill-pretool-check.test.sh 5024
+tests/fm-review-file-lib.test.sh 2672
+tests/fm-watch-fork-budget.test.sh 27
+tests/fm-worktrunk.test.sh 77
 EOF
 }
 
@@ -1872,11 +1881,22 @@ families_for_unmapped_bin() {
   [ "$found" -eq 1 ]
 }
 
+families_for_shared_helper() {
+  local path=$1
+  shift
+  if ! families_for_test_reference "${path##*/}" "$@" && { [ -e "$path" ] || [ -L "$path" ]; }; then
+    printf '%s\n' "__unmapped__:$path"
+  fi
+}
+
 # Conservative path → family map. Over-selects rather than under-selects.
 # Never expands to the complete suite.
 families_for_changed_path() {
   local path=$1 fixture_ref capture_ref
   case "$path" in
+    .agents/skills/*|.claude/settings.json|.claude/skills|.claude/mods/firstmate-calm/*)
+      printf '%s\n' __script__:fm-quota-choose.test.sh
+      ;;
     bin/fm-remote*|bin/fm-secondmate*)
       printf '%s\n' "__script__:fm-remote-inherit-generation.test.sh"
       ;;
@@ -1978,8 +1998,7 @@ families_for_changed_path() {
       families_for_unmapped_bin "$path" || true
       ;;
     tests/t3-fake-*)
-      families_for_test_reference "$(basename "$path")" t3-fake-lib.sh \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path" t3-fake-lib.sh
       ;;
     bin/fm-backend.sh|bin/fm-backend-hometag-lib.sh)
       printf '%s\n' backend-dispatch
@@ -2370,6 +2389,9 @@ families_for_changed_path() {
     .agents/skills/*/SKILL.md)
       printf '%s\n' pure-contract-unit
       ;;
+    .agents/skills/*|.claude/skills)
+      families_for_test_reference "$path" || true
+      ;;
     .github/workflows/ci.yml|.no-mistakes.yaml)
       printf '%s\n' pure-contract-unit
       printf '%s\n' real-herdr-gated
@@ -2392,13 +2414,11 @@ families_for_changed_path() {
     tests/git-config-helpers.sh)
       # The reference scan is not transitive, so match the two helpers that
       # source this one as well: most suites inherit it only through them.
-      families_for_test_reference git-config-helpers.sh lib.sh herdr-test-safety.sh \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path" lib.sh herdr-test-safety.sh
       ;;
     tests/wake-helpers.sh)
       # Both supervision suites inherit wake fixtures through their helper.
-      families_for_test_reference wake-helpers.sh supervision-host-helpers.sh \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path" supervision-host-helpers.sh
       ;;
     tests/fixtures/*/*)
       # A fixture belongs to whichever suite reads its directory, found by the
@@ -2428,8 +2448,7 @@ families_for_changed_path() {
       # tests/*-fixture.sh would otherwise swallow a nested
       # tests/fixtures/<dir>/<name>-fixture.sh and scan for its basename
       # instead of the fixture directory its readers actually name.
-      families_for_test_reference "$(basename "$path")" \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path"
       ;;
     bin/*)
       # A deleted script has no consuming suite left to select, the same rule
@@ -2468,7 +2487,7 @@ families_for_changed_path() {
 
 select_changed() {
   local base=$1 path entry fam script_name s path_is_docs changed_paths=0 docs_paths=0
-  local committed uncommitted untracked
+  local paths=$2
   local -a wanted_families=()
   local -a wanted_scripts=()
 
@@ -2479,15 +2498,14 @@ select_changed() {
   # A listing that fails leaves its changes unclassified, so it stops the run
   # rather than letting the other listings decide it, for example as a
   # documentation-only change.
-  committed=$(git -C "$ROOT" diff --name-only "${base}...HEAD" 2>/dev/null) \
-    || die "cannot list the files changed since $base: git diff --name-only ${base}...HEAD failed"
-  uncommitted=$(git -C "$ROOT" diff --name-only HEAD 2>/dev/null) \
-    || die "cannot list the uncommitted changes: git diff --name-only HEAD failed"
-  untracked=$(git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null) \
-    || die "cannot list the untracked files: git ls-files --others --exclude-standard failed"
+  git -C "$ROOT" diff -z --name-only --no-renames "${base}...HEAD" >"$paths" 2>/dev/null \
+    || die "cannot list the files changed since $base: git diff -z --name-only --no-renames ${base}...HEAD failed"
+  git -C "$ROOT" diff -z --name-only --no-renames HEAD >>"$paths" 2>/dev/null \
+    || die "cannot list the uncommitted changes: git diff -z --name-only --no-renames HEAD failed"
+  git -C "$ROOT" ls-files -z --others --exclude-standard >>"$paths" 2>/dev/null \
+    || die "cannot list the untracked files: git ls-files -z --others --exclude-standard failed"
 
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
+  while IFS= read -r -d '' path; do
     changed_paths=$((changed_paths + 1))
     path_is_docs=0
     while IFS= read -r entry; do
@@ -2509,7 +2527,7 @@ select_changed() {
       esac
     done < <(families_for_changed_path "$path")
     [ "$path_is_docs" -eq 0 ] || docs_paths=$((docs_paths + 1))
-  done < <(printf '%s\n' "$committed" "$uncommitted" "$untracked")
+  done <"$paths"
 
   # Dedup families
   local f seen_f
@@ -2589,7 +2607,7 @@ select_changed_within_suite_bound() {  # <base>
 select_changed_into() {  # <base> <file>
   local s
   refuse_primary_checkout_for_task
-  select_changed "$1"
+  select_changed "$1" "$2"
   : >"$2"
   for s in "${SCRIPTS[@]+"${SCRIPTS[@]}"}"; do
     printf '%s\n' "$s" >>"$2"
@@ -3015,7 +3033,12 @@ case "${MODE:-}" in
     if [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ]; then
       select_changed_within_suite_bound "$BASE_REF"
     else
-      select_changed "$BASE_REF"
+      selection_paths=$(mktemp "${TMPDIR:-/tmp}/fm-test-run-selection.XXXXXX") \
+        || die "cannot create a temporary file for the changed-file selection"
+      trap 'rm -f "$selection_paths"' EXIT
+      select_changed "$BASE_REF" "$selection_paths"
+      rm -f "$selection_paths"
+      trap - EXIT
     fi
     SELECTION_DESC="changed:base=$BASE_REF"
     ;;

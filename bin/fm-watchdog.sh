@@ -1036,12 +1036,19 @@ wd_judge_one() {  # <model> <purpose> <answer-ere> <prompt>  -> prints the answe
   secs=${WD_CALL_TIMEOUT:-$(cfgi judge-timeout-secs 120)}
   usd=${WD_CALL_MAX_USD:-$(cfg judge-call-max-usd 0.05)}
   h=${model%%:*} m=${model#*:}
-  spent=$(fm_wd_spent_since "$CALLS" "$(( $(wd_now) - 86400 ))")
-  cap=$(cfg daily-max-usd 1.00)
-  if awk -v s="$spent" -v c="$cap" 'BEGIN { exit !(s >= c) }'; then
-    printf '%s\t%s\t%s\tcap-reached\t\t\t\t\n' "$(wd_now)" "$purpose" "$model" >> "$CALLS"
-    return 3
-  fi
+  # The daily cap gates only models that spend money; an unmetered host (agy,
+  # whose calls log cost=unmetered) still answers once the cap is spent, so a
+  # daily-max-usd of 0 runs only unmetered models.
+  case "$h" in
+    agy) ;;
+    *)
+      spent=$(fm_wd_spent_since "$CALLS" "$(( $(wd_now) - 86400 ))")
+      cap=$(cfg daily-max-usd 1.00)
+      if awk -v s="$spent" -v c="$cap" 'BEGIN { exit !(s >= c) }'; then
+        printf '%s\t%s\t%s\tcap-reached\t\t\t\t\n' "$(wd_now)" "$purpose" "$model" >> "$CALLS"
+        return 3
+      fi ;;
+  esac
   scratch=$WD/judge-scratch
   mkdir -p "$scratch"
   if [ "$purpose" = council ]; then
@@ -1100,14 +1107,16 @@ wd_judge_one() {  # <model> <purpose> <answer-ere> <prompt>  -> prints the answe
 wd_models() { cfg models "claude:haiku,agy:gemini-3.8-flash-low" | tr ',' '\n' | sed '/^$/d'; }
 
 # wd_judge <purpose> <answer-ere> <prompt>: the first model in order that answers.
+# A model stopped by the daily cap does not end the attempt, because a later
+# model may be unmetered and still answer; the last failure is the return code.
 wd_judge() {
-  local model
+  local model rc=1
   mkdir -p "$WD"
   for model in $(wd_models); do
     wd_judge_one "$model" "$1" "$2" "$3" && return 0
-    [ $? -ne 3 ] || return 3
+    rc=$?
   done
-  return 1
+  return "$rc"
 }
 
 # --- council -------------------------------------------------------------------
@@ -1570,12 +1579,27 @@ wd_launched_restarts() {
 # wd_dead_restart_gate: a dead lock holder is always restarted. The escalation
 # file, max-restarts, and restart-secs brake only the stopping of a live
 # session, and a dead holder never writes an escalation; its brake is the
-# dead-restart-backoff schedule. Restart off, do-not-touch, and dry-run still hold.
+# dead-restart-backoff schedule. Restart off, restart-scope, do-not-touch, and
+# dry-run still hold.
 wd_dead_restart_gate() {
-  local id now count last wait
+  local id now count last wait scope
   id=$(wd_id) now=$(wd_now)
+  scope=$(cfg restart-scope all)
+  case "$scope" in
+    all|second-mates) ;;
+    *)
+      # An unrecognized restart-scope never fails open to all: it refuses
+      # every restart until the value is fixed.
+      wd_rate_open agent-gone restart "$(cfgi restart-secs 7200)" && wd_rec "$id" agent-gone restart refused "restart-scope is '$scope' (unrecognized; expected all or second-mates); refusing"
+      return 1
+      ;;
+  esac
   if wd_do_not_touch "$O_HOME" "$O_TARGET"; then
     wd_rate_open agent-gone restart "$(cfgi restart-secs 7200)" && wd_rec "$id" agent-gone restart refused "endpoint is on do-not-touch"
+    return 1
+  fi
+  if [ "$O_PARENT" = - ] && [ "$scope" = second-mates ]; then
+    wd_rate_open agent-gone restart "$(cfgi restart-secs 7200)" && wd_rec "$id" agent-gone restart refused "restart-scope is second-mates; a primary is never restarted"
     return 1
   fi
   if [ "$(cfg restart off)" != on ]; then
@@ -1599,13 +1623,27 @@ wd_dead_restart_gate() {
 }
 
 wd_restart_gate() {  # <symptom> <kind>...  -> 0 to proceed; records the refusal otherwise
-  local symptom=$1 id now count last
+  local symptom=$1 id now count last scope
   shift
   if [ "$symptom" = agent-gone ]; then wd_dead_restart_gate; return; fi
   id=$(wd_id) now=$(wd_now)
   wd_rate_open "$symptom" restart "$(cfgi restart-secs 7200)" || return 1
+  scope=$(cfg restart-scope all)
+  case "$scope" in
+    all|second-mates) ;;
+    *)
+      # An unrecognized restart-scope never fails open to all: it refuses
+      # every restart until the value is fixed.
+      wd_rec "$id" "$symptom" restart refused "restart-scope is '$scope' (unrecognized; expected all or second-mates); refusing"
+      return 1
+      ;;
+  esac
   if [ -f "$WD/escalated/$O_KEY" ]; then wd_gap "RESTART LOOP escalated; clear $WD/escalated/$O_KEY after review"; return 1; fi
   if wd_do_not_touch "$O_HOME" "$O_TARGET"; then wd_rec "$id" "$symptom" restart refused "endpoint is on do-not-touch"; return 1; fi
+  if [ "$O_PARENT" = - ] && [ "$scope" = second-mates ]; then
+    wd_rec "$id" "$symptom" restart refused "restart-scope is second-mates; a primary is never restarted"
+    return 1
+  fi
   if ! fm_wd_stall_proof "$O_TURN" "$O_CPU_BUSY" "$@"; then
     wd_gap "$symptom: restart not proven (turn_running=$O_TURN cpu_busy=$O_CPU_BUSY signals=$*)"
     return 1
@@ -1629,8 +1667,21 @@ wd_restart_gate() {  # <symptom> <kind>...  -> 0 to proceed; records the refusal
 }
 
 wd_restart_available() {
-  local last
+  local last scope
   if [ "$(cfg restart off)" != on ]; then wd_gap "restart requested or context low, but restart is off; no handoff is asked for"; return 1; fi
+  scope=$(cfg restart-scope all)
+  case "$scope" in
+    all) ;;
+    second-mates)
+      if [ "$O_PARENT" = - ]; then wd_gap "restart requested or context low, but restart-scope is second-mates; no handoff is asked for"; return 1; fi
+      ;;
+    *)
+      # An unrecognized restart-scope never fails open to all: it refuses
+      # every restart and every handoff until the value is fixed.
+      wd_gap "restart requested or context low, but restart-scope is '$scope' (unrecognized; expected all or second-mates); refusing restarts and no handoff is asked for"
+      return 1
+      ;;
+  esac
   if [ -f "$WD/escalated/$O_KEY" ]; then wd_gap "restart requested or context low, but restarts are escalated; no handoff is asked for"; return 1; fi
   if wd_do_not_touch "$O_HOME" "$O_TARGET"; then wd_gap "restart requested or context low, but this endpoint is on do-not-touch; no handoff is asked for"; return 1; fi
   if [ "$O_ACT_AGE" = unknown ]; then wd_gap "restart requested or context low, but no activity source can prove quiet; no handoff is asked for"; return 1; fi
@@ -3892,9 +3943,17 @@ wd_health_line() {
 }
 
 wd_write_status() {  # <health-file> <gaps-file> [completed-worker-progress]
-  local now interval read_at host tmp spent cap models m ok progress=${3:-0} annotation='' last_complete=none
+  local now interval read_at host tmp spent cap models m ok restart_word progress=${3:-0} annotation='' last_complete=none
   now=$(wd_now)
   interval=$(cfgi interval-secs 120)
+  restart_word=$(cfg restart off)
+  if [ "$restart_word" = on ]; then
+    case "$(cfg restart-scope all)" in
+      second-mates) restart_word='on (second mates only)' ;;
+      all) ;;
+      *) restart_word="on (unrecognized restart-scope; restarts refused)" ;;
+    esac
+  fi
   if [ "$progress" -gt 0 ]; then
     if [ -s "$OUT/status.md" ]; then
       last_complete=$(awk 'NR == 2 {
@@ -3906,7 +3965,7 @@ wd_write_status() {  # <health-file> <gaps-file> [completed-worker-progress]
     annotation="; scan incomplete; completed worker checks $progress; last complete $last_complete"
     if [ -s "$OUT/status.md" ]; then
       tmp=$(mktemp "$OUT/.status.XXXXXX") || return 1
-      if awk -v header="updated $(fm_wd_iso "$now"), scan every ${interval}s, mode $(wd_mode), restart $(cfg restart off)$annotation" \
+      if awk -v header="updated $(fm_wd_iso "$now"), scan every ${interval}s, mode $(wd_mode), restart $restart_word$annotation" \
         -v expiry="STALE IF NOT UPDATED BY $(fm_wd_iso $((now + interval * 3 + 300))) (watchdog may be down)" \
         'NR == 2 { print header; next } NR == 3 { print expiry; next } { print }' \
         "$OUT/status.md" > "$tmp" && mv "$tmp" "$OUT/status.md"; then
@@ -3930,7 +3989,7 @@ wd_write_status() {  # <health-file> <gaps-file> [completed-worker-progress]
   tmp=$(mktemp "$OUT/.status.XXXXXX") || return 1
   {
     printf '# Firstmate watchdog - %s\n' "$host"
-    printf 'updated %s, scan every %ss, mode %s, restart %s%s\n' "$(fm_wd_iso "$now")" "$interval" "$(wd_mode)" "$(cfg restart off)" "$annotation"
+    printf 'updated %s, scan every %ss, mode %s, restart %s%s\n' "$(fm_wd_iso "$now")" "$interval" "$(wd_mode)" "$restart_word" "$annotation"
     printf 'STALE IF NOT UPDATED BY %s (watchdog may be down)\n' "$(fm_wd_iso $((now + interval * 3 + 300)))"
     printf 'models: %s; spent 24h $%s of $%s\n\n' "${models:-none}" "$spent" "$cap"
     printf '## Homes\n'

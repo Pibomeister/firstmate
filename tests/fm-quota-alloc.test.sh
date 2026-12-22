@@ -2353,6 +2353,86 @@ TOON
   pass "a missing or mismatched TOON exhaustion section stays malformed"
 }
 
+test_toon_modelpools_section_switches_and_malformed_stays() {
+  local home out rc=0
+  home="$TMP_ROOT/toon-modelpools/home"
+  write_alloc "$home" claude opus
+  write_dispatch "$home"
+  cat > "$TMP_ROOT/toon-modelpools/snap.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[2]{provider,scope,models,observed}:
+  droid,droid_core,glm-5.3-flash + glm-5.3,2026-11-11
+  cursor,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[0]:
+TOON
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-modelpools/snap.toon") || rc=$?
+  expect_code 0 "$rc" "TOON modelPools gemini-fresh: $out"
+  assert_contains "$out" "seat=captain scenario=gemini-fresh action=switch from=claude:opus to=agy:gemini-4-neon-high" \
+    "a TOON modelPools section does not hide the gemini-fresh switch"
+  rc=0
+  cat > "$TMP_ROOT/toon-modelpools/short.toon" <<'TOON'
+bin: quota-axi
+generatedAt: "2030-01-01T00:00:00Z"
+quota[3]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  agy,model:gemini,95,0.95,through_reset,high,five_hour,2030-01-01T12:00:00Z
+  claude,all_models,40,0.4,through_reset,high,weekly,2030-01-02T00:00:00Z
+  codex,all_models,49,0.49,through_reset,high,weekly,2030-01-02T00:00:00Z
+modelPools[2]{provider,scope,models,observed}:
+  droid,droid_core,glm-5.3-flash,2026-11-11
+exhaustion[0]:
+attention[0]:
+TOON
+  out=$(run_rec "$home" --snapshot "$TMP_ROOT/toon-modelpools/short.toon") || rc=$?
+  expect_code 0 "$rc" "TOON short modelPools: $out"
+  assert_contains "$out" "why=malformed" "a short TOON modelPools section is malformed"
+  assert_contains "$out" "action=stay" "a short TOON modelPools section stays"
+  assert_not_contains "$out" "action=switch" "a short TOON modelPools section never switches"
+  pass "a TOON modelPools section switches like JSON and a short one stays malformed"
+
+  local snap="$TMP_ROOT/toon-modelpools/check.toon" field pools5 pools6 counted5 counted6 inline5 inline6 pools attention
+  for field in 'claude,all_models' 'droid,droid_core'; do
+    sed "s/^  $field,.*/  $field,\"unterminated,2026-11-11/" "$TMP_ROOT/toon-modelpools/snap.toon" > "$snap"
+    out=$(run_rec "$home" --snapshot "$snap") || fail "quoted row: $out"
+    assert_contains "$out" "why=malformed" "unterminated field after $field"
+    assert_not_contains "$out" "action=switch" "unterminated field after $field"
+  done
+
+  pools5='modelPools[1]{provider,scope,models,observed}:
+  droid,core,glm,2026-11-11'
+  pools6='modelPools[1]{provider,accountKey,scope,models,observed}:
+  droid,work,core,glm,2026-11-11'
+  counted5='attention[1]{provider,scope,kind,detail,remedy}:
+  droid,core,unknown,missing,retry'
+  counted6='attention[1]{provider,accountKey,scope,kind,detail,remedy}:
+  droid,work,core,unknown,missing,retry'
+  inline5='attention: [{"provider":"droid","scope":"core","kind":"unknown","detail":"missing","remedy":"retry"}]'
+  inline6='attention: [{"provider":"droid","accountKey":"work","scope":"core","kind":"unknown","detail":"missing","remedy":"retry"}]'
+  for pools in "$pools5" "$pools6"; do
+    for attention in "$counted5" "$counted6" "$inline5" "$inline6" 'attention[0]:' 'attention: []'; do
+      printf '%s\n' 'bin: quota-axi' 'generatedAt: "2030-01-01T00:00:00Z"' 'quota[0]:' \
+        "$pools" 'exhaustion[0]:' "$attention" > "$snap"
+      out=$(run_rec "$home" --snapshot "$snap") || fail "zero quota: $out"
+      assert_contains "$out" "action=stay" "zero quota stays"
+      assert_not_contains "$out" "action=switch" "zero quota cannot switch"
+      case "$pools|$attention" in
+        "$pools5|$counted6"|"$pools5|$inline6"|"$pools6|$counted5"|"$pools6|$inline5")
+          assert_contains "$out" "why=malformed" "conflicting pool and attention schemas"
+          ;;
+        *)
+          assert_not_contains "$out" "why=malformed" "matching pool and attention schemas"
+          ;;
+      esac
+    done
+  done
+  pass "TOON rejects unterminated rows and preserves zero-quota pool schemas"
+}
+
 assert_codex_family_blocks() {  # <id> <client-h> <client-m> <target-h> <target-m>
   local id=$1 ch=$2 cm=$3 th=$4 tm=$5 extra home out rc=0
   home="$TMP_ROOT/family-${id}/home"
@@ -3283,6 +3363,7 @@ fm_test_run \
   test_toon_attention_bad_identity_stays \
   test_merge_review_harness_brackets_exit_2 \
   test_toon_missing_or_mismatched_exhaustion_stays \
+  test_toon_modelpools_section_switches_and_malformed_stays \
   test_codex_family_client_lane_is_transitive \
   test_unresolved_pi_lane_blocks \
   test_unknown_client_harness_blocks \
