@@ -1182,7 +1182,11 @@ See [`captain-nudge.md`](captain-nudge.md) for behaviour, install, and hard limi
 | `host` | required | Short host token written on every event (`m4`, `dev01`, ...). |
 | `interval_secs` | `300` | `run` loop sleep. |
 | `guard_stale_secs` | `660` | Outer guard restarts the loop when `loop.heartbeat` is older than this. |
-| `idle_min` | `20` | Default idle minutes before a nudge. A captain may override. |
+| `idle_min` | `15` | Default idle minutes before the first wake. A captain may override. |
+| `lane_stall_min` | `20` | Minutes a lane stall stays open in the captain home's stall ledger before it starts the ladder; `0` turns the lane signal off. |
+| `escalate_min` | `40` | Stall minutes before the second wake (relaunch or replace); `0` turns it off. |
+| `council_min` | `60` | Stall minutes before the `stall_council` row; `0` turns it off. |
+| `merge_ready_min` | `15` | Minutes a PR head stays merge-ready before the merge prompt; `0` turns the merge-ready wake off. |
 | `cooldown_min` | `30` | Default minutes between nudges for one captain. |
 | `max_no_progress` | `2` | Consecutive no-progress nudges before `nudge_no_progress` and stop. |
 | `mode` | `act` | `dry-run` logs decisions and never types. |
@@ -1202,8 +1206,8 @@ Each `captains[]` object:
 | `handle` | Orca terminal handle, when known. |
 | `pane` | Herdr pane id (`w1:pG`), when known. |
 | `session` | Optional Herdr session name. |
-| `fm_home` | That captain's firstmate home, for `heartbeat.json` idle and commit progress. |
-| `idle_min` / `cooldown_min` / `max_no_progress` | Optional per-captain overrides. |
+| `fm_home` | That captain's firstmate home, for `heartbeat.json` idle and commit progress, its stall ledger and stalled lanes, and merge-ready discovery; for an Orca captain it also names the home whose lock owner is the terminal typed to, overriding `handle` and `title`. |
+| `idle_min` / `cooldown_min` / `max_no_progress` / `lane_stall_min` / `escalate_min` / `council_min` / `merge_ready_min` | Optional per-captain overrides. |
 | `open_work.repos` | `owner/name` repos probed with read-only `gh pr list --state open`. |
 | `open_work.queue_file` | Local queue; a `- [ ]` item, an `In flight`/`queued` line, or any non-comment body counts as open work. |
 | `open_work.command` | Optional extra probe; only `gh pr list...` or `gh api graphql` without `mutation` is allowed. |
@@ -1561,6 +1565,9 @@ The optional local, gitignored `config/lane-capacity` file says how many ship an
 With the file absent nothing changes: the report prints counts and host figures only, never invents a target, never advises holding dispatch, and nothing is published; a malformed value is reported as invalid rather than guessed.
 Persistent secondmates hold no lane.
 A lane whose task is finished - its ready PR recorded, a done or failed outcome in its status log, or a written scout report - frees its place, as project capacity does, while it still counts among the running lanes; `fm_task_record_is_finished` in [`bin/fm-classify-lib.sh`](../bin/fm-classify-lib.sh) owns that predicate.
+A lane that is not live frees its place the same way, but only when both hold: nothing about it changed in two hours (its task record, status, busy state, steering inbox, or the watcher's terminal marker), and its recorded terminal is provably gone.
+A live terminal keeps its lane's place however long it has been idle, and so does recent activity with a gone terminal.
+Only proven absence frees a place: a remote lane, a lane whose terminal check did not answer in 20 seconds, and a lane whose endpoint probe failed without proof keep theirs - a tmux window counts as gone when the tmux server answers without it, or when tmux answers that no server or session exists on the exact socket the record names (a different socket, or a record with no socket, stays unknown); a herdr pane when its session's server is running (never auto-started by the probe) yet the pane query fails, or when that server is positively stopped; a Rex, t3code, Tern, or hc lane only on its adapter's authoritative missing verdict; and an Orca terminal only on the trusted terminal list's absent verdict.
 The file is a per-machine choice and is not inherited by secondmate homes, so each home owns its own numbers.
 
 The first non-comment line is the cap, one non-negative integer, so a file holding only that integer keeps its earlier meaning.
@@ -2351,6 +2358,35 @@ Names present in the registry produce no report; unknown or unverified names do 
 Each relaunch installs a fresh worker extension with the home's current list, so the replacement performs the same check.
 
 [`bin/fm-exclude-tools-lib.sh`](../bin/fm-exclude-tools-lib.sh) implements parsing and pre-launch validation for this contract; [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch-flag mechanics.
+
+## Launch quota floor
+
+The launch quota floor (15% remaining on the weekly or 5-hour window) reroutes a Claude or Codex launch whenever another eligible account passes the floor, and dispatches the strongest eligible account above 0% with explicit disclosure when every candidate fails the floor - never queueing or pausing work on a quota floor (`AGENTS.md` section 4).
+The floor is always on and has no setting.
+It applies to fresh ship and scout spawns, relaunches, unpinned raw Claude launches with a `CLAUDE_CONFIG_DIR` override, and secondmate launches, including accounts named by `--account`, `config/claude-account`, or a per-secondmate pin.
+When a launch must reroute or is exhausted at 0%, a spawn refuses before any worker endpoint, local copy, or task record exists, and `bin/fm-control.sh <id> relaunch` refuses before it stops the running worker.
+
+The floor reads the account that launch would spend through one bounded `quota-axi --json` read.
+A listed or pinned Claude root (or a static raw `CLAUDE_CONFIG_DIR` override on an unpinned Claude launch) is read on its own with `--profile-only`, `ordinary` reads the default login, an unpinned Claude launch without a raw override reads firstmate's own account, and Codex reads its `codex-home` lane (matching `codex-home` or `default` on schema-6 snapshots so unrelated Codex rows stay unknown).
+An unresolvable dynamic `CLAUDE_CONFIG_DIR` override in a raw Claude command refuses fail-closed when `quota-axi` is installed.
+Exactly 15% passes silently.
+A read that fails or reports no weekly or 5-hour window is unknown quota, which keeps the account eligible under `AGENTS.md` section 4: the launch proceeds and prints a notice.
+Without `quota-axi` installed the floor does nothing.
+Other runners have no account Firstmate selects, so the floor does not read them; `backend=t3code` is skipped because its provider instance owns the account.
+
+When the target account is below 15% and above 0%:
+
+- If another eligible account is measured at or above 15% - another declared entry in `config/claude-accounts`, or the launching account when a raw `CLAUDE_CONFIG_DIR` override was passed - the floor prints `quota-floor: refused` naming the window and its percentage, then `reroute:` lines naming the eligible targets (`--account <entry>`, dropping the raw override, or `bin/fm-supervisor-failover.sh secondmate <id>` for a secondmate) and exits nonzero so the launch reroutes.
+- An unmeasured account never passes the floor: it stays eligible when targeted directly, but a known below-floor launch is never refused in its favor.
+- If all measured declared accounts are below 15% and another declared account has strictly greater measured remaining percentage above 0%, the floor refuses and names that highest-remaining account (`--account <entry>`).
+- When every candidate fails the floor and the target already has the greatest remaining percentage above 0% (including a single `config/claude-account` pin, an unpinned launch, or Codex above 0%), the launch proceeds on that strongest eligible account and prints an explicit `notice: quota-floor: breach` disclosure on stderr (plus advisory `reroute:` hints, including any declared account or launching account whose quota could not be measured, and for Codex a warning that windows at 0% fall back to paid credits).
+
+An account at 0% remaining (exhausted, with no usable runway above 0%) always refuses before launch and prints `reroute:` lines; for Codex this keeps a new launch from immediately spending paid credits once its plan windows run out.
+
+A Claude worker whose local copy or account has Claude-specific tooling, such as hooks or MCP servers, cannot be relaunched onto another runner ([agent control](agent-control.md)).
+Moving it to another declared Claude account is not a runner change, so `--account` is how the floor reroutes it, and when all declared accounts are below 15% the strongest eligible account above 0% still launches with disclosure.
+
+[`bin/fm-quota-floor-lib.sh`](../bin/fm-quota-floor-lib.sh) owns the rule, the read, the disclosure, and the reroute lines.
 
 ## Worker account pin (config/claude-account, config/pi-account)
 

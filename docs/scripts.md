@@ -169,6 +169,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-backlog-transition-lib.sh` | Pair task-record changes with their backlog transitions and replay interrupted closes |
 | `fm-quota-axi-lib.sh`    | Shared `quota-axi` compatibility floor and quota snapshot schema validation           |
 | `fm-quota-gate-lib.sh`   | Pre-dispatch quota check that refuses a merge-review seat or `ak council run` roster seat proven not set up or exhausted ([contract](configuration.md#merge-review-configmerge-review)) |
+| `fm-quota-floor-lib.sh`  | Launch quota floor that reroutes a Claude or Codex spawn, relaunch, or secondmate launch away from an account under 15% when an eligible account passes the floor, dispatches the strongest eligible account above 0% with disclosure when all are below, and refuses exhausted 0% accounts ([contract](configuration.md#launch-quota-floor)) |
 | `fm-quota-choose.sh`     | Choose the first candidate with known positive quota from an ordered harness:model list |
 | `fm-quota-reroute.sh`    | Name a quota-reroute pick for a usage-limited worker and check Claude-specific tooling |
 | `fm-quota-guard.sh`      | Check supervisor pools from one TOON snapshot with bounded history, or run the watchdog's account-aware night-window checks |
@@ -215,8 +216,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-permission-route.sh` | Claude worker permission hook that refuses one proven prompt class, holds every other request for a person, and never grants one ([behavior](watchdog.md#the-workers-own-permission-hook)) |
 | `fm-orca-watchdog.sh`    | Opt-in launchd watchdog outside Orca for scheduled supervision rounds; its header owns health, alerts, restarts, and snapshots |
 | `fm-leash-fallback-needed.sh` | Precheck for a fallback supervision automation; its header owns the quota and failed-launch answer |
-| `fm-captain-nudge.sh`    | No-AI host-local typer that sends one fixed prompt when a configured captain is idle with open work ([behavior](captain-nudge.md), [formats](captain-nudge-spec.md)) |
-| `fm-captain-nudge-lib.sh` | Decision procedure, JSONL, `NUDGE v1` beacon line, and read-only open-work probes for the captain self-nudge |
+| `fm-captain-nudge.sh`    | No-AI host-local typer that sends fixed prompts when a configured captain stalls with open work or a merge-ready PR waits ([behavior](captain-nudge.md), [formats](captain-nudge-spec.md)) |
+| `fm-captain-nudge-lib.sh` | Decision procedure, fixed prompts, JSONL, `NUDGE v1` beacon line, and read-only open-work, lane-stall, and merge-ready readers for the captain self-nudge |
 | `fm-relay-guard.sh`      | Single owner of a host's network-daemon-bound relays: restart relays that predate a daemon restart, are missing, or keep failing their required probe, with backoff and a cap; renders its launchd or systemd unit ([example config](examples/relay-guard)) |
 | `fm-host-health.sh`      | Read-only host probes (identity, directory service, GitHub auth/TLS, optional SSH, uptime/load) that append one `HOSTHEALTH v1` beacon line for an external watchdog; renders its LaunchAgent plist |
 | `fm-host-ledger.sh`      | Append a per-minute host load ledger row (launch rate, load, swap, disk, live workers and RSS per agent CLI, account-wide quota-axi percent remaining and pace), summarize it with local worker-hours per CLI, render its 60-second LaunchAgent, run the disk-floor prune after each sample, and run the exec-cost microbench and process/file limits read |
