@@ -86,6 +86,13 @@ STATE=${FM_STATE_OVERRIDE:-$FM_HOME/state}
 . "$SCRIPT_DIR/fm-clock-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-watchdog-lib.sh
+. "$SCRIPT_DIR/fm-watchdog-lib.sh"
+# The watcher inherits this PATH. A launchd or systemd default omits
+# ~/.local/bin, and a watcher that cannot find jq there publishes no heartbeat.
+# Rendered units carry the installer's PATH, normalized the same way.
+PATH=$(fm_wd_user_bin_path "$PATH" "${HOME:-}")
+export PATH
 
 WATCH="$SCRIPT_DIR/fm-watch.sh"
 ARM="$SCRIPT_DIR/fm-watch-arm.sh"
@@ -140,11 +147,12 @@ systemd_escape() {
 }
 
 render_launchd() {
-  local home label script
+  local home label script path
   home=$(canonical_home) || return
   label=$(manager_name) || return
   script=$(printf '%s' "$SCRIPT_DIR/fm-monitor-watchdog.sh" | xml_escape)
   home=$(printf '%s' "$home" | xml_escape)
+  path=$(printf '%s' "$PATH" | xml_escape)
   cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -153,7 +161,7 @@ render_launchd() {
   <key>ProgramArguments</key><array>
     <string>/bin/bash</string><string>$script</string><string>run</string>
   </array>
-  <key>EnvironmentVariables</key><dict><key>FM_HOME</key><string>$home</string></dict>
+  <key>EnvironmentVariables</key><dict><key>FM_HOME</key><string>$home</string><key>PATH</key><string>$path</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>1</integer>
@@ -162,11 +170,12 @@ EOF
 }
 
 render_systemd() {
-  local home name script
+  local home name script path
   home=$(canonical_home) || return
   name=$(manager_name) || return
   script=$(printf '%s' "$SCRIPT_DIR/fm-monitor-watchdog.sh" | systemd_escape)
   home=$(printf '%s' "$home" | systemd_escape)
+  path=$(printf '%s' "$PATH" | systemd_escape)
   cat <<EOF
 [Unit]
 Description=Firstmate home watcher owner ($name)
@@ -175,6 +184,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 Environment="FM_HOME=$home"
+Environment="PATH=$path"
 ExecStart=/bin/bash "$script" run
 Restart=always
 RestartSec=1s
