@@ -657,7 +657,8 @@ Claude, Codex, OpenCode, Pi, pi-signed, Grok, Kimi, Cursor, and Muse share that 
 
 ### Endpoint close
 
-A reported close failure costs teardown every durable record of the task, so what each backend's close actually returns was measured before that status was given any authority.
+The table below covers the shared `fm_backend_kill` interface.
+Plain [Orca teardown](../orca-backend.md) uses a separate recorded-terminal close covered by `tests/fm-teardown.test.sh`.
 Verified on 2026-09-14 with tmux 3.7c by driving `fm_backend_kill` against real tmux endpoints, and the Orca arm by driving `fm_backend_orca_kill` under a search path with no `orca` on it.
 Zellij and cmux were not driven with their CLIs absent; the table below states what those arms report today rather than claiming a measurement.
 
@@ -697,12 +698,12 @@ Any other read failure - a momentarily unresponsive server, or a teardown PATH w
 Two bounds of the refusal are known and deliberately not closed here.
 
 `--force` overrides it at exactly one site, the generic close for backends other than Herdr, Orca, and T3 Code.
-That is the only close where continuing is actually reachable: the worktree is already returned by then and nothing after it needs the backend that could not close, so `--force` - the operator's existing authority to discard a task's records - can mean something there.
+At that site the worktree is already returned and nothing after it needs the backend that could not close.
 A forced run still prints the full diagnosis naming the backend, the target, and that the close failed, so what may survive is never silent.
 It states what `--force` authorizes rather than what will have happened, because a later refusal in the same run - the Herdr confirmed-gone gate, or the inactive-reconcile delivery gate - can still stop it with every record retained.
 T3 Code uses the [native cleanup path](../t3code-backend.md#current-lifecycle-and-safety) instead.
 
-The Orca close refuses under `--force` too.
+The Orca `fm_backend_kill` path refuses a missing CLI even under `--force`.
 The step immediately after it removes the Orca worktree through the same CLI whose absence is the only thing that arm ever reports, so a forced continue would die there having removed nothing while claiming the records were already gone.
 The two child close sites inside forced secondmate cleanup also keep refusing: that path is only ever reached under `--force`, so honoring force there would delete the refusal rather than override it, and would contradict the adjacent Herdr child gate that stops forced cleanup for the same hazard.
 

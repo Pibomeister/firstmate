@@ -222,10 +222,11 @@
 # own is removed by a refusal; reconcile whichever record is wrong and re-run.
 # Orca is not a pool slot and proves its path through
 # require_orca_worktree_path_match instead.
-# Orca tasks use the same safety checks, then close the recorded terminal and
-# remove the recorded worktree through `orca worktree rm`; teardown never guesses
-# an Orca target from ambient CLI state. Before that removal it also closes
-# every other Orca terminal in the task's worktree that the local Orca hosts
+# Orca tasks use the same safety checks, then attempt to close the recorded
+# terminal and remove the recorded worktree through `orca worktree rm`.
+# Teardown never guesses an Orca target from ambient CLI state. Before removal
+# it also tries to close other local terminals in the task's worktree only
+# after proving their sessions dead or missing. It verifies closes by re-listing
 # and counts matches on every saved paired environment and on any other
 # execution host the local list names. There it closes only the task's
 # recorded terminal handle, matched exactly, because a path match alone on
@@ -233,9 +234,11 @@
 # (bin/backends/orca.sh's fm_backend_orca_close_worktree_terminals owns the
 # proof); it prints the closed count and warns about path-only remote
 # matches left to that host's own cleanup. On plain Orca teardown,
-# a failed recorded close or unconfirmed sweep warns
-# and writes state/<id>.orca-unclosed.<suffix> before cleanup continues.
-# Orca worktree removal runs without force and its refusals remain binding.
+# selector_not_found on terminal close means the terminal is already gone.
+# Other close failures and unconfirmed sweeps require a warning saved to
+# state/<id>.orca-unclosed.<suffix>. A missing CLI or failure to save the
+# warning stops cleanup with metadata intact. Plain teardown honors Orca's
+# worktree removal refusals and never passes --force.
 # Forced teardown still refuses an unconfirmed sweep. An unreadable initial
 # environment list only warns that the count is a floor.
 # A Herdr presentation journal never authorizes cleanup. Teardown still closes
@@ -4216,9 +4219,9 @@ preflight_firstmate_home_herdr_children() {  # <home>
   done
 }
 
-# endpoint_close_refusal: the one report for an endpoint close that could not
-# do its job, wherever a close is attempted, and the one decision about what
-# that costs. Reporting such a close as a completed cleanup does not merely
+# endpoint_close_refusal handles failed closes outside plain Orca teardown,
+# which preserves a separate warning record (see header).
+# Reporting such a close as a completed cleanup does not merely
 # leave a stray session behind, it STRANDS one: the durable metadata removed
 # below is the only record of which endpoint belongs to this task, so nothing
 # is left on disk naming what survived. The default is therefore to stop
