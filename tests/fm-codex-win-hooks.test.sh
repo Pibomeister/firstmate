@@ -88,7 +88,7 @@ install_checked_root() { # <dir> [registration]
 }
 
 each_command() { # <hooks.json> <callback>
-  local file=$1 callback=$2 rows kind command
+  local file=$1 callback=$2 rows kind command crlf_kind crlf_command
   rows=$(jq -er --arg file "$file" --arg live "$LIVE_HOOKS" '
     [.hooks | to_entries | sort_by(.key)[] |
       .key as $event | .value[] | .matcher as $matcher | .hooks[] |
@@ -108,7 +108,20 @@ each_command() { # <hooks.json> <callback>
     else $actual[] | (if .[3] then "async" else "sync" end) + "\t" + .[-1]
     end
   ' "$file") || fail "invalid hook inventory in $file"
+  # jq.exe writes CRLF. A leftover CR makes the command text miss.
+  IFS=$'\t' read -r crlf_kind crlf_command <<< $'sync\r\tbash bin/probe.sh\r' \
+    || fail "CRLF jq probe row did not read"
+  case "$crlf_kind$crlf_command" in
+    *$'\r'*) ;;
+    *) fail "carriage return fixture collapsed before the strip" ;;
+  esac
+  crlf_kind=${crlf_kind%$'\r'}
+  crlf_command=${crlf_command%$'\r'}
+  [ "$crlf_kind" = sync ] || fail "CRLF jq kind did not strip"
+  [ "$crlf_command" = "bash bin/probe.sh" ] || fail "CRLF jq command did not strip"
   while IFS=$'\t' read -r kind command; do
+    kind=${kind%$'\r'}
+    command=${command%$'\r'}
     [ -n "$command" ] || fail "empty hook command in $file"
     "$callback" "$command" "$kind"
   done <<< "$rows"
@@ -136,6 +149,7 @@ test_origin_main_commands_fail_wsl_bash_exe_wrap() {
   out="$TMP_ROOT/origin-fail.out"
   err="$TMP_ROOT/origin-fail.err"
   install_checked_root "$dir" "$ORIGIN_HOOKS"
+  # shellcheck disable=SC2329
   origin_one() {
     local command=$1 kind=$2 code
     : > "$log"
@@ -165,6 +179,7 @@ test_live_commands_survive_wsl_bash_exe_wrap() {
   direct_out="$TMP_ROOT/live-direct.out"
   direct_err="$TMP_ROOT/live-direct.err"
   install_checked_root "$dir"
+  # shellcheck disable=SC2329
   live_one() {
     local command=$1 target code
     target=${command##* }
