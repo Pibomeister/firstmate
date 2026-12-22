@@ -1,0 +1,87 @@
+
+1 Case variants | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.review
+target=https://gitlab.com/Team/Engine/-/merge_requests/42
+head=a2401120a6f2f411bef1000183e17b90c81318eb
+verdict=BLOCK
+exit=1 proof=[] refusal=[the review file ./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.review says BLOCK at head a2401120a6f2f411bef1000183e17b90c81318eb]
+
+1 Case variants | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_a2401120a6f2f411bef1000183e17b90c81318eb.REVIEW
+target=https://gitlab.com/Team/Engine/-/merge_requests/42
+head=a2401120a6f2f411bef1000183e17b90c81318eb
+verdict=BLOCK
+exit=1 proof=[] refusal=[the review file ./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_a2401120a6f2f411bef1000183e17b90c81318eb.REVIEW says BLOCK at head a2401120a6f2f411bef1000183e17b90c81318eb]
+
+1 Case variants | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw
+target=https://gitlab.com/Team/Engine/-/merge_requests/42
+head=a2401120a6f2f411bef1000183e17b90c81318eb
+verdict=BLOCK
+exit=1 proof=[] refusal=[the review file ./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw says BLOCK at head a2401120a6f2f411bef1000183e17b90c81318eb]
+
+2 Foreign collision | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw
+target=https://gitlab.com/Team/Engine/pulls/42
+head=a2401120a6f2f411bef1000183e17b90c81318eb
+verdict=BLOCK
+exit=0 proof=[review file ./review-lab.urS9LM/data/review-file/gitlab/gitlab.com/team/engine/42/a2401120a6f2f411bef1000183e17b90c81318eb.review: APPROVE at a2401120a6f2f411bef1000183e17b90c81318eb by codex/review-v1 on seat codex:seat1; author claude/author-v1 on seat claude:default] refusal=[]
+
+2 Foreign collision | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw
+target=https://git.example.org/team/engine/-/merge_requests/42
+head=a2401120a6f2f411bef1000183e17b90c81318eb
+verdict=BLOCK
+exit=0 proof=[review file ./review-lab.urS9LM/data/review-file/gitlab/gitlab.com/team/engine/42/a2401120a6f2f411bef1000183e17b90c81318eb.review: APPROVE at a2401120a6f2f411bef1000183e17b90c81318eb by codex/review-v1 on seat codex:seat1; author claude/author-v1 on seat claude:default] refusal=[]
+
+3 Inconsistent record | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw
+target=https://gitlab.com/Team/Engine/-/merge_requests/43
+head=a2401120a6f2f411bef1000183e17b90c81318eb
+verdict=BLOCK
+exit=1 proof=[] refusal=[the review file ./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw reviewed target "https://gitlab.com/Team/Engine/-/merge_requests/43", not https://gitlab.com/Team/Engine/-/merge_requests/42]
+
+3 Inconsistent record | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw
+target=https://gitlab.com/Team/Other/-/merge_requests/42
+head=a2401120a6f2f411bef1000183e17b90c81318eb
+verdict=BLOCK
+exit=1 proof=[] refusal=[the review file ./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw reviewed target "https://gitlab.com/Team/Other/-/merge_requests/42", not https://gitlab.com/Team/Engine/-/merge_requests/42]
+
+3 Inconsistent record | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw
+target=https://git.example.org/team/engine/-/merge_requests/43
+head=a2401120a6f2f411bef1000183e17b90c81318eb
+verdict=BLOCK
+exit=1 proof=[] refusal=[the review file ./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw reviewed target "https://git.example.org/team/engine/-/merge_requests/43", not https://gitlab.com/Team/Engine/-/merge_requests/42]
+
+3 Inconsistent record | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw
+target=bad-url
+head=a2401120a6f2f411bef1000183e17b90c81318eb
+verdict=BLOCK
+exit=1 proof=[] refusal=[the review file ./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw reviewed target "bad-url", not https://gitlab.com/Team/Engine/-/merge_requests/42]
+
+3 Inconsistent foreign head | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw
+target=https://git.example.org/team/engine/-/merge_requests/42
+head=465f4b764bb26df3984f0f7894ee7696dc9e0c94
+verdict=BLOCK
+exit=1 proof=[] refusal=[the review file ./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw reviewed target "https://git.example.org/team/engine/-/merge_requests/42", not https://gitlab.com/Team/Engine/-/merge_requests/42]
+
+4 Missing canonical with veto | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw
+target=https://gitlab.com/Team/Engine/-/merge_requests/42
+head=a2401120a6f2f411bef1000183e17b90c81318eb
+verdict=BLOCK
+exit=1 proof=[] refusal=[the review file ./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw says BLOCK at head a2401120a6f2f411bef1000183e17b90c81318eb; no exact-head non-author review file exists at ./review-lab.urS9LM/data/review-file/gitlab/gitlab.com/team/engine/42/a2401120a6f2f411bef1000183e17b90c81318eb.review (tool, model, seat, author, head a2401120a6f2f411bef1000183e17b90c81318eb, and verdict, saved before the merge)]
+
+4 Seat two alone | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+./review-lab.urS9LM/data/pr-reviews/tEAm_Engine_42_A2401120A6F2F411BEF1000183E17B90C81318EB.ReViEw
+target=https://gitlab.com/Team/Engine/-/merge_requests/42
+head=a2401120a6f2f411bef1000183e17b90c81318eb
+verdict=APPROVE
+exit=1 proof=[] refusal=[no exact-head non-author review file exists at ./review-lab.urS9LM/data/review-file/gitlab/gitlab.com/team/engine/42/a2401120a6f2f411bef1000183e17b90c81318eb.review (tool, model, seat, author, head a2401120a6f2f411bef1000183e17b90c81318eb, and verdict, saved before the merge)]
+
+5 Regular file in place of review directory | merge https://gitlab.com/Team/Engine/-/merge_requests/42
+exit=1 proof=[] refusal=[cannot check review files in ./review-lab.urS9LM/data/pr-reviews for https://gitlab.com/Team/Engine/-/merge_requests/42]
