@@ -3,7 +3,7 @@
 This document explains how Firstmate keeps the watcher re-armed after a wake, how wakes are ordered and acknowledged, and which tests and live evidence cover that contract.
 Read it when debugging a supervision gap or changing a harness's re-arm path.
 
-Except for Grok's handling successor below, the watcher remains intentionally one-shot: an actionable wake closes one watcher cycle.
+An actionable wake normally closes one watcher cycle, with exceptions for [holding watchers](#how-an-arm-resolves-a-close).
 The [P0 alarm contract](../bin/fm-watch.sh) permits multiple due blocker reasons in that wake.
 Must-work continuity now lives above that process boundary instead of depending on the model remembering a re-arm step.
 In this document, an arm is one run of `bin/fm-watch-arm.sh`, which starts a watcher cycle or attaches to one and returns the cycle's reason.
@@ -229,9 +229,8 @@ so this owner can coexist with the ordinary Stop hook or supervision host.
 The watchdog's arm owns a non-detached holding watcher: after an actionable
 wake, that watcher keeps its live lock while the wake remains queued for the
 captain. It suppresses a second recovery announcement for that same pending
-queue, and resumes ordinary recovery checks after acknowledgement. The usual
-one-shot watcher contract remains in force outside this managed mode; away
-and quiet supervision keep their existing daemon-owned triage behavior.
+queue, and resumes ordinary recovery checks after acknowledgement.
+Away and quiet supervision keep their existing daemon-owned triage behavior.
 
 Install the rendered service for each intended home explicitly. The script's
 `help`, `render-launchd`, `render-systemd`, and `manager-status` commands own
@@ -422,10 +421,16 @@ The recovery proof is owned by `clear_stale_recorded_watcher_lock` in [`bin/fm-w
 An attached arm follows verified identity-matched successors and resolves the same way when that chain ends without one.
 It does this because it holds no handle on the watcher's stdout and cannot read the reason line itself.
 
-The watchdog's managed-hold watcher (`fm-watch.sh --managed-hold`, run by `bin/fm-monitor-watchdog.sh`) never ends its cycle on a wake, so an arm attached to it would follow it forever while the beacon stays fresh.
-Such an arm reports main's queued work itself: while the holder is managed-hold, away mode is off, and main has pending wake rows, it prints `check: rearm-resurface` and exits zero, which is how a Claude Stop hook parked on it rewakes the primary.
-The watchdog's own arm (`FM_WATCH_MANAGED_HOLD=1`) never takes this branch.
-A handling successor (`FM_WATCH_PREDECESSOR_ARM_PID` set) reports only rows newer than the highest main row queued when it attached, because its predecessor already delivered those.
+The watchdog's managed-hold watcher (`fm-watch.sh --managed-hold`, run by `bin/fm-monitor-watchdog.sh`) keeps its cycle open on a wake.
+Outside away mode, a new foreground arm can attach to the live, identity-matched managed holder even after the guard grace expires.
+While away mode is off and the beacon exists below the stall bound, the attached foreground arm checks main's queue on both fresh and stale polls.
+A young lock cannot substitute for a missing or stalled beacon.
+
+Any pending main row, including one without a sequence number, triggers `check: rearm-resurface` and a zero exit so a parked Claude Stop hook can rewake the primary.
+A handling successor (`FM_WATCH_PREDECESSOR_ARM_PID` set) triggers only when the highest pending main sequence exceeds the maximum at attachment, so an unsequenced row alone cannot trigger it.
+The watchdog's own arm (`FM_WATCH_MANAGED_HOLD=1`) never reports queued work this way.
+
+Attachment and queue reporting for a `--grok-hold` watcher still require a fresh beacon.
 
 ### Terminal-delivery ledger
 
@@ -499,8 +504,11 @@ They also prove that a legacy or handoff-phase watcher marker from an absent rep
 
 ### Arm, recovery, triage, and lock suites
 
+`tests/fm-supervision-bounds.test.sh` checks read deadlines, discarded partial results, and progress between coalesced records.
+
 `tests/fm-watch-arm.test.sh` covers:
 
+- New and existing attachments during a managed hold with a stale beacon, including the exclusions for Grok holds and missing or stalled beacons.
 - Durable queue replay.
 - Real remote parent-replies ingestion into the authoritative status log.
 - An unchanged open decision folded by the next drain after an empty-queue down interval, without a bookkeeping wake.

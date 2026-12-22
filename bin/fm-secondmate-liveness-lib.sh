@@ -137,6 +137,17 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
     "$ledger" 2>/dev/null
 }
 
+fm_sm_live_read() {
+  local mode=$1 bound
+  shift
+  if [ "$mode" = poll ]; then
+    fm_positive_seconds_or bound "${WATCHER_CAPTURE_BOUND:-}" 20
+    fm_run_timed_cmd "$bound" "$@"
+  else
+    "$@"
+  fi
+}
+
 # fm_secondmate_liveness_probe <meta> <id> <full|poll>
 #
 # Read-only probe of one registered secondmate's recorded endpoint. Populates:
@@ -190,7 +201,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
         return 0
       fi
     fi
-    if out=$(FM_BLIP_READ=1 "$FM_SM_LIVE_LIB_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh state "$id" < /dev/null 2>/dev/null); then
+    if out=$(FM_BLIP_READ=1 fm_sm_live_read "$mode" "$FM_SM_LIVE_LIB_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh state "$id" < /dev/null 2>/dev/null); then
       remote_rc=0
     else
       remote_rc=$?
@@ -200,6 +211,9 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       return 0
     fi
     if [ "$remote_rc" -ne 0 ]; then
+      if [ "$mode" = poll ] && fm_timed_out "$remote_rc"; then
+        FM_SM_LIVE_STATE=unreadable
+      fi
       FM_SM_LIVE_REASON="remote endpoint probe unreadable on $remote_host"
       return 0
     fi
@@ -256,7 +270,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   backend=$(fm_backend_of_meta "$meta")
   target=$(fm_backend_target_of_meta "$meta")
   [ -n "$target" ] || target="$window"
-  agent_state=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null) || agent_state=unreadable
+  agent_state=$(fm_sm_live_read "$mode" fm_backend_agent_state "$backend" "$target" 2>/dev/null) || agent_state=unreadable
   case "$harness" in
     claude|codex|opencode|pi|pi-signed|grok|kimi|omp) ;;
     *)

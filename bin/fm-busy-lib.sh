@@ -240,7 +240,7 @@ fm_busy_codex_native_turn_state() {  # <backend> <target> <state-dir> <id>
   case "$backend" in
     herdr|rex|tern)
       if command -v fm_backend_busy_state >/dev/null 2>&1; then
-        native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
+        native=$(fm_busy_backend_read fm_backend_busy_state "$backend" "$target") || native=unknown
       fi
       ;;
   esac
@@ -1263,6 +1263,16 @@ fm_busy_launch_prompt_parked() {  # <harness>
   esac
 }
 
+fm_busy_backend_read() {
+  local bound
+  if command -v fm_run_timed_fn >/dev/null 2>&1; then
+    fm_positive_seconds_or bound "${WATCHER_CAPTURE_BOUND:-${PANE_TIMEOUT:-}}" 20
+    fm_run_timed_fn "$bound" "$@" 2>/dev/null
+  else
+    "$@" 2>/dev/null
+  fi
+}
+
 # fm_busy_classify: semantic classification for a task whose endpoint the
 # caller has already established as present. Prints "<verdict> <source>":
 # busy|idle|unknown plus the producing source (see header). Never probes
@@ -1279,7 +1289,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
   # codex alike. Native uncertainty must not fall through to a stale idle
   # record or a harness-specific fallback.
   if [ "$backend" = t3code ] && command -v fm_backend_busy_state >/dev/null 2>&1; then
-    native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
+    native=$(fm_busy_backend_read fm_backend_busy_state "$backend" "$target") || native=unknown
     case "$native" in
       busy|idle|unknown)
         printf '%s t3code-native' "$native"
@@ -1350,7 +1360,10 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
   case "$backend" in
     herdr|rex|tern)
       if command -v fm_backend_busy_state >/dev/null 2>&1; then
-        native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
+        native=$(fm_busy_backend_read fm_backend_busy_state "$backend" "$target") || {
+          printf 'unknown %s-native' "$backend"
+          return 0
+        }
         if [ "$native" = busy ]; then
           printf 'busy %s-native' "$backend"
           return 0
@@ -1378,7 +1391,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
     grok*)
       if [ -z "$tail40" ]; then
         if command -v fm_backend_capture >/dev/null 2>&1; then
-          tail40=$(fm_backend_capture "$backend" "$target" 40 2>/dev/null) || {
+          tail40=$(fm_busy_backend_read fm_backend_capture "$backend" "$target" 40) || {
             printf 'unknown capture-failed'
             return 0
           }
@@ -1397,7 +1410,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
     rovo*)
       if [ -z "$tail40" ]; then
         if command -v fm_backend_capture >/dev/null 2>&1; then
-          tail40=$(fm_backend_capture "$backend" "$target" 40 2>/dev/null) || {
+          tail40=$(fm_busy_backend_read fm_backend_capture "$backend" "$target" 40) || {
             printf 'unknown capture-failed'
             return 0
           }
@@ -1419,7 +1432,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
     agy)
       if [ -z "$tail40" ]; then
         if command -v fm_backend_capture >/dev/null 2>&1; then
-          tail40=$(fm_backend_capture "$backend" "$target" 40 2>/dev/null) || {
+          tail40=$(fm_busy_backend_read fm_backend_capture "$backend" "$target" 40) || {
             printf 'unknown capture-failed'
             return 0
           }

@@ -87,7 +87,7 @@ With none of these sources, the default cross-harness mode exits silently with n
 ### Strict watcher check at the turn boundary
 
 Otherwise the guard calls `fm_watcher_healthy <state-dir> <watch-path> [grace-seconds] [home]` from `bin/fm-wake-lib.sh`.
-It is the same PID-strict identity-matched lock and fresh-beacon check used by `bin/fm-watch-arm.sh`.
+The guard requires an identity-matched live PID and a fresh beacon even when an arm can [attach to a managed hold](watcher-continuity.md#how-an-arm-resolves-a-close).
 Under that check:
 
 - A stale beacon blocks even when a watcher pid is live.
@@ -211,7 +211,9 @@ The Stop-parked primaries therefore keep parking the host beside that record, wh
 
 ### Guard grace and the poll cadence
 
-`bin/fm-watch.sh` touches `state/.last-watcher-beat` at the start of each cycle, again when the next stage begins after the previous stage has returned, at completed-record and scan-completion boundaries in the away decision, page-retry, council-result, and council-candidate scans, again when a pane-staleness record begins after the previous record has returned, and again when that scan returns.
+`bin/fm-watch.sh` touches `state/.last-watcher-beat` at cycle start and between stages.
+It also records progress between records and at scan completion for away decisions, page retries, council results, council candidates, and pane staleness.
+During coalesced signal checks and secondmate wake-stall and liveness scans, it records progress between records so a batch of slow reads does not look like one stalled read.
 A stage or subordinate call that has not returned does not refresh the beacon, so a helper that stays blocked still ages past grace.
 Those extra touches are completed-boundary beats, not a timer and not a larger grace.
 After the scan returns, the beacon can still age through the rest of the cycle and the terminal wait (`event_wait_or_sleep`).
@@ -239,9 +241,8 @@ Once the live holder's beacon is stale past `FM_WATCHER_STALL_BOUND` (default th
 
 A watcher wedged mid-cycle can therefore no longer refuse every replacement indefinitely.
 `bin/fm-watch.sh`'s header owns the exact wording and what happens to a holder still alive after that.
-Below that bound a stale beacon alone does not end an attached arm's watch of a live, identity-matched holder; a changed lock can end it sooner.
-At the bound the arm, whether it attached to the holder or started it, reports a typed stalled-holder failure so its owner's retry can replace the holder; an arm that started it stops it first.
-`fm_watcher_stall_bound` in `bin/fm-wake-lib.sh` owns the shared derivation; `bin/fm-watch-arm.sh`'s header owns the exact attached-arm close behavior.
+`fm_watcher_stall_bound` in `bin/fm-wake-lib.sh` owns the shared derivation.
+The [arm header](../bin/fm-watch-arm.sh) describes how started and attached arms handle a stall or missing beacon.
 
 The auto-arm hook additionally exports its resolved `FM_GUARD_GRACE` when it forks `bin/fm-watch-arm.sh`.
 The arm wrapper and the watcher it may start then judge staleness with the exact same value the hook just judged it with, whether that value came from an operator override or the poll-derived default.
@@ -406,12 +407,12 @@ A claim is open while all of these hold:
 - It is not stuck.
 - It is younger than the Stop hook's registered timeout (`FM_AUTOARM_HOOK_TIMEOUT`, default 28800 seconds), past which the harness no longer delivers its exit 2.
 
-Stuck means the entry and the watcher beacon are both older than the guard grace, which proves the owner hung mid-arm.
+The hook treats a claim as stuck when both the entry and the watcher beacon are older than the guard grace.
 A claim is closed when `state/.context-epoch` exists and is younger than the claim file.
 That is `fm_path_age` of `.context-epoch` less than `fm_path_age` of `.claude-autoarm-epoch`.
 A missing `.context-epoch` does not close the claim.
 `bin/fm-sessionstart-run.sh` writes `.context-epoch` when the completed lock owner opens a `clear` or `compact` context.
-The hook-timeout bound and this close rule hold whatever the beacon says, because the watchdog's managed-hold watcher keeps the beacon fresh indefinitely; without them a hook parked on an arm that never returned kept every later Stop deferring to it.
+The hook timeout and this close rule apply regardless of beacon age because a managed watcher can keep refreshing the beacon after a parked hook stops responding.
 A claim parked on an arm that never returns is retired by the next `clear` or `compact`, or by the next Stop once it is past the hook timeout; ending that orphaned hook process sooner is an optional operator step, and nothing in Firstmate signals it.
 A healthy hours-long foregrounded cycle keeps the beacon beating, and every arming phase with no watcher is bounded in seconds.
 A missing or unusable lock means no session can receive a rewake, so such a claim is never open.

@@ -373,6 +373,304 @@ SH
   pass "a herdr server started by the backend survives a kill of its spawning process group"
 }
 
+test_watcher_liveness_honors_capture_bound() {
+  local dir result
+  dir=$(make_case liveness-bound)
+  fm_write_meta "$dir/state/t1.meta" "window=sess:fm-t1" "backend=tmux"
+  printf 'paused: awaiting upstream release\n' > "$dir/state/t1.status"
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = list-windows ] || exit 1
+: > "$FM_STATE_OVERRIDE/inventory"
+exec sleep 30
+SH
+  chmod +x "$dir/fakebin/tmux"
+  # shellcheck disable=SC2016
+  result=$(fm_run_timed 10 env PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$dir/state" \
+    FM_WATCHER_CAPTURE_TIMEOUT=1 bash -c '. "$1"; wedge_wait_evidence t1' _ "$ROOT/bin/fm-watch.sh") \
+    || fail "a hung inventory must return wait evidence within the poll budget"
+  [ -e "$dir/state/inventory" ] || fail "the declared wait never probed tmux"
+  assert_contains "$result" 'declared wait' "an inventory timeout cannot prove a paused worker dead"
+  pass "a hung inventory preserves the declared wait within the capture bound"
+}
+
+test_failed_agent_probe_stays_unknown() {
+  local dir
+  dir=$(make_case failed-agent-probe)
+  # shellcheck disable=SC2016
+  fm_run_timed 10 env FM_STATE_OVERRIDE="$dir/state" bash -c '
+    . "$1"
+    fm_backend_agent_state() { printf "%s" "$probe_output"; return 1; }
+    for probe_output in dead alive; do
+      result=$(fm_backend_agent_alive tmux sess:fm-t1) || exit 1
+      [ "$result" = unknown ] || exit 2
+      [ "$(watcher_agent_alive sess:fm-t1)" = unknown ] || exit 3
+    done
+  ' _ "$ROOT/bin/fm-watch.sh" || fail "failed agent probes must yield unknown (rc $?)"
+  pass "failed agent probes stay unknown even when they print dead or alive"
+}
+
+test_partial_alive_cannot_authorize_ring() {
+  local dir
+  dir=$(make_case partial-alive)
+  # shellcheck disable=SC2016
+  fm_run_timed 10 env FM_STATE_OVERRIDE="$dir/state" FM_WATCHER_CAPTURE_TIMEOUT=1 bash -c '
+    . "$1"
+    secondmate_busy_class() { SECONDMATE_BUSY_CLASS=idle; }
+    fm_backend_composer_state() { printf empty; }
+    fm_backend_agent_state() { printf alive; }
+    secondmate_idle_ring_safe sess:fm-t1 || exit 1
+    fm_backend_agent_state() { printf alive; sleep 30; }
+    secondmate_idle_ring_safe sess:fm-t1 && exit 2
+    exit 0
+  ' _ "$ROOT/bin/fm-watch.sh" || fail "only a completed alive probe may authorize an idle ring (rc $?)"
+  pass "an alive verdict printed before timeout cannot authorize an idle ring"
+}
+
+test_secondmate_poll_deadlines() {
+  local dir result
+  dir=$(make_case secondmate-bound)
+  fm_write_meta "$dir/state/local.meta" kind=secondmate harness=claude window=sess:fm-local backend=tmux
+  fm_write_meta "$dir/state/peer.meta" kind=secondmate harness=claude window=remote:peer remote_host=fixture
+  cat > "$dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = list-windows ] || exit 1
+[ -e "$FM_STATE_OVERRIDE/.control-local.lock" ] || exit 0
+: > "$FM_STATE_OVERRIDE/rechecked"
+exec sleep 30
+SH
+  cat > "$dir/fakebin/fm-on.sh" <<'SH'
+#!/usr/bin/env bash
+[ "$FM_BLIP_READ" = 1 ] && [ "$3" = state ] || exit 1
+echo dead
+exec sleep 30
+SH
+  chmod +x "$dir/fakebin/tmux" "$dir/fakebin/fm-on.sh"
+  # shellcheck disable=SC2016
+  result=$(fm_run_timed 16 env PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$dir/state" \
+    FM_WATCHER_CAPTURE_TIMEOUT=1 bash -c '
+      . "$1"
+      FM_SM_LIVE_LIB_DIR=$2
+      FM_ROOT=$STATE
+      fm_secondmate_liveness_lock local || exit 1
+      fm_secondmate_liveness_probe "$STATE/local.meta" local poll
+      echo "$FM_SM_LIVE_STATUS/$FM_SM_LIVE_STATE"
+      fm_secondmate_liveness_relaunch "$STATE/local.meta" local 5 && exit 1
+      fm_secondmate_liveness_unlock local
+      echo "$FM_SM_LIVE_STATUS/$FM_SM_LIVE_STATE/$FM_SM_LIVE_KILL"
+      fm_secondmate_liveness_probe "$STATE/peer.meta" peer poll
+      echo "$FM_SM_LIVE_STATUS/$FM_SM_LIVE_STATE/$FM_SM_LIVE_KILL"
+    ' _ "$ROOT/bin/fm-watch.sh" "$dir/fakebin") || fail "secondmate poll or locked recheck exceeded its budget"
+  [ "$result" = "relaunchable/missing
+deferred/unreadable/0
+skipped/unreadable/0" ] || fail "secondmate recovery trusted an incomplete probe: $result"
+  [ -f "$dir/state/rechecked" ] && [ ! -e "$dir/state/.secondmate-relaunch-local" ] \
+    || fail "a hung locked recheck must defer before recording an attempt"
+  pass "local rechecks and remote polls time out without authorizing recovery"
+}
+
+test_signal_batch_progress() {
+  local dir task
+  dir=$(make_case signal-progress)
+  mkdir -p "$dir/config"
+  : > "$dir/config/turnend-churn-absorb"
+  for task in a b; do
+    fm_write_meta "$dir/state/$task.meta" "window=sess:fm-$task" kind=ship harness=claude
+    : > "$dir/state/$task.turn-ended"
+  done
+  cat > "$dir/fakebin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+beat="$FM_STATE_OVERRIDE/.last-watcher-beat"
+if [ "$1" = b ] && [ ! -f "$beat" ]; then : > "$FM_STATE_OVERRIDE/missed-beat"; fi
+rm -f "$beat"
+echo "state: $FM_TEST_VERDICT · source: pane · fixture"
+SH
+  # shellcheck disable=SC2016
+  fm_run_timed 20 env FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" bash -c '
+      . "$1"
+      export FM_TEST_VERDICT=working
+      signal_crew_provably_working "$STATE"/*.turn-ended || exit 1
+      export FM_TEST_VERDICT=unknown
+      for task in a b; do
+        printf "%032d" 0 > "$STATE/.hash-$(window_key "sess:fm-$task")"
+      done
+      fm_backend_capture() {
+        [ -f "$STATE/.last-watcher-beat" ] || return 1
+        rm -f "$STATE/.last-watcher-beat"
+        printf changed
+      }
+      signal_turnend_panes_churned "$STATE"/*.turn-ended
+    ' _ "$ROOT/bin/fm-watch.sh" || fail "coalesced reads must renew the beacon between crew verdicts and pane captures"
+  [ ! -e "$dir/state/missed-beat" ] || fail "the second crew read began without a progress beat"
+  pass "completed signal records refresh the beacon before the next read"
+}
+
+test_busy_reads_honor_caller_bounds() {
+  local dir result
+  dir=$(make_case native-bound)
+  # shellcheck disable=SC2016
+  result=$(fm_run_timed 18 env FM_STATE_OVERRIDE="$dir/state" FM_WATCHER_CAPTURE_TIMEOUT=01 bash -c '
+    . "$1"
+    fm_backend_busy_state() {
+      printf busy
+      [ "$2" = fast ] || sleep 30
+    }
+    PANE_TIMEOUT=30
+    fm_busy_classify herdr fast claude t1 "$STATE"
+    echo
+    fm_busy_classify herdr slow codex t1 "$STATE"
+    echo
+    fm_busy_classify t3code slow claude t1 "$STATE"
+    echo
+    unset WATCHER_CAPTURE_BOUND
+    PANE_TIMEOUT=01
+    fm_busy_classify herdr slow claude t1 "$STATE" "captured pane"
+  ' _ "$ROOT/bin/fm-watch.sh") || fail "native busy reads exceeded their caller deadlines"
+  [ "$result" = "busy herdr-native
+unknown codex-unverified
+unknown t3code-native
+unknown herdr-native" ] || fail "native busy classification trusted a partial verdict or lost a complete one: $result"
+  pass "watcher and crew deadlines discard partial native busy verdicts"
+}
+
+test_supervision_deadlines_require_positive_seconds() {
+  local dir result
+  dir=$(make_case positive-bounds)
+  # shellcheck disable=SC2016
+  result=$(FM_STATE_OVERRIDE="$dir/state" FM_WATCHER_CAPTURE_TIMEOUT=00 FM_CREW_STATE_READ_TIMEOUT=000 bash -c '
+    . "$1"
+    echo "$WATCHER_CAPTURE_BOUND"
+    fm_run_timed() { echo "$1"; }
+    fm_run_timed_fn() { echo "$1"; }
+    crew_state_line t1
+    crew_state_line t1 00
+    crew_state_line t1 08
+    WATCHER_CAPTURE_BOUND=00 fm_busy_backend_read fm_backend_capture tmux pane 40
+    WATCHER_CAPTURE_BOUND= PANE_TIMEOUT=03 fm_busy_backend_read fm_backend_busy_state herdr pane
+  ' _ "$ROOT/bin/fm-watch.sh") || fail "could not resolve supervision deadlines"
+  [ "$result" = "20
+30
+30
+8
+20
+3" ] || fail "zero must restore the configured defaults and padded seconds must be decimal: $result"
+  pass "all-zero deadlines use supervision defaults and padded positives remain decimal"
+}
+
+test_watcher_capture_alarm_ownership() {
+  local dir result
+  dir=$(make_case capture-alarm)
+  # shellcheck disable=SC2016
+  result=$(fm_run_timed 16 env FM_STATE_OVERRIDE="$dir/state" FM_WATCHER_CAPTURE_TIMEOUT=2 bash -c '
+    . "$1"
+    fm_backend_capture() {
+      if [ "$2" = early ]; then
+        sleep 0.2
+        kill -ALRM "$$"
+        sleep 0.2
+        printf complete
+      else
+        sleep 0.5
+        ln -s "$STATE/absent/mark" "$FM_CAPTURE_OUTPUT.bound" || return 1
+        printf partial
+        kill -STOP "$$"
+        sleep 4
+        : > "$STATE/late"
+      fi
+    }
+    watcher_capture tmux early 40 || exit 1
+    printf "%s " "$WATCHER_CAPTURE"
+    ( sleep 6; kill -CONT "$$" ) &
+    resume=$!
+    watcher_capture tmux hung 40
+    printf "%s:%s" "$?" "$WATCHER_CAPTURE"
+    wait "$resume"
+  ' _ "$ROOT/bin/fm-watch.sh") || fail "a foreign alarm interrupted capture or the deadline was lost"
+  [ ! -e "$dir/state/late" ] || fail "the capture kept running past its deadline while the watcher was suspended"
+  [ "$result" = "complete 124:" ] || fail "expected a complete read then timeout without partial output, got $result"
+  pass "a foreign alarm preserves the read and an unwritable marker cannot suppress timeout"
+}
+
+test_watcher_capture_honors_its_bound() {
+  local dir state fb rc start elapsed
+  dir=$(make_case capture-bound)
+  state="$dir/state"
+  fb="$dir/hangbin"
+  mkdir -p "$fb"
+  cat > "$fb/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  capture-pane) exec sleep 600 ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$fb/tmux"
+  start=$(date +%s)
+  # shellcheck disable=SC2016 # expanded by the child shell
+  fm_run_timed 25 env PATH="$fb:$PATH" FM_STATE_OVERRIDE="$state" \
+    FM_WATCHER_CAPTURE_TIMEOUT=2 bash -c '
+      . "$1"
+      if watcher_capture tmux sess:fm-t1 40 fm-t1; then rc=0; else rc=$?; fi
+      printf "%s\n" "$rc" > "$2"
+      [ -z "$WATCHER_CAPTURE" ] || printf "%s" "$WATCHER_CAPTURE" > "$3"
+    ' _ "$ROOT/bin/fm-watch.sh" "$dir/capture.rc" "$dir/capture.out" >/dev/null 2>&1
+  elapsed=$(( $(date +%s) - start ))
+  [ -f "$dir/capture.rc" ] \
+    || fail "a hung pane capture never returned to the watcher (waited ${elapsed}s)"
+  rc=$(cat "$dir/capture.rc")
+  [ "$elapsed" -le 10 ] \
+    || fail "a hung pane capture took ${elapsed}s with a 2s bound (rc $rc)"
+  [ "$rc" = 124 ] \
+    || fail "a pane capture stopped at its bound must report 124, got $rc"
+  [ ! -s "$dir/capture.out" ] \
+    || fail "a pane capture stopped at its bound must leave no capture"
+  # The same bound from inside a subshell: the deadline signal must reach the
+  # shell running that wait, never the parent shell that spawned it.
+  start=$(date +%s)
+  # shellcheck disable=SC2016 # expanded by the child shell
+  fm_run_timed 25 env PATH="$fb:$PATH" FM_STATE_OVERRIDE="$state" \
+    FM_WATCHER_CAPTURE_TIMEOUT=2 bash -c '
+      . "$1"
+      ( if watcher_capture tmux sess:fm-t1 40 fm-t1; then rc=0; else rc=$?; fi
+        printf "%s\n" "$rc" > "$2" )
+      : > "$3"
+    ' _ "$ROOT/bin/fm-watch.sh" "$dir/capture-sub.rc" "$dir/capture-sub.done" >/dev/null 2>&1
+  elapsed=$(( $(date +%s) - start ))
+  [ -f "$dir/capture-sub.done" ] \
+    || fail "a hung pane capture in a subshell never returned (waited ${elapsed}s)"
+  [ "$elapsed" -le 10 ] \
+    || fail "a hung pane capture in a subshell took ${elapsed}s with a 2s bound"
+  [ "$(cat "$dir/capture-sub.rc")" = 124 ] \
+    || fail "a pane capture in a subshell stopped at its bound must report 124, got $(cat "$dir/capture-sub.rc")"
+  pass "a hung watcher pane capture returns 124 with no capture inside its bound"
+}
+
+test_crew_state_read_honors_its_default_bound() {
+  local dir stub start elapsed
+  dir=$(make_case crew-read-bound)
+  stub="$dir/hung-crew-state.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "state: working | source: pane"' 'exec sleep 600' > "$stub"
+  chmod +x "$stub"
+  start=$(date +%s)
+  # shellcheck disable=SC2016 # expanded by the child shell
+  fm_run_timed 25 env FM_CREW_STATE_BIN="$stub" FM_CREW_STATE_READ_TIMEOUT=2 \
+    bash -c '
+      . "$1"
+      line=$(crew_state_line fixture-task)
+      printf "%s" "$line" > "$2"
+      : > "$3"
+    ' _ "$ROOT/bin/fm-classify-lib.sh" "$dir/crew.line" "$dir/crew.done" >/dev/null 2>&1
+  elapsed=$(( $(date +%s) - start ))
+  [ -f "$dir/crew.done" ] \
+    || fail "a hung crew-state read never returned to its caller (waited ${elapsed}s)"
+  [ "$elapsed" -le 10 ] \
+    || fail "a hung crew-state read took ${elapsed}s with a 2s bound"
+  [ ! -s "$dir/crew.line" ] \
+    || fail "a crew-state read stopped at its bound must read as no verdict, got: $(cat "$dir/crew.line")"
+  pass "a hung crew-state read returns no verdict inside its default bound"
+}
+
 # FM_SUPERVISION_BOUNDS_ONLY=<test function> runs that one case, so each can be
 # shown failing on its own against an older revision.
 if [ -n "${FM_SUPERVISION_BOUNDS_ONLY:-}" ]; then
@@ -380,6 +678,16 @@ if [ -n "${FM_SUPERVISION_BOUNDS_ONLY:-}" ]; then
   exit $?
 fi
 
+test_watcher_liveness_honors_capture_bound
+test_failed_agent_probe_stays_unknown
+test_partial_alive_cannot_authorize_ring
+test_secondmate_poll_deadlines
+test_signal_batch_progress
+test_busy_reads_honor_caller_bounds
+test_supervision_deadlines_require_positive_seconds
+test_watcher_capture_alarm_ownership
+test_watcher_capture_honors_its_bound
+test_crew_state_read_honors_its_default_bound
 test_hung_doorbell_returns_delivered_and_frees_the_lock
 test_recovery_send_bound_records_unknown_never_failed
 test_watcher_diagnostic_records_stay_complete_during_updates

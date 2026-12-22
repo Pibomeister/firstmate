@@ -1553,7 +1553,7 @@ test_take_over_owns_a_fresh_cycle_and_keeps_queued_work_surfacing() {
   SEED_PID=$(cat "$state/.watch.lock/pid")
   # Keep the owner from delivering this already-handled fixture wake before
   # main acknowledges it. That delivery would close the cycle before takeover.
-  kill -STOP "$SEED_PID" || fail "fixture: could not pause the owned watcher"
+  freeze_watcher_outside_queue_locks "$state" "$SEED_PID"
   append_wake "$state" signal take-over "signal: fixture handled by main"
   status=0
   ack_wakes "$state" >/dev/null || status=$?
@@ -1668,7 +1668,7 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
   watcher=$(cat "$state/.watch.lock/pid")
   # Retire the fixture wake before the owner can deliver it and close the
   # cycle whose event wait this case must interrupt.
-  kill -STOP "$watcher" || fail "fixture: could not pause the owned watcher"
+  freeze_watcher_outside_queue_locks "$state" "$watcher"
   append_wake "$state" signal take-over "signal: fixture handled by main"
   status=0
   ack_wakes "$state" >/dev/null || status=$?
@@ -1721,6 +1721,22 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
   pass "watch-arm: --take-over of a watcher inside its herdr event wait confirms the stop and resurfaces nothing"
 }
 
+freeze_watcher_outside_queue_locks() {
+  local state=$1 watcher=$2 i
+  i=0
+  while :; do
+    kill -STOP "$watcher" 2>/dev/null || fail "fixture: could not freeze watcher"
+    if [ ! -e "$state/.wake-queue.lock" ] && [ ! -L "$state/.wake-queue.lock" ] \
+      && [ ! -e "$state/.watcher-down.lock" ] && [ ! -L "$state/.watcher-down.lock" ]; then
+      break
+    fi
+    kill -CONT "$watcher" 2>/dev/null || true
+    [ "$i" -lt 100 ] || fail "fixture: watcher kept its queue locks held"
+    sleep 0.05
+    i=$((i + 1))
+  done
+}
+
 # Pause just after handover releases its snapshot locks, then fail the old
 # watcher's secondmate tick write so it exits through cleanup before TERM lands.
 # The ledger and recovery wake are public output contracts, not source probes.
@@ -1743,18 +1759,7 @@ test_take_over_preserves_downtime_from_watcher_self_exit() {
   # row is queued and handled. A running watcher whose poll reaches the row
   # before the acknowledgement correctly resurfaces it and ends the cycle, so
   # whether this fixture survived depended on the watcher's poll phase.
-  i=0
-  while :; do
-    kill -STOP "$watcher" 2>/dev/null || fail "fixture: could not freeze the owner's watcher"
-    if [ ! -e "$state/.wake-queue.lock" ] && [ ! -L "$state/.wake-queue.lock" ] \
-      && [ ! -e "$state/.watcher-down.lock" ] && [ ! -L "$state/.watcher-down.lock" ]; then
-      break
-    fi
-    kill -CONT "$watcher" 2>/dev/null || true
-    [ "$i" -lt 100 ] || fail "fixture: the owner's watcher kept its queue locks held"
-    sleep 0.05
-    i=$((i + 1))
-  done
+  freeze_watcher_outside_queue_locks "$state" "$watcher"
   append_wake "$state" signal take-over "signal: fixture handled by main"
   ack_wakes "$state" >/dev/null || { kill -CONT "$watcher" 2>/dev/null; fail "fixture: could not acknowledge wake"; }
   kill -CONT "$watcher" 2>/dev/null || true
@@ -1763,8 +1768,9 @@ test_take_over_preserves_downtime_from_watcher_self_exit() {
   # Only the taking arm gets this shim. Release the real queue lock before
   # exposing the barrier: the self-exiting watcher needs it for cleanup.
   mkdir -p "$dir/barrier-bin"
-  printf '#!/usr/bin/env bash\n"%s" "$@"\n' "$real_rm" > "$dir/barrier-bin/rm"
-  printf 'if [ "$*" = "-f %s/.wake-queue.lock" ]; then\n' "$state" >> "$dir/barrier-bin/rm"
+  printf '#!/usr/bin/env bash\n"%s" "$@" || exit $?\n' "$real_rm" > "$dir/barrier-bin/rm"
+  # shellcheck disable=SC2016
+  printf 'if [ "${!#}" = "%s/.wake-queue.lock" ]; then\n' "$state" >> "$dir/barrier-bin/rm"
   printf '  touch "%s/snapshot-read"\n  for ((i=0; i<700; i++)); do\n    [ -e "%s/release" ] && break\n    sleep 0.05\n  done\nfi\n' "$dir" "$dir" >> "$dir/barrier-bin/rm"
   chmod +x "$dir/barrier-bin/rm"
   PATH="$dir/barrier-bin:$fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
@@ -2626,12 +2632,13 @@ test_detach_hold_refuses_away_mode_and_reports_failure() {
 # end. It must report main's queued rows itself, or the primary idles with the
 # queue full and the beacon fresh (the 2026-11-11/12 stall).
 
-# Start a real managed-hold watcher as the singleton holder, as the watchdog does.
-start_managed_seed_watcher() {  # <state> <fakebin> <watch-out>
-  local state=$1 fakebin=$2 out=$3 i
+start_holding_seed_watcher() {
+  local state=$1 fakebin=$2 out=$3 mode=${4:-managed} i
+  local managed=1 grok=0
+  if [ "$mode" = grok ]; then managed=0; grok=1; fi
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 \
-    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WATCH_MANAGED_HOLD=1 \
-    "$WATCH" --managed-hold > "$out" &
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WATCH_MANAGED_HOLD="$managed" FM_WATCH_GROK_HOLD="$grok" \
+    "$WATCH" "--$mode-hold" > "$out" &
   SEED_PID=$!
   i=0
   while [ "$i" -lt 60 ]; do
@@ -2641,7 +2648,7 @@ start_managed_seed_watcher() {  # <state> <fakebin> <watch-out>
     i=$((i + 1))
   done
   [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$SEED_PID" ] \
-    || fail "managed-hold seed watcher did not take the lock"
+    || fail "$mode-hold seed watcher did not take the lock"
 }
 
 queue_main_wake() {  # <state> <key> <payload>
@@ -2672,6 +2679,49 @@ stop_seed() {
   wait_for_exit "$SEED_PID" 50 >/dev/null 2>&1 || true
 }
 
+test_stale_attachment_requires_managed_hold_and_recent_beacon() {
+  local dir state variant status output
+  for variant in grok ancient missing; do
+    dir=$(make_case "stale-refusal-$variant")
+    state="$dir/state"
+    if [ "$variant" = grok ]; then
+      start_holding_seed_watcher "$state" "$dir/fakebin" "$dir/watch.out" grok
+      start_attached_arm_env "$state" "$dir/fakebin" "$dir/follow.out" \
+        FM_WATCH_GROK_CONTINUITY=1 FM_GUARD_GRACE=300 FM_WATCHER_STALL_BOUND=900
+    else
+      start_holding_seed_watcher "$state" "$dir/fakebin" "$dir/watch.out"
+    fi
+    freeze_watcher_outside_queue_locks "$state" "$SEED_PID"
+    case "$variant" in
+      grok) fm_touch_epoch "$(( $(date +%s) - 400 ))" "$state/.last-watcher-beat"
+            sleep 1
+            queue_main_wake "$state" grok-stale 'check: pending Grok wake' ;;
+      ancient) fm_touch_epoch "$(( $(date +%s) - 950 ))" "$state/.last-watcher-beat" ;;
+      missing) rm -f "$state/.last-watcher-beat" ;;
+    esac
+    PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_WATCH_GROK_CONTINUITY=1 \
+      FM_ARM_CONFIRM_TIMEOUT=2 FM_ARM_SUCCESSOR_CONFIRM_TIMEOUT=2 \
+      FM_GUARD_GRACE=300 FM_WATCHER_STALL_BOUND=900 "$WATCH_ARM" > "$dir/new.out" &
+    wait_for_exit "$!" 80
+    status=$?
+    output=$(cat "$dir/new.out")
+    if [ "$variant" = grok ]; then
+      output="$output $(cat "$dir/follow.out")"
+      touch "$state/.last-watcher-beat"
+      wait_for_exit "$ARM_PID" 50 || output="$output fresh-report-failed"
+    fi
+    kill -CONT "$SEED_PID"
+    stop_seed
+    [ "$status" -ne 0 ] && [ "$status" -ne 124 ] || fail "a fresh arm must refuse $variant: $output"
+    ! grep -q 'watcher: attached' "$dir/new.out" || fail "false attachment for $variant: $output"
+    if [ "$variant" = grok ]; then
+      case "$output" in *rearm-resurface*|*fresh-report-failed*) fail "Grok must wait for a fresh beacon: $output" ;; esac
+      assert_contains "$(cat "$dir/follow.out")" 'check: rearm-resurface' "fresh Grok must report the queued wake"
+    fi
+  done
+  pass "stale attachment excludes Grok and young locks with missing or stalled beacons"
+}
+
 test_attached_arm_reports_queued_wake_under_managed_hold() {
   local dir state fakebin out armout status
   dir=$(make_case managed-hold-queued)
@@ -2679,7 +2729,7 @@ test_attached_arm_reports_queued_wake_under_managed_hold() {
   fakebin="$dir/fakebin"
   out="$dir/watch.out"
   armout="$dir/arm.out"
-  start_managed_seed_watcher "$state" "$fakebin" "$out"
+  start_holding_seed_watcher "$state" "$fakebin" "$out"
   queue_main_wake "$state" fixture-queued 'check: fixture queued wake'
   start_attached_arm_env "$state" "$fakebin" "$armout" FM_WATCH_MANAGED_HOLD=
   # One attach poll is 0.1s; allow 5s for a loaded host.
@@ -2704,7 +2754,7 @@ test_attached_arm_keeps_following_managed_hold_when_not_reportable() {
     fakebin="$dir/fakebin"
     out="$dir/watch.out"
     armout="$dir/arm.out"
-    start_managed_seed_watcher "$state" "$fakebin" "$out"
+    start_holding_seed_watcher "$state" "$fakebin" "$out"
     [ "$variant" = empty ] || queue_main_wake "$state" "fixture-$variant" 'check: fixture queued wake'
     if [ "$variant" = managed ]; then
       start_attached_arm_env "$state" "$fakebin" "$armout" FM_WATCH_MANAGED_HOLD=1
@@ -2731,7 +2781,7 @@ test_handling_successor_reports_only_newer_rows_under_managed_hold() {
   fakebin="$dir/fakebin"
   out="$dir/watch.out"
   armout="$dir/arm.out"
-  start_managed_seed_watcher "$state" "$fakebin" "$out"
+  start_holding_seed_watcher "$state" "$fakebin" "$out"
   queue_main_wake "$state" fixture-delivered 'check: fixture delivered wake'
   start_attached_arm_env "$state" "$fakebin" "$armout" FM_WATCH_MANAGED_HOLD= FM_WATCH_PREDECESSOR_ARM_PID=999999
   sleep 3
@@ -2754,7 +2804,7 @@ test_attached_arm_reports_unsequenced_row_under_managed_hold() {
   fakebin="$dir/fakebin"
   out="$dir/watch.out"
   armout="$dir/arm.out"
-  start_managed_seed_watcher "$state" "$fakebin" "$out"
+  start_holding_seed_watcher "$state" "$fakebin" "$out"
   # A truncated row has no sequence; only a main drain retires it, so an
   # ordinary arm must still wake main for it.
   printf 'truncated-row\n' >> "$state/.wake-queue"
@@ -2766,6 +2816,114 @@ test_attached_arm_reports_unsequenced_row_under_managed_hold() {
     || fail "attached arm did not report the unsequenced row: $(cat "$armout")"
   stop_seed
   pass "watch-arm: an arm attached to a managed-hold holder reports a queue holding only an unsequenced row"
+}
+
+# The stale-beacon window between the guard grace and the stall bound (300s to
+# 900s at the defaults) must not blind an attached arm: the holder is alive in
+# a slow cycle, so no re-arm evicts it there, and queued main work still has to
+# rewake the primary through the attached arm itself.
+test_attached_arm_reports_queued_wake_under_managed_hold_with_stale_beacon() {
+  local dir state fakebin out armout status i exited_frozen armout_frozen
+  dir=$(make_case managed-hold-stale-beacon)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  armout="$dir/arm.out"
+  start_holding_seed_watcher "$state" "$fakebin" "$out"
+  start_attached_arm_env "$state" "$fakebin" "$armout" \
+    FM_WATCH_MANAGED_HOLD= FM_GUARD_GRACE=4 FM_WATCHER_STALL_BOUND=600
+  freeze_watcher_outside_queue_locks "$state" "$SEED_PID"
+  i=0
+  while [ "$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_path_age "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.last-watcher-beat")" -lt 10 ] \
+    && [ "$i" -lt 300 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  queue_main_wake "$state" fixture-stale-beacon 'check: fixture stale-beacon wake'
+  # One attach poll is 0.1s; 5s is ample for the resurface on a loaded host.
+  # Observe while frozen, but resume before asserting so a failure never
+  # strands a stopped watcher.
+  i=0
+  exited_frozen=0
+  while [ "$i" -lt 50 ]; do
+    is_live_non_zombie "$ARM_PID" || { exited_frozen=1; break; }
+    sleep 0.1
+    i=$((i + 1))
+  done
+  armout_frozen=$(cat "$armout")
+  kill -CONT "$SEED_PID"
+  if is_live_non_zombie "$ARM_PID"; then
+    kill -TERM "$ARM_PID" 2>/dev/null || true
+  fi
+  wait_for_exit "$ARM_PID" 50 >/dev/null 2>&1
+  status=$?
+  [ "$exited_frozen" = 1 ] \
+    || fail "an arm attached to a managed-hold holder stayed blind while its beacon was stale past the grace: $armout_frozen"
+  case "$armout_frozen" in *'check: rearm-resurface'*) ;; *)
+    fail "the stale-beacon attached arm did not report the queued work: $armout_frozen" ;;
+  esac
+  expect_code 0 "$status" "a stale-beacon resurface must exit 0: $armout_frozen"
+  is_live_non_zombie "$SEED_PID" \
+    || fail "reporting queued work must leave the managed-hold watcher running"
+  grep -q 'reason=attached-delivered-wake' "$state/.watch-cycle-exits.log" \
+    || fail "the stale-beacon report was not classified in the lifecycle ledger"
+  stop_seed
+  pass "watch-arm: an arm attached to a managed-hold holder reports queued work while the beacon is stale past the grace"
+}
+
+# A Stop hook that fires inside that same window starts a fresh arm while the
+# managed-hold holder is already stale: it must attach to the live holder and
+# report the queued work, not spawn a child the holder's lock refuses.
+test_fresh_arm_attaches_to_managed_hold_holder_with_stale_beacon() {
+  local dir state fakebin out armout status i exited_frozen armout_frozen
+  dir=$(make_case managed-hold-fresh-stale)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  armout="$dir/arm.out"
+  start_holding_seed_watcher "$state" "$fakebin" "$out"
+  freeze_watcher_outside_queue_locks "$state" "$SEED_PID"
+  i=0
+  while [ "$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_path_age "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.last-watcher-beat")" -lt 10 ] \
+    && [ "$i" -lt 300 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  queue_main_wake "$state" fixture-fresh-stale 'check: fixture fresh-arm wake'
+  env FM_WATCH_MANAGED_HOLD= PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    FM_ARM_ATTACH_POLL=0.1 FM_ARM_CONFIRM_TIMEOUT=5 FM_GUARD_GRACE=4 \
+    FM_WATCHER_STALL_BOUND=600 "$WATCH_ARM" > "$armout" &
+  ARM_PID=$!
+  i=0
+  exited_frozen=0
+  while [ "$i" -lt 80 ]; do
+    is_live_non_zombie "$ARM_PID" || { exited_frozen=1; break; }
+    sleep 0.1
+    i=$((i + 1))
+  done
+  armout_frozen=$(cat "$armout")
+  kill -CONT "$SEED_PID"
+  if is_live_non_zombie "$ARM_PID"; then
+    kill -TERM "$ARM_PID" 2>/dev/null || true
+  fi
+  wait_for_exit "$ARM_PID" 50 >/dev/null 2>&1
+  status=$?
+  [ "$exited_frozen" = 1 ] \
+    || fail "a fresh arm did not settle against the stale managed-hold holder: $armout_frozen"
+  case "$armout_frozen" in *"watcher: attached pid=$SEED_PID"*) ;; *)
+    fail "a fresh arm did not attach to the stale managed-hold holder: $armout_frozen" ;;
+  esac
+  case "$armout_frozen" in *'check: rearm-resurface'*) ;; *)
+    fail "a fresh arm did not report the queued work behind the stale holder: $armout_frozen" ;;
+  esac
+  case "$armout_frozen" in *'watcher: FAILED'*)
+    fail "a fresh arm failed against the stale managed-hold holder: $armout_frozen" ;;
+  esac
+  expect_code 0 "$status" "a fresh-arm stale-beacon resurface must exit 0: $armout_frozen"
+  is_live_non_zombie "$SEED_PID" \
+    || fail "the fresh arm must leave the managed-hold watcher running"
+  stop_seed
+  pass "watch-arm: a fresh arm attaches to a managed-hold holder with a stale beacon and reports queued work"
 }
 
 # A live watcher whose lock carries a 1-byte empty pid-identity (the transient
@@ -3225,7 +3383,10 @@ test_arm_preserves_identity_published_during_recovery
 
 test_arm_replaces_live_watcher_with_empty_identity
 test_arm_refuses_unrelated_pid_with_empty_identity
+test_stale_attachment_requires_managed_hold_and_recent_beacon
 test_attached_arm_reports_queued_wake_under_managed_hold
+test_attached_arm_reports_queued_wake_under_managed_hold_with_stale_beacon
+test_fresh_arm_attaches_to_managed_hold_holder_with_stale_beacon
 test_attached_arm_reports_unsequenced_row_under_managed_hold
 test_attached_arm_keeps_following_managed_hold_when_not_reportable
 test_handling_successor_reports_only_newer_rows_under_managed_hold

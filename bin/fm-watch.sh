@@ -578,12 +578,6 @@ CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}     # seconds allowed per *.check.sh
 # no idle due exceeds the interval. Cheap liveness (the watcher beat) and
 # event delivery keep the poll period. The collection scheduling sections below
 # own how the load policy modifies each cadence.
-watch_secs_or() {  # <output-variable> <value> <default>: a whole positive count, else the default
-  case "$2" in
-    ''|*[!0-9]*) printf -v "$1" '%s' "$3" ;;
-    *) if [ $((10#$2)) -gt 0 ]; then printf -v "$1" '%s' $((10#$2)); else printf -v "$1" '%s' "$3"; fi ;;
-  esac
-}
 watch_jitter_or() {  # <output-variable> <value> <default> <interval>: 0..interval-1
   case "$2" in
     ''|*[!0-9]*) printf -v "$1" '%s' "$3" ;;
@@ -594,9 +588,9 @@ watch_jitter_or() {  # <output-variable> <value> <default> <interval>: 0..interv
 watch_idle_due() {  # <output-variable> <from-epoch> <interval> <jitter>
   printf -v "$1" '%s' $(($2 + $3 - RANDOM % ($4 + 1)))
 }
-watch_secs_or HOME_SUMMARY_INTERVAL "${FM_HOME_SUMMARY_INTERVAL:-}" 300
+fm_positive_seconds_or HOME_SUMMARY_INTERVAL "${FM_HOME_SUMMARY_INTERVAL:-}" 300
 watch_jitter_or HOME_SUMMARY_JITTER "${FM_HOME_SUMMARY_JITTER:-}" 60 "$HOME_SUMMARY_INTERVAL"
-watch_secs_or HEARTBEAT_LEDGER_IDLE "${FM_HEARTBEAT_LEDGER_IDLE_SECS:-}" 300
+fm_positive_seconds_or HEARTBEAT_LEDGER_IDLE "${FM_HEARTBEAT_LEDGER_IDLE_SECS:-}" 300
 watch_jitter_or HEARTBEAT_LEDGER_JITTER "${FM_HEARTBEAT_LEDGER_JITTER:-}" 120 "$HEARTBEAT_LEDGER_IDLE"
 case "${FM_HEARTBEAT_LEDGER_MIN_GAP_SECS:-}" in
   ''|*[!0-9]*) HEARTBEAT_LEDGER_MIN_GAP=120 ;;
@@ -669,6 +663,13 @@ case "$WATCH_LOCK_WAIT" in ''|*[!0-9]*|0) WATCH_LOCK_WAIT=10 ;; esac
 # for the cycle.
 WATCH_HELPER_BUDGET=${FM_WATCH_HELPER_BUDGET:-}
 case "$WATCH_HELPER_BUDGET" in ''|*[!0-9]*|0) WATCH_HELPER_BUDGET=120 ;; esac
+# Hard bound on one pane capture (watcher_capture) and on the direct backend
+# state probes beside it, matching the watchdog's 20s backend-call bound: a
+# backend CLI that stops answering costs the poll at most this long per read
+# instead of holding the cycle - and the liveness beacon - open until the
+# holder reads as stalled. A read stopped at the bound reports 124 and leaves
+# no capture, which every capture caller already treats as an unread pane.
+fm_positive_seconds_or WATCHER_CAPTURE_BOUND "${FM_WATCHER_CAPTURE_TIMEOUT:-}" 20
 HUNG_LADDER_SAMPLE_SECS=${FM_HUNG_LADDER_SAMPLE_SECS:-}
 case "$HUNG_LADDER_SAMPLE_SECS" in ''|*[!0-9]*|0) HUNG_LADDER_SAMPLE_SECS=60 ;; esac
 FLEET_LEDGER_HEARTBEAT_SECS=${FM_FLEET_LEDGER_HEARTBEAT_SECS:-}
@@ -989,6 +990,12 @@ window_backend_into() {  # <out-var> <window>
   printf -v "$1" '%s' "${__wb_value:-tmux}"
 }
 
+watcher_agent_alive() {
+  local verdict
+  verdict=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_alive "$(window_backend "$1")" "$1" 2>/dev/null) || verdict=unknown
+  printf '%s' "$verdict"
+}
+
 window_harness() {
   local __wh_harness
   window_harness_into __wh_harness "$1"
@@ -1232,7 +1239,9 @@ inbox_steer_check() {  # <window> <task>
       ;;
   esac
   window_backend_into backend "$w"
-  agent_state=$(fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)
+  # shellcheck source=bin/fm-timeout-lib.sh
+  command -v fm_run_timed_fn >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  agent_state=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_state "$backend" "$w" 2>/dev/null) || agent_state=unknown
   case "$agent_state" in
     dead|missing)
       if [ "$verb" = retry ]; then
@@ -1467,6 +1476,7 @@ signal_turnend_panes_churned() {  # <file> ...
     [ "${snapshot_kinds[$task_index]}" != secondmate ] || return 1
   done
   for ((i = 0; i < ${#signal_tasks[@]}; i++)); do
+    watch_record_progress_beat
     task=${signal_tasks[$i]}
     crew_is_provably_working "$task" && continue
     task_index=${signal_indexes[$i]}
@@ -1481,6 +1491,7 @@ signal_turnend_panes_churned() {  # <file> ...
   fi
   absorb_secs=$((10#$TURNEND_CHURN_ABSORB_SECS))
   for task_index in "${churn_indexes[@]}"; do
+    watch_record_progress_beat
     w=${snapshot_windows[$task_index]}
     key=${snapshot_keys[$task_index]}
     backend=${snapshot_backends[$task_index]}
@@ -1633,9 +1644,11 @@ secondmate_idle_ring_safe() {  # <window>
   secondmate_busy_class "$w"
   [ "$SECONDMATE_BUSY_CLASS" = idle ] || return 1
   window_backend_into backend "$w"
-  agent_state=$(fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)
+  # shellcheck source=bin/fm-timeout-lib.sh
+  command -v fm_run_timed_fn >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  agent_state=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_state "$backend" "$w" 2>/dev/null) || agent_state=unknown
   [ "$agent_state" = alive ] || return 1
-  cstate=$(fm_backend_composer_state "$backend" "$w" "$(window_label "$w")" 2>/dev/null) || cstate=unknown
+  cstate=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_composer_state "$backend" "$w" "$(window_label "$w")" 2>/dev/null) || cstate=unknown
   [ "$cstate" != pending ] || return 1
   return 0
 }
@@ -1859,6 +1872,7 @@ secondmate_wake_stall_tick() {
     task=${meta##*/}
     task=${task%.meta}
     case "$task" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    watch_record_progress_beat
     droid=0
     if [ "$(fm_meta_get "$meta" harness)" = droid ]; then
       droid=1
@@ -1976,6 +1990,7 @@ secondmate_liveness_tick() {
     id=${meta##*/}
     id=${id%.meta}
     case "$id" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    watch_record_progress_beat
     fm_secondmate_liveness_lock "$id" || continue
     fm_secondmate_liveness_probe "$meta" "$id" poll
     bound_marker="$STATE/.secondmate-relaunch-bound-$id"
@@ -2546,7 +2561,7 @@ wedge_wait_evidence() {  # <task> -> one wait_record on stdout
     win=$(sed -n 's/^window=//p' "$STATE/$task.meta" 2>/dev/null | tail -1)
     agent_alive=unknown
     if [ -n "$win" ]; then
-      agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+      agent_alive=$(watcher_agent_alive "$win")
     fi
     if [ "$agent_alive" != dead ]; then
       wait_record 'declared wait' 'awaiting external' \
@@ -3002,7 +3017,9 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
   window_key_into key "$win"
   marker="$STATE/.dead-reported-$key"
   expected_gen=$(fm_meta_get "$STATE/$task.meta" spawn_gen 2>/dev/null || true)
-  agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
+  # shellcheck source=bin/fm-timeout-lib.sh
+  command -v fm_run_timed_fn >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  agent_state=$(fm_run_timed_fn "$WATCHER_CAPTURE_BOUND" fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
   case "$agent_state" in
     dead) detail='the endpoint is still there with no agent running in it' ;;
     missing) detail='the recorded endpoint is gone' ;;
@@ -3908,7 +3925,7 @@ pause_state_class() {  # <window> <task>
   window_kind_into kind "$win"
   if [ -e "$STATE/.paused-$key" ] && age_younger_than "$recheck_file" "$STALE_ESCALATE_SECS"; then
     if [ "$kind" != secondmate ]; then
-      agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+      agent_alive=$(watcher_agent_alive "$win")
       PAUSE_AGENT_ALIVE=$agent_alive
       if [ "$agent_alive" != dead ]; then
         rm -f "$recheck_file"
@@ -3931,7 +3948,7 @@ pause_state_class() {  # <window> <task>
     return 0
   fi
   if [ "$kind" != secondmate ]; then
-    agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+    agent_alive=$(watcher_agent_alive "$win")
     PAUSE_AGENT_ALIVE=$agent_alive
     if [ "$agent_alive" != dead ]; then
       rm -f "$recheck_file"
@@ -4927,7 +4944,7 @@ worker_blocker_stale_bound() {  # <window> <window-key> <task>
   STALE_WAIT_DECLARATION=
   verb=$(status_worker_open_wait_verb "$STATE/$task.status") || return 1
   [ "$verb" = blocked ] || return 1
-  [ "$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null)" != dead ] || return 1
+  [ "$(watcher_agent_alive "$win")" != dead ] || return 1
   STALE_WAIT_DECLARATION="worker-blocked:$(fm_wake_signal_sig "$STATE/$task.status" || true)"
   stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION"
 }
@@ -5216,7 +5233,7 @@ unknown_alive_stale_bound() {  # <window> <task>
       "$task" "$STATE")
   fi
   [ "${verdict%% *}" = unknown ] || return 1
-  agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+  agent_alive=$(watcher_agent_alive "$win")
   [ "$agent_alive" = alive ] || return 1
   unknown_alive_progressing "$task" || return 1
   STALE_WAIT_DECLARATION="unknown-alive:$task:$(window_backend "$win"):$win:$verdict"
@@ -5551,7 +5568,7 @@ fm_active_check_stop() {
 # and the signal is consumed, so a stop request could leave this watcher
 # polling forever while its stopper waits (fixed upstream in bash 5.3). Bash
 # 3.2 holds HUP and TERM until a running command substitution's child exits, so
-# pane reads and the event wait go through watcher_waited instead. INT keeps
+# pane reads and the event wait go through watcher_waited_bounded instead. INT keeps
 # its trap because bash ignores a direct SIGINT while a child runs.
 watcher_stop_signals() {
   trap - HUP TERM
@@ -5626,17 +5643,51 @@ fm_capture_output_cleanup() {
   FM_CAPTURE_OUTPUT=
 }
 
-# watcher_waited: <command...> into WATCHER_CAPTURE with its exit status. The
-# command runs as a waited background process group rather than inside $(...),
-# so a stop is not held for a blocked read (watcher_stop_signals): pane reads
-# (watcher_capture) and the event wait that spans a whole POLL
-# (event_wait_or_sleep) both run here. The group is recorded like a check's, so
-# watcher_cleanup stops one still in flight. Its own setup failures return 2,
-# which the event wait reads as an unusable event path (sleep the budget).
-# A completed read empties its output file and keeps it for the next one; a
-# stopped or failed one removes it, so the next read starts a fresh file.
-watcher_waited() {  # <command...>
-  local rc pgid
+WATCHER_BOUND_WATCHDOG=
+
+watcher_bound_watchdog() {
+  local bound=$1 group=$2 nap=''
+  # No EXIT trap, and no inherited cleanup state: a subshell can run the
+  # watcher's EXIT cleanup with these paths and pids inherited (the ticker
+  # guard in watcher_cleanup documents the same inheritance), and blanking
+  # them keeps that cleanup from deleting the capture file the owner is
+  # about to read or stopping the read it is bounding.
+  trap - EXIT HUP INT ALRM
+  FM_CAPTURE_OUTPUT=
+  FM_CHECK_OUTPUT=
+  FM_CUSTOM_CHECK_SNAPSHOT=
+  WATCHER_WAIT_TMP=
+  FM_ACTIVE_CHECK_PID=
+  FM_ACTIVE_CHECK_PGID=
+  PR_POLL_CONTROL_LOCK=
+  PR_POLL_PUBLISH_LOCK=
+  trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM
+  command -p sleep "$bound" &
+  nap=$!
+  wait "$nap"
+  trap 'exit 124' TERM
+  FM_ACTIVE_CHECK_PID=$group FM_ACTIVE_CHECK_PGID=$group fm_active_check_stop || true
+  exit 124
+}
+
+watcher_bound_watchdog_stop() {
+  local status=0
+  [ -n "$WATCHER_BOUND_WATCHDOG" ] || return 0
+  kill "$WATCHER_BOUND_WATCHDOG" 2>/dev/null || true
+  wait "$WATCHER_BOUND_WATCHDOG" 2>/dev/null || status=$?
+  WATCHER_BOUND_WATCHDOG=
+  [ "$status" != 124 ]
+}
+
+# Pane captures and event waits run in a waited process group so a blocked
+# read cannot delay shutdown (watcher_stop_signals). As with checks, cleanup
+# can stop the in-flight group. At the deadline fm_active_check_stop stops
+# the group, the partial capture is discarded and the caller receives 124.
+# Completed reads reuse the emptied output file. Timeout cleanup removes it
+# so the next read starts with a fresh file.
+watcher_waited_bounded() {  # <bound-seconds> <command...>
+  local bound=$1 rc pgid
+  shift
   WATCHER_CAPTURE=
   if [ -z "$FM_CAPTURE_OUTPUT" ] || [ -L "$FM_CAPTURE_OUTPUT" ] || [ ! -f "$FM_CAPTURE_OUTPUT" ] \
     || [ -s "$FM_CAPTURE_OUTPUT" ]; then
@@ -5661,22 +5712,43 @@ watcher_waited() {  # <command...>
     fm_capture_output_cleanup
     return 2
   fi
-  wait "$FM_ACTIVE_CHECK_PID"
-  rc=$?
+  if [ "$bound" -gt 0 ]; then
+    trap '' ALRM
+    watcher_bound_watchdog "$bound" "$FM_ACTIVE_CHECK_PGID" &
+    WATCHER_BOUND_WATCHDOG=$!
+  fi
+  rc=0
+  wait "$FM_ACTIVE_CHECK_PID" 2>/dev/null || rc=$?
   FM_ACTIVE_CHECK_PID=
+  if [ "$bound" -gt 0 ]; then
+    watcher_bound_watchdog_stop || rc=124
+    trap - ALRM
+  fi
   fm_active_check_stop || { fm_capture_output_cleanup; return 2; }
+  if [ "$bound" -gt 0 ] && [ "$rc" = 124 ]; then
+    fm_capture_output_cleanup
+    return 124
+  fi
   watch_file_into WATCHER_CAPTURE "$FM_CAPTURE_OUTPUT" || true
   { : > "$FM_CAPTURE_OUTPUT"; } 2>/dev/null || fm_capture_output_cleanup
   return "$rc"
 }
 
-# watcher_capture: fm_backend_capture through watcher_waited. The backend's
+# The event wait spans a whole POLL and supplies its own budget, so zero
+# disables the capture deadline here. Setup failure returns 2, telling
+# event_wait_or_sleep to sleep the budget instead.
+watcher_waited() {  # <command...>
+  watcher_waited_bounded 0 "$@"
+}
+
+# watcher_capture: fm_backend_capture through the bounded waited read
+# (WATCHER_CAPTURE_BOUND). The backend's
 # adapter is loaded in this shell first (once; fm_backend_source keeps it
 # loaded), so the waited read inherits it instead of sourcing its libraries
 # again on every pane read. A load failure is left for the read to report.
 watcher_capture() {  # <backend> <target> <lines> [expected-label]
   fm_backend_source "$1" >/dev/null 2>&1 || true
-  watcher_waited fm_backend_capture "$@"
+  watcher_waited_bounded "$WATCHER_CAPTURE_BOUND" fm_backend_capture "$@"
 }
 
 # The event wait's scratch directory, given to it as TMPDIR. A stop kills the
@@ -6045,6 +6117,9 @@ watcher_cleanup() {
   fi
   # Quietly: a stop usually lands inside the waited event wait, and bash would
   # report the group it kills here as a "Terminated" job line on stderr.
+  if [ "${BASH_SUBSHELL:-0}" -eq 0 ]; then
+    watcher_bound_watchdog_stop || true
+  fi
   fm_active_check_stop 2>/dev/null || cleanup_status=1
   # The heartbeat ticker stops with this watcher (fleet_heartbeat_publish_detached).
   # A subshell can run this cleanup with the ticker's pid inherited, so only the
