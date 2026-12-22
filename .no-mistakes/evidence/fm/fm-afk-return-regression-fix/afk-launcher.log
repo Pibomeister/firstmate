@@ -1,0 +1,49 @@
+env (GNU coreutils) 9.12
+rustc 1.94.0 (4a4ef493e 2026-03-02) (Homebrew)
+Bash 5.3.15(1)-release on Darwin arm64. Rust exec is a local model, not uutils.
+GNU: genv bash bin/fm-afk-return.sh begin >&-
+bin/fm-afk-return.sh: line 445: printf: write error: Bad file descriptor
+{
+  "schema": "fm-quiet-exit.v1",
+  "id": ".quiet-exit-intent.Di7uSu",
+  "archive": "{run-worktree}/.afk-validation/fm-lab.jhdZWM/state/.subsuper-digests/quiet-exit.y0vxRx",
+  "count": 1
+}
+exit=1 pending=yes
+Quiet exit detail: archive={run-worktree}/.afk-validation/fm-lab.jhdZWM/state/.subsuper-digests/quiet-exit.y0vxRx events=1
+Rust: {run-worktree}/.afk-validation/rust-env bin/fm-afk-return.sh begin >&-
+{
+  "schema": "fm-quiet-exit.v1",
+  "id": ".quiet-exit-intent.kd1DWy",
+  "archive": "{run-worktree}/.afk-validation/fm-lab.jhdZWM/state/.subsuper-digests/quiet-exit.jAWgTs",
+  "count": 1
+}
+exit=0 pending=no
+direct: /opt/homebrew/bin/bash bin/fm-afk-return.sh begin >&-
+bin/fm-afk-return.sh: line 445: printf: write error: Bad file descriptor
+{
+  "schema": "fm-quiet-exit.v1",
+  "id": ".quiet-exit-intent.c6E9v1",
+  "archive": "{run-worktree}/.afk-validation/fm-lab.jhdZWM/state/.subsuper-digests/quiet-exit.HOnIxA",
+  "count": 1
+}
+exit=1 pending=yes
+Quiet exit detail: archive={run-worktree}/.afk-validation/fm-lab.jhdZWM/state/.subsuper-digests/quiet-exit.HOnIxA events=1
+Disposable Rust launcher source
+use std::{env,process::Command,os::unix::process::CommandExt};
+fn main() {
+ let err=Command::new("bash").args(env::args_os().skip(1)).exec();
+ panic!("{}",err);
+}
+test_quiet_archive_and_presentation_interruptions with local Rust shebang model, ff453509 test then e715f71c test
+1..1
+not ok - presentation failure reported success
+1..1
+ok - quiet archive failure preserves buffer; presentation failure retries durable receipt
+FM_TEST_COMPLETE
+test_quiet_reentry_refuses_unfinished_exit with local Rust shebang model, ff453509 test then e715f71c test
+1..1
+not ok - interrupted presentation reported success
+1..1
+ok - unfinished quiet exit refuses re-entry until retry; new exits own retained or empty detail
+FM_TEST_COMPLETE

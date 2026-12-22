@@ -1,0 +1,174 @@
+New entry test without backend helper (expected failure, exit 1)
+1..1
+not ok - windowless fixture records raised the default spend cap to 5: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-afk-return-tests.eO1W7x/fixture-entry-spend/bin/fm-afk-contract.sh: line 226: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-afk-return-tests.eO1W7x/fixture-entry-spend/bin/fm-backend.sh: No such file or directory
+Away posture recorded at 2026-12-22T03:56:06Z: hold-for-return only. No phone channel is configured; anything that needs you waits for your return. Your away instructions are recorded verbatim; the away session will carry them out where it can, and anything it is unsure of, or that needs you, waits for your return. Destructive, irreversible, and security-sensitive actions are never pre-authorizable, whatever the words say. Expected return: not given. Spend cap: 5 concurrent workers.
+Away posture (recorded):
+  entered: 2026-12-22T03:56:06Z
+  expected return: not given
+  spend cap: 5 concurrent workers
+  reach: hold-for-return only. No phone channel is configured; anything that needs you waits for your return.
+  your words (verbatim):
+    fixture backend accounting
+Real CLI in two fresh lab homes, both runs exited 0
+Darwin arm64 Bash 3.2.57(1)-release
+Away posture recorded at 2026-12-22T03:55:17Z: hold-for-return only. No phone channel is configured; anything that needs you waits for your return. Your away instructions are recorded verbatim; the away session will carry them out where it can, and anything it is unsure of, or that needs you, waits for your return. Destructive, irreversible, and security-sensitive actions are never pre-authorizable, whatever the words say. Expected return: not given. Spend cap: 4 concurrent workers.
+Away posture (recorded):
+  entered: 2026-12-22T03:55:17Z
+  expected return: not given
+  spend cap: 4 concurrent workers
+  reach: hold-for-return only. No phone channel is configured; anything that needs you waits for your return.
+  your words (verbatim):
+    five windowless records
+windowless records=5 spend cap=4
+{run-worktree}/.afk-validation/fm-lab.EVHMWT/state/afk-contracts/1797911717.afk-contract
+Quiet mode recorded at 2026-12-22T03:55:20Z: you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation. Only an explicit /quiet off ends it.
+Quiet mode (recorded):
+  entered: 2026-12-22T03:55:20Z
+  holds: none - you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation.
+  your words: (none)
+mkdir: {run-worktree}/.afk-validation/fm-lab.EVHMWT/state/.subsuper-digests: File exists
+archive blocked exit=1 buffer retained, no receipt
+bin/fm-afk-return.sh: line 445: printf: write error: Bad file descriptor
+closed stdout exit=1 buffer cleared, pending=.quiet-exit-intent.oLHCU8
+{
+  "schema": "fm-quiet-exit.v1",
+  "id": ".quiet-exit-intent.oLHCU8",
+  "archive": "{run-worktree}/.afk-validation/fm-lab.EVHMWT/state/.subsuper-digests/quiet-exit.JRDEBM",
+  "count": 1
+}
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry contract quiet exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry launch quiet exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry contract away exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry launch away exit=1
+begin retry: Quiet exit detail: archive={run-worktree}/.afk-validation/fm-lab.EVHMWT/state/.subsuper-digests/quiet-exit.JRDEBM events=1
+Quiet mode recorded at 2026-12-22T03:55:33Z: you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation. Only an explicit /quiet off ends it.
+Quiet mode (recorded):
+  entered: 2026-12-22T03:55:33Z
+  holds: none - you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation.
+  your words: (none)
+next exit: Quiet exit detail: archive={run-worktree}/.afk-validation/fm-lab.EVHMWT/state/.subsuper-digests/quiet-exit.jbCu7I events=2
+Quiet mode recorded at 2026-12-22T03:55:38Z: you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation. Only an explicit /quiet off ends it.
+Quiet mode (recorded):
+  entered: 2026-12-22T03:55:38Z
+  holds: none - you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation.
+  your words: (none)
+bin/fm-afk-return.sh: line 445: printf: write error: Bad file descriptor
+closed stdout exit=1 buffer cleared, pending=.quiet-exit-intent.i5B5RU
+{
+  "schema": "fm-quiet-exit.v1",
+  "id": ".quiet-exit-intent.i5B5RU",
+  "archive": "{run-worktree}/.afk-validation/fm-lab.EVHMWT/state/.subsuper-digests/quiet-exit.q83ccD",
+  "count": 1
+}
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry contract quiet exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry launch quiet exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry contract away exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry launch away exit=1
+check retry: Quiet exit detail: archive={run-worktree}/.afk-validation/fm-lab.EVHMWT/state/.subsuper-digests/quiet-exit.q83ccD events=1
+Quiet mode recorded at 2026-12-22T03:55:48Z: you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation. Only an explicit /quiet off ends it.
+Quiet mode (recorded):
+  entered: 2026-12-22T03:55:48Z
+  holds: none - you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation.
+  your words: (none)
+next exit: Quiet exit detail: archive={run-worktree}/.afk-validation/fm-lab.EVHMWT/state/.subsuper-digests/quiet-exit.jsEkhn events=0
+Darwin arm64 Bash 5.3.15(1)-release
+Away posture recorded at 2026-12-22T03:56:16Z: hold-for-return only. No phone channel is configured; anything that needs you waits for your return. Your away instructions are recorded verbatim; the away session will carry them out where it can, and anything it is unsure of, or that needs you, waits for your return. Destructive, irreversible, and security-sensitive actions are never pre-authorizable, whatever the words say. Expected return: not given. Spend cap: 4 concurrent workers.
+Away posture (recorded):
+  entered: 2026-12-22T03:56:16Z
+  expected return: not given
+  spend cap: 4 concurrent workers
+  reach: hold-for-return only. No phone channel is configured; anything that needs you waits for your return.
+  your words (verbatim):
+    five windowless records
+windowless records=5 spend cap=4
+{run-worktree}/.afk-validation/fm-lab.CjbBhz/state/afk-contracts/1797911776.afk-contract
+Quiet mode recorded at 2026-12-22T03:56:20Z: you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation. Only an explicit /quiet off ends it.
+Quiet mode (recorded):
+  entered: 2026-12-22T03:56:20Z
+  holds: none - you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation.
+  your words: (none)
+mkdir: {run-worktree}/.afk-validation/fm-lab.CjbBhz/state/.subsuper-digests: File exists
+archive blocked exit=1 buffer retained, no receipt
+bin/fm-afk-return.sh: line 445: printf: write error: Bad file descriptor
+closed stdout exit=1 buffer cleared, pending=.quiet-exit-intent.T1MJ6b
+{
+  "schema": "fm-quiet-exit.v1",
+  "id": ".quiet-exit-intent.T1MJ6b",
+  "archive": "{run-worktree}/.afk-validation/fm-lab.CjbBhz/state/.subsuper-digests/quiet-exit.WLcR0o",
+  "count": 1
+}
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry contract quiet exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry launch quiet exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry contract away exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry launch away exit=1
+begin retry: Quiet exit detail: archive={run-worktree}/.afk-validation/fm-lab.CjbBhz/state/.subsuper-digests/quiet-exit.WLcR0o events=1
+Quiet mode recorded at 2026-12-22T03:56:36Z: you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation. Only an explicit /quiet off ends it.
+Quiet mode (recorded):
+  entered: 2026-12-22T03:56:36Z
+  holds: none - you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation.
+  your words: (none)
+next exit: Quiet exit detail: archive={run-worktree}/.afk-validation/fm-lab.CjbBhz/state/.subsuper-digests/quiet-exit.zjiTSZ events=2
+Quiet mode recorded at 2026-12-22T03:56:43Z: you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation. Only an explicit /quiet off ends it.
+Quiet mode (recorded):
+  entered: 2026-12-22T03:56:43Z
+  holds: none - you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation.
+  your words: (none)
+bin/fm-afk-return.sh: line 445: printf: write error: Bad file descriptor
+closed stdout exit=1 buffer cleared, pending=.quiet-exit-intent.Zr5pNf
+{
+  "schema": "fm-quiet-exit.v1",
+  "id": ".quiet-exit-intent.Zr5pNf",
+  "archive": "{run-worktree}/.afk-validation/fm-lab.CjbBhz/state/.subsuper-digests/quiet-exit.QhQ08e",
+  "count": 1
+}
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry contract quiet exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry launch quiet exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry contract away exit=1
+fm-afk-contract: quiet exit is still pending; run bin/fm-afk-return.sh check before entering or restarting supervision
+reentry launch away exit=1
+check retry: Quiet exit detail: archive={run-worktree}/.afk-validation/fm-lab.CjbBhz/state/.subsuper-digests/quiet-exit.QhQ08e events=1
+Quiet mode recorded at 2026-12-22T03:56:54Z: you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation. Only an explicit /quiet off ends it.
+Quiet mode (recorded):
+  entered: 2026-12-22T03:56:54Z
+  holds: none - you are present, so nothing waits for your return: every action you ask for, a local landing or a merge included, proceeds now under ordinary attended authority, and quiet mode changes only which updates reach this conversation.
+  your words: (none)
+next exit: Quiet exit detail: archive={run-worktree}/.afk-validation/fm-lab.CjbBhz/state/.subsuper-digests/quiet-exit.i8pekH events=0
+Local queue, ff453509 test file with current bin, Bash 3.2, exit 0
+ok - late status and routine receipts reach the return consumer while incomplete catch-up stays gated
+/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-afk-return-tests.oFfl7G/quiet-exit/bin/fm-afk-contract.sh: line 226: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-afk-return-tests.oFfl7G/quiet-exit/bin/fm-backend.sh: No such file or directory
+ok - quiet exit archives detail and reports only receipt, retaining historical blocker
+ok - quiet exit retry uses original buffer until archive receipt exists
+ok - quiet archive failure preserves buffer; presentation failure retries durable receipt
+ok - unfinished quiet exit refuses re-entry until retry; new exits own retained or empty detail
+/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-afk-return-tests.oFfl7G/quiet-away-control/bin/fm-afk-contract.sh: line 226: /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-afk-return-tests.oFfl7G/quiet-away-control/bin/fm-backend.sh: No such file or directory
+Local queue, e715f71c (bash32), exit 0
+ok - late status and routine receipts reach the return consumer while incomplete catch-up stays gated
+ok - return fixture entry uses backend accounting to exclude windowless workers
+ok - quiet exit archives detail and reports only receipt, retaining historical blocker
+ok - quiet exit retry uses original buffer until archive receipt exists
+ok - quiet archive failure preserves buffer; presentation failure retries durable receipt
+ok - unfinished quiet exit refuses re-entry until retry; new exits own retained or empty detail
+ok - quiet receipt does not reinterpret legacy gates, bypass, or deadlock later real away gates
+Local queue, e715f71c (bash53), exit 0
+ok - late status and routine receipts reach the return consumer while incomplete catch-up stays gated
+ok - return fixture entry uses backend accounting to exclude windowless workers
+ok - quiet exit archives detail and reports only receipt, retaining historical blocker
+ok - quiet exit retry uses original buffer until archive receipt exists
+ok - quiet archive failure preserves buffer; presentation failure retries durable receipt
+ok - unfinished quiet exit refuses re-entry until retry; new exits own retained or empty detail
+ok - quiet receipt does not reinterpret legacy gates, bypass, or deadlock later real away gates
