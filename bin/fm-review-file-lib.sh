@@ -26,8 +26,10 @@
 # For pull and merge requests, every matching file must also pass:
 #   data/pr-reviews/<path>_<number>_<head>.review
 #     Replace each slash in the repository path with an underscore.
-#     Path matching ignores case. The target must still match the forge
-#     and host. If the directory exists but cannot be checked, merging fails.
+#     The entire filename matches without regard to case. A valid target
+#     URL for another request, forge or host excludes the file. These files
+#     can veto a merge even when the required canonical file is missing.
+#     If the directory exists but cannot be checked, merging fails.
 # The reviewer writes each file as key=value lines. Blank lines and lines that start
 # with # are ignored, a key named twice is an error, and unknown keys are
 # ignored. Leading and trailing spaces are trimmed from each value. Every
@@ -129,7 +131,7 @@ _fm_rf_target_key() {  # <target>
 
 # Validate one review file against the merge. Sets _FM_RF_PROBLEM and returns
 # 1 when the file does not prove the rule.
-_fm_rf_file_ok() {  # <file> <target> <head>
+_fm_rf_file_ok() {  # <file> <target> <head> [veto-only]
   local file=$1 target=$2 head=$3 line key value seen=' '
   local f_format='' f_target='' f_head='' f_tool='' f_model='' f_seat=''
   local f_author_tool='' f_author_model='' f_author_seat='' f_verdict=''
@@ -196,6 +198,11 @@ _fm_rf_file_ok() {  # <file> <target> <head>
   }
   want=$(_fm_rf_target_key "$target") || want=
   got=$(_fm_rf_target_key "$f_target") || got=
+  # A flat filename omits the forge and host. Only a parsed foreign URL
+  # disambiguates it. Invalid targets and canonical mismatches still refuse.
+  if [ "${4-}" = veto-only ] && [[ "$got" == https://* ]] && [ -n "$want" ] && [ "$got" != "$want" ]; then
+    return 0
+  fi
   [ -n "$want" ] && [ "$got" = "$want" ] || {
     _FM_RF_PROBLEM="the review file $file reviewed target \"$f_target\", not $target"
     return 1
@@ -250,6 +257,7 @@ _fm_rf_file_ok() {  # <file> <target> <head>
     _FM_RF_PROBLEM="the reviewer's seat $f_seat is the author's seat; a non-author seat must review"
     return 1
   }
+  [ "${4-}" != veto-only ] || return 0
   FM_REVIEW_FILE_PROOF="review file $file: $f_verdict at $head by $f_tool/$f_model on seat $f_seat; author $FM_REVIEW_FILE_AUTHOR_TOOL/${FM_REVIEW_FILE_AUTHOR_MODEL:-unnamed model} on seat $FM_REVIEW_FILE_AUTHOR_SEAT"
 }
 
@@ -261,7 +269,6 @@ _fm_rf_flat_key() (
 
 fm_review_file_check() {  # <target> <head> <meta>
   local target=$1 head=$2 meta=$3 file candidate key prefix='' dir="$FM_HOME/data/pr-reviews"
-  local -a files=()
   FM_REVIEW_FILE_REFUSAL=
   # shellcheck disable=SC2034 # The merge scripts that source this library print it.
   FM_REVIEW_FILE_PROOF=
@@ -277,10 +284,6 @@ fm_review_file_check() {  # <target> <head> <meta>
     FM_REVIEW_FILE_REFUSAL="no review file path can be formed for $target at $head"
     return 1
   }
-  if [ ! -e "$file" ] && [ ! -L "$file" ]; then
-    FM_REVIEW_FILE_REFUSAL="no exact-head non-author review file exists at $file (tool, model, seat, author, head $head, and verdict, saved before the merge)"
-    return 1
-  fi
   if [[ "$target" != local:* ]] && { [ -e "$dir" ] || [ -L "$dir" ]; }; then
     if [ ! -d "$dir" ] || [ ! -r "$dir" ] || [ ! -x "$dir" ] || ! key=$(_fm_rf_flat_key "$target"); then
       FM_REVIEW_FILE_REFUSAL="cannot check review files in $dir for $target"
@@ -288,17 +291,18 @@ fm_review_file_check() {  # <target> <head> <meta>
     fi
     # Match a leading dot explicitly without changing the caller's dotglob.
     case "$key" in .*) prefix=. ;; esac
-    for candidate in "$dir"/"$prefix"*_"$head.review"; do
+    for candidate in "$dir"/"$prefix"*_"${key##*_}"_*.[rR][eE][vV][iI][eE][wW]; do
       [ "$(_fm_rf_lower "${candidate##*/}")" = "${key}_$head.review" ] || continue
-      files+=("$candidate")
+      if ! _fm_rf_file_ok "$candidate" "$target" "$head" veto-only; then
+        FM_REVIEW_FILE_REFUSAL="${FM_REVIEW_FILE_REFUSAL:+$FM_REVIEW_FILE_REFUSAL; }$_FM_RF_PROBLEM"
+      fi
     done
   fi
-  files+=("$file")
-  for candidate in "${files[@]}"; do
-    if ! _fm_rf_file_ok "$candidate" "$target" "$head"; then
-      FM_REVIEW_FILE_REFUSAL="${FM_REVIEW_FILE_REFUSAL:+$FM_REVIEW_FILE_REFUSAL; }$_FM_RF_PROBLEM"
-    fi
-  done
+  if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+    FM_REVIEW_FILE_REFUSAL="${FM_REVIEW_FILE_REFUSAL:+$FM_REVIEW_FILE_REFUSAL; }no exact-head non-author review file exists at $file (tool, model, seat, author, head $head, and verdict, saved before the merge)"
+  elif ! _fm_rf_file_ok "$file" "$target" "$head"; then
+    FM_REVIEW_FILE_REFUSAL="${FM_REVIEW_FILE_REFUSAL:+$FM_REVIEW_FILE_REFUSAL; }$_FM_RF_PROBLEM"
+  fi
   if [ -n "$FM_REVIEW_FILE_REFUSAL" ]; then
     # shellcheck disable=SC2034 # The merge scripts that source this library print it.
     FM_REVIEW_FILE_PROOF=
