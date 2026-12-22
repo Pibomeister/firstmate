@@ -1,0 +1,10 @@
+ef015593 tracked seed files 73 catalog entries 73 mismatches 8
+.agents/skills/ask-user-authority/SKILL.md catalog 9c81ea964679cba4520e492114d9a47a711e3223 git tree 745eaaf985c4331acb7c9f7729a8b9f4cdb5031f
+.agents/skills/bearings/SKILL.md catalog b11f1256bb420df81868e88ac6ee1b51fbc3380e git tree 57b6b3da54a4cfc409ef1187b52cd38baa56cad3
+.agents/skills/harness-adapters/SKILL.md catalog 4e65691c2f376a081a41e5521bd1867c529ea8c6 git tree acd7639c97e9777917bbf37dfce70d3d32594235
+.agents/skills/harness-adapters/references/harness/droid.md catalog bc74a6a7f910da62d0e69b0f50c258cd4b6cffbd git tree 1d5e848b694a821f30eedd6d0588bc81091d660d
+.agents/skills/operational-home-layout/SKILL.md catalog 2ddaad839ee34d78555078c783cf8945bd9dfe01 git tree 01f2e1f3ed58e058681f08317fc944096ee0125d
+.agents/skills/ship-landing/SKILL.md catalog 7baa6d1f423b0d1d3d34814a5fac862a7605d057 git tree b95b9c40115550d8b47f41f0f9dc6fba59b58bf9
+.agents/skills/validation-supervision/SKILL.md catalog f04290a09211789445172495ca5f98937fca48c3 git tree b374a5238f5c0c7b626a47499384bfa3715d5886
+.claude/settings.json catalog 8adcf9c8dd944fd1fd5cca662edd1d98bfe1f22b git tree 629ce98ac965b43c4ea626e8e37474b833657a94
+1b83c382 tracked seed files 73 catalog entries 73 mismatches 0

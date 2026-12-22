@@ -1,0 +1,16 @@
+Local fm-home-seed.sh seedmate <disposable-home> --no-projects
+scaffolded: {run-worktree}/.seed-validation/parent/data/seedmate/brief.md (secondmate charter)
+home={run-worktree}/.seed-validation/seed
+Seeded Bearings blob: 57b6b3da54a4cfc409ef1187b52cd38baa56cad3
+Empty config and synthetic quota snapshot with Codex available
+base ef015593
+claude-tooling exit=0 output=[worktree .agents/skills/ask-user-authority/SKILL.md]
+error: Claude-specific tooling present (worktree .agents/skills/ask-user-authority/SKILL.md); queue until reset rather than moving off Claude
+suggest exit=1 output=[none]
+fixed 1b83c382
+claude-tooling exit=1 output=[]
+suggest exit=0 output=[codex default]
+edited 1b83c382
+claude-tooling exit=0 output=[worktree .agents/skills/bearings/SKILL.md]
+error: Claude-specific tooling present (worktree .agents/skills/bearings/SKILL.md); queue until reset rather than moving off Claude
+suggest exit=1 output=[none]
