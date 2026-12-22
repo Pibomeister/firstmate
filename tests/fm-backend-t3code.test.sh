@@ -2600,7 +2600,7 @@ TH
   chmod +x "$fb/treehouse"
   out=$( PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$root" FM_HOME="$CASE_DIR/home" \
     FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
+    "$ROOT/bin/fm-teardown.sh" "$id" --force --no-kill 2>&1 )
   rc=$?
   kill "$provider" 2>/dev/null || true
   wait "$provider" 2>/dev/null || true
@@ -2643,7 +2643,7 @@ test_nested_t3_secondmate_home_reaped_before_removal() {
   PROVIDER_PID=$!
   out=$( FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" \
     FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
+    FM_TEARDOWN_NO_KILL=1 "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
   rc=$?
   expect_code 0 "$rc" "forced teardown of a T3 secondmate with a nested T3 secondmate should succeed"$'\n'"$out"
   ! kill -0 "$PROVIDER_PID" 2>/dev/null || fail "a provider process rooted in the nested secondmate's home must be ended before that home is removed"$'\n'"$out"

@@ -161,7 +161,9 @@ A remote secondmate is unaffected by this backend: it always runs on the remote 
 
 Cleanup keeps all shared Firstmate safety checks.
 Before the slot returns to the pool, or before a secondmate home is removed, teardown interrupts any active run, archives the thread with `t3_thread_organize`, and requires T3 to read back `archived:true` with no active run, so no live thread can act in a slot another task may lease.
-T3 detaches the provider session as a separate effect after that read-back, so its Claude or Codex process can briefly outlive it: a worker's slot is cleared by teardown's worktree-process reaper, and a secondmate home, pooled or standalone, goes through the same reaper before it is returned or removed, keeping the home and its records when the process scan cannot complete.
+T3 detaches the provider session after that read-back, so its Claude or Codex process can briefly outlive the thread archive.
+By default, teardown reaps that process in a worker's slot (see [`fm-teardown.sh`](../bin/fm-teardown.sh) for the worker-only exception).
+Teardown always runs the reaper before returning or removing a pooled or standalone secondmate home and keeps the home and its records if the process scan cannot complete.
 Secondmate retirement requires `lsof` to prove the home is quiet; without it, teardown refuses before it archives anything, preserving the thread, home, and records for retry.
 If spawn aborts after launching the thread and before T3 accepts its launch brief, including when T3 refuses the brief, cleanup uses the same proven close and keeps the lease when it fails, then prints the manual archive, environment-removal, and `treehouse return --force` steps.
 After a proven close it removes the environment files the spawn wrote into the slot or secondmate home, as teardown does, and keeps a worker's lease when that fails.

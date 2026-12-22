@@ -6155,6 +6155,121 @@ EOF
   pass "missing lsof skips the leaked-process reap and signals nothing"
 }
 
+# These cases exercise Firstmate's worktree/tasktmp reap with a passive
+# Treehouse stub. A real pool return can terminate lingering processes.
+test_no_kill_flag_leaves_leaked_process_unsignalled() {
+  local case_dir rc pid
+  case_dir=$(make_case no-kill-flag)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  pid=$!
+  disown
+  sleep 0.3
+  kill -0 "$pid" 2>/dev/null || fail "no-kill-flag: setup sleeper did not start"
+
+  rc=0
+  FM_TEARDOWN_NO_KILL='' run_teardown "$case_dir" --no-kill > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "no-kill-flag: teardown should still succeed"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "no-kill-flag: teardown signalled the leaked process despite --no-kill"
+  fi
+  kill -KILL "$pid" 2>/dev/null || true
+  grep -Eq "no-kill mode: leaving leaked .* unsignalled:( [0-9]+)* $pid( |$)" "$case_dir/stderr" \
+    || fail "no-kill-flag: leak report omitted worktree sleeper $pid"
+  assert_no_grep "reaping leaked" "$case_dir/stderr" \
+    "no-kill-flag: teardown still reported reaping under --no-kill"
+  assert_no_grep "force-killing" "$case_dir/stderr" \
+    "no-kill-flag: teardown still reported force-killing under --no-kill"
+  assert_absent "$case_dir/state/task-x1.meta" \
+    "no-kill-flag: teardown did not complete"
+  pass "--no-kill makes Firstmate report the worktree sleeper without signalling it"
+}
+
+test_no_kill_env_leaves_leaked_process_unsignalled() {
+  local case_dir rc pid
+  case_dir=$(make_case no-kill-env)
+  write_meta "$case_dir" no-mistakes ship
+  printf '%s\n' "tasktmp=$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  mkdir -p "$case_dir/tasktmp"
+  land_shippable_commit "$case_dir"
+
+  ( cd "$case_dir/tasktmp" && exec sleep 300 ) &
+  pid=$!
+  disown
+  sleep 0.3
+  kill -0 "$pid" 2>/dev/null || fail "no-kill-env: setup sleeper did not start"
+
+  rc=0
+  FM_TEARDOWN_NO_KILL=1 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "no-kill-env: teardown should still succeed"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "no-kill-env: teardown signalled the leaked process despite FM_TEARDOWN_NO_KILL=1"
+  fi
+  kill -KILL "$pid" 2>/dev/null || true
+  grep -Eq "no-kill mode: leaving leaked .* unsignalled:( [0-9]+)* $pid( |$)" "$case_dir/stderr" \
+    || fail "no-kill-env: leak report omitted tasktmp sleeper $pid"
+  assert_no_grep "reaping leaked" "$case_dir/stderr" \
+    "no-kill-env: teardown still reported reaping under FM_TEARDOWN_NO_KILL=1"
+  assert_absent "$case_dir/state/task-x1.meta" \
+    "no-kill-env: teardown did not complete"
+  pass "FM_TEARDOWN_NO_KILL=1 makes Firstmate report the tasktmp sleeper without signalling it"
+}
+
+test_no_kill_env_zero_still_reaps() {
+  local case_dir rc pid
+  case_dir=$(make_case no-kill-env-zero)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  pid=$!
+  disown
+  sleep 0.3
+  kill -0 "$pid" 2>/dev/null || fail "no-kill-env-zero: setup sleeper did not start"
+
+  rc=0
+  FM_TEARDOWN_NO_KILL=0 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "no-kill-env-zero: teardown should still succeed"
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+    fail "no-kill-env-zero: leaked process survived with FM_TEARDOWN_NO_KILL=0"
+  fi
+  assert_grep "reaping leaked worktree process" "$case_dir/stderr" \
+    "no-kill-env-zero: teardown did not reap with FM_TEARDOWN_NO_KILL=0"
+  pass "FM_TEARDOWN_NO_KILL=0 keeps the default leaked-process reap unchanged"
+}
+
+test_no_kill_invalid_env_refuses() {
+  local case_dir rc pid value
+  case_dir=$(make_case no-kill-env-invalid)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  pid=$!
+  disown
+  sleep 0.3
+  kill -0 "$pid" 2>/dev/null || fail "no-kill-env-invalid: setup sleeper did not start"
+
+  for value in yes ''; do
+    rc=0
+    FM_TEARDOWN_NO_KILL="$value" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 2 "$rc" "no-kill-env-invalid: teardown should refuse FM_TEARDOWN_NO_KILL='$value'"
+    kill -0 "$pid" 2>/dev/null || fail "no-kill-env-invalid: teardown signalled the leaked process after refusing"
+    assert_grep "FM_TEARDOWN_NO_KILL" "$case_dir/stderr" \
+      "no-kill-env-invalid: refusal did not name FM_TEARDOWN_NO_KILL"
+    assert_present "$case_dir/state/task-x1.meta" \
+      "no-kill-env-invalid: refusal removed the task record"
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  pass "a malformed FM_TEARDOWN_NO_KILL refuses as an invalid request and signals nothing"
+}
+
 test_lsof_error_refuses_before_removal() {
   local case_dir rc
   case_dir=$(make_case lsof-error-refusal)
@@ -7433,6 +7548,10 @@ test_tmux_server_under_worktree_is_spared
 test_tmux_socket_holder_under_worktree_is_spared
 test_leaked_tasktmp_process_is_reaped
 test_lsof_absent_skips_reap_without_signalling
+test_no_kill_flag_leaves_leaked_process_unsignalled
+test_no_kill_env_leaves_leaked_process_unsignalled
+test_no_kill_env_zero_still_reaps
+test_no_kill_invalid_env_refuses
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed
 test_exec_changed_process_is_still_reaped

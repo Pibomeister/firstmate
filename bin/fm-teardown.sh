@@ -120,7 +120,7 @@
 # local-only projects additionally accept work merged into the local default
 # branch (firstmate performs that merge after configured approval) as a fallback
 # for the common case where there is no remote at all.
-# Safety is proved again after task processes are reaped, before backlog-close
+# Safety is proved again after the task process check, before backlog-close
 # publication, branch deletion, or worktree return.
 # Scout tasks (kind=scout in meta) carve out of that check: their worktree is
 # declared scratch and the report at data/<task-id>/report.md is the work
@@ -263,7 +263,7 @@
 # leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
-# Usage: fm-teardown.sh <task-id> [--force | --release | --retire] [--legacy-record] [--expect-spawn-gen <gen>]
+# Usage: fm-teardown.sh <task-id> [--force | --release | --retire] [--legacy-record] [--expect-spawn-gen <gen>] [--no-kill]
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks and closes the scout as discarded with no report recorded, and
 #   discards secondmate child work for kind=secondmate. Only use it when the
@@ -297,6 +297,15 @@
 #   --expect-spawn-gen refuses, with nothing changed, unless the record read
 #   under the control and metadata locks still carries that spawn_gen, so a
 #   caller that decided on one launch never removes a later one.
+#   --no-kill or FM_TEARDOWN_NO_KILL=1 changes only Firstmate's reap of
+#   leaked processes under the task worktree or tasktmp (Fix 2). It reports
+#   discovered PIDs, sends no TERM or KILL and allows survivors at this step.
+#   Pooled worktrees still go through treehouse return. Treehouse has no
+#   no-kill option. It terminates lingering processes and checks that no
+#   foreign process remains. A failed return still aborts teardown.
+#   The flag overrides the variable. Zero or unset keeps the default reap.
+#   Any value other than 0 or 1 is invalid. Endpoint closure, the remote-job
+#   sweep (Fix 3), secondmate retirement and --release are unchanged.
 #   --release is the guarded release of a ship or scout task on the Orca
 #   runtime: it retires the task record and removes the task's Orca worktree
 #   without --force and without stopping, killing, or closing anything, and it
@@ -411,7 +420,7 @@
 #     already removed it). reap_task_worktree_processes finds every process
 #     whose CURRENT WORKING DIRECTORY is this task's own worktree or tasktmp
 #     root via `lsof -a -d cwd` (cheap: bounded by process count, not by
-#     walking the worktree's file tree) and sends TERM, then KILL after a short
+#     walking the worktree's file tree). By default it sends TERM, then KILL after a short
 #     grace period to any survivor whose process identity still matches. Both
 #     roots are unique per task and never
 #     shared, so this can never reach another task's or the primary's
@@ -421,6 +430,8 @@
 #     because a tmux server keeps the directory of the client that first
 #     started it and hosts every lane's panes. Without lsof nothing can be
 #     identified, so the reap is skipped with a warning and signals nothing.
+#     Under --no-kill this reap only reports PIDs. Treehouse can still
+#     terminate processes during pool return (see Usage).
 #     Idempotent: nothing left to find is a silent no-op.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
@@ -716,12 +727,14 @@ EXPECT_SPAWN_GEN=
 EXPECT_SPAWN_GEN_GIVEN=0
 RELEASE=0
 RETIRE=0
+NO_KILL_FLAG=0
 shift
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --force) FORCE=--force ;;
     --release) RELEASE=1 ;;
     --retire) RETIRE=1 ;;
+    --no-kill) NO_KILL_FLAG=1 ;;
     --legacy-record) LEGACY_RECORD_GIVEN=1 ;;
     --expect-spawn-gen)
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then
@@ -746,6 +759,18 @@ fi
 if [ "$RETIRE" = 1 ] && [ -n "$FORCE" ]; then
   echo "error: invalid teardown request: --retire cannot be combined with --force" >&2
   exit 2
+fi
+if [ "$NO_KILL_FLAG" = 1 ]; then
+  TEARDOWN_NO_KILL=1
+else
+  case "${FM_TEARDOWN_NO_KILL-0}" in
+    0) TEARDOWN_NO_KILL=0 ;;
+    1) TEARDOWN_NO_KILL=1 ;;
+    *)
+      echo "error: invalid teardown request: FM_TEARDOWN_NO_KILL must be 1, 0, or unset (got \"${FM_TEARDOWN_NO_KILL}\")" >&2
+      exit 2
+      ;;
+  esac
 fi
 fm_backlog_directory_present "$STATE" "state directory" || {
   echo "error: teardown refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
@@ -2974,18 +2999,16 @@ EOF
   TASK_PIDS=$(printf '%s\n' "$kept" | grep -E '^[0-9]+$' || true)
 }
 
-# Reap every process rooted (by cwd) under this task's own worktree or tasktmp
-# - both unique per task and never shared - before either is removed. TERM
-# first, then KILL after a short grace period for anything still alive; a
-# process that exits on its own between the two passes is simply absent from
-# the recheck. A terminal server (task_terminal_server), or a process it
+# Only the task worktree and tasktmp callers may request reporting alone.
+# Secondmate shutdown and child retirement require the default reap.
+# A terminal server (task_terminal_server), or a process it
 # cannot classify, is never signalled and does not block removal. Without lsof
 # no process can be identified, so the reap is skipped with a warning; an lsof
 # scan error refuses before destructive teardown.
-reap_task_worktree_processes() {  # <label> <dir>...
-  local label=$1 pids pid identity current_pids i pass=1 max_passes=3
+reap_task_worktree_processes() {  # <label> <no-kill> <dir>...
+  local label=$1 no_kill=$2 pids pid identity current_pids i pass=1 max_passes=3
   local -a tracked_pids tracked_identities remaining_pids remaining_identities
-  shift
+  shift 2
   if ! command -v lsof >/dev/null 2>&1; then
     echo "warning: lsof is unavailable; skipping the leaked $label process reap for $ID because no process can be identified" >&2
     return 0
@@ -2997,6 +3020,10 @@ reap_task_worktree_processes() {  # <label> <dir>...
     fi
     pids=$TASK_PIDS
     [ -n "$pids" ] || return 0
+    if [ "$no_kill" = 1 ]; then
+      echo "teardown: Firstmate no-kill mode: leaving leaked $label process(es) for $ID unsignalled: $(printf '%s' "$pids" | tr '\n' ' ')" >&2
+      return 0
+    fi
     tracked_pids=()
     tracked_identities=()
     while IFS= read -r pid; do
@@ -3627,7 +3654,7 @@ validate_retiring_worktrunk_project() {
 # home is quiet, and the home and its records are kept.
 t3code_secondmate_home_shutdown_barrier() {  # <home> <task-id>
   t3code_secondmate_lsof_check "$2" "$1" || return 1
-  reap_task_worktree_processes "secondmate home" "$1"
+  reap_task_worktree_processes "secondmate home" 0 "$1"
 }
 
 remove_firstmate_home() {  # <home> <label> <task-id> <backend> [owning home]
@@ -4341,7 +4368,7 @@ cleanup_firstmate_home_children() {
             || teardown_remove_artifacts "$STATE" -f "$child_wt/CLAUDE.local.md" || return 1
         fi
         if fm_worktrunk_managed_path "$child_wt"; then
-          reap_task_worktree_processes "child worktree" "$child_wt" || return 1
+          reap_task_worktree_processes "child worktree" 0 "$child_wt" || return 1
           validate_retiring_worktrunk_project "$home" "$child_proj" "$child_wt" "$child_id" || return 1
           fm_worktrunk_remove "$child_proj" "$child_wt" "$child_id" "$home" --force || return 1
         elif [ -n "$child_proj" ] && [ -d "$child_proj" ] && command -v treehouse >/dev/null 2>&1; then
@@ -4886,9 +4913,9 @@ elif [ "$RELEASE" = 1 ]; then
   # A release stops nothing: a process that appeared since the preflight refuses.
   release_require_no_task_processes
 elif [ "$KIND" != secondmate ] && teardown_owns_worktree && [ "$ORCA_CLEANUP_RESUME" = 0 ]; then
-  reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
+  reap_task_worktree_processes worktree "$TEARDOWN_NO_KILL" "$WT" "$TASK_TMP"
 elif [ "$KIND" != secondmate ]; then
-  reap_task_worktree_processes tasktmp "$TASK_TMP"
+  reap_task_worktree_processes tasktmp "$TEARDOWN_NO_KILL" "$TASK_TMP"
 fi
 teardown_progress_mark processes-reaped
 
