@@ -1,0 +1,21 @@
+canonical APPROVE-WITH-NONBLOCKING + mixed-case Claude BLOCK | fm-pr-merge.sh --expected-head | exit 1
+error: refusing to merge https://github.com/pibomeister/firstmate/pull/532: the review file $LAB/data/pr-reviews/Pibomeister_firstmate_532_5b28356b48c266d45911a4543ed5e7d614543b2d.review says BLOCK at head 5b28356b48c266d45911a4543ed5e7d614543b2d
+metadata unchanged=True
+flat APPROVE alone | fm-pr-merge.sh --expected-head | exit 1
+error: refusing to merge https://github.com/pibomeister/firstmate/pull/532: no exact-head non-author review file exists at $LAB/data/review-file/github/github.com/pibomeister/firstmate/532/5b28356b48c266d45911a4543ed5e7d614543b2d.review (tool, model, seat, author, head 5b28356b48c266d45911a4543ed5e7d614543b2d, and verdict, saved before the merge)
+metadata unchanged=True
+canonical BLOCK + flat APPROVE | fm-pr-merge.sh --expected-head | exit 1
+error: refusing to merge https://github.com/pibomeister/firstmate/pull/532: the review file $LAB/data/review-file/github/github.com/pibomeister/firstmate/532/5b28356b48c266d45911a4543ed5e7d614543b2d.review says BLOCK at head 5b28356b48c266d45911a4543ed5e7d614543b2d
+metadata unchanged=True
+both approve | fm_review_file_check | exit 0
+review file $LAB/data/review-file/github/github.com/pibomeister/firstmate/532/5b28356b48c266d45911a4543ed5e7d614543b2d.review: APPROVE-WITH-NONBLOCKING at 5b28356b48c266d45911a4543ed5e7d614543b2d by codex/codex-reviewer on seat codex:default; author droid/author-model on seat droid:default
+metadata unchanged=True
+flat approval misidentifies author | fm-pr-merge.sh --expected-head | exit 1
+error: refusing to merge https://github.com/pibomeister/firstmate/pull/532: the review file $LAB/data/pr-reviews/Pibomeister_firstmate_532_5b28356b48c266d45911a4543ed5e7d614543b2d.review names author seat "droid:other", but the task record names droid:default
+metadata unchanged=True
+only canonical matches, stale and unrelated BLOCKs | fm_review_file_check | exit 0
+review file $LAB/data/review-file/github/github.com/pibomeister/firstmate/532/5b28356b48c266d45911a4543ed5e7d614543b2d.review: APPROVE-WITH-NONBLOCKING at 5b28356b48c266d45911a4543ed5e7d614543b2d by codex/codex-reviewer on seat codex:default; author droid/author-model on seat droid:default
+metadata unchanged=True
+local landing with unrelated PR BLOCK | fm_review_file_check | exit 0
+review file $LAB/data/review-file/local/task-532/5b28356b48c266d45911a4543ed5e7d614543b2d.review: APPROVE at 5b28356b48c266d45911a4543ed5e7d614543b2d by codex/codex-reviewer on seat codex:default; author droid/author-model on seat droid:default
+metadata unchanged=True
