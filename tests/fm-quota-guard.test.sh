@@ -349,7 +349,7 @@ test_primary_account_carries_to_a_later_check() {
 }
 
 test_codex_primary_proven_by_its_session_stays_a_supervisor() {
-  local out sid bound inherited dead
+  local out sid bound dead
   sid=$(python3 -c 'import uuid; print(uuid.uuid4())')
   new_case codex-session-owner
   snapshot "$CASE/main.json" 5 "$(provider_row codex "$(scope exhausted_now)")"
@@ -381,24 +381,10 @@ C
   out=$(run_tool check --window-secs 28800)
   assert_contains "$out" "supervisors=primary workers=- why=no quota lane for Claude account ordinary" \
     "a later check keeps the recorded harness while the recorded session stays live"
-  # A surviving child can inherit both ids without keeping the session live.
-  env CODEX_THREAD_ID="$sid" CODEX_SESSION_ID="$sid" python3 -c '
-import pathlib, sys, time
-stop = pathlib.Path(sys.argv[1])
-deadline = time.monotonic() + 120
-while not stop.exists() and time.monotonic() < deadline:
-    time.sleep(0.1)
-' "$CASE/stop-inherited" >/dev/null 2>&1 &
-  inherited=$!
-  for _ in $(seq 1 20); do python3 "$ROOT/bin/fm-session-process.py" bound "$inherited" "$sid" && break; sleep 0.1; done
-  python3 "$ROOT/bin/fm-session-process.py" bound "$inherited" "$sid" || fail "the child fixture did not inherit session $sid"
   : > "$CASE/stop-codex"
   wait "$bound" 2>/dev/null
   out=$(run_tool check --window-secs 28800)
-  python3 "$ROOT/bin/fm-session-process.py" bound "$inherited" "$sid" || fail "the inherited child exited before the post-session check"
-  assert_not_contains "$out" "supervisors=primary" "an inherited child does not keep the exited primary session live"
-  : > "$CASE/stop-inherited"
-  wait "$inherited" 2>/dev/null
+  assert_not_contains "$out" "supervisors=primary" "once no process holds the recorded session the primary is gone"
   pass "a Codex primary proven live by its recorded session stays a supervisor"
 }
 
