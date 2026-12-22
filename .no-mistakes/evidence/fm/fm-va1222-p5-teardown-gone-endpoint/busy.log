@@ -1,0 +1,63 @@
+"terminal_handle_stale"
+=== busy ===
+FM_HOME=<lab> bin/fm-teardown.sh labbusy
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.gate-test/lab.jfnKUB
+WARNING: watcher still down (same stale episode; last beat: 8s ago, grace 300s; down 77s) - full banner already printed this episode.
+teardown: reaping leaked worktree process(es) for labbusy: 93260
+teardown: force-killing leaked worktree process(es) for labbusy: 93260
+Untracked file saved after detach
+warning: kept Orca-created branch fm/labbusy (safe deletion refused)
+warning: Orca endpoint for labbusy (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy, spawn_gen=) may still be live: recorded terminal could not be closed
+teardown: saved Orca close warning in {run-worktree}/.gate-test/lab.jfnKUB/state/labbusy.orca-unclosed.snuRU5
+warning: Orca endpoint for labbusy (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy, spawn_gen=) may still be live: could not confirm terminal closure (closed=0 environments=1 remote_matched=0
+close candidates: local:[ term_73565970-a57e-4653-b959-235d7ed51459])
+teardown: saved Orca close warning in {run-worktree}/.gate-test/lab.jfnKUB/state/labbusy.orca-unclosed.LGp1vq
+REFUSED: Orca worktree removal failed for task labbusy at {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy: Failed to delete worktree at {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy. ?? late; preserving metadata for worktree 373c735d-098b-4cab-a6db-e61b0881f172::{run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy and recorded terminal term_00000000-0000-4000-8000-facade000002.
+exit=1
+retained {run-worktree}/.gate-test/lab.jfnKUB/state/labbusy.meta
+retained {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy
+retained {run-worktree}/.gate-test/lab.jfnKUB/state/labbusy.status
+persisted warning
+warning: Orca endpoint for labbusy (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy, spawn_gen=) may still be live: could not confirm terminal closure (closed=0 environments=1 remote_matched=0
+close candidates: local:[ term_73565970-a57e-4653-b959-235d7ed51459])
+persisted warning
+warning: Orca endpoint for labbusy (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy, spawn_gen=) may still be live: recorded terminal could not be closed
+=== retry ===
+FM_HOME=<lab> bin/fm-teardown.sh labbusy
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.gate-test/lab.jfnKUB
+WARNING: watcher still down (same stale episode; last beat: 4s ago, grace 300s; down 136s) - full banner already printed this episode.
+warning: kept Orca-created branch fm/labbusy (safe deletion refused)
+warning: Orca endpoint for labbusy (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy, spawn_gen=) may still be live: recorded terminal could not be closed
+teardown: saved Orca close warning in {run-worktree}/.gate-test/lab.jfnKUB/state/labbusy.orca-unclosed.QoWG6Z
+warning: Orca endpoint for labbusy (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy, spawn_gen=) may still be live: could not confirm terminal closure (closed=0 environments=1 remote_matched=0
+close candidates: local:[ term_73565970-a57e-4653-b959-235d7ed51459])
+teardown: saved Orca close warning in {run-worktree}/.gate-test/lab.jfnKUB/state/labbusy.orca-unclosed.aU9CnR
+teardown labbusy complete (window term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy)
+Backlog: labbusy just finished (this home keeps no markdown backlog at {run-worktree}/.gate-test/lab.jfnKUB/data/backlog.md). Update {run-worktree}/.gate-test/lab.jfnKUB/data/backlog.md - move labbusy to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+exit=0
+absent {run-worktree}/.gate-test/lab.jfnKUB/state/labbusy.meta
+absent {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy
+absent {run-worktree}/.gate-test/lab.jfnKUB/state/labbusy.status
+persisted warning
+warning: Orca endpoint for labbusy (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy, spawn_gen=) may still be live: could not confirm terminal closure (closed=0 environments=1 remote_matched=0
+close candidates: local:[ term_73565970-a57e-4653-b959-235d7ed51459])
+persisted warning
+warning: Orca endpoint for labbusy (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy, spawn_gen=) may still be live: recorded terminal could not be closed
+persisted warning
+warning: Orca endpoint for labbusy (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy, spawn_gen=) may still be live: could not confirm terminal closure (closed=0 environments=1 remote_matched=0
+close candidates: local:[ term_73565970-a57e-4653-b959-235d7ed51459])
+persisted warning
+warning: Orca endpoint for labbusy (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy, spawn_gen=) may still be live: recorded terminal could not be closed
+orca terminal close --terminal term_00000000-0000-4000-8000-facade000002 --json
+orca worktree show --worktree id:373c735d-098b-4cab-a6db-e61b0881f172::{run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy --json
+orca terminal close --terminal term_00000000-0000-4000-8000-facade000002 --json
+orca environment list --json
+orca terminal list --limit 100000 --json
+orca terminal show --terminal term_73565970-a57e-4653-b959-235d7ed51459 --json
+orca worktree rm --worktree id:373c735d-098b-4cab-a6db-e61b0881f172::{run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy --json
+orca worktree show --worktree id:373c735d-098b-4cab-a6db-e61b0881f172::{run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy --json
+orca terminal close --terminal term_00000000-0000-4000-8000-facade000002 --json
+orca environment list --json
+orca terminal list --limit 100000 --json
+orca terminal show --terminal term_73565970-a57e-4653-b959-235d7ed51459 --json
+orca worktree rm --worktree id:373c735d-098b-4cab-a6db-e61b0881f172::{run-worktree}/.gate-test/home/orca/workspaces/repo/labbusy --json

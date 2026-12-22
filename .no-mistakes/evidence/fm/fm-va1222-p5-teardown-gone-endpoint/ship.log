@@ -1,0 +1,67 @@
+{
+  "ok": true,
+  "error": null
+}
+=== tracked ===
+ M file
+FM_HOME=<lab> bin/fm-teardown.sh labguard
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.gate-test/lab.jfnKUB
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 6s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 3s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  do not start another foreground checkpoint. The Stop hook re-arms a persistent watcher or allows this turn to end. Poll a checkpoint only while it is still running, then stop.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REFUSED: local-only worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labguard has work not yet merged into main and not on any remote.
+uncommitted changes present (includes tracked edits)
+Merge the branch into local main first (bin/fm-merge-local.sh after the captain approves), or push to a fork/remote, or get the captain's explicit OK to discard, then --force.
+exit=1
+retained {run-worktree}/.gate-test/lab.jfnKUB/state/labguard.meta
+retained {run-worktree}/.gate-test/home/orca/workspaces/repo/labguard
+retained {run-worktree}/.gate-test/lab.jfnKUB/state/labguard.status
+modified
+=== untracked ===
+?? privatefile
+FM_HOME=<lab> bin/fm-teardown.sh labguard
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.gate-test/lab.jfnKUB
+WARNING: watcher still down (same stale episode; last beat: 4s ago, grace 300s; down 18s) - full banner already printed this episode.
+REFUSED: local-only worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labguard has work not yet merged into main and not on any remote.
+uncommitted changes present (untracked-only leftovers)
+untracked paths (up to 10):
+  privatefile
+Merge the branch into local main first (bin/fm-merge-local.sh after the captain approves), or push to a fork/remote, or get the captain's explicit OK to discard, then --force.
+exit=1
+retained {run-worktree}/.gate-test/lab.jfnKUB/state/labguard.meta
+retained {run-worktree}/.gate-test/home/orca/workspaces/repo/labguard
+retained {run-worktree}/.gate-test/lab.jfnKUB/state/labguard.status
+=== unlanded ===
+710630b private
+FM_HOME=<lab> bin/fm-teardown.sh labguard
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.gate-test/lab.jfnKUB
+WARNING: watcher still down (same stale episode; last beat: 6s ago, grace 300s; down 40s) - full banner already printed this episode.
+REFUSED: local-only worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labguard has work not yet merged into main and not on any remote.
+commits not yet on main:
+710630b private
+Merge the branch into local main first (bin/fm-merge-local.sh after the captain approves), or push to a fork/remote, or get the captain's explicit OK to discard, then --force.
+exit=1
+retained {run-worktree}/.gate-test/lab.jfnKUB/state/labguard.meta
+retained {run-worktree}/.gate-test/home/orca/workspaces/repo/labguard
+retained {run-worktree}/.gate-test/lab.jfnKUB/state/labguard.status
+Updating 76a5767..710630b
+Fast-forward
+ privatefile | 0
+ 1 file changed, 0 insertions(+), 0 deletions(-)
+ create mode 100644 privatefile
+=== landed ===
+FM_HOME=<lab> bin/fm-teardown.sh labguard
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.gate-test/lab.jfnKUB
+WARNING: watcher still down (same stale episode; last beat: 0s ago, grace 300s; down 59s) - full banner already printed this episode.
+teardown: 0 Orca terminal(s) closed across 1 environment(s) for task labguard
+teardown labguard complete (window term_88589e1a-db5f-4393-9812-c92bcf008e13, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labguard)
+Backlog: labguard just finished (this home keeps no markdown backlog at {run-worktree}/.gate-test/lab.jfnKUB/data/backlog.md). Update {run-worktree}/.gate-test/lab.jfnKUB/data/backlog.md - move labguard to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+exit=0
+absent {run-worktree}/.gate-test/lab.jfnKUB/state/labguard.meta
+absent {run-worktree}/.gate-test/home/orca/workspaces/repo/labguard
+absent {run-worktree}/.gate-test/lab.jfnKUB/state/labguard.status

@@ -1,0 +1,30 @@
+=== missing-report ===
+FM_HOME=<lab> bin/fm-teardown.sh labgone
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.gate-test/lab.jfnKUB
+WARNING: watcher still down (same stale episode; last beat: 3s ago, grace 300s; down 56s) - full banner already printed this episode.
+REFUSED: scout task labgone has no report at {run-worktree}/.gate-test/lab.jfnKUB/data/labgone/report.md.
+The report is the work product. Have the crewmate write it, or use --force after explicit discard approval.
+exit=1
+retained {run-worktree}/.gate-test/lab.jfnKUB/state/labgone.meta
+absent {run-worktree}/.gate-test/home/orca/workspaces/repo/labgone
+retained {run-worktree}/.gate-test/lab.jfnKUB/state/labgone.status
+=== completed-scout ===
+FM_HOME=<lab> bin/fm-teardown.sh labgone
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.gate-test/lab.jfnKUB
+WARNING: watcher still down (same stale episode; last beat: 4s ago, grace 300s; down 62s) - full banner already printed this episode.
+warning: Orca endpoint for labgone (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labgone, spawn_gen=) may still be live: recorded terminal could not be closed
+teardown: saved Orca close warning in {run-worktree}/.gate-test/lab.jfnKUB/state/labgone.orca-unclosed.vkymuM
+warning: Orca no longer lists worktree 373c735d-098b-4cab-a6db-e61b0881f172::{run-worktree}/.gate-test/home/orca/workspaces/repo/labgone and its recorded path {run-worktree}/.gate-test/home/orca/workspaces/repo/labgone is confirmed absent; treating it as already removed
+teardown labgone complete (window term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labgone)
+Backlog: labgone just finished (this home keeps no markdown backlog at {run-worktree}/.gate-test/lab.jfnKUB/data/backlog.md). Update {run-worktree}/.gate-test/lab.jfnKUB/data/backlog.md - move labgone to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+exit=0
+absent {run-worktree}/.gate-test/lab.jfnKUB/state/labgone.meta
+absent {run-worktree}/.gate-test/home/orca/workspaces/repo/labgone
+absent {run-worktree}/.gate-test/lab.jfnKUB/state/labgone.status
+persisted warning
+warning: Orca endpoint for labgone (recorded terminal term_00000000-0000-4000-8000-facade000002, worktree {run-worktree}/.gate-test/home/orca/workspaces/repo/labgone, spawn_gen=) may still be live: recorded terminal could not be closed
+orca terminal close --terminal term_00000000-0000-4000-8000-facade000002 --json
+orca worktree rm --worktree id:373c735d-098b-4cab-a6db-e61b0881f172::{run-worktree}/.gate-test/home/orca/workspaces/repo/labgone --json
+orca terminal list --json --limit 5000
+orca terminal list --json --limit 5000
+orca terminal list --json --limit 5000
