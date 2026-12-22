@@ -103,13 +103,28 @@ test_flat_name_collisions() {
   mkdir -p "$home/data/pr-reviews"
   first=$(fm_test_review_file "$home" "$url" "$HEAD_A")
   second="$home/data/pr-reviews/Example_Repo_12_$HEAD_A.review"
-  for other in "$URL" https://git.example.org/Example/Repo/-/merge_requests/12; do
+  for other in "$URL" https://git.example.org/example/repo/-/merge_requests/12 https://gitlab.com/Example/Repo/pulls/12; do
     mv "$(fm_test_review_file "$home" "$other" "$HEAD_A" verdict=BLOCK)" "$second" || fail 'cannot stage foreign review'
     expect_ok foreign-block "$home" "$url" "$HEAD_A"
   done
   sed 's/^target=.*/target=invalid/' "$first" > "$second"
   expect_refused invalid-target 'reviewed target "invalid"' "$home" "$url" "$HEAD_A"
-  pass 'a valid target on another forge or host cannot veto a merge, but invalid targets still refuse'
+  fm_test_review_file "$home" "$URL" "$HEAD_A" >/dev/null || fail 'cannot stage canonical approval'
+  for other in https://github.com/Other/Repo/pull/12 https://github.com/Example/Other/pull/12 \
+    https://github.com/Example/Repo/pull/13 https://gitlab.com/Example/Other/-/merge_requests/12 \
+    https://gitlab.com/Example/Repo/-/merge_requests/13; do
+    mv "$(fm_test_review_file "$home" "$other" "$HEAD_A" verdict=BLOCK)" "$second" || fail 'cannot stage inconsistent review'
+    expect_refused inconsistent-target "$second reviewed target" "$home" "$URL" "$HEAD_A"
+  done
+  mv "$(fm_test_review_file "$home" "$url" "$HEAD_B" verdict=BLOCK)" "$second" || fail 'cannot stage inconsistent head'
+  expect_refused inconsistent-head "$second reviewed target" "$home" "$URL" "$HEAD_A"
+  url=https://gitlab.com/Example/Sub/Repo/-/merge_requests/12
+  other=https://gitlab.com/Example/Sub_Repo/-/merge_requests/12
+  second="$home/data/pr-reviews/Example_Sub_Repo_12_$HEAD_A.review"
+  fm_test_review_file "$home" "$url" "$HEAD_A" >/dev/null || fail 'cannot stage nested approval'
+  mv "$(fm_test_review_file "$home" "$other" "$HEAD_A" verdict=BLOCK)" "$second" || fail 'cannot stage same-host collision'
+  expect_refused same-host-collision "$second reviewed target" "$home" "$url" "$HEAD_A"
+  pass 'only matching flat names and heads on another forge or host exclude a second review'
 }
 
 test_missing_canonical_and_block() {
