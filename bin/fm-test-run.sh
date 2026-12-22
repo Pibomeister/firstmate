@@ -959,6 +959,7 @@ tests/fm-codex-catalog-live-e2e.test.sh 55
 tests/fm-codex-continuity-live-e2e.test.sh 82
 tests/fm-codex-hook-layer-live-e2e.test.sh 91
 tests/fm-codex-shell-env.test.sh 71000
+tests/fm-codex-win-hooks.test.sh 10134
 tests/fm-commandcode-harness.test.sh 13984
 tests/fm-commandcode-signals-live-e2e.test.sh 82
 tests/fm-composer-codex-idle-live-e2e.test.sh 55

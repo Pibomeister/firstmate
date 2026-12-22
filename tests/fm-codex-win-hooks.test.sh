@@ -30,7 +30,7 @@ wsl_bash_exe_wrap() { # <command> <cwd> <stdout> <stderr>
   esac
   line="/bin/bash -c \"${rest}\""
   printf '%s\n' "$line" > "$TMP_ROOT/wsl-wrap.sh"
-  (cd "$cwd" && /bin/bash "$TMP_ROOT/wsl-wrap.sh") > "$out" 2> "$err"
+  (cd "$cwd" && LC_ALL=C /bin/bash "$TMP_ROOT/wsl-wrap.sh") > "$out" 2> "$err"
   code=$?
   return "$code"
 }
@@ -92,20 +92,20 @@ each_command() { # <hooks.json> <callback>
   rows=$(jq -er --arg file "$file" --arg live "$LIVE_HOOKS" '
     [.hooks | to_entries | sort_by(.key)[] |
       .key as $event | .value[] | .matcher as $matcher | .hooks[] |
-      [$event, $matcher, .timeout, (if has("async") then .async else false end), .command]
+      [$event, $matcher, .timeout, (if has("async") then .async else false end), .type, .command]
     ] as $actual |
     [
-      ["PreToolUse", "Bash", 10, false, "bash bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh"],
-      ["PreToolUse", "Bash", 10, false, "bash bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh"],
-      ["PreToolUse", "Bash", 10, false, "bash bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh"],
-      ["SessionStart", null, 180, false, "bash bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh"],
-      ["Stop", null, 30, false, "bash bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh"],
-      ["Stop", null, 2147483647, true, "bash bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh"]
+      ["PreToolUse", "Bash", 10, false, "command", "bash bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh"],
+      ["PreToolUse", "Bash", 10, false, "command", "bash bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh"],
+      ["PreToolUse", "Bash", 10, false, "command", "bash bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh"],
+      ["SessionStart", null, 180, false, "command", "bash bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh"],
+      ["Stop", null, 30, false, "command", "bash bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh"],
+      ["Stop", null, 2147483647, true, "command", "bash bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh"]
     ] as $expected |
-    if ($actual | map(.[:4])) != ($expected | map(.[:4])) or
+    if ($actual | map(.[:-1])) != ($expected | map(.[:-1])) or
        ($file == $live and $actual != $expected)
     then error("unexpected Codex hook routes")
-    else $actual[] | (if .[3] then "async" else "sync" end) + "\t" + .[4]
+    else $actual[] | (if .[3] then "async" else "sync" end) + "\t" + .[-1]
     end
   ' "$file") || fail "invalid hook inventory in $file"
   while IFS=$'\t' read -r kind command; do
@@ -239,9 +239,9 @@ test_session_start_routes_and_stands_down() {
   [ ! -s "$log" ] || fail "session-start empty payload ran a hook"
   [ ! -s "$out" ] || fail "session-start empty payload printed stdout"
 
-  chmod -x "$dir/bin/fm-sessionstart-run.sh"
+  mv "$dir/bin/fm-sessionstart-run.sh" "$dir/bin/fm-sessionstart-run.sh.saved" || fail "cannot hide target"
   stand_down_session "missing script"
-  chmod +x "$dir/bin/fm-sessionstart-run.sh"
+  mv "$dir/bin/fm-sessionstart-run.sh.saved" "$dir/bin/fm-sessionstart-run.sh" || fail "cannot restore target"
   rm -f "$dir/AGENTS.md"
   stand_down_session "outside a firstmate root"
   : > "$dir/AGENTS.md"
@@ -290,13 +290,13 @@ test_pretool_hooks_forward_payload_and_status() {
   expect_code 0 "$code" "pretool empty payload"
   [ ! -s "$log" ] || fail "pretool empty payload ran a hook"
   [ ! -s "$out" ] || fail "pretool empty payload printed stdout"
-  chmod -x "$dir/bin/fm-cd-pretool-check.sh"
+  mv "$dir/bin/fm-cd-pretool-check.sh" "$dir/bin/fm-cd-pretool-check.sh.saved" || fail "cannot hide target"
   : > "$log"
   code=0
   run_hook "$dir" '{"x":1}' "$out" "$err" pretool fm-cd-pretool-check.sh FM_HOOK_LOG="$log" || code=$?
   expect_code 0 "$code" "pretool missing script"
   [ ! -s "$log" ] || fail "pretool missing script ran a hook"
-  chmod +x "$dir/bin/fm-cd-pretool-check.sh"
+  mv "$dir/bin/fm-cd-pretool-check.sh.saved" "$dir/bin/fm-cd-pretool-check.sh" || fail "cannot restore target"
   rm -f "$dir/AGENTS.md"
   : > "$log"
   code=0
@@ -364,7 +364,7 @@ test_stop_guard_json_and_failures() {
   assert_equals "{}" "$(cat "$out")" "empty Stop guard must print one object"
   [ ! -s "$log" ] || fail "empty Stop guard ran a hook"
 
-  chmod -x "$dir/bin/fm-turnend-guard.sh"
+  mv "$dir/bin/fm-turnend-guard.sh" "$dir/bin/fm-turnend-guard.sh.saved" || fail "cannot hide target"
   rm -f "$dir/bin/fm-codex-stop-park.sh"
   : > "$log"
   code=0
@@ -372,7 +372,7 @@ test_stop_guard_json_and_failures() {
   expect_code 0 "$code" "Stop guard missing script"
   assert_equals "{}" "$(cat "$out")" "missing Stop guard must print one object"
   [ ! -s "$log" ] || fail "missing Stop guard ran a hook"
-  chmod +x "$dir/bin/fm-turnend-guard.sh"
+  mv "$dir/bin/fm-turnend-guard.sh.saved" "$dir/bin/fm-turnend-guard.sh" || fail "cannot restore target"
 
   other="$TMP_ROOT/guard-other"
   mkdir -p "$other/bin"

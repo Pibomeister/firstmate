@@ -37,87 +37,46 @@ stand_down() {
   exit 0
 }
 
-allowed=0
-case "$mode" in
-  session-start)
-    [ "$script" = fm-sessionstart-run.sh ] && allowed=1
+case "$mode:$script" in
+  session-start:fm-sessionstart-run.sh) event=SessionStart ;;
+  pretool:fm-arm-pretool-check.sh|pretool:fm-cd-pretool-check.sh|pretool:fm-kill-pretool-check.sh)
+    event=PreToolUse
     ;;
-  pretool)
-    case "$script" in
-      fm-arm-pretool-check.sh|fm-cd-pretool-check.sh|fm-kill-pretool-check.sh)
-        allowed=1
-        ;;
-    esac
-    ;;
-  stop-guard)
-    [ "$script" = fm-turnend-guard.sh ] && allowed=1
-    ;;
-  stop-async)
-    [ "$script" = fm-codex-stop-park.sh ] && allowed=1
-    ;;
+  stop-guard:fm-turnend-guard.sh) event=Stop ;;
+  stop-async:fm-codex-stop-park.sh) ;;
+  *) exit 0 ;;
 esac
-[ "$allowed" -eq 1 ] || exit 0
 
+if [ "$mode" != stop-async ]; then
+  payload=$(cat 2>/dev/null || true)
+  [ -n "$payload" ] || stand_down
+  command -v jq >/dev/null 2>&1 || stand_down
+fi
+
+root=$(pwd -P) || stand_down
+target="$root/bin/$script"
+[ -x "$target" ] || stand_down
+[ -f "$root/AGENTS.md" ] || stand_down
 if [ "$mode" = stop-async ]; then
-  root=$(pwd -P) || exit 0
-  [ -x "$root/bin/fm-codex-stop-park.sh" ] || exit 0
-  [ -f "$root/AGENTS.md" ] || exit 0
-  exec "$root/bin/fm-codex-stop-park.sh"
+  exec "$target"
   exit $?
 fi
 
-payload=$(cat 2>/dev/null || true)
-[ -n "$payload" ] || stand_down
-command -v jq >/dev/null 2>&1 || stand_down
-root=$(pwd -P) || stand_down
-[ -f "$root/AGENTS.md" ] || stand_down
 [ -f "$root/.codex/hooks.json" ] || stand_down
-
-event=
-name=
-case "$mode" in
-  session-start)
-    [ -x "$root/bin/fm-sessionstart-run.sh" ] || stand_down
-    event=SessionStart
-    name=fm-sessionstart-run.sh
-    ;;
-  pretool)
-    [ -x "$root/bin/$script" ] || stand_down
-    event=PreToolUse
-    name=$script
-    ;;
-  stop-guard)
-    [ -x "$root/bin/fm-turnend-guard.sh" ] || stand_down
-    event=Stop
-    name=fm-turnend-guard.sh
-    ;;
-esac
-[ -n "$event" ] || stand_down
-
-jq -e --arg event "$event" --arg name "$name" \
+jq -e --arg event "$event" --arg name "$script" \
   'any(.hooks[$event][]?.hooks[]?.command?; type == "string" and contains($name))' \
   "$root/.codex/hooks.json" >/dev/null 2>&1 || stand_down
 
 run_target() {
-  case "$mode" in
-    session-start)
-      if [ -x "$root/bin/fm-codex-stop-park.sh" ]; then
-        printf '%s' "$payload" | "$root/bin/fm-codex-stop-park.sh" --session-start
-      else
-        printf '%s' "$payload" | "$root/bin/fm-sessionstart-run.sh"
-      fi
-      ;;
-    pretool)
-      printf '%s' "$payload" | "$root/bin/$script"
-      ;;
-    stop-guard)
-      if [ -x "$root/bin/fm-codex-stop-park.sh" ]; then
-        printf '%s' "$payload" | "$root/bin/fm-codex-stop-park.sh" --guard
-      else
-        printf '%s' "$payload" | "$root/bin/fm-turnend-guard.sh"
-      fi
-      ;;
-  esac
+  local park="$root/bin/fm-codex-stop-park.sh"
+  set -- "$target"
+  if [ -x "$park" ]; then
+    case "$mode" in
+      session-start) set -- "$park" --session-start ;;
+      stop-guard) set -- "$park" --guard ;;
+    esac
+  fi
+  printf '%s' "$payload" | "$@"
 }
 
 if [ "$mode" = stop-guard ]; then

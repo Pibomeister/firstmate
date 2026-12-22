@@ -1130,7 +1130,9 @@ test_codex_hook_preserves_streams_without_login_logout_output() {
   codex_output_case malformed-registration "$dir" "$payload" 0
   mark_codex_hook_root "$dir"
   chmod -x "$dir/bin/fm-turnend-guard.sh"
-  codex_output_case nonexecutable-guard "$dir" "$payload" 0
+  if [ ! -x "$dir/bin/fm-turnend-guard.sh" ]; then
+    codex_output_case nonexecutable-guard "$dir" "$payload" 0
+  fi
   chmod +x "$dir/bin/fm-turnend-guard.sh"
 
   fakebin=$(fm_fakebin "$TMP_ROOT/codex-output-nojq")
