@@ -23,11 +23,12 @@
 #     lowercase identity, as the merge review receipts do
 #   data/review-file/local/<task-id>/<head>.review
 #     for a local-only landing through bin/fm-merge-local.sh
-# Each additional pull or merge request review must also pass:
-#   data/pr-reviews/<Owner>_<repo>_<number>_<head>.review
-#     matching repository names regardless of case. The file's target
-#     must still identify the correct forge and host.
-# The reviewer writes it as key=value lines. Blank lines and lines that start
+# For pull and merge requests, every matching file must also pass:
+#   data/pr-reviews/<path>_<number>_<head>.review
+#     Replace each slash in the repository path with an underscore.
+#     Path matching ignores case. The target must still match the forge
+#     and host. If the directory exists but cannot be checked, merging fails.
+# The reviewer writes each file as key=value lines. Blank lines and lines that start
 # with # are ignored, a key named twice is an error, and unknown keys are
 # ignored. Leading and trailing spaces are trimmed from each value. Every
 # key below is required and holds one value that is not empty after trimming:
@@ -41,7 +42,7 @@
 #   author_model=<the author's model>
 #   author_seat=<the author's seat, in the same form>
 #   verdict=APPROVE | APPROVE-WITH-NONBLOCKING | BLOCK
-# The file proves the rule when its target and head are the merge's, its
+# Each file passes when its target and head are the merge's, its
 # author fields match the task record, its verdict approves, and the
 # reviewer's model and seat each differ from the author's, and its seat has
 # the <harness>:<account> form with neither part empty. When the task
@@ -65,9 +66,8 @@
 #   fm_review_file_path <target> <head>
 #     Print the canonical review file path for a pull request URL or local:<task-id>.
 #   fm_review_file_check <target> <head> <meta>
-#     Return 0 when the rule holds, with FM_REVIEW_FILE_PROOF saying what
-#     proved it. Return 1 otherwise, with FM_REVIEW_FILE_REFUSAL naming the
-#     missing requirement.
+#     Return 0 with FM_REVIEW_FILE_PROOF identifying the canonical review.
+#     Otherwise return 1 with FM_REVIEW_FILE_REFUSAL listing the reasons.
 
 FM_REVIEW_FILE_FORMAT=fm-review-file-v1
 
