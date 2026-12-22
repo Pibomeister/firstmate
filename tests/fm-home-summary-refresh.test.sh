@@ -1781,18 +1781,186 @@ test_home_summary_stale_prescreen_unstamps_colon_at_handoffs() {
 }
 
 test_home_summary_stale_check_has_no_timed_wrapper() {
-  local body
-  body=$(awk '
-    /^snapshot_(tmux_recorded_server_gone|preload_orca_terminals|check_stale_task)\(\)/ { p=1 }
-    p { print }
-    p && /^}$/ { p=0 }
-  ' "$SNAPSHOT")
-  [ -n "$body" ] || fail "could not extract stale endpoint check functions from $SNAPSHOT"
-  case "$body" in
-    *fm_run_timed*|*SIGTERM*|*SIGKILL*|*'kill '*)
-      fail "stale endpoint screening still contains a forbidden timeout or signal wrapper: $body" ;;
+  local home fakebin now_iso now_epoch old_epoch real_sleep out
+  home="$TMP_ROOT/stale-no-timed-wrapper-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+  real_sleep=$(command -v sleep)
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$home/cache" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'no-wrap\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+
+  fm_write_meta "$home/state/orca-old.meta" \
+    "kind=scout" "backend=orca" "terminal=term-gone" "spawn_gen=s${old_epoch}.ow"
+
+  cat > "$fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = "terminal list --json --limit 5000" ] || exit 1
+printf '{"ok":true,"result":{"terminals":[{"handle":"term-other"}],"truncated":false,"totalCount":1}}\n'
+SH
+  cat > "$fakebin/sleep" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_SLEEP_LOG:?}"
+exec "${FM_REAL_SLEEP:?}" "$@"
+SH
+  chmod +x "$fakebin/orca" "$fakebin/sleep"
+  : > "$home/sleep.log"
+
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+    FM_SNAPSHOT_ENDPOINT_TIMEOUT=42 \
+    FM_SLEEP_LOG="$home/sleep.log" FM_REAL_SLEEP="$real_sleep" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed on Orca stale check without timed wrapper"
+  jq -e '.counts.skipped_stale == 1 and .endpoints == []' <<< "$out" >/dev/null \
+    || fail "stale Orca scout was not skipped: $out"
+  if grep -Fqx '42' "$home/sleep.log"; then
+    fail "stale endpoint screening spawned a timeout watchdog (sleep 42): $(cat "$home/sleep.log")"
+  fi
+  pass "stale endpoint screening completes without spawning a timeout watchdog"
+}
+
+test_home_summary_stale_orca_grep_error_retains_task() {
+  local home fakebin now_iso now_epoch old_epoch real_grep out
+  home="$TMP_ROOT/stale-orca-grep-err-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+  real_grep=$(command -v grep)
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$home/cache" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'orca-grep-err\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+
+  fm_write_meta "$home/state/live-tty.meta" \
+    "kind=scout" "backend=orca" "terminal=term-live" "spawn_gen=s${old_epoch}.lt"
+
+  cat > "$fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = "terminal list --json --limit 5000" ] || exit 1
+printf '{"ok":true,"result":{"terminals":[{"handle":"term-live","id":"unique"}],"truncated":false,"totalCount":1}}\n'
+SH
+  cat > "$fakebin/grep" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    */orca-terminals.list)
+      cp "$arg" "${FM_GREP_EVIDENCE:?}" 2>/dev/null || true
+      exit 2
+      ;;
   esac
-  pass "stale endpoint screening reuses observations with no timeout or signal wrappers"
+done
+exec "${FM_REAL_GREP:?}" "$@"
+SH
+  chmod +x "$fakebin/orca" "$fakebin/grep"
+
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+    FM_REAL_GREP="$real_grep" FM_GREP_EVIDENCE="$home/seen-list.txt" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed when Orca list grep returned read error 2"
+  [ -s "$home/seen-list.txt" ] || fail "grep shim never observed orca-terminals.list"
+  jq -e '.counts.skipped_stale == 0 and [.endpoints[].id] == ["live-tty"]' <<< "$out" >/dev/null \
+    || fail "Orca grep exit 2 was treated as terminal absence: $out"
+  pass "Orca list grep read error (exit 2) retains task instead of treating it as absent"
+}
+
+test_home_summary_stale_ps_error_retains_live_tmux_server() {
+  local home fakebin now_iso now_epoch old_epoch real_ps self_ident out mode ps_mode
+  home="$TMP_ROOT/stale-ps-err-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+  real_ps=$(command -v ps)
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'ps-err\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+
+  self_ident=$(bash -c '. "$1"; id=$(fm_pid_identity "$2") && printf "%s" "$id" | tr "\t\n" "  "' _ "$ROOT/bin/fm-wake-lib.sh" "$$")
+  [ -n "$self_ident" ] || fail "could not read current shell pid identity"
+
+  fm_write_meta "$home/state/live-server.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:fm-live-server" "tmux_window_id=@60" \
+    "tmux_server_pid=$$" "tmux_server_identity=$self_ident" "spawn_gen=s${old_epoch}.ls"
+
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-panes)
+    if [ "${TMUX_MODE:-absent}" = absent ]; then
+      echo "no server running on /tmp/test-socket" >&2
+      exit 1
+    fi
+    printf 'fmtest\037@1\0371\037%%1\0370\037other\n'
+    ;;
+  display-message)
+    [ "${TMUX_MODE:-absent}" = live ] || exit 1
+    printf '88888\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = -p ] && [ "${3:-}" = -o ] && [ "${4:-}" = pid= ]; then
+  case ",${2:-}," in
+    *",${FM_TARGET_PID:?},"*)
+      case "${FM_PS_MODE:?}" in
+        err2) exit 2 ;;
+        err1-stderr) echo "ps: temporary failure" >&2; exit 1 ;;
+        missing-self) exit 0 ;;
+        only-self)
+          self_pid=${2%%,*}
+          printf '%s\n' "$self_pid"
+          exit 0
+          ;;
+      esac
+      ;;
+  esac
+fi
+exec "${FM_REAL_PS:?}" "$@"
+SH
+  chmod +x "$fakebin/tmux" "$fakebin/ps"
+
+  # Every indeterminate ps failure must retain live-server under both absent-socket and replacement-server inventories.
+  for mode in absent live; do
+    for ps_mode in err2 err1-stderr missing-self; do
+      out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+        FM_PROC_ROOT_OVERRIDE="$home/no-proc" \
+        TMUX_MODE="$mode" FM_REAL_PS="$real_ps" FM_TARGET_PID="$$" FM_PS_MODE="$ps_mode" \
+        FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+        "$SNAPSHOT" --secondmate-home-summary) \
+        || fail "home summary failed on indeterminate ps ($mode/$ps_mode)"
+      jq -e '.counts.skipped_stale == 0 and [.endpoints[].id] == ["live-server"]' <<< "$out" >/dev/null \
+        || fail "indeterminate ps ($mode/$ps_mode) hid live recorded tmux server: $out"
+    done
+  done
+
+  # Affirmative ps proof (exit 0, empty stderr, sees $$ and omits spid) skips the absent server record.
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_PROC_ROOT_OVERRIDE="$home/no-proc" \
+    TMUX_MODE=absent FM_REAL_PS="$real_ps" FM_TARGET_PID="$$" FM_PS_MODE=only-self \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed on affirmative missing-PID ps proof"
+  jq -e '.counts.skipped_stale == 1 and .endpoints == []' <<< "$out" >/dev/null \
+    || fail "affirmative missing-PID ps proof did not skip stale record: $out"
+
+  pass "indeterminate ps reads retain live tmux server while affirmative missing-PID proof skips"
 }
 
 if [ "$#" -gt 0 ]; then
@@ -2084,6 +2252,8 @@ test_home_summary_stale_orca_requires_fresh_consistent_list
 test_home_summary_stale_same_gen_meta_edit_reloads_status
 test_home_summary_stale_prescreen_unstamps_colon_at_handoffs
 test_home_summary_stale_check_has_no_timed_wrapper
+test_home_summary_stale_orca_grep_error_retains_task
+test_home_summary_stale_ps_error_retains_live_tmux_server
 
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false

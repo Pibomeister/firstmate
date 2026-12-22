@@ -1801,6 +1801,7 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
       continue
     fi
     fm_meta_get_into pr "$meta" pr
+    [ ! -L "$SNAPSHOT_TASK_DIR/$id.status" ] && { [ ! -e "$SNAPSHOT_TASK_DIR/$id.status" ] || [ -f "$SNAPSHOT_TASK_DIR/$id.status" ]; } || return 1
     [ -n "$pr" ] || status_latest_done_pr_into pr "$SNAPSHOT_TASK_DIR/$id.status" || return 1
     if [ -n "$pr" ]; then
       printf 'keep\037%s\037\037\n' "$id" >> "$out_file"
@@ -1824,10 +1825,15 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
 # Verify a recorded tmux server process is not still alive (either on an
 # unlinked socket or behind a different server now answering on the socket)
 # using read-only process inspection (no signals, no timeout wrappers).
-# Returns 0 only when no conflicting live server identity remains; returns 1
-# to retain the task whenever server identity is incomplete, unreadable, or alive.
-snapshot_tmux_recorded_server_gone() {  # <meta> [live-server-pid]
-  local meta=$1 live_pid=${2:-} spid='' sident='' cur_ident='' proc_root
+# Returns 0 only on affirmative evidence that no conflicting live server
+# identity remains (either the answering server has the same PID, a live procfs
+# or ps enumeration that observes $$ omits spid, or spid is alive with a
+# readable non-matching identity). Returns 1 on any incomplete, malformed,
+# unreadable, indeterminate, or matching-live identity.
+snapshot_tmux_recorded_server_gone() {  # <meta> <task-id> [live-server-pid]
+  local meta=$1 id=$2 live_pid=${3:-} spid='' sident='' cur_ident='' proc_root
+  local ps_out='' ps_err='' ps_rc=0 saw_self=0 saw_spid=0 p_tok ps_err_file
+  [ ! -L "$meta" ] && [ -f "$meta" ] && [ -r "$meta" ] || return 1
   fm_meta_get_into spid "$meta" tmux_server_pid
   fm_meta_get_into sident "$meta" tmux_server_identity
   if [ -z "$spid" ] && [ -z "$sident" ]; then
@@ -1845,14 +1851,34 @@ snapshot_tmux_recorded_server_gone() {  # <meta> [live-server-pid]
   declare -F fm_pid_identity >/dev/null 2>&1 || return 1
   proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
   if [ -d "$proc_root/$spid" ]; then
-    cur_ident=$(fm_pid_identity "$spid" 2>/dev/null || true)
+    cur_ident=$(fm_pid_identity "$spid" 2>/dev/null) || return 1
     [ -n "$cur_ident" ] || return 1
     [ "$(printf '%s' "$cur_ident" | tr '\t\n' '  ')" != "$sident" ] || return 1
     return 0
+  elif [ -r "$proc_root/$$/stat" ] && [ ! -e "$proc_root/$spid" ]; then
+    return 0
   fi
   command -v ps >/dev/null 2>&1 || return 1
-  if LC_ALL=C ps -p "$spid" -o pid= >/dev/null 2>&1; then
-    cur_ident=$(fm_pid_identity "$spid" 2>/dev/null || true)
+  ps_err_file="$SNAPSHOT_TASK_DIR/$id.ps.err"
+  ps_out=$(LC_ALL=C ps -p "$$,$spid" -o pid= 2>"$ps_err_file") || ps_rc=$?
+  ps_err=$(cat "$ps_err_file" 2>/dev/null || printf 'unreadable')
+  rm -f -- "$ps_err_file"
+  [ "$ps_rc" -eq 0 ] && [ -z "$ps_err" ] || return 1
+  while IFS= read -r p_tok || [ -n "$p_tok" ]; do
+    p_tok=${p_tok#"${p_tok%%[![:space:]]*}"}
+    p_tok=${p_tok%"${p_tok##*[![:space:]]}"}
+    [ -n "$p_tok" ] || continue
+    case "$p_tok" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    if [ "$p_tok" = "$$" ]; then saw_self=1; fi
+    if [ "$p_tok" = "$spid" ]; then saw_spid=1; fi
+  done <<EOF_PS
+$ps_out
+EOF_PS
+  [ "$saw_self" -eq 1 ] || return 1
+  if [ "$saw_spid" -eq 1 ]; then
+    cur_ident=$(fm_pid_identity "$spid" 2>/dev/null) || return 1
     [ -n "$cur_ident" ] || return 1
     [ "$(printf '%s' "$cur_ident" | tr '\t\n' '  ')" != "$sident" ] || return 1
   fi
@@ -1878,12 +1904,15 @@ snapshot_preload_orca_terminals() {  # <prescreen-tsv>
 }
 
 snapshot_check_stale_task() {
-  local bucket=$1 id=$2 backend=$3 target=$4 kind='' decisions='' meta="$SNAPSHOT_TASK_DIR/$2.meta" rc=0 sock='' wid=''
+  local bucket=$1 id=$2 backend=$3 target=$4 kind='' decisions='' meta="$SNAPSHOT_TASK_DIR/$2.meta" rc=0 sock='' wid='' canon_sock='' addr_sock=''
+  [ ! -L "$meta" ] && [ -f "$meta" ] && [ -r "$meta" ] || return 0
   if [ "$backend" = tmux ]; then
     fm_meta_get_into sock "$meta" tmux_socket
     if [ -n "$sock" ]; then
       fm_backend_source tmux || return 0
-      [ "$(fm_backend_tmux_canonical_socket "$sock")" = "$(fm_backend_tmux_addressed_socket)" ] || return 0
+      canon_sock=$(fm_backend_tmux_canonical_socket "$sock" 2>/dev/null) || return 0
+      addr_sock=$(fm_backend_tmux_addressed_socket 2>/dev/null) || return 0
+      [ -n "$canon_sock" ] && [ -n "$addr_sock" ] && [ "$canon_sock" = "$addr_sock" ] || return 0
     fi
     fm_meta_get_into wid "$meta" tmux_window_id
     if [ -n "$wid" ]; then
@@ -1894,7 +1923,7 @@ snapshot_check_stale_task() {
         *) return 0 ;;
       esac
     fi
-    snapshot_tmux_recorded_server_gone "$meta" "$SNAPSHOT_TMUX_SERVER_PID" || return 0
+    snapshot_tmux_recorded_server_gone "$meta" "$id" "$SNAPSHOT_TMUX_SERVER_PID" || return 0
   fi
   if [ "$bucket" = probe ]; then
     case "$backend" in
@@ -1910,8 +1939,11 @@ snapshot_check_stale_task() {
         fi
         ;;
       orca)
-        [ -n "$SNAPSHOT_ORCA_TERMINALS_FILE" ] && [ -f "$SNAPSHOT_ORCA_TERMINALS_FILE" ] || return 0
-        ! grep -Fqx -- "$target" "$SNAPSHOT_ORCA_TERMINALS_FILE" || return 0
+        [ -n "$SNAPSHOT_ORCA_TERMINALS_FILE" ] && [ -f "$SNAPSHOT_ORCA_TERMINALS_FILE" ] \
+          && [ ! -L "$SNAPSHOT_ORCA_TERMINALS_FILE" ] && [ -r "$SNAPSHOT_ORCA_TERMINALS_FILE" ] || return 0
+        rc=0
+        grep -Fqx -- "$target" "$SNAPSHOT_ORCA_TERMINALS_FILE" >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 1 ] || return 0
         ;;
       *)
         return 0

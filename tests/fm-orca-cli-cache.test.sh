@@ -730,7 +730,7 @@ run_ids_fresh() {
 }
 
 test_inconsistent_total_count_is_not_absence() {
-  local rc payload
+  local rc payload out
   for payload in \
     '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":1}}' \
     '{"ok":true,"result":{"terminals":[],"truncated":false,"total_count":1}}' \
@@ -746,12 +746,16 @@ test_inconsistent_total_count_is_not_absence() {
     rc=0
     run_ids_fresh >/dev/null || rc=$?
     assert_equals 2 "$rc" "fresh list accepted inconsistent payload: $payload"
+    rc=0
+    out=$(run_listed term-a term-missing) || rc=$?
+    assert_equals 2 "$rc" "batch list trusted inconsistent payload: $payload"
+    assert_equals '' "$out" "batch list printed verdicts for inconsistent payload: $payload"
   done
-  pass "fm_orca_terminal_exists: inconsistent count or ok:false is not absence"
+  pass "fm_orca_terminal_exists/listed: inconsistent count or ok:false is not absence"
 }
 
 test_malformed_or_duplicate_terminal_identity_is_not_absence() {
-  local rc payload
+  local rc payload out
   for payload in \
     '{"ok":true,"result":{"terminals":[{"title":"no-id"}],"truncated":false,"totalCount":1}}' \
     '{"ok":true,"result":{"terminals":[{"handle":""}],"truncated":false,"totalCount":1}}' \
@@ -767,6 +771,10 @@ test_malformed_or_duplicate_terminal_identity_is_not_absence() {
     rc=0
     run_ids_fresh >/dev/null || rc=$?
     assert_equals 2 "$rc" "fresh list accepted malformed/duplicate identity: $payload"
+    rc=0
+    out=$(run_listed term-a term-missing) || rc=$?
+    assert_equals 2 "$rc" "batch list trusted malformed/duplicate identity: $payload"
+    assert_equals '' "$out" "batch list printed verdicts for malformed/duplicate identity: $payload"
   done
   setup_case same-handle-id
   CACHE_SWITCH=1
@@ -777,7 +785,12 @@ test_malformed_or_duplicate_terminal_identity_is_not_absence() {
   rc=0
   run_exists term-missing || rc=$?
   assert_equals 1 "$rc" "consistent list with matching handle and id did not report absence"
-  pass "fm_orca_terminal_exists: malformed or duplicate identities are not absence"
+  rc=0
+  out=$(run_listed term-a term-missing) || rc=$?
+  assert_equals 0 "$rc" "batch list rejected valid entry with matching handle and id"
+  assert_equals "term-a present
+term-missing absent" "$out" "batch list verdicts differed for matching handle and id"
+  pass "fm_orca_terminal_exists/listed: malformed or duplicate identities are not absence"
 }
 
 test_terminal_ids_fresh_bypasses_stale_cache() {
