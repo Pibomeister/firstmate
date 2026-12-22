@@ -60,7 +60,7 @@ install_scripts() {
            fm-claude-stop-autoarm.sh fm-hook-host-lib.sh fm-stop-policy-lib.sh \
            fm-primary-scope-lib.sh fm-supervision-lib.sh fm-wake-lib.sh fm-path-lib.sh \
            fm-session-lock-lib.sh fm-cursor-lib.sh fm-gemini-lib.sh fm-operational-input.sh \
-           fm-supervision-instructions.sh fm-harness.sh fm-lock.sh \
+           fm-supervision-instructions.sh fm-harness.sh fm-lock.sh fm-handoff-lib.sh fm-supervisor-target-lib.sh \
            fm-gate-refuse-lib.sh fm-afk-contract.sh fm-classify-lib.sh fm-timeout-lib.sh \
            fm-supervision-engine-lib.sh fm-lease-lib.sh fm-session-process.py; do
     if [ -f "$ROOT/bin/$f" ]; then
@@ -212,6 +212,8 @@ test_agents_hooks_json_registration_and_cwd_contract() {
     and ([.[] | .PreToolUse // empty | .[] | (.matcher | type) == "string" and ([.hooks[].command | type == "string"] | length > 0 and all)] | length > 0 and all)
   ' "$reg" >/dev/null 2>&1 \
     || fail ".agents/hooks.json must be agy named hook specs with flat SessionStart/Stop and grouped PreToolUse handlers"
+  jq -e '[.[] | .PreToolUse // empty | .[].hooks[].timeout] | length == 3 and all(. == 30)' "$reg" >/dev/null 2>&1 \
+    || fail "all three agy PreToolUse handlers need a 30s budget"
   jq -e '[.[] | .Stop // empty | .[].timeout] | length > 0 and all(. == 28800)' "$reg" >/dev/null 2>&1 \
     || fail ".agents/hooks.json Stop must allow the park the 28800s hook budget Cursor and Claude use"
 
@@ -577,6 +579,28 @@ test_turnend_guard_agy_bounded_repair_nag() {
 
 # --- 4. PreToolUse seatbelts (--agy mode) ------------------------------------
 
+test_pretool_agy_noop() {
+  local dir payload hook out helper
+  dir="$TMP_ROOT/noop"
+  mkdir -p "$dir"
+  # Record external processes on an ordinary call without timing CI hosts.
+  for helper in cat dirname tr jq node; do
+    printf '#!/bin/sh\necho %s >> "$TRACE"\nexec "%s" "$@"\n' "$helper" "$(command -v "$helper")" > "$dir/$helper"
+    chmod +x "$dir/$helper"
+  done
+  payload='{
+    "toolCall": {"name":"run_command","args":{"CommandLine":"git status"}}
+  }'
+  for hook in arm cd subagent; do
+    : > "$dir/log"
+    out=$(PATH="$dir:$PATH" TRACE="$dir/log" bash "$ROOT/bin/fm-$hook-pretool-check.sh" --agy <<< "$payload" 2>&1) \
+      || fail "$hook no-op failed"
+    [ -z "$out" ] || fail "$hook no-op produced output: $out"
+    assert_equals "jq" "$(< "$dir/log")" "$hook no-op should only need one JSON parse"
+  done
+  pass "agy PreToolUse allows ordinary commands without extra helpers"
+}
+
 test_arm_pretool_check_agy() {
   local dir payload out status decision reason cmd
   dir=$(make_primary_dir "$TMP_ROOT/pretool-arm")
@@ -708,6 +732,7 @@ test_session_lock_agy_ancestry_and_supervision_model() {
 }
 
 fm_test_run \
+  test_pretool_agy_noop \
   test_agents_hooks_json_registration_and_cwd_contract \
   test_sessionstart_agy_primary_secondmate_and_worktree_scope \
   test_turnend_guard_agy_actionable_wake_followup \
