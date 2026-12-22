@@ -224,6 +224,7 @@ bin/fm-merge-local.sh
 bin/fm-merge-review.sh
 bin/fm-review-diff.sh
 bin/fm-review-file-lib.sh
+bin/fm-worker-account-lib.sh
 bin/fm-captain-hold.sh
 bin/fm-afk-contract.sh
 bin/fm-backlog-transition-lib.sh

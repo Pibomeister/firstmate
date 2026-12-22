@@ -2158,6 +2158,9 @@ test_gerrit_arming_records_no_patch_set_revision() {
   local dir state rc out
   dir=$(make_case gerrit-arming)
   state="$dir/home/state"
+  if fm_pr_cross_host_lock_path "$state" https://gerrit.example/c/group/apps/console/+/4201 >/dev/null; then
+    fail "Gerrit must not have a cross-host merge lock"
+  fi
   ln -sf "$REAL_JQ" "$dir/fakebin/jq"
 
   write_task_meta "$dir" task-rev
@@ -3538,8 +3541,42 @@ test_merged_poll_row_names_no_authority_when_no_record_grants_one() {
   pass "poll distinguishes attended authorization from external landing"
 }
 
-test_authority_persistence_refuses_rebound_metadata() {
-  local dir state url_a url_b rc
+prepare_registration_hook() {
+  local dir=$1
+  # Observe the contender reading the held lock before letting the lock holder
+  # return. Waiting for registration itself here would deadlock the merge.
+  cat > "$dir/fakebin/cat" <<'SH'
+#!/usr/bin/env bash
+if [ "${FM_TEST_REBIND:-}" = 1 ] && [ "$1" = "$FM_HOME/state/.control-task-a.lock/pid" ]; then
+  : > "$FM_HOME/contended"
+fi
+exec /bin/cat "$@"
+SH
+  cat > "$dir/registration-hook.sh" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_HOME/register-now"
+while [ ! -e "$FM_HOME/contended" ] && [ "$SECONDS" -lt 10 ]; do sleep 0.05; done
+[ -e "$FM_HOME/contended" ] && [ -d "$FM_HOME/state/.control-task-a.lock" ] &&
+  grep -qxF "pr=$FM_TEST_ORIGINAL" "$FM_HOME/state/task-a.meta" &&
+  : > "$FM_HOME/serialized"
+SH
+  chmod +x "$dir/fakebin/cat" "$dir/registration-hook.sh"
+}
+
+contend_for_registration() {
+  local dir=$1 url_b=$2
+  . "$ROOT/bin/fm-timeout-lib.sh"
+  # shellcheck disable=SC2016 # Expand variables in the child shell.
+  fm_run_timed 60 env FM_TEST_REBIND=1 FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$dir/root" \
+    FM_CONFIG_OVERRIDE="$dir/home/config" FM_TEST_GUARD_LOG="$dir/guard.log" \
+    PATH="$dir/fakebin:$BASE_PATH" bash -c '
+      while [ ! -e "$FM_HOME/register-now" ]; do sleep 0.05; done
+      exec "$@"
+    ' rebind "$PR_CHECK" task-a "$url_b" > "$dir/rebind.out" 2> "$dir/rebind.err" || return 1
+}
+
+test_authority_persistence_serializes_registration() {
+  local dir state url_a url_b rebind_pid rc=0
   url_a=https://github.com/o/r/pull/1
   url_b=https://github.com/o/r/pull/2
   dir=$(make_case merge-authority-rebound-metadata)
@@ -3547,24 +3584,24 @@ test_authority_persistence_refuses_rebound_metadata() {
   write_task_meta "$dir" task-a
   run_check_entry "$dir" task-a "$url_a" >/dev/null 2> "$dir/seed.err" \
     || fail "rebind: could not arm the original poll"
-  cat > "$dir/rebind.sh" <<SH
-#!/usr/bin/env bash
-"$PR_CHECK" task-a "$url_b" >/dev/null
-SH
-  chmod +x "$dir/rebind.sh"
-  set +e
-  FM_TEST_GH_MERGE_HOOK="$dir/rebind.sh" \
+  prepare_registration_hook "$dir"
+  contend_for_registration "$dir" "$url_b" &
+  rebind_pid=$!
+  FM_TEST_GH_MERGE_HOOK="$dir/registration-hook.sh" FM_TEST_ORIGINAL="$url_a" \
     FM_TEST_GH_GRAPHQL_STATE=OPEN FM_TEST_GH_GRAPHQL_MERGED=false \
     FM_TEST_GH_GRAPHQL_QUEUED=true \
-    run_merge_entry "$dir" task-a "$url_a" > "$dir/merge.out" 2> "$dir/merge.err"
-  rc=$?
-  set -e
-  [ "$rc" -ne 0 ] || fail "rebind: accepted merge persisted against rebound metadata"
+    run_merge_entry "$dir" task-a "$url_a" > "$dir/merge.out" 2> "$dir/merge.err" || rc=$?
+  wait "$rebind_pid" || fail "rebind: registration failed: $(cat "$dir/rebind.err")"
+  [ "$rc" -eq 0 ] || fail "rebind: merge failed: $(cat "$dir/merge.err")"
+  [ -e "$dir/home/serialized" ] || fail "rebind: original PR not observed under contention"
   grep -qxF "pr=$url_b" "$state/task-a.meta" \
-    || fail "rebind: merge hook did not replace the canonical identity"
-  [ ! -e "$state/task-a.merge-authority" ] \
-    || fail "rebind: authority was published for the wrong canonical identity"
-  pass "accepted merge authority refuses rebound task metadata"
+    || fail "rebind: registration did not replace the canonical identity after unlock"
+  [ "$(cat "$state/task-a.merge-authority")" = "$(printf '%s\n' fm-merge-authority-v1 github github.com o/r 1 attended)" ] \
+    || fail "rebind: queued authority did not name the original PR"
+  run_merged_poll_cycle "$dir"
+  [ "$(merged_ledger_row "$state" task-a)" = "check: merge landed: task-a $url_b external" ] \
+    || fail "rebind: replacement PR inherited merge authority"
+  pass "registration waits for merge authority and cannot inherit it"
 }
 
 test_authority_persists_before_control_unlock() {
@@ -3641,7 +3678,7 @@ test_teardown_cannot_race_authority_consumption() {
 }
 
 test_authority_retirement_preserves_replacement() {
-  local dir state url_a url_b rc merge_pid
+  local dir state url_a url_b rc replacement_pid
   url_a=https://github.com/o/r/pull/1
   url_b=https://github.com/o/r/pull/2
   dir=$(make_case merge-authority-retirement-replacement)
@@ -3654,59 +3691,38 @@ test_authority_retirement_preserves_replacement() {
   # exact-head non-author review.
   fm_test_review_file "$dir/home" "$url_b" 0123456789abcdef0123456789abcdef01234567 \
     --meta="$state/task-a.meta" > /dev/null
-  # The replacement runs inside the watcher, whose environment names the real
-  # firstmate root, so restore the fixture root every other arming here uses.
-  cat > "$dir/replace-authority.sh" <<SH
-#!/usr/bin/env bash
-export FM_ROOT_OVERRIDE="$dir/root" FM_TEST_GUARD_LOG="$dir/guard.log"
-"$PR_CHECK" task-a "$url_b" >/dev/null
-(
-  FM_TEST_GH_GRAPHQL_STATE=OPEN FM_TEST_GH_GRAPHQL_MERGED=false \\
-  FM_TEST_GH_GRAPHQL_QUEUED=true \\
-  "$PR_MERGE" task-a "$url_b" > "$dir/replacement-merge.out" 2> "$dir/replacement-merge.err"
-  printf '%s\n' \$? > "$dir/replacement-merge.rc"
-) &
-printf '%s\n' "\$!" > "$dir/replacement-merge.pid"
-SH
-  chmod +x "$dir/replace-authority.sh"
-  # The watcher is held inside this mv while the replacement re-arms, so that
-  # work pauses the watcher's hang guard.
   cat > "$dir/fakebin/mv" <<'SH'
 #!/usr/bin/env bash
 "$FM_TEST_REAL_MV" "$@" || exit $?
 case " $* " in
-  *"task-a.pr-poll-merge-notified "*)
-    if [ ! -e "$FM_TEST_REPLACEMENT_RAN" ]; then
-      : > "$FM_TEST_REPLACEMENT_RAN"
-      : > "$FM_TEST_WATCH_BOUND_PAUSE"
-      "$FM_TEST_REPLACEMENT_SCRIPT"
-      rm -f "$FM_TEST_WATCH_BOUND_PAUSE"
-    fi
-    ;;
+  *"task-a.pr-poll-merge-notified "*) "$FM_TEST_REGISTRATION_HOOK" ;;
 esac
 SH
   chmod +x "$dir/fakebin/mv"
+  prepare_registration_hook "$dir"
   retire_contributions_observer "$dir"
   add_stop_custom_check "$dir"
   set +e
-  FM_TEST_REAL_MV="$REAL_MV" FM_TEST_REPLACEMENT_RAN="$dir/replacement-ran" \
-    FM_TEST_REPLACEMENT_SCRIPT="$dir/replace-authority.sh" \
-    FM_TEST_WATCH_BOUND_PAUSE="$dir/replacement-in-flight" \
+  (
+    export FM_TEST_REAL_MV="$REAL_MV"
+    contend_for_registration "$dir" "$url_b" || exit 1
+    FM_TEST_GH_GRAPHQL_STATE=OPEN FM_TEST_GH_GRAPHQL_MERGED=false \
+      FM_TEST_GH_GRAPHQL_QUEUED=true fm_run_timed 60 env \
+      FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$dir/root" FM_CONFIG_OVERRIDE="$dir/home/config" \
+      FM_TEST_GUARD_LOG="$dir/guard.log" FM_TEST_GH_LOG="$dir/gh.log" \
+      FM_TEST_GH_AXI_LOG="$dir/gh-axi.log" PATH="$dir/fakebin:$BASE_PATH" \
+      "$PR_MERGE" task-a "$url_b" > "$dir/replacement-merge.out" 2> "$dir/replacement-merge.err"
+  ) &
+  replacement_pid=$!
+  FM_TEST_REAL_MV="$REAL_MV" FM_TEST_ORIGINAL="$url_a" \
+    FM_TEST_REGISTRATION_HOOK="$dir/registration-hook.sh" \
     FM_TEST_GH_STATE=MERGED run_watcher_bounded "$dir/home" "$dir/fakebin" \
       > "$dir/watch-a.out" 2> "$dir/watch-a.err"
   rc=$?
   set -e
+  wait "$replacement_pid" || fail "replacement: registration or merge failed: $(cat "$dir/rebind.err" "$dir/replacement-merge.err")"
   [ "$rc" -eq 0 ] || fail "replacement: original poll failed: $(cat "$dir/watch-a.err")"
-  # The replacement merge was started from inside the watcher, so it is not
-  # this shell's child; wait on its recorded process like any merge run here.
-  merge_pid=$(cat "$dir/replacement-merge.pid" 2>/dev/null) \
-    || fail "replacement: serialized replacement merge was not started"
-  while process_is_live_non_zombie "$merge_pid"; do
-    sleep 0.01
-  done
-  [ -e "$dir/replacement-merge.rc" ] || fail "replacement: serialized replacement merge did not finish"
-  [ "$(cat "$dir/replacement-merge.rc")" -eq 0 ] \
-    || fail "replacement: serialized replacement merge failed: $(cat "$dir/replacement-merge.err")"
+  [ -e "$dir/home/serialized" ] || fail "replacement: original poll did not serialize registration"
   [ -f "$state/task-a.merge-authority" ] \
     || fail "replacement: original poll retirement deleted the replacement authority"
   grep -qxF "pr=$url_b" "$state/task-a.meta" \
@@ -4139,7 +4155,7 @@ test_merged_poll_retries_a_failed_upward_report
 test_self_merge_and_poll_publish_one_outcome
 test_merged_poll_row_carries_the_merge_authority
 test_merged_poll_row_names_no_authority_when_no_record_grants_one
-test_authority_persistence_refuses_rebound_metadata
+test_authority_persistence_serializes_registration
 test_authority_persists_before_control_unlock
 test_teardown_cannot_race_authority_consumption
 test_authority_retirement_preserves_replacement
