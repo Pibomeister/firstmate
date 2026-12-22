@@ -140,6 +140,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Relay guard pass status, action log, probe streaks, relay logs, and pass lock under `state/relay-guard/` (`bin/fm-relay-guard.sh`).
 - The default host-health beacon log, `state/host-health-beacon.log` (`bin/fm-host-health.sh`).
 - Self-landing records under `state/self-land/`, one directory per repository, and the stop file `state/.self-land-off` (`bin/fm-self-land.sh`).
+- Per-task teardown progress records, `state/<id>.teardown-progress` (see the [teardown script header](../bin/fm-teardown.sh) for retention and recovery).
 - Queued automatic closeouts, `state/<id>.closeout-due`, with their log and locks, `state/.closeout-due.log`, `state/.closeout-due.lock` and `state/.closeout-mark.lock` (`bin/fm-closeout.sh`).
 - Registered external lanes under `state/external-lanes/`, one record per lane that a launcher outside Firstmate started (`bin/fm-lane-register.sh`).
 - The scheduled terminal-cleanup logs, `state/terminal-reap.log` and `state/terminal-reap.err`, written by the hourly LaunchAgent that `bin/fm-terminal-reap.sh --schedule-plist` prints.
