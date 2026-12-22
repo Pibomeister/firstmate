@@ -639,13 +639,16 @@ fm_pending_reply_discard_undelivered() {  # <state-dir> <corr_id>
 # Accepts short status replies and status lines that point at a document.
 # Unrelated verbs without the token never match. Stale/wrong corr never match.
 # The parent's own pending-reply-missed escalation line must not self-resolve:
-# it names the request with pending-reply-id= rather than corr=.
+# it names the request with pending-reply-id= rather than corr=. Unread-steer
+# blockers (which quote the steer body and its corr token) and their
+# acknowledgements never resolve a pending reply either.
 fm_pending_reply_line_resolves() {  # <line> <corr_id>
   local line=$1 corr=$2
   [ -n "$line" ] && [ -n "$corr" ] || return 1
   case "$line" in
     *pending-reply-missed*) return 1 ;;
   esac
+  _fm_status_is_unread_steer "$line" && return 1
   fm_pending_reply_text_has_corr "$line" "$corr"
 }
 

@@ -15,6 +15,9 @@ A failed handshake leaves the replacement undeliverable while this home and its 
 
 Delivery requires the current local Orca terminal incarnation, the recorded Droid process in that terminal's session tree, a current-generation idle hook record, and an empty composer.
 The parent watcher fences delivery against lifecycle changes and rings each pending row at most once per generation; a replacement generation may ring the same pending row.
+For Droid, that single watcher send counts as the steering inbox re-ring.
+The parent files an unread-steer blocker only if the referenced instruction remains unread for a full grace period after the successful send.
+Time spent waiting for delivery does not count toward that period.
 
 When the wake ring arrives, run `bin/fm-wake-drain.sh` and handle the queued events and any referenced unread steering records.
 Move a handled steering record to the parent inbox's `handled/` directory before running the exact `WAKE_ACK_REQUIRED` acknowledgement.

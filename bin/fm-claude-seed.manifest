@@ -4,7 +4,7 @@ fm-claude-seed.v1
 0d9bd0c86ca74d8e430f0f1d132c8f4d307d69ea	.agents/skills/ahoy/SKILL.md
 745eaaf985c4331acb7c9f7729a8b9f4cdb5031f	.agents/skills/ask-user-authority/SKILL.md
 b9f72a3460c61bdc6c509396f032fd2214087258	.agents/skills/away-quiet-supervision/SKILL.md
-b11f1256bb420df81868e88ac6ee1b51fbc3380e	.agents/skills/bearings/SKILL.md
+57b6b3da54a4cfc409ef1187b52cd38baa56cad3	.agents/skills/bearings/SKILL.md
 987db2d8c03d822f333e30b6176bcbd0049acf82	.agents/skills/bearings/assets/board-template.html
 8a0eee081dd04a72e446073037378272fa26f971	.agents/skills/bootstrap-diagnostics/SKILL.md
 1c4c4329637ac8c07ff523fae2eda11932832f27	.agents/skills/captain-hold-lifecycle/SKILL.md
@@ -40,7 +40,7 @@ b73bb8d9eb5c0cbb0cf17040e56664cac01eb4aa	.agents/skills/harness-adapters/referen
 3a84c2f8b441117b531af599808f45f03a48a80a	.agents/skills/harness-adapters/references/harness/pi.md
 a7bfed42381539fe59ce8ad2b5b2b45878578025	.agents/skills/harness-adapters/references/harness/polytoken.md
 58602fc3d31146859c96acc94eb9faa3a02d6e26	.agents/skills/harness-adapters/references/harness/rovo.md
-19a8afe284bf2344827a84b34c224d2cf196ec6a	.agents/skills/operational-home-layout/SKILL.md
+01f2e1f3ed58e058681f08317fc944096ee0125d	.agents/skills/operational-home-layout/SKILL.md
 5ee25b02e701ca3e304122248a412d2372ab097c	.agents/skills/principle-attack-the-premise/SKILL.md
 0e1d6fb3ac98844227eec3e4d9ca1b33c26a7997	.agents/skills/principle-explain-the-number/SKILL.md
 1c293b3c3ad0f7cb021858b17e7588d30a0a1acb	.agents/skills/principle-prove-it-works/SKILL.md

@@ -462,7 +462,7 @@ family_for_basename_var() {
     fm-watch-triage.test.sh|fm-watch-triage-pause.test.sh|fm-watch-triage-wedge-defer.test.sh|fm-watch-triage-fork.test.sh|fm-task-inbox.test.sh|fm-watch-inbox-recovery.test.sh|\
     fm-watcher-lock.test.sh|fm-inactive-reconcile.test.sh|fm-pr-behind.test.sh|fm-watch-wedge-cap.test.sh|\
     fm-watch-wedge-cap-unconfigured-parity.test.sh|fm-supervision-bounds.test.sh|fm-watcher-replacement.test.sh|\
-    fm-watch-dispatch-record.test.sh)
+    fm-watch-dispatch-record.test.sh|fm-watch-ak-learn.test.sh)
       REPLY_FAMILY=watcher-wake-lock
       ;;
     fm-afk-inject-herdr-e2e.test.sh|fm-afk-launch.test.sh|fm-backend-autodetect-smoke.test.sh|\
@@ -565,6 +565,7 @@ family_for_basename_var() {
     fm-rsi-conflicts.test.sh|fm-rsi-instrument.test.sh|fm-rsi-measure.test.sh|\
     fm-task-records.test.sh|\
     fm-merge-gate.test.sh|fm-merge-review.test.sh|fm-review-diff.test.sh|fm-self-land.test.sh|fm-teardown.test.sh|\
+    fm-teardown-retire.test.sh|\
     fm-closeout.test.sh|fm-task-reap.test.sh|\
     fm-salvage.test.sh|\
     fm-x-mode.test.sh)
@@ -1201,6 +1202,7 @@ tests/fm-task-inbox.test.sh 142283
 tests/fm-task-records.test.sh 599
 tests/fm-tasks-axi.test.sh 3140
 tests/fm-teardown-endpoint-safety.test.sh 59363
+tests/fm-teardown-retire.test.sh 10000
 tests/fm-teardown.test.sh 374320
 tests/fm-terminal-reap.test.sh 18332
 tests/fm-test-fixture-cleanup.test.sh 2235
@@ -1246,6 +1248,7 @@ tests/fm-usage-limit-pane-live.test.sh 90
 tests/fm-usage-limit-pane-pending.test.sh 4000
 tests/fm-watchdog-herdr-path.test.sh 1937
 tests/fm-watchdog-live.test.sh 89
+tests/fm-watchdog-publication.test.sh 212000
 tests/fm-watchdog.test.sh 527813
 tests/fm-watcher-lock.test.sh 73024
 tests/fm-watcher-readiness.test.sh 41841
@@ -1307,6 +1310,7 @@ tests/fm-bug-bot-handoff.test.sh 15000
 tests/fm-delegated.test.sh 160000
 tests/fm-dispatch-record.test.sh 44781
 tests/fm-watch-dispatch-record.test.sh 41145
+tests/fm-watch-ak-learn.test.sh 20000
 tests/fm-orca-board.test.sh 5000
 tests/fm-enumeration-completeness.test.sh 5000
 tests/fm-failover-live-e2e.test.sh 5000
@@ -1328,6 +1332,12 @@ tests/fm-stall-watch.test.sh 125000
 tests/fm-task-inbox-receipts.test.sh 15000
 tests/fm-unblock.test.sh 10000
 tests/fm-wake-drain-latency.test.sh 10000
+tests/fm-agent-chrome.test.sh 12837
+tests/fm-handoff-reconcile.test.sh 27350
+tests/fm-kill-pretool-check.test.sh 5024
+tests/fm-review-file-lib.test.sh 2672
+tests/fm-watch-fork-budget.test.sh 27
+tests/fm-worktrunk.test.sh 77
 EOF
 }
 
