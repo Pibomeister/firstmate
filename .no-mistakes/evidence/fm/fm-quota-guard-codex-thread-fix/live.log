@@ -1,0 +1,19 @@
+Recorded exited lock PID 83330 synthetic session 7fb01915-5bd8-4fd7-848a-21a3c4ca5699
+Codex stdio process 83341 quota_check/0.177.4 (Mac OS 26.6.2; arm64) unknown (quota_check; 1.0)
+bin/fm-quota-guard.sh check --window-secs 28800 --snapshot snapshot.json exit 3
+quota-guard: act trigger=manual window=28800s pools=1 ok=0 unknown=0 short=0 exhausted=1 steer=0 failover=1
+pool: codex:codex-home status=exhausted runway=0 supervisors=primary workers=- why=all_models exhausted now
+failover: primary pool=codex:codex-home pick=none (no reroute candidate off this pool) why=supervisor pool exhausted
+ 
+bin/fm-quota-guard.sh check --window-secs 28800 --snapshot snapshot.json --primary-harness claude exit 0
+quota-guard: unknown trigger=manual window=28800s pools=1 ok=0 unknown=1 short=0 exhausted=0 steer=0 failover=0
+pool: claude:ordinary status=unknown runway=- supervisors=primary workers=- why=quota-axi not installed
+ 
+bin/fm-quota-guard.sh check --window-secs 28800 --snapshot snapshot.json exit 0
+quota-guard: unknown trigger=manual window=28800s pools=1 ok=0 unknown=1 short=0 exhausted=0 steer=0 failover=0
+pool: claude:ordinary status=unknown runway=- supervisors=primary workers=- why=quota-axi not installed
+ 
+Codex stdio closed, exit 0
+bin/fm-quota-guard.sh check --window-secs 28800 --snapshot snapshot.json exit 0
+quota-guard: unknown trigger=manual window=28800s pools=0 ok=0 unknown=0 short=0 exhausted=0 steer=0 failover=0
+ 

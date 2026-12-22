@@ -1,0 +1,20 @@
+1..28
+ok - TOON check classifies reset, exact horizon, zero percent, zero runway and unknown time
+ok - stale, error, auth attention, absent pools and malformed TOON stay unknown
+ok - discovery uses own local meta and resolver pins, skips remote, worker and symlink records
+ok - schema-6 joins stay on the selected account and retain potentially limiting model scopes
+ok - new conditions alert once, recovery rearms, and TSV rotation keeps 1000 structured rows
+ok - one bounded default-format read, default horizon, strict options and help
+ok - stale quota data reads as unknown, not as headroom
+ok - a short supervisor pool moves its live workers off and fails its supervisor over
+ok - an exhausted supervisor pool fails over to another signed-in account with headroom
+ok - an exhausted supervisor with no account or candidate names no pick
+ok - a stale candidate is never named as a failover pick
+ok - a second mate gets a model failover and its worker an account from the mate's home
+ok - a Claude candidate is judged on the account its relaunch would land on
+ok - an unrecorded model is unknown while any model scope is short, exhausted, or unmeasured
+ok - an account pick skips a pool that another member's model leaves exhausted
+ok - a check with no primary harness or account keeps the last ones for the same session
+not ok - a Codex primary whose lock pid exited is live through its recorded session (missing: 'pool: codex:codex-home status=exhausted runway=0 supervisors=primary')
+--- output ---
+quota-guard: unknown trigger=manual window=28800s pools=0 ok=0 unknown=0 short=0 exhausted=0 steer=0 failover=0
