@@ -68,11 +68,11 @@ test_all_exact_head_reviews_must_approve() {
   mv "$(fm_test_review_file "$home" "$URL" "$HEAD_B" verdict=BLOCK)" "$dir/Example_Repo_12_$HEAD_B.review"
   expect_ok older-block "$home" "$URL" "$HEAD_A"
   sed 's/^seat=.*/seat=codex:other/' "$first" > "$second"
-  expect_ok both-approve "$home" "$URL" "$HEAD_A"
+  assert_contains "$(check "$home" "$URL" "$HEAD_A")" "ok review file $first:" 'both approvals must report the canonical proof'
   fm_test_review_file "$home" "$URL" "$HEAD_A" verdict=BLOCK >/dev/null
   expect_refused first-block "$first says BLOCK" "$home" "$URL" "$HEAD_A"
   mv "$first" "$dir/Example_Other_12_$HEAD_A.review"
-  expect_ok second-only "$home" "$URL" "$HEAD_A"
+  expect_refused second-only "no exact-head non-author review file exists at $first" "$home" "$URL" "$HEAD_A"
   fm_test_review_file "$home" "$URL" "$HEAD_A" verdict=APPROVE-WITH-NONBLOCKING >/dev/null
   sed 's/^verdict=.*/verdict=BLOCK/;s/^seat=.*/seat=codex:other/' "$first" > "$second"
   expect_refused second-block "$second says BLOCK" "$home" https://github.com/example/repo/pull/12 "$HEAD_A"

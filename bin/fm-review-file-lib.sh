@@ -17,16 +17,16 @@
 #                 or "default" when the record has none
 # A record with no harness= line refuses, because the author cannot be named.
 #
-# Review files are the only proof. At least one must exist and every file
-# for the merge target and head in this home must pass:
+# The canonical review file is required for the merge target and head:
 #   data/review-file/<provider>/<host>/<path>/<number>/<head>.review
 #     for a pull or merge request; GitHub, GitLab, and Forgejo paths use
 #     lowercase identity, as the merge review receipts do
-#   data/pr-reviews/<Owner>_<repo>_<number>_<head>.review
-#     for a pull or merge request, matching repository names regardless of
-#     case. The file's target must still identify the correct forge and host.
 #   data/review-file/local/<task-id>/<head>.review
 #     for a local-only landing through bin/fm-merge-local.sh
+# Each additional pull or merge request review must also pass:
+#   data/pr-reviews/<Owner>_<repo>_<number>_<head>.review
+#     matching repository names regardless of case. The file's target
+#     must still identify the correct forge and host.
 # The reviewer writes it as key=value lines. Blank lines and lines that start
 # with # are ignored, a key named twice is an error, and unknown keys are
 # ignored. Leading and trailing spaces are trimmed from each value. Every
@@ -261,7 +261,7 @@ _fm_rf_flat_key() (
 
 fm_review_file_check() {  # <target> <head> <meta>
   local target=$1 head=$2 meta=$3 file candidate key dir="$FM_HOME/data/pr-reviews"
-  local -a files
+  local -a files=()
   FM_REVIEW_FILE_REFUSAL=
   # shellcheck disable=SC2034 # The merge scripts that source this library print it.
   FM_REVIEW_FILE_PROOF=
@@ -277,7 +277,10 @@ fm_review_file_check() {  # <target> <head> <meta>
     FM_REVIEW_FILE_REFUSAL="no review file path can be formed for $target at $head"
     return 1
   }
-  files=("$file")
+  if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+    FM_REVIEW_FILE_REFUSAL="no exact-head non-author review file exists at $file (tool, model, seat, author, head $head, and verdict, saved before the merge)"
+    return 1
+  fi
   if [[ "$target" != local:* ]] && { [ -e "$dir" ] || [ -L "$dir" ]; }; then
     if [ ! -d "$dir" ] || [ ! -r "$dir" ] || [ ! -x "$dir" ] || ! key=$(_fm_rf_flat_key "$target"); then
       FM_REVIEW_FILE_REFUSAL="cannot check review files in $dir for $target"
@@ -288,8 +291,8 @@ fm_review_file_check() {  # <target> <head> <meta>
       files+=("$candidate")
     done
   fi
+  files+=("$file")
   for candidate in "${files[@]}"; do
-    [ -e "$candidate" ] || [ -L "$candidate" ] || continue
     if ! _fm_rf_file_ok "$candidate" "$target" "$head"; then
       FM_REVIEW_FILE_REFUSAL="${FM_REVIEW_FILE_REFUSAL:+$FM_REVIEW_FILE_REFUSAL; }$_FM_RF_PROBLEM"
     fi
@@ -298,8 +301,5 @@ fm_review_file_check() {  # <target> <head> <meta>
     FM_REVIEW_FILE_PROOF=
     return 1
   fi
-  [ -z "$FM_REVIEW_FILE_PROOF" ] || return 0
-  # shellcheck disable=SC2034 # The merge scripts that source this library print it.
-  FM_REVIEW_FILE_REFUSAL="no exact-head non-author review file exists at $file (tool, model, seat, author, head $head, and verdict, saved before the merge)"
-  return 1
+  return 0
 }
