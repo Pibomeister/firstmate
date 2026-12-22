@@ -1329,6 +1329,12 @@ tests/fm-stall-watch.test.sh 125000
 tests/fm-task-inbox-receipts.test.sh 15000
 tests/fm-unblock.test.sh 10000
 tests/fm-wake-drain-latency.test.sh 10000
+tests/fm-agent-chrome.test.sh 12837
+tests/fm-handoff-reconcile.test.sh 27350
+tests/fm-kill-pretool-check.test.sh 5024
+tests/fm-review-file-lib.test.sh 2672
+tests/fm-watch-fork-budget.test.sh 27
+tests/fm-worktrunk.test.sh 77
 EOF
 }
 

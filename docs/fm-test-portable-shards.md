@@ -72,6 +72,9 @@ The provisional `tests/fm-host-reclaim.test.sh` hint is 20000 ms, added on 2026-
 The provisional `tests/fm-quota-alloc.test.sh` hint is 9597 ms from a successful Linux x86_64 run on 2026-12-06 UTC with GNU bash 5.2.21(1)-release, using `TIMEFORMAT=%R` around `nice env -u CURSOR_AGENT -u CURSOR_INVOKED_AS CI=true GITHUB_ACTIONS=true timeout 2400 bash tests/fm-quota-alloc.test.sh`; the recorded 9.597 s is multiplied by 1000, and the hint is provisional until Ubuntu timing artifacts replace it.
 The provisional `tests/fm-bug-bot-handoff.test.sh` hint is 15000 ms (rounded up from a 12560 ms successful WSL2 Linux x86_64 run on 2026-12-07 UTC where all 31 cases passed without skips); it is provisional until Ubuntu CI timing artifacts replace it.
 The provisional `tests/fm-delegated.test.sh` hint is 160000 ms (rounded up from a successful WSL2 Linux x86_64 run on 2026-12-07 UTC where all cases passed without skips); it is provisional until Ubuntu CI timing artifacts replace it.
+The provisional `tests/fm-agent-chrome.test.sh` (12837 ms, 15 cases), `tests/fm-handoff-reconcile.test.sh` (27350 ms, 18 cases), `tests/fm-kill-pretool-check.test.sh` (5024 ms, 5 cases), and `tests/fm-review-file-lib.test.sh` (2672 ms, 10 cases) hints are from single successful macOS arm64 runs on 2026-12-20 UTC with Bash 3.2.57, using `bash bin/fm-test-run.sh --jobs 1 --json <timing-json> <script>` at `c0282f609c5708240d2a8dc83911c8114c40cef0` under heavy host load (a one-minute load average between about 80 and 125), with no capability skip.
+The provisional `tests/fm-watch-fork-budget.test.sh` (27 ms) and `tests/fm-worktrunk.test.sh` (77 ms) hints from the same runs are capability-skip measurements (`wt` absent, and no Linux PID namespace on macOS), not timings of their substantive Linux or Worktrunk work.
+All six are provisional until Ubuntu CI timing artifacts replace them.
 The wedge-cap suite is 424173 ms for `tests/fm-watch-wedge-cap.test.sh`, 214 ms for the live-guard skip, and 60531 ms for the unconfigured-parity suite, from the November 4 balance refresh.
 `test_portable_serial_packing_budget_boundary` pins every other fixture script to 0 ms, so packing exactly at the 780000 ms budget is accepted and one millisecond above it is refused even when real serial members have no hint.
 The coverage-guard test owns modeled real-hint headroom under that budget.
@@ -150,7 +153,8 @@ Assignment is longest-processing-time bin packing over per-script duration hints
 A script with no hint gets the `PORTABLE_SERIAL_DEFAULT_WEIGHT_MS` default.
 Hints only affect balance: the coverage guard keeps the partition complete and disjoint whatever they say, so a stale hint costs a slower shard rather than lost coverage.
 Balance is still worth keeping current, because enough unmeasured scripts let one shard carry more than twice another shard's real work and reach the job cap while another runner sits idle.
-`bin/fm-test-run.sh --check-coverage` reports the unmeasured share as `serial_unhinted=` and refuses past `PORTABLE_SERIAL_MAX_UNHINTED_PERCENT`.
+`bin/fm-test-run.sh --check-coverage` reports the count of serial scripts without hints as `serial_unhinted=` and fails when their percentage exceeds `PORTABLE_SERIAL_MAX_UNHINTED_PERCENT`.
+The real-repository check in [`tests/fm-test-run.test.sh`](../tests/fm-test-run.test.sh) requires `serial_unhinted=0`.
 That catches missing hints, not stale existing hints: the host suite still had a 41512 ms hint after growing to over 1000 seconds in CI, so the old split placed it beside another 12 minutes of work while passing the guard.
 Refresh the hints whenever a serial member grows materially or the lane gains scripts, rather than waiting for missing-hint coverage to trip.
 
