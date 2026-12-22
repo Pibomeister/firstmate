@@ -279,6 +279,24 @@ argv_is 'account switch' "${SHED[@]}" "CLAUDE_CONFIG_DIR=$TMP_ROOT/acctB" claude
 assert_contains "$(cat "$QUOTA/reads")" "claude profile=1 root=$TMP_ROOT/acctB" 'the preflight measured only the chosen account'
 pass 'claude account switch: the successor runs on the chosen declared account'
 
+# The chosen account's store may never have seen this home, and Claude would
+# stop the successor on its trust prompt there, so the launch registers the
+# home in that store first and refuses when it cannot.
+[ "$(jq -r --arg p "$(cd "$LAB" && pwd -P)" '.projects[$p].hasTrustDialogAccepted' "$TMP_ROOT/acctB/.claude.json")" = true ] \
+  || fail 'the account switch did not register this home as trusted in the chosen account store'
+if [ "$(id -u)" != 0 ]; then
+  # Root owns /etc/passwd, so a store resolving to it is another user's file.
+  mv "$TMP_ROOT/acctB/.claude.json" "$TMP_ROOT/acctB.store.keep"
+  ln -s /etc/passwd "$TMP_ROOT/acctB/.claude.json"
+  run_case tmux --harness claude --account "$TMP_ROOT/acctB"
+  [ "$(cat "$LAB/rc")" != 0 ] && [ ! -e "$LAB/state/attempts" ] || fail 'an account store that cannot record trust must refuse before launch'
+  assert_contains "$(cat "$LAB/launch.err")" 'could not record Claude trust for this home' 'the refusal names the trust registration'
+  [ "$(cat "$LAB/state/.lock")" = "$(cat "$LAB/pred.pid")" ] || fail 'a refused trust registration must keep the predecessor lock'
+  rm -f "$TMP_ROOT/acctB/.claude.json"
+  mv "$TMP_ROOT/acctB.store.keep" "$TMP_ROOT/acctB/.claude.json"
+fi
+pass 'claude account switch: the home is trusted in the chosen account store before launch, or the launch refuses'
+
 # A tmux pane does not inherit this session's store, so the launch names it.
 mkdir -p "$TMP_ROOT/session-claude" "$TMP_ROOT/session-codex"
 quota_fixture claude 40 through_reset > "$QUOTA/claude.json"

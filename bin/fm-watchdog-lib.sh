@@ -116,7 +116,7 @@
 #       bin/fm-handoff-lib.sh owns the claim format.
 #   fm_wd_codex_dialog <screen>
 #       Prints the rows of a recorded Codex CLI 0.151.0 command-approval or
-#       hook-review dialog, from its heading through its lowercase footer, when
+#       hook-review dialog, from its heading through its footer (in any case), when
 #       the screen ends in one, else nothing (exit 1). fm_wd_pane_dialog does not
 #       read it; bin/fm-permission-prompt.sh and fm_wd_human_step do.
 #   fm_wd_human_step <screen>
@@ -127,7 +127,9 @@
 #       the paragraph just above the options counts; an unnumbered picker's
 #       cursor row is its option row. A tool permission dialog
 #       (fm_wd_pane_dialog `permission`) and a Codex command-approval or
-#       hook-review dialog (fm_wd_codex_dialog) never count. A composer rule or
+#       hook-review dialog (fm_wd_codex_dialog) never count. Codex's sign-in
+#       menu with its cursor on the first option is `sign-in`; with the cursor
+#       moved, bin/fm-permission-prompt.sh owns it. A composer rule or
 #       `? for shortcuts` footer below the prompt excludes every later row,
 #       including multiline drafts with empty rows. Without a prompt in the
 #       window, that same boundary excludes the whole window. Otherwise only
@@ -233,6 +235,13 @@ FM_WD_TIMER_BASH_RE='(^|[^a-z])(sleep|fm-watch|fm-wake|wake|timer|until)([^a-z]|
 # detector for these phrases.
 FM_WD_USAGE_LIMIT_RE='^[^a-z]*(you( have|.{1,3}ve)? (hit your ([a-z0-9-]+ ){0,2}limit|reached your ([a-z0-9-]+ ){0,5}usage limit)|([a-z0-9-]+ )?(usage|rate)[- ]?limit (hit|reached|reset)|(you( are|.{1,3}re) )?out of credits|waiting on a rate[- ]limit)'
 FM_WD_MODEL_SWITCH_RE='^[^a-z]*(switch (to )?((a|another) )?model|switch to another account)'
+# An option row only a limit picker offers. Claude Code 2.1.323 states the
+# limit in the transcript above its picker, so the picker's own rows carry no
+# limit sentence and its option rows are the evidence. Either of the rows
+# `Stop and wait for limit to reset` and
+# `Wait here, then continue automatically at <time>` carries the verdict by
+# itself; neither is a row a spend prompt has.
+FM_WD_LIMIT_OPTION_RE='^[^a-z]*(stop and wait for limit to reset[^a-z]*$|wait here, then continue automatically at [^ ])'
 FM_WD_QUOTA_STATUS_RE='quota (floor|exhausted|is exhausted|at 0|limit|wall)|(hit|reached|at) (the |a |its )?quota|rate.?limited|rate limit (hit|reached)|usage limit (hit|reached)|out of (credits|quota)|credits (are )?(exhausted|at 0|empty)'
 # Rows that open by reporting a provider refusal the agent cannot work through:
 # an HTTP 429 or rate-limit error, or a billing, credit, past-due, subscription,
@@ -626,7 +635,8 @@ fm_wd_feedback_dialog_key() {  # <screen> [<harness>]
   printf '%s\n' "${spec#*$'\t'}"
 }
 
-FM_WD_PICKER_FOOTER_RE='(Enter to (confirm|select|submit|continue)|Esc to (cancel|exit|go back)|↑/↓ to (navigate|select)|Tab:next answer)'
+FM_WD_PICKER_FOOTER_CASED_RE='(Enter to (confirm|select|submit|continue)|Esc to (cancel|exit|go back)|↑/↓ to (navigate|select)|Tab:next answer)'
+FM_WD_PICKER_FOOTER_RE='((^[ \t]*|·[ \t]*)enter to (confirm|select|submit|continue)|(^[ \t]*|·[ \t]*)esc to (exit|go back)|^[ \t]*esc to cancel([ \t]*·[ \t]*(tab|ctrl|enter|↑).*)?[ \t]*$|↑/↓ to (navigate|select)|tab:next answer)'
 
 # The screen rows of a picker from the top of the paragraph that holds its
 # first option row through the end of the screen, read from it because the
@@ -674,21 +684,22 @@ fm_wd_pane_dialog() {  # <screen> [<harness>]
   # in one (FM_WD_PICKER_FOOTER_RE): skip the row reads.
   case "$1" in
     *$'\033'*|*$'\r'*) ;;
-    *'Enter to '*|*'Esc to '*|*'↑/↓ to '*|*'Tab:next answer'*) ;;
+    *[Ee][Nn][Tt][Ee][Rr]' '[Tt][Oo]' '*|*[Ee][Ss][Cc]' '[Tt][Oo]' '*|*'↑/↓ '[Tt][Oo]' '*|*[Tt][Aa][Bb]:[Nn][Ee][Xx][Tt]' '[Aa][Nn][Ss][Ww][Ee][Rr]*) ;;
     *) return 1 ;;
   esac
   tail=$(_fm_wd_tail_rows "$1" 14)
   # A picker: its last non-blank row is the recorded footer and a selected
   # row sits above it. Claude Code 2.1.316's folder-trust picker has no
   # numbers, so a cursor glyph before any text counts; a bare `>` needs a number.
-  printf '%s\n' "$tail" | awk -v footer="$FM_WD_PICKER_FOOTER_RE" '
+  printf '%s\n' "$tail" | awk -v cased="$FM_WD_PICKER_FOOTER_CASED_RE" -v footer="$FM_WD_PICKER_FOOTER_RE" '
     /(❯|›)[ \t]*[^ \t]/ || />[ \t]*[0-9]+[.)][ \t]/ { selected = 1 }
     NF { last = $0 }
-    END { exit !(selected && last ~ footer) }
+    END { exit !(selected && (last ~ cased || tolower(last) ~ footer)) }
   ' || return 1
   if _fm_wd_picker_rows "$1" | LC_ALL=C grep -Eiq "do you want to (proceed|make this edit|create|allow|run|overwrite|delete)|allow (this|once|always)|yes, and don.t ask again|background work is running|trust (this|the files)"; then
     printf 'permission\n'
-  elif _fm_wd_dialog_rows "$1" own | LC_ALL=C grep -Eiq "$FM_WD_USAGE_LIMIT_RE"; then
+  elif _fm_wd_dialog_rows "$1" own | LC_ALL=C grep -Eiq "$FM_WD_USAGE_LIMIT_RE" \
+      || _fm_wd_dialog_rows "$1" options | LC_ALL=C grep -Eiq "$FM_WD_LIMIT_OPTION_RE"; then
     printf 'usage-limit\n'
   elif _fm_wd_dialog_rows "$1" own | LC_ALL=C grep -Eiq "$FM_WD_MODEL_SWITCH_RE"; then
     printf 'model-switch\n'
@@ -745,7 +756,7 @@ FM_WD_HS_AUTH_ERROR_RE='^[^a-z]*(not logged in|invalid api key|oauth token (has 
 
 # A recorded Codex CLI 0.151.0 dialog, which fm_wd_pane_dialog does not read:
 # its command-approval question or hook-review heading, a numbered cursor row
-# (`›` or `>`) below it, and its whole lowercase footer as the last row.
+# (`›` or `>`) below it, and its whole footer, matched in any case, as the last row.
 fm_wd_codex_dialog() {  # <screen>
   local rows
   rows=$(printf '%s\n' "${1-}" | fm_wd_strip_ansi | LC_ALL=C awk '
@@ -753,7 +764,7 @@ fm_wd_codex_dialog() {  # <screen>
     END {
       last = NR
       while (last > 0 && r[last] !~ /[^ \t]/) last--
-      if (r[last] !~ /^[ \t]*Press enter to confirm or esc to (cancel|go back)[ \t]*$/) exit 1
+      if (tolower(r[last]) !~ /^[ \t]*press enter to confirm or esc to (cancel|go back|exit)[ \t]*$/) exit 1
       floor = last - 40; if (floor < 1) floor = 1
       head = 0
       for (i = last - 1; i >= floor; i--) if (r[i] ~ /^[ \t]*(Would you like to run the following command\?|Hooks need review)[ \t]*$/) { head = i; break }
@@ -775,6 +786,21 @@ fm_wd_human_step() {  # <screen>
   # approval dialog is one too, though fm_wd_pane_dialog does not read it.
   [ "$(fm_wd_pane_dialog "$1")" != permission ] || return 1
   ! fm_wd_codex_dialog "$1" >/dev/null || return 1
+  # Codex CLI 0.172.0's sign-in menu as it opens: the cursor on its first
+  # option, a `Sign in` row, and its footer, in any case, as the last row. Its
+  # `Device Code` option would otherwise read as a verification code. A cursor
+  # moved to another option hides the menu from this reader, and the permission
+  # classifier stops it as a sign-in hard stop instead.
+  if printf '%s\n' "$1" | fm_wd_strip_ansi | LC_ALL=C awk '
+    NF { r[++n] = $0 }
+    END {
+      if (tolower(r[n]) !~ /^[ \t]*press enter to continue[ \t]*$/) exit 1
+      for (i = n - 1; i > 0 && i >= n - 13; i--) if (r[i] ~ /^[ \t]*(›|>)[ \t]*1\.[ \t]+Sign in /) exit 0
+      exit 1
+    }'; then
+    printf 'sign-in\n'
+    return 0
+  fi
   while IFS=$'\t' read -r tag row; do
     row=$(fm_wd_lower "$row")
     printf '%s' "$row" | LC_ALL=C grep -Eq "$FM_WD_HS_AUTH_ERROR_RE" && { printf 'sign-in\n'; return 0; }
@@ -789,7 +815,7 @@ fm_wd_human_step() {  # <screen>
       esac
       printf '%s' "$row" | LC_ALL=C grep -Eq "$re" && { printf '%s\n' "$kind"; return 0; }
     done
-  done < <(printf '%s\n' "$1" | fm_wd_strip_ansi | awk -v glyph="$FM_WD_PROMPT_RE" -v footer="$FM_WD_PICKER_FOOTER_RE" '
+  done < <(printf '%s\n' "$1" | fm_wd_strip_ansi | awk -v glyph="$FM_WD_PROMPT_RE" -v cased="$FM_WD_PICKER_FOOTER_CASED_RE" -v footer="$FM_WD_PICKER_FOOTER_RE" '
     function blank(r) { gsub(/[ \t│┃|─━╭╮╰╯┌┐└┘-]/, "", r); return r == "" }
     { row[NR] = $0 }
     END {
@@ -800,7 +826,7 @@ fm_wd_human_step() {  # <screen>
       # A picker cursor, as fm_wd_pane_dialog reads it: a cursor glyph before
       # any text, or a bare `>` before a number. An unnumbered picker has no
       # `1.` row, so its cursor row stands for its options.
-      if (row[last] ~ footer) for (i = last; i >= floor; i--) if (row[i] ~ /(❯|›)[ \t]*[^ \t]/ || row[i] ~ />[ \t]*[0-9]+[.)][ \t]/) { opt = i; break }
+      if (row[last] ~ cased || tolower(row[last]) ~ footer) for (i = last; i >= floor; i--) if (row[i] ~ /(❯|›)[ \t]*[^ \t]/ || row[i] ~ />[ \t]*[0-9]+[.)][ \t]/) { opt = i; break }
       if (opt) {
         if (row[opt] ~ /(❯|›|>)[ \t]*[0-9]+[.)][ \t]/) for (i = opt; i >= floor; i--) if (row[i] ~ /^[^0-9A-Za-z]*1[.)][ \t]/) { opt = i; break }
         i = opt - 1

@@ -643,7 +643,8 @@ A new context (startup, resume, clear, or compact) clears the recorded handoff, 
 ### Supervisor failover
 
 When a supervisor's pool runs short or out, `bin/fm-supervisor-failover.sh primary <handoff file>` or `FM_HOME=<home> bin/fm-supervisor-failover.sh secondmate <id>` replaces it while keeping its home, task records, and checks.
-The watchdog's quota guard nudge names these commands to the primary when a check finds a supervisor pool short or exhausted ([quota guard](watchdog.md)); the primary runs them, and nothing else does.
+The watchdog's quota guard nudge names these commands to the primary when a check finds a supervisor pool short or exhausted ([quota guard](watchdog.md)), and the primary runs them.
+The watchdog starts them itself only for a supervisor already stopped at a usage limit, and only with `supervisor-failover=on` ([watchdog supervisor failover](watchdog.md#supervisor-failover)).
 It first tries another signed-in Claude account with headroom, for a primary on tmux or a secondmate that runs on Claude, and then a comparable model on another verified runtime with measured headroom.
 A secondmate moved to another account runs on it for that relaunch only, and a later relaunch returns it to its own pin.
 Stale quota data or an applicable scope that is not measured is never headroom, as the quota guard judges it.
@@ -716,7 +717,7 @@ The preflight sends one short prompt per runtime and per declared account, each 
 It buys nothing.
 
 Failover never signs in, adds funds, buys extra usage, or edits an account pin.
-A worker failover relaunches through `bin/fm-control.sh relaunch --provider-failover`, which closes a usage-limit picker by ending the endpoint without typing into it, since the task is leaving that provider anyway.
+A worker failover relaunches through `bin/fm-control.sh relaunch --provider-failover`, which closes a usage-limit picker or auto-wait footer by ending the endpoint without typing into it, since the task is leaving that provider anyway.
 An ordinary relaunch still refuses a usage-limit picker it cannot verify.
 The Claude refusal signals are live-verified in [Runtime backend verification](verification/runtime-backends.md#provider-failover-refusal-signals).
 The [stall watch](#stall-watch-configstall-watch) also calls `bin/fm-failover.sh` with `--reason api_error` for another API error that ended a turn, and with `--reason stalled` for a worker still idle with open work after one nudge.

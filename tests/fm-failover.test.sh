@@ -510,6 +510,195 @@ captain_world() {
   export FM_FAILOVER_TEST_LOCK_OWNER=1 FM_FAILOVER_TEST_HARNESS=claude
 }
 
+# The screen Claude Code 2.1.332 draws when a session is launched with a
+# directory its account has never trusted (paths shortened).
+add_dir_screen() {
+  cat <<'SCREEN'
+────────────────────────────────────────────────────────────────────────────────
+ Adding a new directory:
+ /lab/home/state/operational-inbox
+
+ This directory is part of the repository at /lab/home. Trusting it trusts that whole repository, so Claude Code
+ will be able to read, edit, and execute files anywhere in it.
+
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+
+ Security guide
+
+ ❯ No, exit
+   Yes, add it
+
+ Enter to confirm · Esc to cancel
+SCREEN
+}
+# The screen Claude Code 2.1.353 draws for the same untrusted --add-dir grant:
+# lowercase footer (`enter to confirm · esc to exit`), `No, start without it`,
+# and `Learn more` instead of `Security guide`.
+add_dir_screen_21353() {
+  cat <<'SCREEN'
+────────────────────────────────────────────────────────────────────────────────
+ Adding a new directory:
+
+ /lab/home/state/operational-inbox
+
+ This directory is part of the repository at /lab/home. Trusting it trusts that whole repository, including its other worktrees and
+ subdirectories.
+
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+ Claude Code'll be able to read, edit, and execute files here. Its skills, commands, and agents load and can run commands, and so can the git settings of its
+ repository. Your answer holds for this session. Starting Claude Code in this directory and trusting it there lasts, and covers its whole repository or
+ everything below it.
+
+ Learn more
+
+ ❯ No, start without it
+   Yes, add it
+
+ enter to confirm · esc to exit
+SCREEN
+}
+# The screen codex-cli 0.172.0 draws on a store that never signed in.
+codex_signin_screen() {
+  cat <<'SCREEN'
+  Welcome to Codex, OpenAI's command-line coding agent
+
+  Choose how you want to use Codex.
+
+> 1. Sign in with ChatGPT
+     Usage included with Plus, Pro, Business, and Enterprise plans
+
+  2. Sign in with Device Code
+     Sign in from another device with a one-time code
+
+  3. Sign in another way
+     Use an API key or another provider
+
+  Press enter to continue
+SCREEN
+}
+# The screen codex-cli 0.172.0 draws for a folder it was never told to trust.
+codex_trust_screen() {
+  cat <<'SCREEN'
+  Folder access
+  /lab/wt
+
+  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings
+  can run code automatically, even without a model request. Continue only if you trust these files. Your trust
+  decision will be saved.
+
+› 1. Trust and continue
+  2. Back to Agent Command Center
+
+  enter continue · esc back
+SCREEN
+}
+COMPOSER_SCREEN=$'Read the brief and started on the parser.\n\n❯ \n  ? for shortcuts'
+COMPOSER_LATER_SCREEN=$'Read the brief and started on the parser.\nOpened bin/parse.sh.\n\n❯ \n  ? for shortcuts'
+
+test_worker_relaunch_reports_the_new_session_past_its_launch_prompts() {
+  reset_lab
+  rm -f "$SCREENS"/*
+  make_worker w7 claude
+  lab_dispatch g-w7 w7
+  add_dir_screen > "$SCREENS/w7.screen"
+  FM_FAILOVER_SETTLE_SECS=2 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a new session on a prompt is a completed runtime change: $OUT"
+  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=question' 'the result names the prompt it waits on'
+  assert_not_contains "$OUT" 'switched task=w7' 'a session on a prompt is not reported as switched'
+  expect_code 1 "$(control_calls)" 'no second runtime is tried for a session that waits on a prompt'
+  assert_contains "$(cat "$LAB/state/.failover-w7")" $'switched\tclaude\tcodex' 'the runtime change is in the ledger'
+  assert_contains "$(cat "$LAB/state/dispatch-log.tsv")" 'task=w7 from=claude to=codex reason=rate_limit' 'the runtime change is in the dispatch log'
+  no_lost_work w7 'a relaunch that waits on a prompt'
+
+  assert_equals question "$(bash -c '. "$1/bin/fm-watchdog-lib.sh"; fm_wd_pane_dialog "$2" claude' _ "$ROOT" "$(add_dir_screen_21353)")" \
+    'fm_wd_pane_dialog reads the Claude 2.1.353 add-directory prompt'
+  assert_equals $'hold\tadd-directory' "$(add_dir_screen_21353 | bash "$ROOT/bin/fm-permission-prompt.sh" classify --harness claude)" \
+    'fm-permission-prompt.sh reads the Claude 2.1.353 add-directory prompt'
+  assert_equals $'hold\tadd-directory' "$(add_dir_screen | bash "$ROOT/bin/fm-permission-prompt.sh" classify --harness claude)" \
+    'fm-permission-prompt.sh reads the Claude 2.1.332 add-directory prompt'
+
+  reset_lab
+  make_worker w7 claude
+  add_dir_screen_21353 > "$SCREENS/w7.screen"
+  FM_FAILOVER_SETTLE_SECS=2 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a new session on the Claude 2.1.353 add-directory prompt: $OUT"
+  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=question' 'the 2.1.353 add-directory prompt is reported as waiting'
+  assert_not_contains "$OUT" 'switched task=w7' 'a session on the 2.1.353 add-directory prompt is not reported as switched'
+
+  reset_lab
+  make_worker w7 claude
+  codex_signin_screen > "$SCREENS/w7.screen"
+  FM_FAILOVER_SETTLE_SECS=2 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a new session at the Codex sign-in menu: $OUT"
+  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=hardstop-sign-in' 'a signed-out successor waits at sign-in'
+  assert_not_contains "$OUT" 'switched task=w7' 'a session at sign-in is not reported as switched'
+
+  reset_lab
+  make_worker w7 claude
+  codex_trust_screen > "$SCREENS/w7.screen"
+  FM_FAILOVER_SETTLE_SECS=2 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a new session at the Codex folder-trust screen: $OUT"
+  assert_contains "$OUT" 'relaunched task=w7 from=claude to=codex reason=rate_limit waiting=trust' 'an untrusted folder waits on trust'
+  assert_not_contains "$OUT" 'switched task=w7' 'a session at folder trust is not reported as switched'
+
+  # A session that moves on from its first frame with no prompt is switched.
+  reset_lab
+  make_worker w7 claude
+  printf '%s\n' "$COMPOSER_SCREEN" > "$SCREENS/w7.screen"
+  printf '%s\n' "$COMPOSER_LATER_SCREEN" > "$SCREENS/w7.later"
+  ( until [ -e "$LAB/control.n" ]; do sleep 0.2; done; sleep 2; cp "$SCREENS/w7.later" "$SCREENS/w7.screen" ) &
+  swap=$!
+  FM_FAILOVER_SETTLE_SECS=8 FM_FAILOVER_SETTLE_POLL=1 fo worker w7 --reason rate_limit
+  kill "$swap" 2>/dev/null || true
+  wait "$swap" 2>/dev/null || true
+  expect_code 0 "$RC" "a new session at its composer: $OUT"
+  assert_equals 'switched task=w7 from=claude to=codex reason=rate_limit' "$(printf '%s\n' "$OUT" | tail -n 1)" 'a session past its launch prompts is switched'
+
+  # A screen read that never answers uses up the time left before the
+  # failover deadline; nothing more is probed after it, so the proof that the
+  # endpoint is gone goes unread and the result is unverified, not a failure.
+  reset_lab
+  make_worker w7 claude
+  rm -f "$SCREENS"/*
+  mkfifo "$SCREENS/w7.screen"
+  touch "$SCREENS/w7.gone"
+  FM_FAILOVER_DEADLINE=$(( $(date +%s) + 8 )) FM_FAILOVER_SETTLE_SECS=30 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a check that ran out of time is still a runtime change: $OUT"
+  assert_equals 'relaunched task=w7 from=claude to=codex reason=rate_limit launch=unverified' "$(printf '%s\n' "$OUT" | tail -n 1)" \
+    'no probe runs once the deadline has passed'
+  rm -f "$SCREENS"/*
+
+  reset_lab
+  make_worker w7 claude
+  rm -f "$SCREENS"/*
+  FM_FAILOVER_SETTLE_SECS=30 fo worker w7 --reason rate_limit
+  expect_code 0 "$RC" "a new session whose screen cannot be read: $OUT"
+  assert_equals 'relaunched task=w7 from=claude to=codex reason=rate_limit launch=unverified' "$(printf '%s\n' "$OUT" | tail -n 1)" 'an unread screen is said to be unverified'
+
+  reset_lab
+  make_worker w7 claude
+  touch "$SCREENS/w7.gone"
+  FM_FAILOVER_SETTLE_SECS=30 fo worker w7 --reason rate_limit
+  expect_code 1 "$RC" "a new session that ended at launch is a failure: $OUT"
+  assert_contains "$OUT" 'failed task=w7 to=codex rc=launch_gone' 'the failure names the runtime that ended'
+  assert_contains "$OUT" 'none task=w7 from=claude reason=rate_limit why=replacement_ended_at_launch' 'no switch is reported'
+  assert_not_contains "$OUT" 'switched task=w7' 'a dead launch is never switched'
+  assert_not_contains "$(cat "$LAB/state/dispatch-log.tsv" 2>/dev/null)" 'to=codex reason=rate_limit' 'a dead launch is not in the dispatch log as a switch'
+  no_lost_work w7 'a launch that ended'
+
+  reset_lab
+  make_worker w7 claude
+  rm -f "$SCREENS"/*
+  printf '%s\n' "$COMPOSER_SCREEN" > "$SCREENS/w7.screen"
+  touch "$SCREENS/w7.gone"
+  FM_FAILOVER_SETTLE_SECS=30 fo worker w7 --reason rate_limit
+  expect_code 1 "$RC" "a dead agent behind a readable screen is a failure: $OUT"
+  assert_contains "$OUT" 'failed task=w7 to=codex rc=launch_gone' 'a readable screen does not hide a dead agent'
+  assert_not_contains "$OUT" 'switched task=w7' 'a dead agent behind a readable screen is never switched'
+  rm -f "$SCREENS"/*
+  pass 'worker relaunch: waiting on a prompt is relaunched not switched, a session that moves on is switched, an unread or late screen is relaunched unverified, a dead launch fails'
+}
+
 test_captain_429_and_billing_start_a_successor() {
   captain_world
   lab_dispatch g-night captain
@@ -728,6 +917,17 @@ test_watcher_moves_an_idle_refused_ship_in_one_poll() {
   assert_contains "$(cat "$dir/state/dispatch-log.tsv")" 'task=fo from=claude to=codex reason=rate_limit' 'the watcher switch is in the dispatch log'
   assert_contains "$(awk -F '\t' '$3 == "check"' "$dir/state/.wake-queue")" 'failover-fo-' 'the check wake is queued'
 
+  # A replacement that stops on a launch prompt is a different wake: the worker
+  # moved, and its new session needs an answer rather than another relaunch.
+  dir=$(watch_case watch-prompt $'⏺ API Error: Request rejected (429)\n\n❯ Resend your message to try again\n  ⏵⏵ auto mode on')
+  add_dir_screen > "$SCREENS/fo.screen"
+  watch_once "$dir" FM_FAILOVER_SETTLE_SECS=2
+  rm -f "$SCREENS/fo.screen"
+  assert_contains "$(cat "$dir/watch.out")" 'check: fo was relaunched on the next runtime after a rate_limit refusal from its provider, and the new session is waiting on a prompt (task=fo from=claude to=codex reason=rate_limit waiting=question)' \
+    'a replacement stopped on a launch prompt wakes with the prompt, not as a finished move'
+  assert_not_contains "$(cat "$dir/watch.out")" 'fo moved to the next runtime' 'a waiting replacement is not reported as moved'
+  assert_equals 'fo relaunch --harness codex --provider-failover --note' "$(cat "$dir/control.calls")" 'the waiting replacement was relaunched once'
+
   dir=$(watch_case watch-billing $'All done for now.\n\n❯ \n  ⏵⏵ auto mode on')
   local gen
   gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$dir/state" fo)
@@ -874,7 +1074,9 @@ test_watcher_moves_a_secondmate_on_a_bare_usage_limit_menu() {
 }
 
 test_watcher_moves_an_idle_refused_captain_in_one_poll() {
-  local dir class err owner start rc out owner_h from_label to_label
+  local dir class err owner start rc out owner_h from_label to_label standin
+  standin=$(fm_agent_standin "$TMP_ROOT/standin-bin") \
+    || { pass 'SKIP: watcher captain failover (no agent stand-in survives here)'; return 0; }
   for class in rate_limit billing usage_limit recovered; do
     err='⏺ API Error: Request rejected (429)'
     owner_h=claude from_label=claude@ordinary to_label=codex
@@ -887,7 +1089,7 @@ test_watcher_moves_an_idle_refused_captain_in_one_poll() {
       err=$'API Error: Request rejected (429)\nRetrying in 1 second...\nRequest succeeded'
     fi
     dir=$(watch_case "captain-$class" "$err"$'\n\n❯ \n  ⏵⏵ auto mode on')
-    ln -s "$(command -v sleep)" "$dir/$owner_h"
+    ln -s "$standin" "$dir/$owner_h"
     # The rate-limit case runs several watcher cycles before the handoff.
     # Keep its lock owner alive on loaded hosts; each case explicitly reaps it.
     "$dir/$owner_h" 1800 &
@@ -947,7 +1149,9 @@ test_watcher_moves_an_idle_refused_captain_in_one_poll() {
 # captain still moves in that poll, and the P0 alarm stays queued for the
 # supervisor instead of ending the poll before the captain check runs.
 test_watcher_moves_a_refused_captain_in_a_poll_with_a_due_p0_alarm() {
-  local dir owner start opened
+  local dir owner start opened standin
+  standin=$(fm_agent_standin "$TMP_ROOT/standin-bin") \
+    || { pass 'SKIP: watcher captain failover with P0 alarm (no agent stand-in survives here)'; return 0; }
   rm -f "$QUOTA"/*
   quota_fixture codex 80 60 > "$QUOTA/codex.json"
   dir=$(watch_case captain-p0 $'⏺ API Error: Request rejected (429)\n\n❯ \n  ⏵⏵ auto mode on')
@@ -955,7 +1159,7 @@ test_watcher_moves_a_refused_captain_in_a_poll_with_a_due_p0_alarm() {
   fm_write_meta "$dir/state/p0w.meta" window=test:fm-p0w kind=ship harness=codex priority=0 spawn_gen=s1.p0w
   printf 'blocked [at=%s]: deployment key is unavailable\n' "$opened" > "$dir/state/p0w.status"
   printf '%s' "$(seen_sig "$dir/state/p0w.status")" > "$dir/state/.seen-p0w_status"
-  ln -s "$(command -v sleep)" "$dir/claude"
+  ln -s "$standin" "$dir/claude"
   "$dir/claude" 120 &
   owner=$!
   FAKE_OWNER=$owner
@@ -1206,8 +1410,8 @@ test_secondmate_follows_the_same_order_on_its_pin() {
   quota_fixture codex 0 0 > "$QUOTA/codex.json"
   rm -f "$LAB/control.n" "$LAB/state/.failover-m1"
   fo worker m1 --reason usage_limit
-  expect_code 1 "$RC" "with codex exhausted, kimi is not verified for secondmate: $OUT"
-  assert_contains "$OUT" 'candidate runtime=kimi:kimi-code/k3.1-pro skip=not_verified_for_secondmate' 'kimi is skipped for a mate'
+  expect_code 1 "$RC" "with codex exhausted, kimi is not a verified supervisor runtime for secondmate failover: $OUT"
+  assert_contains "$OUT" 'candidate runtime=kimi:kimi-code/k3.1-pro skip=refused why=kimi_is_not_a_verified_supervisor_runtime_for_failover' 'kimi is refused as a secondmate failover runtime'
   drop_runtimes
   pass 'secondmate: the same order, charlie first on a one-launch account, its pin file untouched, mate-unverified runtimes skipped'
 }
@@ -1513,6 +1717,7 @@ fm_test_run \
   test_worker_stall_check_classes \
   test_worker_walks_the_order \
   test_worker_candidates_and_skips \
+  test_worker_relaunch_reports_the_new_session_past_its_launch_prompts \
   test_captain_429_and_billing_start_a_successor \
   test_captain_hook_429_and_billing_start_a_successor \
   test_preflight_night_plan \

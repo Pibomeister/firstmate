@@ -85,7 +85,7 @@ case "${1:-}" in
           if [ -e "$D/remote-relaunch-start" ] && [ ! -e "$D/remote-relaunch-end" ]; then
             : > "$D/local-relaunch-during-remote"
           fi
-          printf 'zsh' > "$D/command.$target"
+          cat "$D/shell" > "$D/command.$target"
           ;;
         *'encode launch-brief'* | *'Firstmate operational input waiting: read'*) cat "$D/becomes" > "$D/command.$target" ;;
         ': Firstmate instruction waiting: list '*)
@@ -118,6 +118,7 @@ case "${1:-}" in
       if [ "$prev" = -t ]; then target=$a; fi
       case "$a" in
         *cursor_y*) printf '1\n'; exit 0 ;;
+        *pane_pid*) cat "$D/pane_pid"; printf '\n'; exit 0 ;;
         *pane_current_command*)
           if [ -f "$D/command.$target" ]; then cat "$D/command.$target"; else cat "$D/command"; fi
           printf '\n'; exit 0 ;;
@@ -154,6 +155,15 @@ new_case() {
   : > "$dir/fake/rings"
   printf 'claude' > "$dir/fake/command"
   printf 'claude' > "$dir/fake/becomes"
+  # The pane double needs a real shell behind it for the tmux relaunch
+  # readiness check: the test shell lives for the whole case, so its pid is the
+  # pane pid and its basename is the command the pane shows once the agent exits.
+  local shell
+  printf '%s' "$$" > "$dir/fake/pane_pid"
+  shell=$(ps -p "$$" -o comm=)
+  shell=${shell##*/}
+  shell=${shell#-}
+  printf '%s' "$shell" > "$dir/fake/shell"
   make_stub "$dir"
   printf '%s\n' "$dir"
 }

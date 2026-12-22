@@ -17,6 +17,31 @@
 #                                config/failover-order is never read here.
 #   --reason <token>             why the supervisor needs replacing
 #                                (default: <current harness>_pool_exhausted)
+#   --from-harness <harness>     primary only, and only from the machine
+#   --from-account <entry>       watchdog (FM_CAPTAIN_WATCHDOG_FAILOVER=1):
+#                                the runtime and the Claude account of the
+#                                primary it observed, because a caller outside
+#                                the primary's session cannot read them from
+#                                its own process. The account is ordinary, a
+#                                config/claude-accounts path, or unknown; the
+#                                vendor default store reads as ordinary.
+#   --expect-spawn-gen <gen>     secondmate only: the spawn_gen the caller
+#                                observed (empty for a record without one).
+#                                A record that no longer holds it is refused
+#                                before any quota read, and fm-control rechecks
+#                                it under its lifecycle lock before the stop,
+#                                so a second mate relaunched meanwhile is never
+#                                relaunched again.
+#   --at-usage-limit             secondmate only: the caller saw it stopped at
+#                                a usage limit (the watchdog's start). Quota
+#                                selection runs after that look, so fm-control
+#                                stops it only when its own read under its
+#                                lifecycle lock, just before the stop, still
+#                                shows the limit (FM_CONTROL_REQUIRE_USAGE_LIMIT);
+#                                one whose limit cleared meanwhile keeps
+#                                running and the delegate exits 1. Without it,
+#                                such as for a pool that is only running short,
+#                                fm-control stops a healthy secondmate as usual.
 #
 # The captain declares which models are comparable: a candidate must keep the
 # supervisor's reasoning class, so this script never invents one: without a
@@ -27,7 +52,9 @@
 #      (claude auth status), on a claude successor; a secondmate takes this
 #      step only while it runs on Claude. For a primary, Orca agent
 #      launch cannot select an account, so on Orca this step is skipped, and
-#      the current account is CLAUDE_CONFIG_DIR, or ordinary when it is unset.
+#      the current account is CLAUDE_CONFIG_DIR, or ordinary when it is unset;
+#      when the watchdog could not name the account of a Claude primary, the
+#      whole step is skipped, so the exhausted account is never chosen again.
 #      A secondmate's current account is the one its record names, else its
 #      pin; it moves to the new entry for that relaunch only, through
 #      fm-control.sh relaunch --account --provider-failover, and its pin file
@@ -47,10 +74,14 @@
 # [--account] --reason, which re-runs the preflight and owns the verified lock
 # transfer, so the home, state/<id>.meta records, backlog, and checks carry
 # over unchanged. Run it in the background like the launcher.
+# From the watchdog (FM_CAPTAIN_WATCHDOG_FAILOVER=1), the launcher moves the
+# lock only while the primary's screen still shows its limit, so a primary
+# that resumed meanwhile keeps running and the delegate exits 1.
 # A secondmate is relaunched in its own home through bin/fm-control.sh <id>
-# relaunch --harness --model --note (plus --account --provider-failover for
-# the account step), which owns the stop, the checkpoint, and every pre-stop
-# refusal. Its harness pin is left unchanged, so a later
+# relaunch --harness [--model] [--account] --provider-failover --note, which
+# owns the stop, the checkpoint, and every pre-stop refusal, and closes a
+# usage-limit screen or the usage-limit auto-wait footer without typing into it.
+# Its harness pin is left unchanged, so a later
 # relaunch without --harness, such as the watcher's automatic one, returns the
 # secondmate to its configured runtime.
 #
@@ -58,9 +89,21 @@
 # `choice ...`, then the delegate's own output and `replaced ...` or
 # `failed rc=<n> ...`. The choice and result are also appended to
 # state/supervisor-failover.log.
+# One failover of a secondmate runs at a time: a second one prints
+# `busy scope=secondmate:<id> ...` and exits 5 without reading quota.
+# A secondmate whose spawn_gen differs from --expect-spawn-gen prints
+# `stale scope=secondmate:<id> ...` and exits 6 without reading quota.
 # Exit 0 on a replacement, 1 when no candidate is eligible,
 # 2 for a usage or configuration error, otherwise the delegate's exit status,
-# which can also be 1; the final `none` or `failed` line tells them apart.
+# which can also be 1, 5, or 6; the final `none`, `busy`, `stale`, or `failed`
+# line tells them apart.
+# FM_SUPERVISOR_FAILOVER_DEADLINE (an epoch, set by the machine watchdog, or
+# by `fm-failover.sh worker <mate>`, at the moment its own time limit kills
+# this command) bounds the whole failover.
+# Quota reads stop 90 seconds before it, so a candidate left unmeasured is
+# skipped, and a primary's handoff launcher gets FM_HANDOFF_DEADLINE 30
+# seconds before it, so the launcher's wait ends and it records its own result
+# before the kill.
 # Test-only: FM_TEST_SEAM=1 enables FM_HANDOFF_TEST_HARNESS (the primary's
 # current harness) and FM_SUPERVISOR_FAILOVER_TEST_BIN (a directory holding
 # the fm-handoff-launch.sh and fm-control.sh to delegate to).
@@ -79,14 +122,40 @@ TARGET=$2
 shift 2
 CANDIDATES=()
 REASON=''
+GIVEN_HARNESS='' GIVEN_ACCOUNT=''
+EXPECT_GEN='' EXPECT_GEN_SET=0 AT_LIMIT=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --candidate) [ -n "${2:-}" ] || die '--candidate needs <harness:model>'; CANDIDATES+=("$2"); shift 2 ;;
     --reason) [ -n "${2:-}" ] || die '--reason needs a token'; REASON=$2; shift 2 ;;
+    --from-harness) [ -n "${2:-}" ] || die '--from-harness needs a harness'; GIVEN_HARNESS=$2; shift 2 ;;
+    --from-account) [ -n "${2:-}" ] || die '--from-account needs ordinary, a declared path, or unknown'; GIVEN_ACCOUNT=$2; shift 2 ;;
+    --expect-spawn-gen) [ $# -ge 2 ] || die '--expect-spawn-gen needs the observed generation (empty for none)'; EXPECT_GEN=$2; EXPECT_GEN_SET=1; shift 2 ;;
+    --at-usage-limit) AT_LIMIT=1; shift ;;
     *) die "unexpected argument: $1" ;;
   esac
 done
 case "$REASON" in *[!A-Za-z0-9_.:-]*) die '--reason must be one token of letters, digits, _ . : -' ;; esac
+DEADLINE=${FM_SUPERVISOR_FAILOVER_DEADLINE:-}
+case "$DEADLINE" in *[!0-9]*) die 'FM_SUPERVISOR_FAILOVER_DEADLINE must be an epoch' ;; esac
+if [ -n "$DEADLINE" ]; then
+  FM_FAILOVER_QUOTA_DEADLINE=$(( DEADLINE - 90 ))
+  export FM_FAILOVER_QUOTA_DEADLINE
+fi
+if [ "$EXPECT_GEN_SET" = 1 ]; then
+  [ "$SCOPE" = secondmate ] || die '--expect-spawn-gen describes a secondmate'
+  case "$EXPECT_GEN" in *[!A-Za-z0-9_.:-]*) die '--expect-spawn-gen must be one token' ;; esac
+fi
+[ "$AT_LIMIT" = 0 ] || [ "$SCOPE" = secondmate ] || die '--at-usage-limit describes a secondmate'
+if [ -n "$GIVEN_HARNESS$GIVEN_ACCOUNT" ]; then
+  [ "$SCOPE" = primary ] || die '--from-harness and --from-account describe a primary'
+  [ "${FM_CAPTAIN_WATCHDOG_FAILOVER:-}" = 1 ] \
+    || die '--from-harness and --from-account are for the machine watchdog; a session reads its own runtime'
+  [ -n "$GIVEN_HARNESS" ] && [ -n "$GIVEN_ACCOUNT" ] || die '--from-harness and --from-account go together'
+  case "$GIVEN_HARNESS" in *[!a-z0-9-]*) die '--from-harness must be one harness name' ;; esac
+  case "$GIVEN_ACCOUNT" in ordinary|unknown|/*) ;; *) die '--from-account must be ordinary, an absolute path, or unknown' ;; esac
+  case "$GIVEN_ACCOUNT" in *[[:cntrl:]]*) die '--from-account must be one line' ;; esac
+fi
 
 if [ "$SCOPE" = secondmate ]; then
   [ -n "${FM_HOME:-}" ] || die 'FM_HOME must explicitly name the home that owns the secondmate'
@@ -148,6 +217,11 @@ if [ "$SCOPE" = primary ]; then
   if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_HANDOFF_TEST_HARNESS:-}" ]; then FROM_HARNESS=$FM_HANDOFF_TEST_HARNESS; fi
   FROM_MODEL=default
   FROM_ACCOUNT=${CLAUDE_CONFIG_DIR:-ordinary}
+  if [ -n "$GIVEN_HARNESS" ]; then
+    FROM_HARNESS=$GIVEN_HARNESS
+    FROM_ACCOUNT=$GIVEN_ACCOUNT
+    [ "$FROM_ACCOUNT" != "${HOME:-}/.claude" ] || FROM_ACCOUNT=ordinary
+  fi
 else
   # shellcheck source=bin/fm-pr-lib.sh
   . "$SCRIPT_DIR/fm-pr-lib.sh"
@@ -168,6 +242,24 @@ fi
 FROM="$(fm_failover_token "$FROM_HARNESS"):$(fm_failover_token "$FROM_MODEL"):$(fm_failover_token "$FROM_ACCOUNT")"
 LOG_SCOPE=$SCOPE
 [ "$SCOPE" = primary ] || LOG_SCOPE="secondmate:$TARGET"
+# A primary's replacement is serialized by the handoff launcher's own lock.
+if [ "$SCOPE" = secondmate ]; then
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "$SCRIPT_DIR/fm-wake-lib.sh"
+  FAILOVER_LOCK="$STATE/.supervisor-failover-$TARGET.lock"
+  if ! fm_lock_try_acquire "$FAILOVER_LOCK"; then
+    printf 'busy scope=%s from=%s reason=another_failover_holds_the_lock\n' "$LOG_SCOPE" "$FROM"
+    exit 5
+  fi
+  trap 'fm_lock_release "$FAILOVER_LOCK" 2>/dev/null || true' EXIT
+  # Checked under the failover lock, so an earlier failover that finished
+  # while this one waited is seen here rather than repeated.
+  if [ "$EXPECT_GEN_SET" = 1 ] && [ "$(fm_meta_get "$META" spawn_gen)" != "$EXPECT_GEN" ]; then
+    fm_failover_log "event=failover_stale scope=$LOG_SCOPE from=$FROM reason=$REASON"
+    printf 'stale scope=%s from=%s reason=spawn_gen_changed_since_observed\n' "$LOG_SCOPE" "$FROM"
+    exit 6
+  fi
+fi
 
 CHOICE_HARNESS='' CHOICE_MODEL='' CHOICE_ACCOUNT='' CHOICE_REPORT_ACCOUNT='' CHOICE_VIA='' CHOICE_QUOTA=''
 report() { # <harness> <model> <account> <result>
@@ -197,7 +289,10 @@ take() { # <harness> <model> <launch-account> <report-account> <via> <quota>
 # it runs on Claude; a mate on another runtime returns to Claude on its pin.
 ACCOUNT_STEP=1
 [ "$SCOPE" = primary ] || [ "$FROM_HARNESS" = claude ] || ACCOUNT_STEP=0
-if [ "$SCOPE" = secondmate ] && [ "$ACCOUNT_STEP" = 1 ] && [ "$FROM_ACCOUNT" = pin ]; then
+if [ "$SCOPE" = primary ] && [ "$FROM_HARNESS" = claude ] && [ "$FROM_ACCOUNT" = unknown ]; then
+  report claude default unknown 'skip=current_account_unknown'
+  ACCOUNT_STEP=0
+elif [ "$SCOPE" = secondmate ] && [ "$ACCOUNT_STEP" = 1 ] && [ "$FROM_ACCOUNT" = pin ]; then
   # An unrecorded account is the mate's pin (or ambient Claude root when
   # unpinned); read the pin file directly without invoking claude auth status.
   if pin=$(fm_worker_account_read claude "$CONFIG/secondmate-accounts/$TARGET/claude-account" 2>/dev/null) && [ -n "$pin" ]; then
@@ -303,13 +398,27 @@ if [ "$SCOPE" = primary ]; then
   args=(--harness "$CHOICE_HARNESS" --reason "$REASON")
   [ "$CHOICE_MODEL" = default ] || args+=(--model "$CHOICE_MODEL")
   [ -z "$CHOICE_ACCOUNT" ] || args+=(--account "$CHOICE_ACCOUNT")
-  bash "$DELEGATE_BIN/fm-handoff-launch.sh" "${args[@]}" "$TARGET" || rc=$?
+  if [ -n "$DEADLINE" ]; then
+    FM_HANDOFF_DEADLINE=$(( DEADLINE - 30 )) bash "$DELEGATE_BIN/fm-handoff-launch.sh" "${args[@]}" "$TARGET" || rc=$?
+  else
+    bash "$DELEGATE_BIN/fm-handoff-launch.sh" "${args[@]}" "$TARGET" || rc=$?
+  fi
 else
   args=(--harness "$CHOICE_HARNESS")
   [ "$CHOICE_MODEL" = default ] || args+=(--model "$CHOICE_MODEL")
-  [ -z "$CHOICE_ACCOUNT" ] || args+=(--account "$CHOICE_ACCOUNT" --provider-failover)
+  [ -z "$CHOICE_ACCOUNT" ] || args+=(--account "$CHOICE_ACCOUNT")
+  args+=(--provider-failover)
   note="Supervisor failover: $FROM_HARNESS pool ran out ($REASON); relaunched on $CHOICE_HARNESS $CHOICE_MODEL ($CHOICE_QUOTA)."
-  bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?
+  if [ "$AT_LIMIT" = 1 ]; then
+    export FM_CONTROL_REQUIRE_USAGE_LIMIT=1
+  else
+    unset FM_CONTROL_REQUIRE_USAGE_LIMIT
+  fi
+  if [ "$EXPECT_GEN_SET" = 1 ]; then
+    FM_CONTROL_EXPECTED_SPAWN_GEN=$EXPECT_GEN FM_CONTROL_EXPECTED_SPAWN_GEN_SET=1 bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?
+  else
+    bash "$DELEGATE_BIN/fm-control.sh" "$TARGET" relaunch "${args[@]}" --note "$note" || rc=$?
+  fi
 fi
 if [ "$rc" -eq 0 ]; then
   fm_failover_log "event=failover_result result=replaced $CHOICE"

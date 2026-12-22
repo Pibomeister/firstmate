@@ -66,6 +66,8 @@ printf '%s\n' "${FM_CAPTAIN_WATCHER_FAILOVER:-unset}" > "$FM_TEST_LOGS/failover.
 rc=${FM_TEST_FO_RC:-0}
 if [ "${FM_TEST_FO_SILENT:-0}" != 1 ]; then
   if [ -n "${FM_TEST_FO_LINE:-}" ]; then echo "$FM_TEST_FO_LINE";
+  elif [ "$rc" = 0 ] && [ "${FM_TEST_FO_WAITING:-0}" = 1 ]; then
+    echo "relaunched task=${2:-captain} from=claude to=codex reason=${4:-x} waiting=${FM_TEST_FO_WAIT_KIND:-question}"
   elif [ "$rc" = 0 ]; then echo "switched task=${2:-captain} from=claude to=codex reason=${4:-x}";
   elif [ "$rc" = 1 ]; then echo "none task=${2:-captain} reason=no_eligible_runtime"; fi
 fi
@@ -668,6 +670,46 @@ test_actions() {
   pass 'actions: failover, nudge then failover, escalation, rule refusals left alone, once per screen'
 }
 
+# A replacement that stopped on a launch prompt needs that prompt answered, so
+# its report must not read as a finished move.
+test_failover_onto_a_waiting_session_reports_the_prompt() {
+  local report
+  reset_lab
+  printf 'interval=1200\n' > "$LAB/config/stall-watch"
+  make_worker w2 api-error.screen
+  jev_says api_error 0.9
+  export FM_TEST_FO_WAITING=1
+  sw check w2; sw check w2
+  unset FM_TEST_FO_WAITING
+  assert_equals 1 "$(count failover)" 'one failover for the judged screen'
+  report=$(cat "$LAB/state/stall-watch"/.report.*)
+  assert_contains "$report" 'check: w2 was relaunched on the next runtime after the stall check judged it stopped (api_error per jev' 'the report names the relaunch and the judgment'
+  assert_contains "$report" 'the new session is waiting on a prompt (task=w2 from=claude to=codex reason=api_error waiting=question)' 'the report names the prompt the new session waits on'
+  assert_not_contains "$report" 'w2 moved to the next runtime' 'a waiting replacement is not reported as moved'
+  sw check w2
+  assert_contains "$OUT" 'verdict=already-handled' 'the waiting replacement is not failed over again on the same screen'
+  pass 'actions: a failover onto a session waiting on a launch prompt reports the prompt'
+}
+
+# A replacement that never moved past its first screen may show no prompt, so
+# its report must not ask for a prompt to be answered.
+test_failover_onto_an_unmoved_launch_screen_asks_for_a_check() {
+  local report
+  reset_lab
+  printf 'interval=1200\n' > "$LAB/config/stall-watch"
+  make_worker w3 api-error.screen
+  jev_says api_error 0.9
+  export FM_TEST_FO_WAITING=1 FM_TEST_FO_WAIT_KIND=launch_screen
+  sw check w3; sw check w3
+  unset FM_TEST_FO_WAITING FM_TEST_FO_WAIT_KIND
+  assert_equals 1 "$(count failover)" 'one failover for the judged screen'
+  report=$(cat "$LAB/state/stall-watch"/.report.*)
+  assert_contains "$report" 'the new session was not seen past its launch screen (task=w3 from=claude to=codex reason=api_error waiting=launch_screen) - check its terminal' 'the report asks for a check of the unmoved launch screen'
+  assert_not_contains "$report" 'answer the prompt' 'no prompt is asked to be answered'
+  assert_not_contains "$report" 'w3 moved to the next runtime' 'an unmoved replacement is not reported as moved'
+  pass 'actions: a failover onto an unmoved launch screen asks for a check, not an answer'
+}
+
 test_actionful_checks_share_target_lock() {
   local first i=0
   reset_lab
@@ -1180,6 +1222,8 @@ fm_test_run \
   test_classifier_never_sees_secrets \
   test_unchanged_screen_guard \
   test_actions \
+  test_failover_onto_a_waiting_session_reports_the_prompt \
+  test_failover_onto_an_unmoved_launch_screen_asks_for_a_check \
   test_actionful_checks_share_target_lock \
   test_captain_actions \
   test_declared_status_reads_the_raw_verb \
