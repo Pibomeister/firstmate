@@ -1,0 +1,5 @@
+ok - kill guard: system Bash parses bin scripts
+ok - kill guard: pkill -f and an option after the pattern are denied
+ok - kill guard: exact pids and options before the pattern are allowed
+ok - kill guard: reads the PreToolUse payload on stdin
+ok - kill guard: Claude and Codex register it as a PreToolUse hook

@@ -1,0 +1,14 @@
+ok - tracked .claude/settings.json entries: 18 inert under grok, the documented subagent exception still armed, all live under Claude
+ok - .codex/hooks.json: Stop hook uses hook process root when payload cwd is outside
+ok - .codex/hooks.json: Stop hook ignores nested git root guard scripts
+ok - .codex Stop wrapper: direct silent preserves stdout, stderr and exit 0
+ok - .codex Stop wrapper: direct system-message preserves stdout, stderr and exit 0
+ok - .codex Stop wrapper: direct empty-object preserves stdout, stderr and exit 0
+ok - .codex Stop wrapper: direct block preserves stdout, stderr and exit 2
+ok - .codex Stop wrapper: direct error preserves stdout, stderr and exit 1
+ok - .codex Stop wrapper: park silent preserves stdout, stderr and exit 0
+ok - .codex Stop wrapper: park system-message preserves stdout, stderr and exit 0
+ok - .codex Stop wrapper: park empty-object preserves stdout, stderr and exit 0
+ok - .codex Stop wrapper: park block preserves stdout, stderr and exit 2
+ok - .codex Stop wrapper: park error preserves stdout, stderr and exit 1
+ok - .codex Stop wrapper: clean success JSON, inherited PATH, unchanged errors and continuation without logout output

@@ -1,0 +1,15 @@
+Codex CLI 0.177.4, disposable make_lab codex, local Responses endpoint
+hook: SessionStart
+hook: SessionStart Completed
+127.0.0.1 - - [22/Dec/2026 10:13:30] "POST /v1/responses HTTP/1.1" 200 -
+FMHOOKTOKEN-startup-1-labproof
+hook: Stop
+hook: Stop Completed
+hook: SessionStart
+hook: SessionStart Completed
+127.0.0.1 - - [22/Dec/2026 10:13:45] "POST /v1/responses HTTP/1.1" 200 -
+FMHOOKTOKEN-resume-2-labproof
+hook: Stop
+hook: Stop Completed
+codex exec startup exit 0 hook source log ['startup'] localhost request tokens [b'FMHOOKTOKEN-startup-1-labproof']
+codex exec resume exit 0 hook source log ['startup', 'resume'] localhost request tokens [b'FMHOOKTOKEN-startup-1-labproof', b'FMHOOKTOKEN-startup-1-labproof', b'FMHOOKTOKEN-startup-1-labproof', b'FMHOOKTOKEN-resume-2-labproof']

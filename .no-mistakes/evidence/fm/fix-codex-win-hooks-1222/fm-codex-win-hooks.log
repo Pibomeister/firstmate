@@ -1,0 +1,8 @@
+1..6
+ok - frozen Codex commands fail the Windows bash wrap and run no hook
+ok - live Codex commands survive the Windows bash wrap
+ok - session-start routes the payload and stands down safely
+ok - PreToolUse hooks forward payload and status
+ok - Stop guard prints one object and preserves failures
+ok - async Stop forwards stdin and stands down without a success object
+FM_TEST_COMPLETE

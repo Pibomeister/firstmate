@@ -1,0 +1,5 @@
+OpenAI Codex v0.177.4
+hook: SessionStart
+hook: SessionStart Completed
+lab recorder source=startup
+Local endpoint offline. Stopped after hook completion, before inference.

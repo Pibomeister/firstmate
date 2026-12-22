@@ -1,0 +1,12 @@
+bin/fm-codex-hook.sh selected        3 tests. Matching routes:
+tests/fm-codex-win-hooks.test.sh
+tests/fm-sessionstart-hook-live-e2e.test.sh
+tests/fixtures/codex-hooks-win-bash-exe-broken.json selected        1 tests. Matching routes:
+tests/fm-codex-win-hooks.test.sh
+.codex/hooks.json selected       95 tests. Matching routes:
+tests/fm-sessionstart-hook-live-e2e.test.sh
+tests/fm-codex-win-hooks.test.sh
+.claude/settings.json selected       94 tests. Matching routes:
+tests/fm-sessionstart-hook-live-e2e.test.sh
+.pi/extensions/fm-primary-turnend-guard.ts selected       94 tests. Matching routes:
+tests/fm-sessionstart-hook-live-e2e.test.sh

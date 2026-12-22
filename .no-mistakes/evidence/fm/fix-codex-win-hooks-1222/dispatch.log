@@ -1,0 +1,54 @@
+async-exit=0
++ MODE=stop
++ SESSION=
++ PAYLOAD='{"session_id":"sample-async","stop_hook_active":false}'
++ SESSION=sample-async
+bash bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh
+status=0
++ target={run-worktree}/.check-hooks/lab/bin/fm-sessionstart-run.sh
++ '[' -x {run-worktree}/.check-hooks/lab/bin/fm-sessionstart-run.sh ']'
++ '[' -f {run-worktree}/.check-hooks/lab/AGENTS.md ']'
++ stand_down
++ '[' session-start = stop-guard ']'
++ exit 0
+bash bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh
+status=0
++ target={run-worktree}/.check-hooks/lab/bin/fm-arm-pretool-check.sh
++ '[' -x {run-worktree}/.check-hooks/lab/bin/fm-arm-pretool-check.sh ']'
++ '[' -f {run-worktree}/.check-hooks/lab/AGENTS.md ']'
++ stand_down
++ '[' pretool = stop-guard ']'
++ exit 0
+bash bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh
+status=0
++ target={run-worktree}/.check-hooks/lab/bin/fm-cd-pretool-check.sh
++ '[' -x {run-worktree}/.check-hooks/lab/bin/fm-cd-pretool-check.sh ']'
++ '[' -f {run-worktree}/.check-hooks/lab/AGENTS.md ']'
++ stand_down
++ '[' pretool = stop-guard ']'
++ exit 0
+bash bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh
+status=0
++ target={run-worktree}/.check-hooks/lab/bin/fm-kill-pretool-check.sh
++ '[' -x {run-worktree}/.check-hooks/lab/bin/fm-kill-pretool-check.sh ']'
++ '[' -f {run-worktree}/.check-hooks/lab/AGENTS.md ']'
++ stand_down
++ '[' pretool = stop-guard ']'
++ exit 0
+bash bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh
+{}
+status=0
++ '[' -x {run-worktree}/.check-hooks/lab/bin/fm-turnend-guard.sh ']'
++ '[' -f {run-worktree}/.check-hooks/lab/AGENTS.md ']'
++ stand_down
++ '[' stop-guard = stop-guard ']'
++ printf '{}\n'
++ exit 0
+bash bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh
+status=0
++ target={run-worktree}/.check-hooks/lab/bin/fm-codex-stop-park.sh
++ '[' -x {run-worktree}/.check-hooks/lab/bin/fm-codex-stop-park.sh ']'
++ '[' -f {run-worktree}/.check-hooks/lab/AGENTS.md ']'
++ stand_down
++ '[' stop-async = stop-guard ']'
++ exit 0

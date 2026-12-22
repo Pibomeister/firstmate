@@ -1,0 +1,63 @@
+legacy SessionStart
+status 2 stdout '' stderr '/bin/bash: -c: line 0: syntax error near unexpected token `(\'\n/bin/bash: -c: line 0: `/bin/bash -c "-lc payload=$(cat 2>/dev/null || true); [ -n "$payload" ] || exit 0; command -v jq >/dev/null 2>&1 || exit 0; root=$(pwd -P) || exit 0; [ -x' dispatch []
+legacy PreToolUse
+status 2 stdout '' stderr '/bin/bash: -c: line 0: syntax error near unexpected token `(\'\n/bin/bash: -c: line 0: `/bin/bash -c "-lc payload=$(cat 2>/dev/null || true); [ -n "$payload" ] || exit 0; command -v jq >/dev/null 2>&1 || exit 0; root=$(pwd -P) || exit 0; [ -x' dispatch []
+legacy PreToolUse
+status 2 stdout '' stderr '/bin/bash: -c: line 0: syntax error near unexpected token `(\'\n/bin/bash: -c: line 0: `/bin/bash -c "-lc payload=$(cat 2>/dev/null || true); [ -n "$payload" ] || exit 0; command -v jq >/dev/null 2>&1 || exit 0; root=$(pwd -P) || exit 0; [ -x' dispatch []
+legacy PreToolUse
+status 2 stdout '' stderr '/bin/bash: -c: line 0: syntax error near unexpected token `(\'\n/bin/bash: -c: line 0: `/bin/bash -c "-lc payload=$(cat 2>/dev/null || true); [ -n "$payload" ] || exit 0; command -v jq >/dev/null 2>&1 || exit 0; root=$(pwd -P) || exit 0; [ -x' dispatch []
+legacy Stop
+status 2 stdout '' stderr '/bin/bash: -c: line 0: syntax error near unexpected token `(\'\n/bin/bash: -c: line 0: `/bin/bash -c "-c fm_codex_stop() { payload=$(cat 2>/dev/null || true); [ -n "$payload" ] || return 0; command -v jq >/dev/null 2>&1 || return 0; root=$(pw' dispatch []
+legacy Stop
+status 2 stdout '' stderr '/bin/bash: - : invalid option\nUsage:\t/bin/bash [GNU long option] [option] ...\n\t/bin/bash [GNU long option] [option] script-file ...\nGNU long options:\n\t--debug\n\t--debugger\n\t--dump-po-strings\n\t--dump-strings\n\t--help\n\t--init-file\n\t--login\n\t--n' dispatch []
+root eligible True bash bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh
+{"source": "resume", "hook_event_name": "SessionStart", "tool_name": "Bash", "tool_input": {"command": "true"}, "stop_hook_active": false}
+status 0 stdout '' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh\'\n+ bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh\n+ set -u\n+ mode=session-start\n+ script=fm-sessionstart-run.sh\n+ case "$mode:$script" in\n+ event=SessionSt' dispatch ['+ {run-worktree}/.verify-hooks/fm-lab.routes2/bin/fm-codex-stop-park.sh --session-start', '+ {run-worktree}/.verify-hooks/fm-lab.routes2/bin/fm-sessionstart-run.sh']
+status 0 stdout '' stderr '' dispatch []
+root eligible True bash bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh
+{"source": "resume", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "bin/fm-watch.sh"}, "stop_hook_active": false}
+status 2 stdout '{"decision":"deny","reason":"[watcher-direct] bin/fm-watch.sh must not be run directly; arm the watcher with bin/fm-watch-arm.sh instead"}\n' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh\'\n+ bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh\n+ set -u\n+ mode=pretool\n+ script=fm-arm-pretool-check.sh\n+ case "$mode:$script" in\n+ event=PreToolUse\n+ \'[\' pretool' dispatch ['+ {run-worktree}/.verify-hooks/fm-lab.routes2/bin/fm-arm-pretool-check.sh', '++ {run-worktree}/.verify-hooks/fm-lab.routes2/bin/fm-secondmate-inbox-guard.sh {run-worktree}/.verify-hooks/fm-lab.routes2']
+status 2 stdout '{"decision":"deny","reason":"[watcher-direct] bin/fm-watch.sh must not be run directly; arm the watcher with bin/fm-watch-arm.sh instead"}\n' stderr '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"[watcher-direct] bin/fm-watch.sh must not be run directly; arm the watcher with bin/fm-watch-arm.sh instead"}\n' dispatch []
+status 0 stdout '' stderr '' dispatch []
+root eligible True bash bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh
+{"source": "resume", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "cd /tmp"}, "stop_hook_active": false}
+status 2 stdout '{"decision":"deny","reason":"[persistent-cd] a persistent top-level directory change in the primary firstmate checkout is blocked; it would move the shell out of the home so a later firstmate-owned command runs inside a project clone. Reach the target without moving the shell - use git -C <dir> or a' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh\'\n+ bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh\n+ set -u\n+ mode=pretool\n+ script=fm-cd-pretool-check.sh\n+ case "$mode:$script" in\n+ event=PreToolUse\n+ \'[\' pretool \'!' dispatch ['+ {run-worktree}/.verify-hooks/fm-lab.routes2/bin/fm-cd-pretool-check.sh']
+status 2 stdout '{"decision":"deny","reason":"[persistent-cd] a persistent top-level directory change in the primary firstmate checkout is blocked; it would move the shell out of the home so a later firstmate-owned command runs inside a project clone. Reach the target without moving the shell - use git -C <dir> or a' stderr '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"[persistent-cd] a persistent top-level directory change in the primary firstmate checkout is blocked; it would move the shell out of the home ' dispatch []
+status 0 stdout '' stderr '' dispatch []
+root eligible True bash bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh
+{"source": "resume", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "pkill -f example"}, "stop_hook_active": false}
+status 2 stdout '' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh\'\n+ bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh\n+ set -u\n+ mode=pretool\n+ script=fm-kill-pretool-check.sh\n+ case "$mode:$script" in\n+ event=PreToolUse\n+ \'[\' pret' dispatch ['+ {run-worktree}/.verify-hooks/fm-lab.routes2/bin/fm-kill-pretool-check.sh']
+status 2 stdout '' stderr '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"[pattern-kill] pkill -f matches every process whose full command line contains the pattern, including other lanes and captains; stop only a pr' dispatch []
+status 0 stdout '' stderr '' dispatch []
+root eligible True bash bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh
+{"source": "resume", "hook_event_name": "Stop", "tool_name": "Bash", "tool_input": {"command": "true"}, "stop_hook_active": false}
+status 0 stdout '{}\n' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh\'\n+ bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh\n+ set -u\n+ mode=stop-guard\n+ script=fm-turnend-guard.sh\n+ case "$mode:$script" in\n+ event=Stop\n+ \'[\' stop-guard \'!=\' ' dispatch ['++ {run-worktree}/.verify-hooks/fm-lab.routes2/bin/fm-codex-stop-park.sh --guard', '+ {run-worktree}/.verify-hooks/fm-lab.routes2/bin/fm-turnend-guard.sh', '++ {run-worktree}/.verify-hooks/fm-lab.routes2/bin/fm-harness.sh']
+status 0 stdout '{}\n' stderr '' dispatch []
+root eligible True bash bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh
+{"source": "resume", "hook_event_name": "Stop", "tool_name": "Bash", "tool_input": {"command": "true"}, "stop_hook_active": false}
+status 0 stdout '' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh\'\n+ bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh\n+ set -u\n+ mode=stop-async\n+ script=fm-codex-stop-park.sh\n+ case "$mode:$script" in\n+ \'[\' stop-async \'!=\' stop-as' dispatch ['+ exec {run-worktree}/.verify-hooks/fm-lab.routes2/bin/fm-codex-stop-park.sh']
+status 0 stdout '' stderr '' dispatch []
+root eligible False bash bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh
+{"source": "resume", "hook_event_name": "SessionStart", "tool_name": "Bash", "tool_input": {"command": "true"}, "stop_hook_active": false}
+status 0 stdout '' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh\'\n+ bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh\n+ set -u\n+ mode=session-start\n+ script=fm-sessionstart-run.sh\n+ case "$mode:$script" in\n+ event=SessionSt' dispatch []
+status 0 stdout '' stderr '' dispatch []
+root eligible False bash bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh
+{"source": "resume", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "bin/fm-watch.sh"}, "stop_hook_active": false}
+status 0 stdout '' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh\'\n+ bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh\n+ set -u\n+ mode=pretool\n+ script=fm-arm-pretool-check.sh\n+ case "$mode:$script" in\n+ event=PreToolUse\n+ \'[\' pretool' dispatch []
+status 0 stdout '' stderr '' dispatch []
+root eligible False bash bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh
+{"source": "resume", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "cd /tmp"}, "stop_hook_active": false}
+status 0 stdout '' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh\'\n+ bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh\n+ set -u\n+ mode=pretool\n+ script=fm-cd-pretool-check.sh\n+ case "$mode:$script" in\n+ event=PreToolUse\n+ \'[\' pretool \'!' dispatch []
+status 0 stdout '' stderr '' dispatch []
+root eligible False bash bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh
+{"source": "resume", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "pkill -f example"}, "stop_hook_active": false}
+status 0 stdout '' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh\'\n+ bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh\n+ set -u\n+ mode=pretool\n+ script=fm-kill-pretool-check.sh\n+ case "$mode:$script" in\n+ event=PreToolUse\n+ \'[\' pret' dispatch []
+status 0 stdout '' stderr '' dispatch []
+root eligible False bash bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh
+{"source": "resume", "hook_event_name": "Stop", "tool_name": "Bash", "tool_input": {"command": "true"}, "stop_hook_active": false}
+status 0 stdout '{}\n' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh\'\n+ bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh\n+ set -u\n+ mode=stop-guard\n+ script=fm-turnend-guard.sh\n+ case "$mode:$script" in\n+ event=Stop\n+ \'[\' stop-guard \'!=\' ' dispatch []
+status 0 stdout '{}\n' stderr '' dispatch []
+root eligible False bash bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh
+{"source": "resume", "hook_event_name": "Stop", "tool_name": "Bash", "tool_input": {"command": "true"}, "stop_hook_active": false}
+status 0 stdout '' stderr '+ /bin/bash -c \'bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh\'\n+ bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh\n+ set -u\n+ mode=stop-async\n+ script=fm-codex-stop-park.sh\n+ case "$mode:$script" in\n+ \'[\' stop-async \'!=\' stop-as' dispatch []
+status 0 stdout '' stderr '' dispatch []

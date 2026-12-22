@@ -1,0 +1,13 @@
+.codex/hooks.json -> bin/fm-test-run.sh --list --changed --base HEAD
+tests/fm-sessionstart-hook-live-e2e.test.sh
+tests/fm-codex-win-hooks.test.sh
+tests/fixtures/codex-hooks-win-bash-exe-broken.json -> bin/fm-test-run.sh --list --changed --base HEAD
+tests/fm-codex-win-hooks.test.sh
+bin/fm-codex-hook.sh -> bin/fm-test-run.sh --list --changed --base HEAD
+tests/fm-codex-win-hooks.test.sh
+tests/fm-sessionstart-hook-live-e2e.test.sh
+tests/fm-turnend-guard.test.sh
+.claude/settings.json -> bin/fm-test-run.sh --list --changed --base HEAD
+tests/fm-sessionstart-hook-live-e2e.test.sh
+.pi/extensions/fm-primary-turnend-guard.ts -> bin/fm-test-run.sh --list --changed --base HEAD
+tests/fm-sessionstart-hook-live-e2e.test.sh

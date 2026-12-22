@@ -1,0 +1,15 @@
+codex-cli 0.177.4
+Codex exec cold open then resume --last, isolated session-open lab, localhost Responses endpoint
+hook: SessionStart
+hook: SessionStart Completed
+/v1/responses 43111 None token in context: True
+hook: Stop
+hook: Stop Completed
+exit 0 lab source record: startup
+hook: SessionStart
+hook: SessionStart Completed
+/v1/responses 43401 None token in context: True
+hook: Stop
+hook: Stop Completed
+exit 0 lab source record: startup
+resume

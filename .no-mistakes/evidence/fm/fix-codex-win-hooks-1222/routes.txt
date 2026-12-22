@@ -1,0 +1,36 @@
+legacy
+0 legacy 2 calls [] out  err /bin/bash: -c: line 0: syntax error near unexpected token `('
+/bin/bash: -c: line 0: `/bin/bash -c "-lc payload=$(cat 2>/dev/null || true); [ -n "$payload" ] || exit 0; command -v jq >/dev/null 2>&1 |
+1 legacy 2 calls [] out  err /bin/bash: -c: line 0: syntax error near unexpected token `('
+/bin/bash: -c: line 0: `/bin/bash -c "-lc payload=$(cat 2>/dev/null || true); [ -n "$payload" ] || exit 0; command -v jq >/dev/null 2>&1 |
+2 legacy 2 calls [] out  err /bin/bash: -c: line 0: syntax error near unexpected token `('
+/bin/bash: -c: line 0: `/bin/bash -c "-lc payload=$(cat 2>/dev/null || true); [ -n "$payload" ] || exit 0; command -v jq >/dev/null 2>&1 |
+3 legacy 2 calls [] out  err /bin/bash: -c: line 0: syntax error near unexpected token `('
+/bin/bash: -c: line 0: `/bin/bash -c "-lc payload=$(cat 2>/dev/null || true); [ -n "$payload" ] || exit 0; command -v jq >/dev/null 2>&1 |
+4 legacy 2 calls [] out  err /bin/bash: -c: line 0: syntax error near unexpected token `('
+/bin/bash: -c: line 0: `/bin/bash -c "-c fm_codex_stop() { payload=$(cat 2>/dev/null || true); [ -n "$payload" ] || return 0; command -v j
+5 legacy 2 calls [] out  err /bin/bash: - : invalid option
+Usage:	/bin/bash [GNU long option] [option] ...
+	/bin/bash [GNU long option] [option] script-file ...
+GNU long options:
+	--debug
+	--debugger
+	--dump-po-strings
+	--dump-st
+current
+0 bash bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh 0 calls ['fm-codex-hook.sh session-start fm-sessionstart-run.sh', 'fm-codex-stop-park.sh --session-start', 'fm-sessionstart-run.sh '] out  err 
+1 bash bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh 2 calls ['fm-codex-hook.sh pretool fm-arm-pretool-check.sh', 'fm-arm-pretool-check.sh ', 'fm-secondmate-inbox-guard.sh {run-worktree}/.hookcheck/root'] out {"decision":"deny","reason":"[watcher-background] a protected watcher command cannot run in an asynchronous shell list or through nohup/disown"}
+ err {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"[watcher-background] a protected watcher command cannot run in an asynchronous shell list or through n
+2 bash bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh 2 calls ['fm-codex-hook.sh pretool fm-cd-pretool-check.sh', 'fm-cd-pretool-check.sh '] out {"decision":"deny","reason":"[persistent-cd] a persistent top-level directory change in the primary firstmate checkout is blocked; it would move the shell out of the home so a later firstmate-owned command runs inside a project clone. Reach the target without moving the shell - u err {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"[persistent-cd] a persistent top-level directory change in the primary firstmate checkout is blocked; 
+3 bash bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh 2 calls ['fm-codex-hook.sh pretool fm-kill-pretool-check.sh', 'fm-kill-pretool-check.sh '] out  err {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"[pattern-kill] pkill -f matches every process whose full command line contains the pattern, including 
+4 bash bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh 0 calls ['fm-codex-hook.sh stop-guard fm-turnend-guard.sh', 'fm-codex-stop-park.sh --guard', 'fm-turnend-guard.sh ', 'fm-harness.sh ', 'fm-context-burn.sh record --turn-type auto'] out {}
+ err 
+5 bash bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh 0 calls ['fm-codex-hook.sh stop-async fm-codex-stop-park.sh', 'fm-codex-stop-park.sh '] out  err 
+nonroot
+0 bash bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh 0 calls ['fm-codex-hook.sh session-start fm-sessionstart-run.sh'] out  err 
+1 bash bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh 0 calls ['fm-codex-hook.sh pretool fm-arm-pretool-check.sh'] out  err 
+2 bash bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh 0 calls ['fm-codex-hook.sh pretool fm-cd-pretool-check.sh'] out  err 
+3 bash bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh 0 calls ['fm-codex-hook.sh pretool fm-kill-pretool-check.sh'] out  err 
+4 bash bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh 0 calls ['fm-codex-hook.sh stop-guard fm-turnend-guard.sh'] out {}
+ err 
+5 bash bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh 0 calls ['fm-codex-hook.sh stop-async fm-codex-stop-park.sh'] out  err 
