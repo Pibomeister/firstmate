@@ -90,7 +90,7 @@ STATE=${FM_STATE_OVERRIDE:-$FM_HOME/state}
 . "$SCRIPT_DIR/fm-watchdog-lib.sh"
 # The watcher inherits this PATH. A launchd or systemd default omits
 # ~/.local/bin, and a watcher that cannot find jq there publishes no heartbeat.
-# Rendered units carry the installer's PATH, normalized the same way.
+# This also covers a unit rendered before units carried a PATH.
 PATH=$(fm_wd_user_bin_path "$PATH" "${HOME:-}")
 export PATH
 
@@ -146,13 +146,27 @@ systemd_escape() {
   sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'
 }
 
+# service_path: the PATH a rendered unit persists. It is built only from fixed
+# absolute directories, never from the PATH of whoever renders the unit: an
+# empty or relative entry there would resolve against the service's working
+# directory, and a temporary one would stay pinned across restarts. A HOME that
+# cannot form one absolute entry contributes nothing.
+service_path() {
+  local path=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+  case "${HOME:-}" in
+    *:*|*[[:cntrl:]]*) ;;
+    /*) path=${HOME%/}/.local/bin:$path ;;
+  esac
+  printf '%s' "$path"
+}
+
 render_launchd() {
   local home label script path
   home=$(canonical_home) || return
   label=$(manager_name) || return
   script=$(printf '%s' "$SCRIPT_DIR/fm-monitor-watchdog.sh" | xml_escape)
   home=$(printf '%s' "$home" | xml_escape)
-  path=$(printf '%s' "$PATH" | xml_escape)
+  path=$(service_path | xml_escape)
   cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -175,7 +189,7 @@ render_systemd() {
   name=$(manager_name) || return
   script=$(printf '%s' "$SCRIPT_DIR/fm-monitor-watchdog.sh" | systemd_escape)
   home=$(printf '%s' "$home" | systemd_escape)
-  path=$(printf '%s' "$PATH" | systemd_escape)
+  path=$(service_path | systemd_escape)
   cat <<EOF
 [Unit]
 Description=Firstmate home watcher owner ($name)

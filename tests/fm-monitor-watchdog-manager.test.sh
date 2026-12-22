@@ -35,19 +35,45 @@ user_home="$TMP_ROOT/user & home"
 user_bin="$user_home/.local/bin"
 mkdir -p "$user_bin"
 
-# Both renderers are plain text, so each is checked on every platform.
-HOME="$user_home" PATH="$BARE_PATH" FM_HOME="$home" bash "$SCRIPT" render-launchd > "$home/path.plist" \
-  || fail 'launchd render failed under a bare PATH'
-grep -qF "<key>PATH</key><string>$BARE_PATH:$TMP_ROOT/user &amp; home/.local/bin</string>" "$home/path.plist" \
-  || fail "launchd unit does not carry the user bin directory: $(cat "$home/path.plist")"
-if command -v plutil >/dev/null 2>&1; then
-  plutil -lint "$home/path.plist" >/dev/null || fail 'launchd unit with an escaped PATH is invalid'
-fi
-HOME="$user_home" PATH="$BARE_PATH" FM_HOME="$home" bash "$SCRIPT" render-systemd > "$home/path.service" \
-  || fail 'systemd render failed under a bare PATH'
-grep -qxF "Environment=\"PATH=$BARE_PATH:$user_bin\"" "$home/path.service" \
-  || fail "systemd unit does not carry the user bin directory: $(cat "$home/path.service")"
-pass 'rendered launchd and systemd units carry a PATH with the user bin directory'
+# Both renderers are plain text, so each is checked on every platform. The
+# expected PATH is spelled out in full: whatever the installer's own PATH holds,
+# a unit must carry exactly the user bin and the standard directories.
+STANDARD_PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+assert_unit_paths() {  # <label> <installer HOME> <installer PATH> <expected launchd PATH> <expected systemd PATH>
+  local label=$1 render_home=$2 render_path=$3 want_launchd=$4 want_systemd=$5
+  HOME="$render_home" PATH="$render_path" FM_HOME="$home" /bin/bash "$SCRIPT" render-launchd > "$home/path.plist" \
+    || fail "launchd render failed: $label"
+  grep -qF "<key>PATH</key><string>$want_launchd</string></dict>" "$home/path.plist" \
+    || fail "launchd unit carries the wrong PATH: $label: $(cat "$home/path.plist")"
+  if [ -x /usr/bin/plutil ]; then
+    /usr/bin/plutil -lint "$home/path.plist" >/dev/null || fail "invalid launchd plist: $label"
+  fi
+  HOME="$render_home" PATH="$render_path" FM_HOME="$home" /bin/bash "$SCRIPT" render-systemd > "$home/path.service" \
+    || fail "systemd render failed: $label"
+  # The assignment and the line after it, so a split line cannot pass.
+  assert_equals "Environment=\"PATH=$want_systemd\"
+ExecStart=/bin/bash \"$SCRIPT\" run" "$(grep -A1 'PATH=' "$home/path.service")" "systemd unit carries the wrong PATH: $label"
+}
+want_launchd="$TMP_ROOT/user &amp; home/.local/bin:$STANDARD_PATH"
+want_systemd="$user_bin:$STANDARD_PATH"
+temporary_dir="$TMP_ROOT/temporary-tools"
+mkdir -p "$temporary_dir"
+while IFS='|' read -r label entry_path; do
+  assert_unit_paths "$label" "$user_home" "$entry_path" "$want_launchd" "$want_systemd"
+done <<EOF
+bare PATH|$BARE_PATH
+leading empty entry|:$BARE_PATH
+inner empty entry|/usr/bin::/bin
+trailing empty entry|$BARE_PATH:
+relative entries|./tools:.:tools:$BARE_PATH
+temporary entry|$temporary_dir:$BARE_PATH
+EOF
+assert_unit_paths 'newline-containing entry' "$user_home" "$BARE_PATH:/opt/x
+ExecStart=/bin/false" "$want_launchd" "$want_systemd"
+assert_unit_paths 'relative HOME' relative-home "$BARE_PATH" "$STANDARD_PATH" "$STANDARD_PATH"
+assert_unit_paths 'newline-containing HOME' "$user_home
+x" "$BARE_PATH" "$STANDARD_PATH" "$STANDARD_PATH"
+pass 'rendered units carry only the user bin and standard directories, whatever the installer PATH holds'
 
 # A host may also have a system jq, so a tool that exists only in the fixture
 # keeps this case meaningful there.
