@@ -42,7 +42,7 @@ log=${FM_HOOK_LOG:-}
 if [ -n "$log" ]; then
   {
     printf 'script=%s\n' "${0##*/}"
-    printf 'args=%s\n' "$*"
+    printf 'argc=%s args=%s\n' "$#" "$*"
     printf 'stdin='
     cat
     printf '\n'
@@ -77,70 +77,49 @@ install_sentinels() { # <dir>
 }
 
 # A root whose tracked hooks name each target, so the self-check can pass.
-install_checked_root() { # <dir>
+install_checked_root() { # <dir> [registration]
   local dir=$1
   install_sentinels "$dir"
   mkdir -p "$dir/.codex"
   : > "$dir/AGENTS.md"
   cp "$HOOK" "$dir/bin/fm-codex-hook.sh"
   chmod +x "$dir/bin/fm-codex-hook.sh"
-  cat > "$dir/.codex/hooks.json" <<'EOF'
-{
-  "hooks": {
-    "SessionStart": [{"hooks": [{"command": "fm-sessionstart-run.sh"}]}],
-    "PreToolUse": [{"hooks": [
-      {"command": "fm-arm-pretool-check.sh"},
-      {"command": "fm-cd-pretool-check.sh"},
-      {"command": "fm-kill-pretool-check.sh"}
-    ]}],
-    "Stop": [{"hooks": [{"command": "fm-turnend-guard.sh"}]}]
-  }
-}
-EOF
+  cp "${2:-$LIVE_HOOKS}" "$dir/.codex/hooks.json" || fail "cannot stage hook registration"
 }
 
 each_command() { # <hooks.json> <callback>
-  local file=$1 callback=$2 command kind count i
-  count=0
-  i=0
-  while [ "$i" -lt 6 ]; do
-    command=$(jq -r --argjson i "$i" '
-      [
-        .hooks.SessionStart[0].hooks[0],
-        .hooks.PreToolUse[0].hooks[0],
-        .hooks.PreToolUse[0].hooks[1],
-        .hooks.PreToolUse[0].hooks[2],
-        .hooks.Stop[0].hooks[0],
-        .hooks.Stop[0].hooks[1]
-      ][$i].command
-    ' "$file")
-    kind=$(jq -r --argjson i "$i" '
-      [
-        .hooks.SessionStart[0].hooks[0],
-        .hooks.PreToolUse[0].hooks[0],
-        .hooks.PreToolUse[0].hooks[1],
-        .hooks.PreToolUse[0].hooks[2],
-        .hooks.Stop[0].hooks[0],
-        .hooks.Stop[0].hooks[1]
-      ][$i] | if .async == true then "async" else "sync" end
-    ' "$file")
+  local file=$1 callback=$2 rows kind command
+  rows=$(jq -er --arg file "$file" --arg live "$LIVE_HOOKS" '
+    [.hooks | to_entries | sort_by(.key)[] |
+      .key as $event | .value[] | .matcher as $matcher | .hooks[] |
+      [$event, $matcher, .timeout, (if has("async") then .async else false end), .command]
+    ] as $actual |
+    [
+      ["PreToolUse", "Bash", 10, false, "bash bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh"],
+      ["PreToolUse", "Bash", 10, false, "bash bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh"],
+      ["PreToolUse", "Bash", 10, false, "bash bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh"],
+      ["SessionStart", null, 180, false, "bash bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh"],
+      ["Stop", null, 30, false, "bash bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh"],
+      ["Stop", null, 2147483647, true, "bash bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh"]
+    ] as $expected |
+    if ($actual | map(.[:4])) != ($expected | map(.[:4])) or
+       ($file == $live and $actual != $expected)
+    then error("unexpected Codex hook routes")
+    else $actual[] | (if .[3] then "async" else "sync" end) + "\t" + .[4]
+    end
+  ' "$file") || fail "invalid hook inventory in $file"
+  while IFS=$'\t' read -r kind command; do
     [ -n "$command" ] || fail "empty hook command in $file"
     "$callback" "$command" "$kind"
-    count=$((count + 1))
-    i=$((i + 1))
-  done
-  [ "$count" -eq 6 ] || fail "$file does not have the six Codex hook commands"
+  done <<< "$rows"
 }
 
-hook_commands() {
-  jq -r '
-    .hooks.SessionStart[0].hooks[0].command,
-    .hooks.PreToolUse[0].hooks[0].command,
-    .hooks.PreToolUse[0].hooks[1].command,
-    .hooks.PreToolUse[0].hooks[2].command,
-    .hooks.Stop[0].hooks[0].command,
-    .hooks.Stop[0].hooks[1].command
-  ' "$LIVE_HOOKS"
+assert_call() {
+  local log=$1 script=$2 payload=$3
+  shift 3
+  assert_equals "script=$script
+argc=$# args=$*
+stdin=$payload" "$(cat "$log")" "target invocation for $script"
 }
 
 run_hook() { # <cwd> <payload> <stdout> <stderr> <mode> <script> [env...]
@@ -150,22 +129,20 @@ run_hook() { # <cwd> <payload> <stdout> <stderr> <mode> <script> [env...]
 }
 
 test_origin_main_commands_fail_wsl_bash_exe_wrap() {
-  local dir log out err command kind code
+  local dir log out err
   [ -f "$ORIGIN_HOOKS" ] || fail "frozen Codex hook fixture is missing"
   dir="$TMP_ROOT/origin-fail"
   log="$TMP_ROOT/origin-fail.log"
   out="$TMP_ROOT/origin-fail.out"
   err="$TMP_ROOT/origin-fail.err"
-  install_sentinels "$dir"
-  : > "$log"
+  install_checked_root "$dir" "$ORIGIN_HOOKS"
   origin_one() {
-    command=$1
-    kind=$2
+    local command=$1 kind=$2 code
     : > "$log"
     : > "$out"
     : > "$err"
     code=0
-    printf '%s' '{"probe":1}' | wsl_bash_exe_wrap "$command" "$dir" "$out" "$err" || code=$?
+    printf '%s' '{"probe":1}' | FM_HOOK_LOG="$log" wsl_bash_exe_wrap "$command" "$dir" "$out" "$err" || code=$?
     [ "$code" -ne 0 ] || fail "frozen $kind command survived the Windows wrap"
     [ -s "$err" ] || fail "frozen $kind command produced no diagnostic"
     [ ! -s "$log" ] || fail "frozen $kind command ran a hook script: $(cat "$log")"
@@ -180,76 +157,34 @@ test_origin_main_commands_fail_wsl_bash_exe_wrap() {
 }
 
 test_live_commands_survive_wsl_bash_exe_wrap() {
-  local dir log out err direct_out direct_err command kind code expected
-  local -a expected_commands
-  expected_commands=(
-    "bash bin/fm-codex-hook.sh session-start fm-sessionstart-run.sh"
-    "bash bin/fm-codex-hook.sh pretool fm-arm-pretool-check.sh"
-    "bash bin/fm-codex-hook.sh pretool fm-cd-pretool-check.sh"
-    "bash bin/fm-codex-hook.sh pretool fm-kill-pretool-check.sh"
-    "bash bin/fm-codex-hook.sh stop-guard fm-turnend-guard.sh"
-    "bash bin/fm-codex-hook.sh stop-async fm-codex-stop-park.sh"
-  )
+  local dir log out err direct_out direct_err
   dir="$TMP_ROOT/live-ok"
   log="$TMP_ROOT/live-ok.log"
   out="$TMP_ROOT/live-ok.out"
   err="$TMP_ROOT/live-ok.err"
   direct_out="$TMP_ROOT/live-direct.out"
   direct_err="$TMP_ROOT/live-direct.err"
-  install_sentinels "$dir"
-  mkdir -p "$dir/.codex"
-  : > "$dir/AGENTS.md"
-  cat > "$dir/.codex/hooks.json" <<'EOF'
-{
-  "hooks": {
-    "SessionStart": [{"hooks": [{"command": "fm-sessionstart-run.sh"}]}],
-    "PreToolUse": [{"hooks": [
-      {"command": "fm-arm-pretool-check.sh"},
-      {"command": "fm-cd-pretool-check.sh"},
-      {"command": "fm-kill-pretool-check.sh"}
-    ]}],
-    "Stop": [{"hooks": [{"command": "fm-turnend-guard.sh"}]}]
-  }
-}
-EOF
-  if [ -f "$HOOK" ]; then
-    cp "$HOOK" "$dir/bin/fm-codex-hook.sh"
-    chmod +x "$dir/bin/fm-codex-hook.sh"
-  fi
-  index=0
+  install_checked_root "$dir"
   live_one() {
-    command=$1
-    kind=$2
-    expected=${expected_commands[$index]}
-    index=$((index + 1))
+    local command=$1 target code
+    target=${command##* }
+    set --
+    case "$target" in
+      fm-sessionstart-run.sh) target=fm-codex-stop-park.sh; set -- --session-start ;;
+      fm-turnend-guard.sh) target=fm-codex-stop-park.sh; set -- --guard ;;
+    esac
     : > "$log"
     code=0
-    printf '%s' '{"probe":1}' | (cd "$dir" && FM_HOOK_LOG="$log" wsl_bash_exe_wrap "$command" "$dir" "$out" "$err") || code=$?
+    printf '%s' '{"probe":1}' | FM_HOOK_LOG="$log" wsl_bash_exe_wrap "$command" "$dir" "$out" "$err" || code=$?
     expect_code 0 "$code" "Windows wrap of $command"
-    [ -s "$log" ] || fail "Windows wrap of $command did not run a hook"
-    assert_contains "$(cat "$log")" "stdin={\"probe\":1}" "Windows wrap of $command dropped the payload"
-    assert_equals "$expected" "$command" "live $kind hook command"
-    case "$command" in
-      *\'*|*\"*|*'('*|*')'*|*';'*|*'$'*|*" -c "*|*" -lc "*)
-        fail "live command still has a fragile shell token: $command"
-        ;;
-    esac
+    assert_call "$log" "$target" '{"probe":1}' "$@"
+    : > "$log"
     code=0
     printf '%s' '{"probe":1}' | (cd "$dir" && FM_HOOK_LOG="$log" /bin/bash -c "$command") > "$direct_out" 2> "$direct_err" || code=$?
     expect_code 0 "$code" "direct launch of $command"
+    assert_call "$log" "$target" '{"probe":1}' "$@"
   }
   each_command "$LIVE_HOOKS" live_one
-  jq -e '.hooks.SessionStart[0].hooks[0].timeout == 180' "$LIVE_HOOKS" >/dev/null \
-    || fail "SessionStart timeout changed"
-  jq -e '.hooks.PreToolUse[0].matcher == "Bash"' "$LIVE_HOOKS" >/dev/null \
-    || fail "PreToolUse matcher changed"
-  jq -e '[.hooks.PreToolUse[0].hooks[].timeout] == [10,10,10]' "$LIVE_HOOKS" >/dev/null \
-    || fail "PreToolUse timeouts changed"
-  jq -e '.hooks.Stop[0].hooks[0].timeout == 30' "$LIVE_HOOKS" >/dev/null \
-    || fail "Stop guard timeout changed"
-  jq -e '.hooks.Stop[0].hooks[1].async == true and .hooks.Stop[0].hooks[1].timeout == 2147483647' "$LIVE_HOOKS" >/dev/null \
-    || fail "async Stop registration changed"
-  [ "$(hook_commands | wc -l | tr -d ' ')" -eq 6 ] || fail "live hooks.json command count changed"
   pass "live Codex commands survive the Windows bash wrap"
 }
 
@@ -267,9 +202,7 @@ test_session_start_routes_and_stands_down() {
   run_hook "$dir" '{"s":1}' "$out" "$err" session-start fm-sessionstart-run.sh \
     FM_HOOK_LOG="$log" || code=$?
   expect_code 0 "$code" "session-start direct route"
-  assert_contains "$(cat "$log")" "script=fm-sessionstart-run.sh" "session-start must run the session script"
-  assert_contains "$(cat "$log")" "args=" "session-start direct route must not add arguments"
-  assert_contains "$(cat "$log")" 'stdin={"s":1}' "session-start must forward stdin"
+  assert_call "$log" fm-sessionstart-run.sh '{"s":1}'
   [ ! -s "$out" ] || fail "session-start must not invent stdout: $(cat "$out")"
 
   write_stub "$dir/bin/fm-codex-stop-park.sh"
@@ -278,9 +211,7 @@ test_session_start_routes_and_stands_down() {
   run_hook "$dir" '{"s":2}' "$out" "$err" session-start fm-sessionstart-run.sh \
     FM_HOOK_LOG="$log" || code=$?
   expect_code 0 "$code" "session-start park route"
-  assert_contains "$(cat "$log")" "script=fm-codex-stop-park.sh" "session-start must prefer the park"
-  assert_contains "$(cat "$log")" "args=--session-start" "session-start park arguments"
-  assert_not_contains "$(cat "$log")" "script=fm-sessionstart-run.sh" "session-start park must not also run the direct script"
+  assert_call "$log" fm-codex-stop-park.sh '{"s":2}' --session-start
 
   : > "$log"
   code=0
@@ -350,8 +281,7 @@ test_pretool_hooks_forward_payload_and_status() {
     expect_code 2 "$code" "$script must propagate a block"
     assert_equals "blocked" "$(cat "$err")" "$script must keep stderr"
     [ ! -s "$out" ] || fail "$script invented stdout: $(cat "$out")"
-    assert_contains "$(cat "$log")" "script=$script" "$script must be the target"
-    assert_contains "$(cat "$log")" "stdin={\"tool\":\"$script\"}" "$script must receive the payload"
+    assert_call "$log" "$script" "{\"tool\":\"$script\"}"
     assert_not_contains "$(cat "$out")" "{}" "$script must not print a Stop object"
   done
   : > "$log"
@@ -392,8 +322,7 @@ test_stop_guard_json_and_failures() {
     FM_HOOK_LOG="$log" || code=$?
   expect_code 0 "$code" "silent Stop guard"
   assert_equals "{}" "$(cat "$out")" "silent Stop guard must print one object"
-  assert_contains "$(cat "$log")" "script=fm-turnend-guard.sh" "Stop guard must run the guard"
-  assert_contains "$(cat "$log")" 'stdin={"stop":1}' "Stop guard must forward stdin"
+  assert_call "$log" fm-turnend-guard.sh '{"stop":1}'
   [ ! -s "$err" ] || fail "silent Stop guard printed stderr: $(cat "$err")"
 
   : > "$log"
@@ -425,9 +354,7 @@ test_stop_guard_json_and_failures() {
   run_hook "$dir" '{"stop":1}' "$out" "$err" stop-guard fm-turnend-guard.sh \
     FM_HOOK_LOG="$log" || code=$?
   expect_code 0 "$code" "Stop guard park route"
-  assert_contains "$(cat "$log")" "script=fm-codex-stop-park.sh" "Stop guard must prefer the park"
-  assert_contains "$(cat "$log")" "args=--guard" "Stop guard park arguments"
-  assert_not_contains "$(cat "$log")" "script=fm-turnend-guard.sh" "Stop guard park must not also run the direct guard"
+  assert_call "$log" fm-codex-stop-park.sh '{"stop":1}' --guard
   assert_equals "{}" "$(cat "$out")" "park Stop guard must still print one object when the park is silent"
 
   : > "$log"
@@ -504,9 +431,7 @@ test_stop_async_forwards_stdin() {
   run_hook "$dir" '{"async":1}' "$out" "$err" stop-async fm-codex-stop-park.sh \
     FM_HOOK_LOG="$log" || code=$?
   expect_code 0 "$code" "async Stop"
-  assert_contains "$(cat "$log")" "script=fm-codex-stop-park.sh" "async Stop must exec the park"
-  assert_contains "$(cat "$log")" "args=" "async Stop must not add arguments"
-  assert_contains "$(cat "$log")" 'stdin={"async":1}' "async Stop must leave stdin for the park"
+  assert_call "$log" fm-codex-stop-park.sh '{"async":1}'
   [ ! -s "$out" ] || fail "async Stop printed stdout: $(cat "$out")"
 
   : > "$log"

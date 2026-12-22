@@ -211,7 +211,7 @@ install_guard_scripts() {
 mark_codex_hook_root() {
   local dir=$1
   mkdir -p "$dir/.codex" "$dir/bin"
-  printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"fm-turnend-guard.sh"}]}]}}\n' > "$dir/.codex/hooks.json"
+  cp "$ROOT/.codex/hooks.json" "$dir/.codex/hooks.json"
   cp "$ROOT/bin/fm-codex-hook.sh" "$dir/bin/fm-codex-hook.sh"
   chmod +x "$dir/bin/fm-codex-hook.sh"
 }
@@ -988,9 +988,8 @@ test_codex_hook_ignores_nested_git_root_guard() {
   mkdir -p "$nested"
   git init -q "$nested"
   git -C "$nested" commit -q --allow-empty -m init
-  mkdir -p "$nested/bin" "$nested/.codex"
   : > "$nested/AGENTS.md"
-  printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"fm-turnend-guard.sh"}]}]}}\n' > "$nested/.codex/hooks.json"
+  mark_codex_hook_root "$nested"
   cat > "$nested/bin/fm-turnend-guard.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'nested guard executed\n'
