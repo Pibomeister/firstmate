@@ -349,18 +349,30 @@ test_primary_account_carries_to_a_later_check() {
 }
 
 test_codex_primary_proven_by_its_session_stays_a_supervisor() {
-  local out sid=00000000-0000-4000-8000-0000000000c1 bound dead
+  local out sid bound inherited dead
+  sid=$(python3 -c 'import uuid; print(uuid.uuid4())')
   new_case codex-session-owner
   snapshot "$CASE/main.json" 5 "$(provider_row codex "$(scope exhausted_now)")"
   dead=$(sleep 0 & echo "$!")
   wait "$dead" 2>/dev/null
   printf '%s\n' "$dead" > "$HOME_DIR/state/.lock"
   printf '%s\n' "$sid" > "$HOME_DIR/state/.lock-session"
-  # macOS hides a platform binary's environment, so the bound process is python.
-  env CODEX_THREAD_ID="$sid" CODEX_SESSION_ID="$sid" python3 -c 'import time; time.sleep(120)' >/dev/null 2>&1 &
+  # The scan requires a harness executable, not just inherited session ids.
+  # Compile a native fixture so the kernel reports codex on macOS and Linux.
+  # A marker lets it exit without a signal; the deadline bounds failed cases.
+  cat > "$CASE/codex.c" <<'C'
+#include <unistd.h>
+int main(int argc, char **argv) {
+  if (argc != 2) return 2;
+  for (int i = 0; i < 1200 && access(argv[1], F_OK) != 0; i++) usleep(100000);
+  return 0;
+}
+C
+  cc "$CASE/codex.c" -o "$FAKEBIN/codex" || fail "cannot compile the Codex session fixture"
+  env CODEX_THREAD_ID="$sid" CODEX_SESSION_ID="$sid" "$FAKEBIN/codex" "$CASE/stop-codex" >/dev/null 2>&1 &
   bound=$!
   for _ in $(seq 1 20); do python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$sid" && break; sleep 0.1; done
-  python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$sid" || { kill "$bound" 2>/dev/null; fail "the fixture process is not bound to session $sid"; }
+  python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$sid" || fail "the fixture process is not bound to session $sid"
   out=$(run_tool check --window-secs 28800)
   assert_contains "$out" "pool: codex:codex-home status=exhausted runway=0 supervisors=primary" \
     "a Codex primary whose lock pid exited is live through its recorded session"
@@ -369,10 +381,24 @@ test_codex_primary_proven_by_its_session_stays_a_supervisor() {
   out=$(run_tool check --window-secs 28800)
   assert_contains "$out" "supervisors=primary workers=- why=no quota lane for Claude account ordinary" \
     "a later check keeps the recorded harness while the recorded session stays live"
-  kill "$bound" 2>/dev/null
+  # A surviving child can inherit both ids without keeping the session live.
+  env CODEX_THREAD_ID="$sid" CODEX_SESSION_ID="$sid" python3 -c '
+import pathlib, sys, time
+stop = pathlib.Path(sys.argv[1])
+deadline = time.monotonic() + 120
+while not stop.exists() and time.monotonic() < deadline:
+    time.sleep(0.1)
+' "$CASE/stop-inherited" >/dev/null 2>&1 &
+  inherited=$!
+  for _ in $(seq 1 20); do python3 "$ROOT/bin/fm-session-process.py" bound "$inherited" "$sid" && break; sleep 0.1; done
+  python3 "$ROOT/bin/fm-session-process.py" bound "$inherited" "$sid" || fail "the child fixture did not inherit session $sid"
+  : > "$CASE/stop-codex"
   wait "$bound" 2>/dev/null
   out=$(run_tool check --window-secs 28800)
-  assert_not_contains "$out" "supervisors=primary" "once no process holds the recorded session the primary is gone"
+  python3 "$ROOT/bin/fm-session-process.py" bound "$inherited" "$sid" || fail "the inherited child exited before the post-session check"
+  assert_not_contains "$out" "supervisors=primary" "an inherited child does not keep the exited primary session live"
+  : > "$CASE/stop-inherited"
+  wait "$inherited" 2>/dev/null
   pass "a Codex primary proven live by its recorded session stays a supervisor"
 }
 
