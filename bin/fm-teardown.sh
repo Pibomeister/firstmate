@@ -232,8 +232,8 @@
 # another host does not prove this task owns that terminal
 # (bin/backends/orca.sh's fm_backend_orca_close_worktree_terminals owns the
 # proof); it prints the closed count and warns about path-only remote
-# matches left to that host's own cleanup. Plain Orca task teardown signals
-# no leaked processes. A failed recorded close or unconfirmed sweep warns
+# matches left to that host's own cleanup. On plain Orca teardown,
+# a failed recorded close or unconfirmed sweep warns
 # and writes state/<id>.orca-unclosed.<suffix> before cleanup continues.
 # Orca worktree removal runs without force and its refusals remain binding.
 # Forced teardown still refuses an unconfirmed sweep. An unreadable initial
@@ -4808,7 +4808,6 @@ fi
 GUARDED_ORCA=0
 if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ] && [ "$FORCE" != --force ] && [ "$RELEASE" = 0 ] && [ "$RETIRE" = 0 ]; then
   GUARDED_ORCA=1
-  TEARDOWN_NO_KILL=1
 fi
 
 # The initial landed/discard-work checks above have passed (or --force skipped
@@ -5043,7 +5042,7 @@ fi
 # Fix 3 (see script header): sweep remote job workers abandoned by an already
 # pruned code root. Best effort - a sweep failure never blocks this teardown.
 # A release or retire signals nothing, so it leaves that sweep to ordinary teardown.
-[ "$RELEASE" = 1 ] || [ "$RETIRE" = 1 ] || [ "$GUARDED_ORCA" = 1 ] || "$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true
+[ "$RELEASE" = 1 ] || [ "$RETIRE" = 1 ] || "$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true
 
 # Preserve a reconciliation target independently of optional task archives.
 orca_unclosed_warning() {
@@ -5158,7 +5157,7 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
     teardown_progress_mark worktree-removed
   else
     orca_remove_error=${orca_remove_error//$'\n'/; }
-    echo "REFUSED: Orca worktree removal failed for task $ID at ${WT:-<missing>}: ${orca_remove_error:-unknown Orca error}; preserving metadata." >&2
+    echo "REFUSED: Orca worktree removal failed for task $ID at ${WT:-<missing>}: ${orca_remove_error:-unknown Orca error}; preserving metadata for worktree $ORCA_WORKTREE_ID${T_ORCA:+ and recorded terminal $T_ORCA}." >&2
     exit 1
   fi
   if [ "$RELEASE" = 1 ]; then

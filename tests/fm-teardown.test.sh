@@ -843,6 +843,10 @@ case "${1:-} ${2:-}" in
     printf '%s %s\n' "$env" "$4" >> "$FM_ORCA_SWEEP_LOG.closed"
     printf '{"ok":true,"result":{}}\n' ;;
   "worktree rm")
+    if [ "${FM_ORCA_REMOVE_RESULT:-}" = busy ]; then
+      printf '{"ok":false,"error":{"code":"busy","message":"live terminal prevents removal"}}\n'
+      exit 1
+    fi
     rm -rf "$FM_ORCA_RECORDED_PATH"
     printf '{"ok":true,"result":{}}\n' ;;
   *) printf 'unexpected Orca command: %s\n' "$*" >&2; exit 2 ;;
@@ -897,6 +901,31 @@ test_orca_guarded_endpoint_cleanup() {
     done
   done
   pass "guarded Orca cleanup tolerates gone or unclosed endpoints only after landed-work checks"
+}
+
+test_orca_guarded_removal_refusal_retains_endpoint() {
+  local case_dir rc=0 refusal meta_before
+  case_dir=$(make_case orca-guarded-busy)
+  add_lsof_no_holder "$case_dir"
+  configure_orca_sweep_case "$case_dir"
+  wt_commit_file "$case_dir" tracked original
+  land_shippable_commit "$case_dir"
+  meta_before=$(cat "$case_dir/state/task-x1.meta")
+
+  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    FM_ORCA_FAIL_HANDLE=term-task-x1 FM_ORCA_REMOVE_RESULT=busy \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 1 "$rc" "teardown must honor Orca's live terminal refusal"
+  assert_grep "may still be live" "$case_dir/stderr" "missing failed close warning"
+  assert_grep "worktree rm" "$case_dir/orca.log" "teardown stopped before guarded removal"
+  assert_no_grep "--force" "$case_dir/orca.log" "teardown forced removal"
+  refusal=$(grep -F "REFUSED: Orca worktree removal failed" "$case_dir/stderr" || true)
+  assert_contains "$refusal" "live terminal prevents removal" "missing Orca refusal reason"
+  assert_contains "$refusal" "term-task-x1" "refusal omitted the retained endpoint"
+  [ -d "$case_dir/wt" ] || fail "refused worktree was removed"
+  [ "$(cat "$case_dir/state/task-x1.meta")" = "$meta_before" ] || fail "refusal changed task metadata"
+  pass "guarded teardown retains the endpoint when Orca refuses worktree removal"
 }
 
 test_orca_teardown_sweeps_task_terminals_on_every_environment() {
@@ -7463,6 +7492,7 @@ test_orca_selector_not_found_with_present_path_refuses_and_retains_records
 test_orca_other_remove_error_is_visible_and_retains_records
 test_orca_teardown_sweeps_task_terminals_on_every_environment
 test_orca_guarded_endpoint_cleanup
+test_orca_guarded_removal_refusal_retains_endpoint
 test_orca_teardown_refuses_when_a_swept_terminal_will_not_close
 test_orca_rejects_malformed_progress
 test_orca_release_preserves_stale_progress
