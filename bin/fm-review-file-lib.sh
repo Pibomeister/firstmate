@@ -28,8 +28,9 @@
 #     Replace each slash in the repository path with an underscore.
 #     The entire filename matches without regard to case. A valid target
 #     URL on another forge or host excludes the file only when its flattened
-#     path, request number and reviewed head match the filename. These files
-#     can veto a merge even when the required canonical file is missing.
+#     path and request number match the filename and the head field matches
+#     the merge head exactly. The refusal lists any vetoes alongside the
+#     missing canonical file when both problems occur.
 #     If the directory exists but cannot be checked, merging fails.
 # The reviewer writes each file as key=value lines. Blank lines and lines that start
 # with # are ignored, a key named twice is an error, and unknown keys are
@@ -130,8 +131,8 @@ _fm_rf_target_key() {  # <target>
   esac
 }
 
-# Validate one review file against the merge. Sets _FM_RF_PROBLEM and returns
-# 1 when the file does not prove the rule.
+# Return 1 and set _FM_RF_PROBLEM when the file prevents the merge.
+# A veto-only check can return 0 without providing canonical proof.
 _fm_rf_file_ok() {  # <file> <target> <head> [veto-only identity]
   local file=$1 target=$2 head=$3 line key value seen=' '
   local f_format='' f_target='' f_head='' f_tool='' f_model='' f_seat=''
