@@ -210,8 +210,10 @@ install_guard_scripts() {
 
 mark_codex_hook_root() {
   local dir=$1
-  mkdir -p "$dir/.codex"
+  mkdir -p "$dir/.codex" "$dir/bin"
   printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"fm-turnend-guard.sh"}]}]}}\n' > "$dir/.codex/hooks.json"
+  cp "$ROOT/bin/fm-codex-hook.sh" "$dir/bin/fm-codex-hook.sh"
+  chmod +x "$dir/bin/fm-codex-hook.sh"
 }
 
 # A primary-shaped checkout: plain (non-worktree) git repo, AGENTS.md, bin/,
@@ -1083,7 +1085,9 @@ test_codex_hook_preserves_streams_without_login_logout_output() {
   command=$(jq -r '.hooks.Stop[0].hooks[0].command' "$ROOT/.codex/hooks.json")
   fixture_login="$TMP_ROOT/codex-output-login"
   other="$TMP_ROOT/codex-output-other"
-  mkdir -p "$fixture_login" "$other"
+  mkdir -p "$fixture_login" "$other/bin"
+  cp "$ROOT/bin/fm-codex-hook.sh" "$other/bin/fm-codex-hook.sh"
+  chmod +x "$other/bin/fm-codex-hook.sh"
   printf ':\n' > "$fixture_login/.bash_profile"
   printf "printf '\\033[H\\033[2J\\033[3J'\n" > "$fixture_login/.bash_logout"
   stdout="$TMP_ROOT/codex-output.stdout"

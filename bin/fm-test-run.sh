@@ -2222,6 +2222,7 @@ families_for_changed_path() {
       # context-reset stdout injection) only show up against a real harness.
       printf '%s\n' __script__:fm-pi-windows-shell-invocation.test.sh
       printf '%s\n' __script__:fm-pstack-verify-hook.test.sh
+      printf '%s\n' __script__:fm-codex-win-hooks.test.sh
       printf '%s\n' session-bootstrap
       printf '%s\n' live-harness-optin
       ;;
@@ -2436,6 +2437,14 @@ families_for_changed_path() {
       # instead of the fixture directory its readers actually name.
       families_for_test_reference "$(basename "$path")" \
         || printf '%s\n' "__unmapped__:$path"
+      ;;
+    bin/fm-codex-hook.sh)
+      printf '%s\n' "__script__:fm-codex-win-hooks.test.sh"
+      printf '%s\n' "__script__:fm-turnend-guard.test.sh"
+      printf '%s\n' "__script__:fm-kill-pretool-check.test.sh"
+      ;;
+    tests/fixtures/codex-hooks-win-bash-exe-broken.json)
+      printf '%s\n' "__script__:fm-codex-win-hooks.test.sh"
       ;;
     bin/*)
       # A deleted script has no consuming suite left to select, the same rule
