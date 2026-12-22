@@ -260,7 +260,7 @@ _fm_rf_flat_key() (
 )
 
 fm_review_file_check() {  # <target> <head> <meta>
-  local target=$1 head=$2 meta=$3 file candidate key dir="$FM_HOME/data/pr-reviews"
+  local target=$1 head=$2 meta=$3 file candidate key prefix='' dir="$FM_HOME/data/pr-reviews"
   local -a files=()
   FM_REVIEW_FILE_REFUSAL=
   # shellcheck disable=SC2034 # The merge scripts that source this library print it.
@@ -286,7 +286,9 @@ fm_review_file_check() {  # <target> <head> <meta>
       FM_REVIEW_FILE_REFUSAL="cannot check review files in $dir for $target"
       return 1
     fi
-    for candidate in "$dir"/*_"$head.review"; do
+    # Match a leading dot explicitly without changing the caller's dotglob.
+    case "$key" in .*) prefix=. ;; esac
+    for candidate in "$dir"/"$prefix"*_"$head.review"; do
       [ "$(_fm_rf_lower "${candidate##*/}")" = "${key}_$head.review" ] || continue
       files+=("$candidate")
     done
@@ -298,6 +300,7 @@ fm_review_file_check() {  # <target> <head> <meta>
     fi
   done
   if [ -n "$FM_REVIEW_FILE_REFUSAL" ]; then
+    # shellcheck disable=SC2034 # The merge scripts that source this library print it.
     FM_REVIEW_FILE_PROOF=
     return 1
   fi
