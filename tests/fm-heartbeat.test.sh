@@ -1532,22 +1532,53 @@ test_busy_heartbeat_launch_retries_at_next_poll() {
   pass "a busy heartbeat launch retries at the next poll"
 }
 
+start_failure_log_watcher() {  # <home> <stub>
+  fm_test_track_watcher_state "$1/state"
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$1" FM_WATCH_MANAGED_HOLD=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_HEARTBEAT_LEDGER_IDLE_SECS=1 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$2" \
+    "$WATCH" > "$1/watch.out" 2> "$1/watch.err" &
+  WATCH_PID=$!
+}
+
+wait_launches() {  # <name> <count>
+  local i=0
+  while [ "$(launch_count "$1")" -lt "$2" ] && [ "$i" -lt 300 ]; do
+    command -p sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$(launch_count "$1")" -ge "$2" ]
+}
+
+stop_failure_log_watcher() {
+  kill -TERM "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+}
+
 # A failed launch must say why. The stub first fails with more stderr than one
 # entry may hold and leaves a child holding that stderr open, then exits busy,
-# then succeeds. Launches after the first prove the ticker was not blocked, and
-# the other two outcomes must stay out of the log.
+# then fails with only blank stderr, then succeeds. Later launches prove the
+# ticker was not blocked; busy and successful launches must stay out of the log.
 test_failed_heartbeat_launch_is_logged_without_blocking() {
-  local home stub runs log holder i=0
+  local home stub runs log holder dead i=0
   home=$(make_home watch-failure-log)
   rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
   log="$home/state/.heartbeat-ledger.log"
   runs="$TMP_ROOT/watch-failure-log.runs"
   : > "$runs"
-  # A full log, so this run's one entry is the one that cuts it back.
-  while [ "$i" -lt 200 ]; do
+  # One short of full, so this run's first entry rotates the log and its second
+  # starts a new one.
+  while [ "$i" -lt 99 ]; do
     printf 'old %s\n' "$i"
     i=$((i + 1))
   done > "$log"
+  # What a killed watcher leaves behind, and one a live process still owns.
+  bash -c 'exit 0' &
+  dead=$!
+  wait "$dead"
+  echo 'leftover' > "$home/state/.heartbeat-ledger-stderr.$dead.abcdef"
+  echo 'in use' > "$home/state/.heartbeat-ledger-stderr.$$.abcdef"
   stub="$TMP_ROOT/watch-failure-log-heartbeat.sh"
   {
     printf '#!/usr/bin/env bash\nruns=%q\nholder=%q\n' "$runs" "$home/holder.pid"
@@ -1562,36 +1593,98 @@ case "$(wc -l < "$runs" | tr -d ' ')" in
     exit 7
     ;;
   2) echo 'busy noise' >&2; exit 75 ;;
+  3) printf ' \r\n\t\n' >&2; exit 8 ;;
   *) echo 'success noise' >&2; exit 0 ;;
 esac
 SH
   } > "$stub"
   chmod +x "$stub"
-  fm_test_track_watcher_state "$home/state"
-  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_WATCH_MANAGED_HOLD=1 \
-    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
-    FM_HEARTBEAT_LEDGER_IDLE_SECS=1 FM_HEARTBEAT_LEDGER_JITTER=0 FM_HEARTBEAT_BIN="$stub" \
-    "$WATCH" > "$home/watch.out" 2> "$home/watch.err" &
-  WATCH_PID=$!
-  i=0
-  while [ "$(launch_count watch-failure-log)" -lt 4 ] && [ "$i" -lt 300 ]; do
-    command -p sleep 0.1
-    i=$((i + 1))
-  done
+  start_failure_log_watcher "$home" "$stub"
+  wait_launches watch-failure-log 5 \
+    || fail "a failed launch whose child held stderr open blocked the ticker"
   holder=$(cat "$home/holder.pid" 2>/dev/null) || fail "the failing launch never ran"
   kill -0 "$holder" 2>/dev/null || fail "the fixture's stderr holder ended before the later launches"
   kill -KILL "$holder" 2>/dev/null
-  kill -TERM "$WATCH_PID" 2>/dev/null
-  wait "$WATCH_PID" 2>/dev/null
-  WATCH_PID=
-  [ "$(launch_count watch-failure-log)" -ge 4 ] \
-    || fail "a failed launch whose child held stderr open blocked the ticker"
-  assert_equals 1 "$(grep -c 'exit=' "$log")" "only the failed launch should be logged"
-  assert_equals 100 "$(wc -l < "$log" | tr -d ' ')" "the failure log was not cut back to its newest lines"
-  tail -n 1 "$log" | grep -Eq '^\[[0-9TZ:-]+\] exit=7 stderr=x+ fixture: jq is required ?$' \
-    || fail "the failed launch did not record its exit code and last stderr: $(tail -n 1 "$log" | tail -c 200)"
-  [ "$(tail -n 1 "$log" | wc -c)" -le 1100 ] || fail "one failure entry was not bounded"
+  stop_failure_log_watcher
+  assert_equals 100 "$(wc -l < "$log.1" | tr -d ' ')" "rotation did not keep every line of the full log"
+  assert_equals 'old 0' "$(head -n 1 "$log.1")" "rotation dropped the oldest line of the full log"
+  tail -n 1 "$log.1" | grep -Eq '^\[[0-9TZ:-]+\] exit=7 stderr=x+ fixture: jq is required ?$' \
+    || fail "the failed launch did not record its exit code and last stderr: $(tail -n 1 "$log.1" | tail -c 200)"
+  [ "$(tail -n 1 "$log.1" | wc -c)" -le 1100 ] || fail "one failure entry was not bounded"
+  assert_equals 'exit=8 stderr=(none)' "$(sed 's/^\[[^]]*\] //' "$log")" \
+    "only the blank failure should follow, reported as no message"
+  assert_equals "$home/state/.heartbeat-ledger-stderr.$$.abcdef" \
+    "$(printf '%s\n' "$home/state/.heartbeat-ledger-stderr"*)" \
+    "only a live process's stderr file should remain after the watcher stops"
   pass "a failed heartbeat launch leaves one bounded log entry and never blocks the ticker"
+}
+
+# A failure whose stderr could not be captured must not borrow another message.
+test_uncaptured_heartbeat_failure_says_so() {
+  local home stub runs log real_mktemp shim
+  home=$(make_home watch-uncaptured)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  log="$home/state/.heartbeat-ledger.log"
+  runs="$TMP_ROOT/watch-uncaptured.runs"
+  : > "$runs"
+  echo 'secret' > "$home/private"
+  ln -s "$home/private" "$home/state/.heartbeat-ledger-stderr"
+  shim="$home/shim"
+  mkdir -p "$shim"
+  real_mktemp=$(command -v mktemp)
+  # shellcheck disable=SC2016 # The shim expands its own arguments.
+  printf '#!/usr/bin/env bash\ncase "$*" in *heartbeat-ledger-stderr*) exit 1 ;; esac\nexec %q "$@"\n' \
+    "$real_mktemp" > "$shim/mktemp"
+  stub="$TMP_ROOT/watch-uncaptured-heartbeat.sh"
+  printf '#!/usr/bin/env bash\necho run >> %q\necho lost >&2\nexit 9\n' "$runs" > "$stub"
+  chmod +x "$stub" "$shim/mktemp"
+  PATH="$shim:$PATH" start_failure_log_watcher "$home" "$stub"
+  wait_launches watch-uncaptured 2 || fail "a launch without a stderr file never ran"
+  stop_failure_log_watcher
+  assert_equals 'exit=9 stderr=(not captured)' "$(head -n 1 "$log" | sed 's/^\[[^]]*\] //')" \
+    "an uncaptured failure reported a message that was not its own"
+  assert_equals secret "$(cat "$home/private")" "a symlink at the stderr path was written through"
+  pass "a heartbeat failure without captured stderr says so and still launches"
+}
+
+# A launch that floods stderr is cut back while it still runs, and what it says
+# last is still what the log reports.
+test_noisy_heartbeat_stderr_is_bounded_while_running() {
+  local home stub runs log i=0 size=
+  home=$(make_home watch-noisy)
+  rm -f "$home/state/hb-task.meta" "$home/state/hb-task.status"
+  log="$home/state/.heartbeat-ledger.log"
+  runs="$TMP_ROOT/watch-noisy.runs"
+  : > "$runs"
+  stub="$TMP_ROOT/watch-noisy-heartbeat.sh"
+  {
+    printf '#!/usr/bin/env bash\nruns=%q\nhome=%q\n' "$runs" "$home"
+    cat <<'SH'
+echo run >> "$runs"
+[ "$(wc -l < "$runs" | tr -d ' ')" = 1 ] || exit 0
+head -c 1000000 /dev/zero | tr '\0' x >&2
+: > "$home/flooded"
+while [ ! -e "$home/finish" ]; do command -p sleep 0.1; done
+echo 'last words' >&2
+exit 3
+SH
+  } > "$stub"
+  chmod +x "$stub"
+  start_failure_log_watcher "$home" "$stub"
+  wait_for_file "$home/flooded" 30 || fail "the noisy launch never ran"
+  while [ "$i" -lt 100 ]; do
+    size=$(cat "$home/state/.heartbeat-ledger-stderr".* 2>/dev/null | wc -c | tr -d ' ')
+    [ "$size" -gt 65536 ] || break
+    command -p sleep 0.1
+    i=$((i + 1))
+  done
+  : > "$home/finish"
+  wait_launches watch-noisy 2 || fail "the noisy launch was never reaped"
+  stop_failure_log_watcher
+  assert_equals 1024 "$size" "a running launch's stderr file was not cut back to its last bytes"
+  grep -Eq ' exit=3 stderr=x+last words ?$' "$log" \
+    || fail "the noisy launch's last message was lost: $(tail -c 200 "$log")"
+  pass "a noisy heartbeat's stderr is bounded while it runs and keeps its last message"
 }
 
 test_failed_heartbeat_publications_keep_retry_interval() {
@@ -2499,6 +2592,8 @@ test_a_change_under_load_waits_for_the_throttled_idle_due
 test_rearmed_ticker_anchors_due_to_last_publication
 test_busy_heartbeat_launch_retries_at_next_poll
 test_failed_heartbeat_launch_is_logged_without_blocking
+test_uncaptured_heartbeat_failure_says_so
+test_noisy_heartbeat_stderr_is_bounded_while_running
 test_failed_heartbeat_publications_keep_retry_interval
 test_status_change_collects_before_grace_without_a_wake
 test_changes_inside_the_min_gap_coalesce
