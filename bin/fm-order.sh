@@ -28,6 +28,9 @@
 #   fm-order.sh claim-handle
 #   fm-order.sh sweep
 #
+# As send options, `-h` and `--help` print usage and exit 0 without filing
+# an order or hold. Use `send -- --help` to send the literal text `--help`.
+#
 # LIFECYCLE. An order lives in exactly one directory under data/orders/ and
 # moves forward only, by rename:
 #   pending/<id>.order   sent, not yet read by any captain session
