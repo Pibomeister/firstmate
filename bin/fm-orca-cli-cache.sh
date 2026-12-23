@@ -44,10 +44,13 @@
 # outage retry the CLI.
 #
 # fm_orca_terminal_exists <id> prints nothing. Exit 0 means the id is in a
-# complete terminal list. Exit 1 means a complete list omitted it. Exit 2
-# means the list cannot be trusted (truncated, unreadable, failed, or the
-# cache is disabled). A disabled cache returns 2 without calling the CLI,
-# so the caller keeps its one-line terminal read.
+# complete, count-consistent terminal list with valid unique terminal
+# identities. Exit 1 means such a list omitted it. Exit 2 means the list cannot
+# be trusted (truncated, count mismatch, malformed or duplicate identities,
+# unreadable, failed, or the cache is disabled). A disabled cache returns 2
+# without calling the CLI, so the caller keeps its one-line terminal read.
+# fm_orca_terminal_ids_fresh runs one fresh uncached terminal list under the
+# same validation rules and prints every validated handle/id one per line.
 #
 # fm_orca_terminals_listed <id>... answers many ids from one such list.
 
@@ -495,6 +498,68 @@ fm_orca_cli() {
 }
 
 # shellcheck disable=SC2016
+_fm_orca_terminal_list_parse() { # <mode:exists|ids|listed> [want-id...] (reads JSON on stdin)
+  local mode=$1
+  shift
+  FM_ORCA_LIST_MODE=$mode node -e '
+const fs = require("fs");
+let data;
+try { data = JSON.parse(fs.readFileSync(0, "utf8")); }
+catch (err) { process.exit(2); }
+if (!data || typeof data !== "object" || data.ok !== true) process.exit(2);
+const result = data.result;
+if (!result || typeof result !== "object") process.exit(2);
+const terms = result.terminals;
+if (!Array.isArray(terms)) process.exit(2);
+if (result.truncated !== false) process.exit(2);
+for (const countField of ["totalCount", "total_count", "count"]) {
+  if (Object.prototype.hasOwnProperty.call(result, countField) && result[countField] !== undefined) {
+    if (!Number.isInteger(result[countField]) || result[countField] !== terms.length) process.exit(2);
+  }
+}
+const seen = new Set();
+for (let i = 0; i < terms.length; i++) {
+  const t = terms[i];
+  if (!t || typeof t !== "object" || Array.isArray(t)) process.exit(2);
+  const keys = new Set();
+  for (const field of ["handle", "id"]) {
+    if (Object.prototype.hasOwnProperty.call(t, field) && t[field] !== undefined && t[field] !== null) {
+      if (typeof t[field] !== "string" || !t[field] || /[\s\x00-\x1f\x7f]/.test(t[field])) process.exit(2);
+      keys.add(t[field]);
+    }
+  }
+  if (!keys.size) process.exit(2);
+  for (const k of keys) {
+    if (seen.has(k)) process.exit(2);
+    seen.add(k);
+  }
+}
+function emitAll(text) {
+  const buf = Buffer.from(text, "utf8");
+  let off = 0;
+  try {
+    while (off < buf.length) {
+      const n = fs.writeSync(1, buf, off, buf.length - off);
+      if (!n) process.exit(2);
+      off += n;
+    }
+  } catch (err) { process.exit(2); }
+}
+const mode = process.env.FM_ORCA_LIST_MODE;
+const wants = process.argv.slice(1);
+if (mode === "ids") {
+  if (seen.size) emitAll([...seen].join("\n") + "\n");
+  process.exit(0);
+}
+if (mode === "listed") {
+  const lines = wants.filter(Boolean).map((w) => w + (seen.has(w) ? " present" : " absent"));
+  if (lines.length) emitAll(lines.join("\n") + "\n");
+  process.exit(0);
+}
+process.exit(seen.has(wants[0] || "") ? 0 : 1);
+' -- ${1+"$@"}
+}
+
 fm_orca_terminal_exists() { # <terminal-id>
   local want=$1 out rc
   [ -n "$want" ] || return 2
@@ -505,31 +570,47 @@ fm_orca_terminal_exists() { # <terminal-id>
   out=$(fm_orca_cli terminal list --json --limit 5000 2>/dev/null) || rc=$?
   [ "$rc" -eq 0 ] || return 2
   [ -n "$out" ] || return 2
-  printf '%s' "$out" | FM_ORCA_WANT=$want node -e '
-const fs = require("fs");
-let data;
-try { data = JSON.parse(fs.readFileSync(0, "utf8")); }
-catch (err) { process.exit(2); }
-if (!data || data.ok === false) process.exit(2);
-const result = data.result || {};
-const terms = result.terminals;
-if (!Array.isArray(terms)) process.exit(2);
-if (result.truncated !== false) process.exit(2);
-const want = process.env.FM_ORCA_WANT;
-for (let i = 0; i < terms.length; i++) {
-  const t = terms[i] || {};
-  if (t.handle === want || t.id === want) process.exit(0);
+  printf '%s' "$out" | _fm_orca_terminal_list_parse exists "$want"
 }
-process.exit(1);
-'
+
+# Read a fresh, uncached Orca terminal list and emit one validated handle/id
+# per line on stdout. The CLI output is buffered under fm_blip_capped, which
+# owns the per-stream byte cap, so the amount read is bounded without any
+# watcher process. Exit 0 only when the list is complete, count-consistent,
+# and has valid unique terminal identities and every output byte was written;
+# exit 2 otherwise (including when the Orca CLI cache is disabled).
+fm_orca_terminal_ids_fresh() {
+  local dir cap pid cli_rc parse_rc=0
+  fm_orca_cli_cache_enabled || return 2
+  command -v orca >/dev/null 2>&1 || return 2
+  command -v node >/dev/null 2>&1 || return 2
+  dir=$(fm_orca_cli_cache_prepare) || return 2
+  fm_orca_cli_current_pid pid
+  fm_blip_retry_sweep "$dir/staging" cap
+  cap=$(mktemp -d "$dir/staging/cap.$pid.XXXXXX") || return 2
+  if ! fm_blip_capped "$cap" fm_orca_cli_exec terminal list --json --limit 5000; then
+    rm -rf -- "$cap"
+    return 2
+  fi
+  cli_rc=$(cat "$cap/rc" 2>/dev/null)
+  case "$cli_rc" in
+    0) ;;
+    *) rm -rf -- "$cap"; return 2 ;;
+  esac
+  [ -s "$cap/out" ] || { rm -rf -- "$cap"; return 2; }
+  _fm_orca_terminal_list_parse ids < "$cap/out" || parse_rc=$?
+  rm -rf -- "$cap"
+  [ "$parse_rc" -eq 0 ] || return 2
+  return 0
 }
 
 # fm_orca_terminals_listed <id>... prints `<id> present` or `<id> absent` for
-# every id from one complete terminal list, under fm_orca_terminal_exists's
-# trust rule, so a caller checking many ids pays for one list and one parse.
-# Exit 2 with nothing printed means that list cannot be trusted.
+# every id from one complete, count-consistent terminal list with valid unique
+# identities, under fm_orca_terminal_exists's trust rule, so a caller checking
+# many ids pays for one list and one parse. Exit 2 with nothing printed means
+# that list cannot be trusted.
 fm_orca_terminals_listed() { # <terminal-id>...
-  local out rc want
+  local out rc
   [ "$#" -gt 0 ] || return 0
   fm_orca_cli_cache_enabled || return 2
   command -v orca >/dev/null 2>&1 || return 2
@@ -538,25 +619,5 @@ fm_orca_terminals_listed() { # <terminal-id>...
   out=$(fm_orca_cli terminal list --json --limit 5000 2>/dev/null) || rc=$?
   [ "$rc" -eq 0 ] || return 2
   [ -n "$out" ] || return 2
-  want=$(printf '%s\n' "$@")
-  printf '%s' "$out" | FM_ORCA_WANT_LIST=$want node -e '
-const fs = require("fs");
-let data;
-try { data = JSON.parse(fs.readFileSync(0, "utf8")); }
-catch (err) { process.exit(2); }
-if (!data || data.ok === false) process.exit(2);
-const result = data.result || {};
-const terms = result.terminals;
-if (!Array.isArray(terms)) process.exit(2);
-if (result.truncated !== false) process.exit(2);
-const seen = new Set();
-for (let i = 0; i < terms.length; i++) {
-  const t = terms[i] || {};
-  if (t.handle) seen.add(t.handle);
-  if (t.id) seen.add(t.id);
-}
-const lines = process.env.FM_ORCA_WANT_LIST.split("\n").filter(Boolean)
-  .map((w) => w + (seen.has(w) ? " present" : " absent"));
-process.stdout.write(lines.join("\n") + "\n");
-'
+  printf '%s' "$out" | _fm_orca_terminal_list_parse listed "$@"
 }

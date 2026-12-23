@@ -1663,15 +1663,18 @@ The 15 GiB warn and 10 GiB pause lines stay on `bin/fm-disk-alarm.sh`.
 ## Host memory guard (config/memory-guard)
 
 [`bin/fm-memory-guard.sh`](../bin/fm-memory-guard.sh) samples swap use, macOS compressor occupancy, and the largest processes once per [watchdog](watchdog.md) pass, and `check` runs one sample by hand.
-The optional local, gitignored `config/memory-guard` sets its swap, compressor, and process limits, the sustained window, the alarm repeat time, the sample log cap, and `mode`.
-The guard never signals a process in any mode.
-The default `mode=observe` only reports alarms.
+The optional local, gitignored `config/memory-guard` sets its swap, compressor, and process limits, the sustained window, the alarm repeat time, the sample log cap, the scratch stop time, and `mode`.
+The default `mode=observe` only reports alarms and never signals a process.
 An explicit `mode=reap-scratch` also names each sustained process as `would-stop` scratch or as spared, and still stops nothing, so an operator decides what to end.
-It never names an agent CLI, a supervisor, a multiplexer, an IDE, a browser, or a desktop app as scratch.
+An explicit `mode=stop-scratch` allows manual checks and [watchdog passes in act mode](watchdog.md) to send TERM and then KILL to eligible scratch processes.
+The scratch stop threshold can come before the sustained process alarm, so `reap-scratch` may report a candidate later than `stop-scratch` would act.
+`--observe` turns any mode into `observe` for that pass.
+The guard never names an agent CLI, a supervisor, a multiplexer, an IDE, a browser, or a desktop app as scratch, so it never stops one.
 A scratch process has no child processes and is a shell or interpreter running a single-link script from a disposable temp root.
 Protected names and paths are compared without case.
-The script header owns every key and default, the sample log at `state/memory-guard.tsv`, the alarm lines, and the full protection list.
-[`tests/fm-memory-guard.test.sh`](../tests/fm-memory-guard.test.sh) exercises both readers, the protection list with fixture process tables, and the absence of any signal.
+The script header owns every key and default, the sample log at `state/memory-guard.tsv`, the alarm lines, the stop procedure and its record, and the full protection list.
+[`tests/fm-memory-guard.test.sh`](../tests/fm-memory-guard.test.sh) covers both readers, process protections, signal-free checks in `observe` and `reap-scratch`, and real scratch stops in `stop-scratch`.
+Its `test_interrupted_names` case simulates a watchdog cutoff during executable lookup and checks the next sample after RSS rebounds.
 
 ## Host audit (config/host-audit)
 

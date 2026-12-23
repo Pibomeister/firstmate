@@ -608,6 +608,86 @@ test_covers_checks_the_named_handoff_document() {
   pass "covers verifies that a named handoff lists every open order and writes nothing"
 }
 
+test_send_help_prints_usage_and_files_nothing() {
+  local home out err rc id log_before body flag
+  home=$(make_home send-help)
+
+  # On an empty home, -h and --help before -- print send usage to stdout,
+  # exit 0, write nothing to stderr, and create no order store or wake.
+  for flag in --help -h; do
+    rc=0
+    out=$(run_order "$home" send "$flag" 2>"$TMP_ROOT/send-help.err") || rc=$?
+    err=$(cat "$TMP_ROOT/send-help.err")
+    assert_equals 0 "$rc" "send $flag exits 0"
+    assert_contains "$out" "usage: fm-order.sh send [--hold] [--from <sender>] [--] <text>... | -" \
+      "send $flag prints send usage to stdout"
+    assert_equals "" "$err" "send $flag writes nothing to stderr"
+    [ ! -e "$home/data/orders" ] || fail "send $flag must not create data/orders"
+    assert_equals 0 "$(order_wakes "$home")" "send $flag appends no wake"
+  done
+
+  # Option-position -h/--help after --hold or --from also prints usage and files nothing.
+  rc=0
+  out=$(run_order "$home" send --hold --help 2>"$TMP_ROOT/send-help.err") || rc=$?
+  assert_equals 0 "$rc" "send --hold --help exits 0"
+  assert_contains "$out" "usage: fm-order.sh send" "send --hold --help prints send usage"
+  assert_equals "" "$(cat "$TMP_ROOT/send-help.err")" "send --hold --help writes nothing to stderr"
+  [ ! -e "$home/data/orders" ] || fail "send --hold --help must not create data/orders"
+
+  rc=0
+  out=$(run_order "$home" send --from bot -h 2>"$TMP_ROOT/send-help.err") || rc=$?
+  assert_equals 0 "$rc" "send --from bot -h exits 0"
+  assert_contains "$out" "usage: fm-order.sh send" "send --from bot -h prints send usage"
+  assert_equals "" "$(cat "$TMP_ROOT/send-help.err")" "send --from bot -h writes nothing to stderr"
+  [ ! -e "$home/data/orders" ] || fail "send --from bot -h must not create data/orders"
+
+  # Against an existing order store with a handle, -h/--help leaves pending orders,
+  # log.tsv, wake queue, and nudges completely unchanged.
+  : >"$NUDGE_LOG"
+  write_handle "$home" orca term_help
+  ORDER_ENV="FM_ORDER_NUDGE_CMD=$NUDGE_STUB" run_order "$home" send --from bot "existing order" >/dev/null
+  : >"$NUDGE_LOG"
+  log_before=$(wc -l <"$home/data/orders/log.tsv" | tr -d ' ')
+  for flag in --help -h; do
+    rc=0
+    out=$(ORDER_ENV="FM_ORDER_NUDGE_CMD=$NUDGE_STUB" run_order "$home" send "$flag" 2>"$TMP_ROOT/send-help.err") || rc=$?
+    assert_equals 0 "$rc" "send $flag against existing store exits 0"
+    assert_contains "$out" "usage: fm-order.sh send" "send $flag prints send usage"
+    assert_equals "" "$(cat "$TMP_ROOT/send-help.err")" "send $flag writes nothing to stderr"
+  done
+  assert_equals 1 "$(count_in "$home" pending)" "send -h/--help leaves pending order count unchanged"
+  assert_equals "$log_before" "$(wc -l <"$home/data/orders/log.tsv" | tr -d ' ')" "send -h/--help appends nothing to log.tsv"
+  assert_equals 1 "$(order_wakes "$home")" "send -h/--help appends no wake"
+  assert_equals "" "$(cat "$NUDGE_LOG")" "send -h/--help sends no nudge"
+
+  # After --, --help and -h remain literal order text (both for orders and holds).
+  home=$(make_home send-help-literal)
+  out=$(run_order "$home" send -- --help)
+  assert_contains "$out" "queued " "send -- --help queues an order"
+  assert_equals 1 "$(count_in "$home" pending)" "send -- --help creates one pending order"
+  id=$(only_id "$home" pending)
+  body=$(awk 'found { print; next } /^--$/ { found=1 }' "$home/data/orders/pending/$id.order")
+  assert_equals "--help" "$body" "send -- --help preserves literal --help body"
+
+  home=$(make_home send-h-literal)
+  out=$(run_order "$home" send --from bot -- -h)
+  assert_contains "$out" "queued " "send --from bot -- -h queues an order"
+  assert_equals 1 "$(count_in "$home" pending)" "send --from bot -- -h creates one pending order"
+  id=$(only_id "$home" pending)
+  body=$(awk 'found { print; next } /^--$/ { found=1 }' "$home/data/orders/pending/$id.order")
+  assert_equals "-h" "$body" "send --from bot -- -h preserves literal -h body"
+
+  home=$(make_home send-hold-help-literal)
+  out=$(run_order "$home" send --hold -- --help)
+  assert_contains "$out" "kind=hold" "send --hold -- --help queues a hold"
+  assert_equals 1 "$(count_in "$home" pending)" "send --hold -- --help creates one pending hold"
+  id=$(only_id "$home" pending)
+  body=$(awk 'found { print; next } /^--$/ { found=1 }' "$home/data/orders/pending/$id.order")
+  assert_equals "--help" "$body" "send --hold -- --help preserves literal --help body"
+
+  pass "send -h/--help before -- prints usage and files nothing; after -- stays literal"
+}
+
 test_invalid_use() {
   local home rc=0
   home=$(make_home invalid)
@@ -1328,6 +1408,7 @@ test_watcher_poll_runs_the_sweep
 test_sender_retry_repairs_a_lost_wake_and_verify_reports_the_ack
 test_status_flags_resend_due_for_the_sender_recheck
 test_legacy_inbox_note_still_works
+test_send_help_prints_usage_and_files_nothing
 test_invalid_use
 test_order_send_without_dispatch_record_on_does_not_call_the_board
 test_order_send_with_dispatch_record_on_writes_a_board_record

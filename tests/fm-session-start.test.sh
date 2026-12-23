@@ -1871,7 +1871,7 @@ EOF
   printf 'window=fm-sess:live\nproject=/srv/projects/agent-kit\nkind=ship\npr=https://github.com/Pibomeister/agent-kit/pull/42\nspawn_gen=s1000000000.1.1\nsecret-meta-body=SHOULD-NOT-PRINT\n' > "$home/state/task-a.meta"
   printf 'working: earlier step with STATUS-BODY-DETAIL\ndone: finished\n' \
     > "$home/state/task-a.status"
-  printf 'window=fm-sess:live\nkind=scout\n' > "$home/state/task-b.meta"
+  printf 'window=fm-sess:live\nkind=scout\nspawn_gen=s%s.1.1\n' "$(( $(date +%s) - 9000 ))" > "$home/state/task-b.meta"
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
@@ -1881,7 +1881,7 @@ EOF
     "work-under-way header did not point at the full-detail command"
   assert_contains "$out" "task-a project=agent-kit state=done pr=https://github.com/Pibomeister/agent-kit/pull/42 age=" \
     "task-a did not render as one line with project, state, and recorded PR URL"
-  assert_contains "$out" "task-b project=- state=unknown pr=- age=" \
+  assert_contains "$out" "task-b project=- state=unknown pr=- age=2h endpoint=" \
     "task-b without project, status, or PR did not render honest placeholders"
   assert_not_contains "$out" "SHOULD-NOT-PRINT" "the digest re-printed a meta body"
   assert_not_contains "$out" "STATUS-BODY-DETAIL" "the digest re-printed a status body"

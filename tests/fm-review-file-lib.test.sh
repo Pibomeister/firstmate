@@ -22,7 +22,8 @@ make_home() {  # <name> [extra meta line ...]
 # Run the check in a fresh shell, as a merge script would, and print the
 # refusal or the proof on one line after the exit status.
 check() {  # <home> <target> <head>
-  FM_HOME="$1" bash -c '
+  # shellcheck disable=SC2016 # The selected child Bash expands its own arguments.
+  FM_HOME="$1" "$BASH" -c '
     . "$1/bin/fm-pr-lib.sh" && . "$1/bin/fm-review-file-lib.sh" || exit 9
     if fm_review_file_check "$2" "$3" "$4"; then
       printf "ok %s\n" "$FM_REVIEW_FILE_PROOF"
@@ -80,6 +81,74 @@ test_all_exact_head_reviews_must_approve() {
   sed 's/^author_seat=.*/author_seat=claude:other/' "$first" > "$second"
   expect_refused second-author 'but the task record names claude:default' "$home" "$URL" "$HEAD_A"
   pass 'all reviews for the same target and head must approve and match the task author'
+}
+
+test_second_review_filename_case() {
+  local home first second name
+  home=$(make_home filename-case)
+  mkdir -p "$home/data/pr-reviews"
+  first=$(fm_test_review_file "$home" "$URL" "$HEAD_A")
+  for name in AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.review "$HEAD_A.REVIEW" "Aa${HEAD_A:2}.ReView"; do
+    second="$home/data/pr-reviews/Example_Repo_12_$name"
+    sed 's/^verdict=.*/verdict=BLOCK/' "$first" > "$second"
+    expect_refused filename-case "$second says BLOCK" "$home" "$URL" "$HEAD_A"
+    rm "$second"
+  done
+  pass 'the head and extension in a second review filename ignore case'
+}
+
+test_flat_name_collisions() {
+  local home first second other url=https://gitlab.com/Example/Repo/-/merge_requests/12
+  home=$(make_home collisions)
+  mkdir -p "$home/data/pr-reviews"
+  first=$(fm_test_review_file "$home" "$url" "$HEAD_A")
+  second="$home/data/pr-reviews/Example_Repo_12_$HEAD_A.review"
+  for other in "$URL" https://git.example.org/example/repo/-/merge_requests/12 https://gitlab.com/Example/Repo/pulls/12; do
+    mv "$(fm_test_review_file "$home" "$other" "$HEAD_A" verdict=BLOCK)" "$second" || fail 'cannot stage foreign review'
+    expect_ok foreign-block "$home" "$url" "$HEAD_A"
+  done
+  sed 's/^target=.*/target=invalid/' "$first" > "$second"
+  expect_refused invalid-target 'reviewed target "invalid"' "$home" "$url" "$HEAD_A"
+  fm_test_review_file "$home" "$URL" "$HEAD_A" >/dev/null || fail 'cannot stage canonical approval'
+  for other in https://github.com/Other/Repo/pull/12 https://github.com/Example/Other/pull/12 \
+    https://github.com/Example/Repo/pull/13 https://gitlab.com/Example/Other/-/merge_requests/12 \
+    https://gitlab.com/Example/Repo/-/merge_requests/13; do
+    mv "$(fm_test_review_file "$home" "$other" "$HEAD_A" verdict=BLOCK)" "$second" || fail 'cannot stage inconsistent review'
+    expect_refused inconsistent-target "$second reviewed target" "$home" "$URL" "$HEAD_A"
+  done
+  mv "$(fm_test_review_file "$home" "$url" "$HEAD_B" verdict=BLOCK)" "$second" || fail 'cannot stage inconsistent head'
+  expect_refused inconsistent-head "$second reviewed target" "$home" "$URL" "$HEAD_A"
+  url=https://gitlab.com/Example/Sub/Repo/-/merge_requests/12
+  other=https://gitlab.com/Example/Sub_Repo/-/merge_requests/12
+  second="$home/data/pr-reviews/Example_Sub_Repo_12_$HEAD_A.review"
+  fm_test_review_file "$home" "$url" "$HEAD_A" >/dev/null || fail 'cannot stage nested approval'
+  mv "$(fm_test_review_file "$home" "$other" "$HEAD_A" verdict=BLOCK)" "$second" || fail 'cannot stage same-host collision'
+  expect_refused same-host-collision "$second reviewed target" "$home" "$url" "$HEAD_A"
+  pass 'only matching flat names and heads on another forge or host exclude a second review'
+}
+
+test_missing_canonical_and_block() {
+  local home first second out rc=0
+  home=$(make_home missing-and-block)
+  mkdir -p "$home/data/pr-reviews"
+  first=$(fm_test_review_file "$home" "$URL" "$HEAD_A" verdict=BLOCK)
+  second="$home/data/pr-reviews/Example_Repo_12_$HEAD_A.review"
+  mv "$first" "$second"
+  out=$(check "$home" "$URL" "$HEAD_A") || rc=$?
+  expect_code 1 "$rc" 'missing canonical and second BLOCK must refuse'
+  assert_contains "$out" "no exact-head non-author review file exists at $first" 'missing canonical path'
+  assert_contains "$out" "$second says BLOCK" 'second veto must also be visible'
+  pass 'one refusal identifies both the missing canonical file and the second BLOCK'
+}
+
+test_uncheckable_review_directory() {
+  local home
+  home=$(make_home uncheckable)
+  fm_test_review_file "$home" "$URL" "$HEAD_A" >/dev/null
+  # A regular file instead of a directory fails even for privileged callers.
+  touch "$home/data/pr-reviews"
+  expect_refused uncheckable "cannot check review files in $home/data/pr-reviews" "$home" "$URL" "$HEAD_A"
+  pass 'an uncheckable second review directory prevents a merge'
 }
 
 test_dot_prefixed_review_can_block() {
@@ -240,6 +309,7 @@ test_blank_identity_value_refuses() {
 }
 
 fm_test_run test_approving_non_author_file_passes test_all_exact_head_reviews_must_approve test_missing_file_refuses \
+  test_second_review_filename_case test_flat_name_collisions test_missing_canonical_and_block test_uncheckable_review_directory \
   test_dot_prefixed_review_can_block test_other_head_refuses test_same_model_or_seat_refuses \
   test_author_fields_must_match_the_task_record test_block_and_malformed_files_refuse \
   test_local_target_uses_its_own_path test_unnamed_author_model_needs_another_tool \

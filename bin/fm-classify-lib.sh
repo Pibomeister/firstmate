@@ -1242,10 +1242,36 @@ _fm_fold_line_result() {  # <out-var> <open-set>
 # before any read - a cheap builtin, unlike fm_wake_latest_event's O_NOFOLLOW
 # subprocess read, which exists for that function's much narrower payload-driven
 # path resolution rather than this directory-local glob.
+# 0 only when <path> is proven absent: its parent is a searchable directory
+# and neither the name nor a symlink by that name is present. A failed test
+# against an unsearchable parent proves nothing.
+_fm_status_absent_proven() {  # <path>
+  local parent
+  case "$1" in
+    */*)
+      parent=${1%/*}
+      [ -n "$parent" ] || parent=/
+      ;;
+    *) parent=. ;;
+  esac
+  [ -d "$parent" ] && [ -x "$parent" ] || return 1
+  [ ! -e "$1" ] && [ ! -L "$1" ]
+}
+
+# Three-state read: an absent status file proves no open decisions (empty,
+# exit 0); a regular readable file read to completion proves its fold (exit
+# 0); anything else - symlink, non-regular, unreadable, or a read that does
+# not complete - is unknown (empty, exit 1) so no caller can mistake a
+# failed read for an empty fold. Callers that ignore the exit status keep
+# the historical empty-on-failure value.
 status_open_decisions_into() {  # <out-var> <status-file> [<kind>]
-  local __sod_out=$1 __sod_f=$2 __sod_kind=${3:-} __sod_line __sod_resolve __sod_held __sod_open='' __sod_verb=''
+  local __sod_out=$1 __sod_f=$2 __sod_kind=${3:-} __sod_line __sod_resolve __sod_held __sod_open='' __sod_verb='' __sod_content
   printf -v "$__sod_out" '%s' ''
-  [ -f "$__sod_f" ] && [ -r "$__sod_f" ] && [ ! -L "$__sod_f" ] || return 0
+  if _fm_status_absent_proven "$__sod_f"; then
+    return 0
+  fi
+  [ -f "$__sod_f" ] && [ -r "$__sod_f" ] && [ ! -L "$__sod_f" ] || return 1
+  __sod_content=$(cat -- "$__sod_f" 2>/dev/null) || return 1
   case "$__sod_kind" in
     ship|scout|secondmate) ;;
     *) __sod_kind=$(_fm_status_kind "$__sod_f" "$__sod_kind") ;;
@@ -1259,7 +1285,7 @@ status_open_decisions_into() {  # <out-var> <status-file> [<kind>]
         _fm_decision_fold_line_into __sod_open "$__sod_open" "$__sod_line" "$__sod_resolve" "$__sod_held" "$__sod_kind"
         ;;
     esac
-  done < "$__sod_f"
+  done <<< "$__sod_content"
   printf -v "$__sod_out" '%s' "$__sod_open"
 }
 
@@ -4397,4 +4423,73 @@ stale_is_terminal() {  # <window> <state>
   local win=$1 state=$2 last
   last=$(_fm_latest_status_event "$state/$(window_to_task "$win" "$state").status" worker)
   [ -n "$last" ] && status_is_captain_relevant "$last"
+}
+
+# Session start uses this predicate to condense Work under way.
+# The fleet snapshot header owns the additional checks for summary omissions.
+# A task record is stale when its endpoint is dead or unknown (never alive or
+# error), it has no recorded PR, and its age (from spawn_gen epoch, else meta
+# mtime) is at least FM_STALE_TASK_DAYS days.
+FM_STALE_TASK_DAYS=3
+
+# An explicit done: PR <url> handoff can use any forge's URL format.
+fm_dod_pr_url_from_done_note() {
+  local note=$1 url
+  case "$note" in
+    PR\ https://*|PR\ http://*) ;;
+    *) return 1 ;;
+  esac
+  url=${note#PR }
+  url=${url%% *}
+  printf '%s\n' "$url"
+}
+
+# Three-state read like status_open_decisions_into: an absent status file
+# proves no done handoff (empty, exit 0); a complete read proves its latest
+# done PR or its absence (exit 0); a symlink, non-regular, unreadable, or
+# incomplete read is unknown (empty, exit 1).
+status_latest_done_pr_into() {
+  local line verb ready='' note url='' pattern='https?://[^[:space:])"]+/pull/[0-9]+' content
+  printf -v "$1" '%s' ''
+  if _fm_status_absent_proven "$2"; then
+    return 0
+  fi
+  [ -f "$2" ] && [ -r "$2" ] && [ ! -L "$2" ] || return 1
+  content=$(cat -- "$2" 2>/dev/null) || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    status_line_verb "$line" verb
+    if [ "$verb" = "done" ]; then ready=$line; fi
+  done <<< "$content"
+  if [ -n "$ready" ]; then
+    status_line_note "$ready" note
+    if ! url=$(fm_dod_pr_url_from_done_note "$note"); then
+      while [[ "$note" =~ $pattern ]]; do
+        url=${BASH_REMATCH[0]}
+        note=${note#*"$url"}
+      done
+    fi
+  fi
+  printf -v "$1" '%s' "$url"
+}
+
+fm_task_age_from_epoch() {
+  local now=$1 epoch=$2 secs formatted=-
+  if [[ "$now" =~ ^[0-9]+$ && "$epoch" =~ ^[0-9]+$ ]]; then
+    secs=$((10#$now - 10#$epoch))
+    if [ "$secs" -ge 86400 ]; then formatted="$((secs / 86400))d"
+    elif [ "$secs" -ge 3600 ]; then formatted="$((secs / 3600))h"
+    elif [ "$secs" -ge 60 ]; then formatted="$((secs / 60))m"
+    elif [ "$secs" -ge 0 ]; then formatted="${secs}s"
+    else formatted=0s; fi
+  fi
+  if [ "$#" -gt 2 ]; then printf -v "$3" '%s' "$formatted"; else printf '%s' "$formatted"; fi
+}
+
+fm_is_stale_task() {  # <endpoint> <pr> <age>
+  local endpoint=$1 pr=$2 age=$3 days
+  case "$endpoint" in dead|unknown) ;; *) return 1 ;; esac
+  case "$pr" in ''|'-') ;; *) return 1 ;; esac
+  case "$age" in *d) days=${age%d} ;; *) return 1 ;; esac
+  case "$days" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$days" -ge "$FM_STALE_TASK_DAYS" ]
 }
