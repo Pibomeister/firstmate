@@ -1673,8 +1673,11 @@ snapshot_preload_tmux_panes() {
   local raw_file="$SNAPSHOT_TASK_DIR/tmux-panes.raw" list_rc=0
   local session window_id window_index pane_id pane_index window_name server_pid
   local pid_seen='' pid_mixed=0 rows=0 last_byte
-  LC_ALL=C fm_run_timed_cmd "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
-    tmux list-panes -a -F $'#{session_name}\x1f#{window_id}\x1f#{window_index}\x1f#{pane_id}\x1f#{pane_index}\x1f#{window_name}\x1f#{pid}' \
+  # tmux sanitizes the \x1f separator to "_" outside a UTF-8 locale, so the
+  # inventory read pins a UTF-8 C locale for tmux itself even when the
+  # caller runs under LC_ALL=C; messages stay in the C locale either way.
+  fm_run_timed_cmd "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
+    env LC_ALL=C.UTF-8 tmux list-panes -a -F $'#{session_name}\x1f#{window_id}\x1f#{window_index}\x1f#{pane_id}\x1f#{pane_index}\x1f#{window_name}\x1f#{pid}' \
     > "$raw_file" 2>"$raw_file.err" || list_rc=$?
   if [ "$list_rc" -eq 0 ]; then
     [ ! -s "$raw_file.err" ] || return 0

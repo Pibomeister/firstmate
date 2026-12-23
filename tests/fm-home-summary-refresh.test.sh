@@ -2363,6 +2363,45 @@ SH
   pass "a tmux window name containing a colon is never proven absent by the preload lookup"
 }
 
+test_home_summary_stale_real_tmux_preload_parses() {
+  local home now_iso now_epoch old_epoch out tmux_tmp
+  command -v tmux >/dev/null 2>&1 || { pass "skip: tmux absent; the real-tmux preload parse needs it"; return; }
+  home="$TMP_ROOT/stale-real-tmux-home"
+  tmux_tmp="$home/tmux-tmp"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+  home=$(cd "$home" && pwd -P)
+  # Unix socket paths are length-capped, so the isolated tmux dir must stay
+  # on a short path instead of under the long suite tmp root.
+  tmux_tmp=$(mktemp -d /tmp/fm-realtmux.XXXXXX) || fail "could not create the isolated tmux dir"
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'real-tmux\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fm_write_meta "$home/state/gone-scout.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:gone-scout" "tmux_window_id=@99" \
+    "spawn_gen=s${old_epoch}.gs"
+
+  # Self-exiting isolated server: the session ends when sleep does, so the
+  # test never stops a tmux process itself.
+  mkdir -p "$tmux_tmp/tmux-$(id -u)" && chmod 0700 "$tmux_tmp/tmux-$(id -u)"
+  env -u TMUX tmux -S "$tmux_tmp/tmux-$(id -u)/default" new-session -d -s fmtest -n keepalive 'exec sleep 60' \
+    || fail "could not start an isolated real tmux server"
+
+  out=$(env -u TMUX LC_ALL=C FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    TMUX_TMPDIR="$tmux_tmp" \
+    FM_SNAPSHOT_ENDPOINT_TIMEOUT=15 \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed against a real tmux server"
+  jq -e '.counts.skipped_stale == 1 and .endpoints == []' <<< "$out" >/dev/null \
+    || fail "pane rows from real tmux did not parse into a proven absence: $out"
+
+  pass "pane rows from real tmux parse through the snapshot preload under a C-locale caller"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -2661,6 +2700,7 @@ test_home_summary_stale_partial_tmux_inventory_retains
 test_home_summary_stale_uncomparable_identity_retains
 test_home_summary_stale_inventories_read_once_and_bounded
 test_home_summary_stale_colon_window_name_retained
+test_home_summary_stale_real_tmux_preload_parses
 
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false
