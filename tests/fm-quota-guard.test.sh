@@ -349,18 +349,30 @@ test_primary_account_carries_to_a_later_check() {
 }
 
 test_codex_primary_proven_by_its_session_stays_a_supervisor() {
-  local out sid=00000000-0000-4000-8000-0000000000c1 bound dead
+  local out sid bound dead
+  sid=$(python3 -c 'import uuid; print(uuid.uuid4())')
   new_case codex-session-owner
   snapshot "$CASE/main.json" 5 "$(provider_row codex "$(scope exhausted_now)")"
   dead=$(sleep 0 & echo "$!")
   wait "$dead" 2>/dev/null
   printf '%s\n' "$dead" > "$HOME_DIR/state/.lock"
   printf '%s\n' "$sid" > "$HOME_DIR/state/.lock-session"
-  # macOS hides a platform binary's environment, so the bound process is python.
-  env CODEX_THREAD_ID="$sid" CODEX_SESSION_ID="$sid" python3 -c 'import time; time.sleep(120)' >/dev/null 2>&1 &
+  # The scan requires a harness executable, not just inherited session ids.
+  # Compile a native fixture so the kernel reports codex on macOS and Linux.
+  # A marker lets it exit without a signal; the deadline bounds failed cases.
+  cat > "$CASE/codex.c" <<'C'
+#include <unistd.h>
+int main(int argc, char **argv) {
+  if (argc != 2) return 2;
+  for (int i = 0; i < 1200 && access(argv[1], F_OK) != 0; i++) usleep(100000);
+  return 0;
+}
+C
+  cc "$CASE/codex.c" -o "$FAKEBIN/codex" || fail "cannot compile the Codex session fixture"
+  env CODEX_THREAD_ID="$sid" CODEX_SESSION_ID="$sid" "$FAKEBIN/codex" "$CASE/stop-codex" >/dev/null 2>&1 &
   bound=$!
   for _ in $(seq 1 20); do python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$sid" && break; sleep 0.1; done
-  python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$sid" || { kill "$bound" 2>/dev/null; fail "the fixture process is not bound to session $sid"; }
+  python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$sid" || fail "the fixture process is not bound to session $sid"
   out=$(run_tool check --window-secs 28800)
   assert_contains "$out" "pool: codex:codex-home status=exhausted runway=0 supervisors=primary" \
     "a Codex primary whose lock pid exited is live through its recorded session"
@@ -369,7 +381,7 @@ test_codex_primary_proven_by_its_session_stays_a_supervisor() {
   out=$(run_tool check --window-secs 28800)
   assert_contains "$out" "supervisors=primary workers=- why=no quota lane for Claude account ordinary" \
     "a later check keeps the recorded harness while the recorded session stays live"
-  kill "$bound" 2>/dev/null
+  : > "$CASE/stop-codex"
   wait "$bound" 2>/dev/null
   out=$(run_tool check --window-secs 28800)
   assert_not_contains "$out" "supervisors=primary" "once no process holds the recorded session the primary is gone"
@@ -668,6 +680,24 @@ EOF
   pass "stale, error, auth attention, absent pools and malformed TOON stay unknown"
 }
 
+test_snapshot_modelpools_section() {
+  new_case toon-modelpools
+  cat > "$CASE/quota.toon" <<'EOF'
+bin: quota-axi
+generatedAt: 2026-11-16T00:00:00Z
+quota[1]{provider,scope,effectivePercentRemaining,spendPriority,runway,confidence,limitedBy,resetsAt}:
+  codex,all_models,40,0.5,through_reset,established,weekly,unknown
+modelPools[1]{provider,scope,models,observed}:
+  cursor,"pool:auto",composer-*,2026-11-11
+exhaustion[0]:
+attention[0]:
+EOF
+  check_verdict HEALTHY
+  printf 'quota[0]:\nmodelPools[1]{provider,scope,models,observed}:\n  droid,droid_core,glm-5.3-flash,2026-11-11\nexhaustion[0]:\nattention[0]:\n' > "$CASE/quota.toon"
+  check_verdict unknown
+  pass "a modelPools section keeps the TOON check readable"
+}
+
 test_snapshot_local_members_and_config() {
   local out
   new_case toon-members
@@ -791,6 +821,7 @@ test_snapshot_one_live_read_and_options() {
 fm_test_run \
   test_snapshot_horizon_and_exhaustion \
   test_snapshot_attention_and_missing_data \
+  test_snapshot_modelpools_section \
   test_snapshot_local_members_and_config \
   test_snapshot_account_keys_and_scopes \
   test_snapshot_alert_dedup_and_rotation \

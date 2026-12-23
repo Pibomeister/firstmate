@@ -69,6 +69,12 @@ export FM_HEARTBEAT_BIN=true
 # is not a directory reads as absent. A case that verifies a level sets its own.
 export FM_DISK_ALARM_VOLUME=/nonexistent/fm-test-disk-alarm-volume
 
+# Keep the launch quota floor (bin/fm-quota-floor-lib.sh) off the host's real
+# quota-axi, so a launch in a test never depends on the accounts of the machine
+# running the suite. An absent command reads as quota-axi not installed. A case
+# that verifies the floor points this at its own fake.
+export FM_QUOTA_FLOOR_BIN=/nonexistent/fm-test-quota-axi
+
 # Keep the watcher's heartbeat off the developer's real ak learn health record.
 # tests/fm-watch-ak-learn.test.sh names its own fixture directory.
 export FM_AK_LEARN_DIR=

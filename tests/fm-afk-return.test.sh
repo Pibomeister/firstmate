@@ -35,6 +35,7 @@ install_runner() {  # <case-dir>
   # The return brief's durable sources: the posture-record owner, the outcome
   # store owner, and the backlog reader with its tasks-axi probe.
   cp "$ROOT/bin/fm-afk-contract.sh" "$dir/bin/"
+  cp "$ROOT/bin/fm-backend.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-branch-outcome.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-tasks-axi-lib.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-hold-reason-lib.sh" "$dir/bin/"
@@ -42,6 +43,7 @@ install_runner() {  # <case-dir>
   # The merge-notification marker reader behind the brief's landed section.
   cp "$ROOT/bin/fm-pr-lib.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-supervision-engine-lib.sh" "$dir/bin/"
+  cp "$ROOT/bin/fm-postmortem-checklist.sh" "$dir/bin/"
   fm_test_tasks_toml "$dir/home/.tasks.toml"
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$dir/home/data/backlog.md"
   # The fake stop mirrors the real one's ordering: the away flag goes, then the
@@ -901,6 +903,74 @@ test_return_brief_lists_open_human_only_steps() {
   pass "the return brief lists open human-only steps until cleared, across a Friday-to-Monday weekend, and a worker's human-only step never holds the gate"
 }
 
+test_return_brief_names_unclosed_postmortem_machines() {
+  local dir out waiting night artifact hash machine real_date old_path
+  old_path=$PATH
+  dir="$TMP_ROOT/brief-postmortems"
+  install_runner "$dir"
+  mkdir -p "$dir/fakebin" "$dir/home/config"
+  printf 'host-a\nhost-b\nhost-c\nlocal\n' > "$dir/home/config/postmortem-machines"
+  real_date=$(command -v date)
+  export POSTMORTEM_REAL_DATE="$real_date"
+  cat > "$dir/fakebin/date" <<'SH'
+#!/bin/bash
+case "$*" in
+  +%s) printf '%s\n' "$POSTMORTEM_TEST_EPOCH" ;;
+  +%F) python3 -c 'import datetime, os; print(datetime.datetime.fromtimestamp(int(os.environ["POSTMORTEM_TEST_EPOCH"])).date())' ;;
+  *) exec "$POSTMORTEM_REAL_DATE" "$@" ;;
+esac
+SH
+  chmod +x "$dir/fakebin/date"
+  export PATH="$dir/fakebin:$old_path"
+  export POSTMORTEM_TEST_EPOCH
+  POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,23,20).timestamp()))')
+  contract_in "$dir" enter --words 'collect the overnight postmortems' >/dev/null 2>&1 || fail "could not confirm the away-posture record"
+  POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,7,45).timestamp()))')
+  night=2026-11-24
+  for machine in host-a local; do
+    artifact="$dir/home/$machine-postmortem.md"
+    printf '%s postmortem\n' "$machine" > "$artifact"
+    if command -v shasum >/dev/null 2>&1; then
+      hash=$(shasum -a 256 "$artifact" | awk '{print $1}')
+    else
+      hash=$(sha256sum "$artifact" | awk '{print $1}')
+    fi
+    if [ "$machine" = host-a ]; then
+      FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" "$dir/bin/fm-postmortem-checklist.sh" receipt \
+        --machine "$machine" --path "$artifact" --hash "$hash" >/dev/null || fail "could not record default-date receipt"
+    else
+      out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" "$ROOT/bin/fm-inbox.sh" note \
+        "$(printf 'postmortem-receipt\t%s\t%s\t%s\t%s' "$night" "$machine" "$artifact" "$hash")") || fail "could not submit inbox receipt: $out"
+    fi
+  done
+  artifact="$dir/home/host-b-postmortem.md"
+  printf 'host-b postmortem\n' > "$artifact"
+  out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" "$ROOT/bin/fm-inbox.sh" note \
+    "$(printf 'postmortem-receipt\t%s\thost-b\t%s\t%064d' "$night" "$artifact" 0)") || fail "could not submit bad-hash inbox receipt: $out"
+  touch "$dir/home/state/.last-watcher-beat"
+  : > "$dir/home/state/.fake-drain"
+  out=$(run_return "$dir" begin) || fail "the postmortem return did not complete: $out"
+  waiting=$(printf '%s\n' "$out" | awk '/^Waiting on you:/{show=1} /^Tried and failed, or could not be fixed:/{show=0} show')
+  assert_contains "$waiting" 'overnight postmortems not received:' "unclosed postmortems were not listed under waiting on you: $out"
+  assert_contains "$waiting" '    - host-c: 2026-11-24: no artifact receipt recorded' "the missing machine was not named at the morning cutoff: $waiting"
+  assert_contains "$waiting" '    - host-b: 2026-11-24: artifact hash mismatch' "a bad-hash artifact was not kept open in the brief: $waiting"
+  assert_not_contains "$waiting" '    - host-a:' "a default-date receipt was lost across midnight: $waiting"
+  assert_not_contains "$waiting" '    - local:' "the inbox receipt did not close the local row: $waiting"
+  assert_not_contains "$waiting" '(nothing)' "unclosed postmortems left waiting on you empty"
+  POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,8,30).timestamp()))')
+  contract_in "$dir" enter --words 'keep watching the fleet' >/dev/null 2>&1 || fail "could not start the next away window"
+  POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,9).timestamp()))')
+  out=$(run_return "$dir" begin) || fail "the second morning return did not complete: $out"
+  waiting=$(printf '%s\n' "$out" | awk '/^Waiting on you:/{show=1} /^Tried and failed, or could not be fixed:/{show=0} show')
+  assert_contains "$waiting" '    - host-c: 2026-11-24: no artifact receipt recorded' "new away window hid the missing machine"
+  assert_contains "$waiting" '    - host-b: 2026-11-24: artifact hash mismatch' "new away window hid the bad hash"
+  assert_not_contains "$waiting" '    - host-a:' "second return reopened a verified machine"
+  assert_not_contains "$waiting" '    - local:' "second return lost the inbox receipt"
+  export PATH="$old_path"
+  unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH
+  pass "the return collects receipts across midnight and names missing and bad-hash machines at the morning cutoff"
+}
+
 test_return_brief_points_at_the_drain_on_a_host_home_only() {
   local dir harness fakebin out n
   for harness in claude pi; do
@@ -1168,25 +1238,51 @@ test_return_brief_keeps_refresh_history() {
 }
 
 test_malformed_posture_record_keeps_catchup_gated() {
-  local dir out rc gate record before
+  local dir out rc gate record before today mode
   dir="$TMP_ROOT/malformed-posture-record"
   install_runner "$dir"
+  # Recovery must retain existing missing-machine rows, but an invalid posture
+  # must not create historical checklists from its untrusted epoch.
+  FM_HOME="$dir/home" "$dir/bin/fm-postmortem-checklist.sh" start --night 2000-01-01 >/dev/null \
+    || fail "could not seed an unresolved historical checklist"
+  today=$(date +%F)
   gate="$dir/home/state/.afk-return-catchup"
   record="$dir/home/state/.afk-contract"
   printf 'version: 1\nentered: 2026-09-08T08:00:00Z\nentered_epoch: 123\nwords: |-\n  captain words survive\n' > "$record"
   before=$(cat "$record"; printf x)
   touch "$dir/home/state/.last-watcher-beat"
   : > "$dir/home/state/.fake-drain"
+  for mode in begin check; do
+    set +e
+    out=$(run_return "$dir" "$mode")
+    rc=$?
+    set -e
+    [ "$rc" -eq 3 ] || fail "a malformed posture record should keep catch-up gated (rc=$rc): $out"
+    [ -f "$gate" ] || fail "a malformed posture record did not retain the return gate"
+    [ -f "$record" ] || fail "a malformed posture record was archived or deleted"
+    [ "$(cat "$record"; printf x)" = "$before" ] || fail "a malformed posture record lost its captain words"
+    [ ! -e "$dir/home/state/afk-contracts/123.afk-contract" ] || fail "a malformed posture record was archived"
+    assert_contains "$out" "away-posture record unreadable: $record; catch-up stays gated" "return did not name the malformed posture record"
+    assert_contains "$out" '    - local: 2000-01-01: no artifact receipt recorded' "recovery hid an existing unresolved checklist"
+    awk -F '\t' -v today="$today" '$1 != "2000-01-01" && $1 != today { exit 1 }' \
+      "$dir/home/state/postmortem-checklist.tsv" || fail "recovery manufactured historical checklists from an invalid posture"
+    ! grep -q $'^evidence\tretained-health\t' "$gate" \
+      || fail "$mode demoted health snapshot to retained-health from an unvalidated malformed contract"
+    ! grep -q $'^retained-record\t' "$gate" \
+      || fail "$mode created a spurious retained-record from an unvalidated malformed contract"
+  done
+  # A malformed live contract over an existing valid gate must also preserve
+  # the gate's active contract and health snapshot without demoting them.
+  printf 'contract\t1700000000\nwindow\t1700000000\nevidence\thealth\toriginal-health-snapshot\n' > "$gate"
   set +e
-  out=$(run_return "$dir" begin)
+  out=$(run_return "$dir" check)
   rc=$?
   set -e
-  [ "$rc" -eq 3 ] || fail "a malformed posture record should keep catch-up gated (rc=$rc): $out"
-  [ -f "$gate" ] || fail "a malformed posture record did not retain the return gate"
-  [ -f "$record" ] || fail "a malformed posture record was archived or deleted"
-  [ "$(cat "$record"; printf x)" = "$before" ] || fail "a malformed posture record lost its captain words"
-  [ ! -e "$dir/home/state/afk-contracts/123.afk-contract" ] || fail "a malformed posture record was archived"
-  assert_contains "$out" "away-posture record unreadable: $record; catch-up stays gated" "return did not name the malformed posture record"
+  [ "$rc" -eq 3 ] || fail "malformed live contract over existing gate should stay gated (rc=$rc): $out"
+  grep -Fq $'contract\t1700000000' "$gate" || fail "malformed live contract evicted existing gate contract row"
+  grep -Fq $'evidence\thealth\toriginal-health-snapshot' "$gate" || fail "malformed live contract demoted existing gate health snapshot"
+  ! grep -q $'^evidence\tretained-health\t' "$gate" || fail "malformed live contract turned existing gate health into retained-health"
+  ! grep -q $'^retained-record\t' "$gate" || fail "malformed live contract converted active gate contract into retained-record"
   pass "a malformed posture record stays live and gates return catch-up"
 }
 
@@ -1848,6 +1944,24 @@ test_missing_final_archive_keeps_retained_contract_gated() {
   pass "the retained contract epoch requires its final archive on every check"
 }
 
+test_fixture_entry_excludes_windowless_workers() {
+  local dir i out spend
+  dir="$TMP_ROOT/fixture-entry-spend"
+  install_runner "$dir"
+  # Five unfinished legacy records with no endpoint must not raise the default
+  # cap of four. This exercises the backend helpers loaded lazily at entry.
+  for i in 1 2 3 4 5; do
+    printf 'kind=ship\nbackend=tmux\nproject=%s\nworktree=%s\n' \
+      "$dir/project" "$dir/worktree-$i" > "$dir/home/state/leftover-$i.meta"
+  done
+  out=$(contract_in "$dir" enter --words 'fixture backend accounting' 2>&1) \
+    || fail "fixture entry failed: $out"
+  spend=$(contract_in "$dir" field spend_max_concurrent_workers) \
+    || fail 'fixture entry did not record its spend cap'
+  [ "$spend" = 4 ] || fail "windowless fixture records raised the default spend cap to $spend: $out"
+  pass 'return fixture entry uses backend accounting to exclude windowless workers'
+}
+
 # Quiet is attended: retained detail is data, and historical blockers stay open.
 test_quiet_exit_retains_detail_without_away_gate() {
   local dir out archive rc
@@ -1918,8 +2032,9 @@ test_quiet_archive_and_presentation_interruptions() {
   grep -qx 'crash-order detail' "$dir/home/state/.subsuper-escalations" || fail 'pre-archive buffer lost'
   [ ! -e "$dir/home/state/.quiet-exit-receipt" ] || fail 'receipt preceded archive'
   rm "$dir/home/state/.subsuper-digests"
-  # A closed consumer interrupts presentation AFTER receipt persistence on macOS too.
-  FM_HOME="$dir/home" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
+  # Invoke Bash directly: a Rust-based env shebang launcher can reopen closed
+  # stdout as /dev/null before Bash starts, defeating the failure injection.
+  FM_HOME="$dir/home" "$BASH" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
   rc=$?
   [ "$rc" -ne 0 ] || fail 'presentation failure reported success'
   [ -f "$dir/home/state/.quiet-exit-receipt" ] || fail 'presentation failure lost receipt'
@@ -1938,7 +2053,7 @@ test_quiet_reentry_refuses_unfinished_exit() {
     FM_HOME="$dir/home" FM_AFK_MODE=quiet "$dir/bin/fm-afk-contract.sh" enter >/dev/null
     printf 'quiet\n%s\n' "$(date +%s)" > "$dir/home/state/.afk"
     printf 'first session detail\n' > "$dir/home/state/.subsuper-escalations"
-    FM_HOME="$dir/home" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
+    FM_HOME="$dir/home" "$BASH" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
     rc=$?
     [ "$rc" -ne 0 ] || fail 'interrupted presentation reported success'
     [ -f "$dir/home/state/.quiet-exit-pending" ] || fail 'interruption lost pending exit'
@@ -2014,6 +2129,7 @@ if [ "$#" -gt 0 ]; then
 fi
 
 test_return_preserves_receipted_output_after_late_failure
+test_fixture_entry_excludes_windowless_workers
 test_quiet_exit_retains_detail_without_away_gate
 test_quiet_receipt_failure_preserves_original_buffer
 test_quiet_archive_and_presentation_interruptions
@@ -2040,6 +2156,7 @@ test_return_brief_lists_carried_from_live_record_when_stop_does_not_archive
 test_unreadable_or_malformed_retained_sidecar_keeps_catchup_gated
 test_return_brief_lists_landed_work_awaiting_cleanup
 test_return_brief_lists_open_human_only_steps
+test_return_brief_names_unclosed_postmortem_machines
 test_return_brief_points_at_the_drain_on_a_host_home_only
 test_return_brief_all_silent_window_does_not_point_at_drain
 test_return_keeps_catchup_gated_when_the_drain_cannot_record_outcomes

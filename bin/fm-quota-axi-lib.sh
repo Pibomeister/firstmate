@@ -331,6 +331,10 @@ fm_quota_provider_for_harness() {
 
 # Decode the default TOON envelope on stdin, preserving attention and exhaustion
 # for supervisor checks as well as the schema-5/6 provider join for dispatch.
+# The optional modelPools block quota-axi prints between quota and exhaustion
+# names each scope's model matchers; it carries no headroom, so the decoder
+# validates its shape and skips it. Any other unrecognized section still
+# invalidates the envelope.
 fm_quota_toon_to_json() {
   jq -Rse '
     def valid_preamble:
@@ -370,8 +374,8 @@ fm_quota_toon_to_json() {
     def valid_rows($field_count):
       all(.[];
         startswith("  ") and
-        ((decoded_row | length) == $field_count) and
-        all(decoded_row[]; length > 0)
+        ([decoded_row] | length == 1 and
+          (.[0] | length == $field_count and all(.[]; length > 0)))
       );
     # Schema 6 TOON adds accountKey right after provider in every block; $k is
     # that column offset (0 or 1) and keyed_row folds it into the record.
@@ -411,8 +415,8 @@ fm_quota_toon_to_json() {
           effectiveAvailability: [.[] | attention_availability]
         }
       });
-    def unknown_snapshot($entries):
-      {schemaVersion: (if any($entries[]; has("accountKey")) then 6 else 5 end), providers: unknown_providers($entries)};
+    def unknown_snapshot($entries; $pk):
+      {schemaVersion: (if $pk == 1 or any($entries[]; has("accountKey")) then 6 else 5 end), providers: unknown_providers($entries)};
     def exhaustion_count($k):
       if . == "exhaustion[0]:" or . == "exhaustion: []" then 0
       else
@@ -425,6 +429,15 @@ fm_quota_toon_to_json() {
         capture("^attention\\[(?<count>[1-9][0-9]*)\\]\\{provider," + key_col($k) + "scope,kind,detail,remedy\\}:$").count |
         tonumber
       end;
+    def model_pools_count($k):
+      if . == "modelPools[0]:" then 0
+      else
+        capture("^modelPools\\[(?<count>[1-9][0-9]*)\\]\\{provider," + key_col($k) + "scope,models,observed\\}:$").count |
+        tonumber
+      end;
+    def model_pools_header($k):
+      . == "modelPools[0]:" or
+      test("^modelPools\\[[1-9][0-9]*\\]\\{provider," + key_col($k) + "scope,models,observed\\}:$");
     def attention_entries($k):
       map(decoded_row | keyed_row($k) + {
         scope: .[1 + $k], kind: .[2 + $k], detail: .[3 + $k], remedy: .[4 + $k]
@@ -435,21 +448,36 @@ fm_quota_toon_to_json() {
       ($lines[:$zero_index]) as $head |
       if ($head | valid_zero_head) then
         ($lines[($zero_index + 1):]) as $tail |
+        ($tail[0] // "") as $pools_header |
+        (if ($pools_header | contains("{provider,accountKey,")) then 1 else 0 end) as $offset |
+        (if ($pools_header | model_pools_header($offset)) then
+           ($pools_header | model_pools_count($offset))
+         else null end) as $pcount |
+        (if $pcount > 0 then $offset else null end) as $pk |
+        (if $pcount == null then $tail
+         else
+           ($tail[1:(1 + $pcount)]) as $pools_rows |
+           if ($pools_rows | length) == $pcount and ($pools_rows | valid_rows(4 + $offset)) then
+             $tail[(1 + $pcount):]
+           else error("invalid zero-row modelPools section")
+           end
+         end) as $tail |
         if ($tail | length) >= 2 and
              ($tail[0] == "exhaustion[0]:" or $tail[0] == "exhaustion: []") then
           if ($tail[1] == "attention[0]:" or $tail[1] == "attention: []") and
              ($tail[2:] | valid_help_tail) then
-            {schemaVersion: 5, providers: [], attention: [], exhaustion: []}
+            {schemaVersion: schema_of($pk), providers: [], attention: [], exhaustion: []}
           elif ($tail[1] | test("^attention\\[[1-9][0-9]*\\]\\{provider,(accountKey,)?scope,kind,detail,remedy\\}:$")) then
             (if ($tail[1] | contains("{provider,accountKey,")) then 1 else 0 end) as $k |
             ($tail[1] | attention_count($k)) as $attention_count |
             ($tail[2:(2 + $attention_count)]) as $attention_rows |
-            if ($attention_rows | length) == $attention_count and
+            if ($pk == null or $pk == $k) and
+               ($attention_rows | length) == $attention_count and
                ($attention_rows | valid_rows(5 + $k)) and
                ($tail[(2 + $attention_count):] | valid_help_tail) then
               ($attention_rows | attention_entries($k)) as $entries |
               if ($entries | valid_attention_entries) then
-                unknown_snapshot($entries) + {attention: $entries, exhaustion: []}
+                unknown_snapshot($entries; $pk) + {attention: $entries, exhaustion: []}
               else error("invalid zero-row attention identities")
               end
             else error("invalid zero-row attention section")
@@ -457,8 +485,9 @@ fm_quota_toon_to_json() {
           elif ($tail[1] | startswith("attention: ")) then
             ($tail[1] | sub("^attention: "; "") | fromjson) as $entries |
             if ($entries | valid_attention_entries) and
+               ($pk == null or all($entries[]; has("accountKey") == ($pk == 1))) and
                ($tail[2:] | valid_help_tail) then
-              unknown_snapshot($entries) + {attention: $entries, exhaustion: []}
+              unknown_snapshot($entries; $pk) + {attention: $entries, exhaustion: []}
             else error("invalid zero-row attention array")
             end
           else error("invalid zero-row attention section")
@@ -475,7 +504,15 @@ fm_quota_toon_to_json() {
         ($lines[:$quota_index]) as $head |
         ($lines[$quota_index] | capture("^quota\\[(?<count>[1-9][0-9]*)\\]").count | tonumber) as $quota_count |
         ($lines[($quota_index + 1):($quota_index + 1 + $quota_count)]) as $quota_lines |
-        ($quota_index + 1 + $quota_count) as $exhaustion_index |
+        ($quota_index + 1 + $quota_count) as $pools_index |
+        ((($lines[$pools_index] // "") as $pools_header |
+          if ($pools_header | model_pools_header($k)) then
+            ($pools_header | model_pools_count($k)) as $pcount |
+            {count: $pcount,
+             rows: $lines[($pools_index + 1):($pools_index + 1 + $pcount)],
+             next: ($pools_index + 1 + $pcount)}
+          else {count: 0, rows: [], next: $pools_index} end)) as $pools |
+        ($pools.next) as $exhaustion_index |
         ($lines[$exhaustion_index] | exhaustion_count($k)) as $exhaustion_count |
         ($lines[($exhaustion_index + 1):($exhaustion_index + 1 + $exhaustion_count)]) as $exhaustion_rows |
         ($exhaustion_index + 1 + $exhaustion_count) as $attention_index |
@@ -485,6 +522,8 @@ fm_quota_toon_to_json() {
         if (($head | valid_preamble) | not) or
            ($quota_lines | length) != $quota_count or
            (($quota_lines | valid_rows(8 + $k)) | not) or
+           ($pools.rows | length) != $pools.count or
+           (($pools.rows | valid_rows(4 + $k)) | not) or
            ($exhaustion_rows | length) != $exhaustion_count or
            (($exhaustion_rows | valid_rows(5 + $k)) | not) or
            ($attention_rows | length) != $attention_count or
