@@ -524,7 +524,7 @@ for (let i = 0; i < terms.length; i++) {
   const keys = new Set();
   for (const field of ["handle", "id"]) {
     if (Object.prototype.hasOwnProperty.call(t, field) && t[field] !== undefined && t[field] !== null) {
-      if (typeof t[field] !== "string" || !t[field] || /[\x00-\x1f\x7f]/.test(t[field])) process.exit(2);
+      if (typeof t[field] !== "string" || !t[field] || /[\s\x00-\x1f\x7f]/.test(t[field])) process.exit(2);
       keys.add(t[field]);
     }
   }
@@ -534,15 +534,26 @@ for (let i = 0; i < terms.length; i++) {
     seen.add(k);
   }
 }
+function emitAll(text) {
+  const buf = Buffer.from(text, "utf8");
+  let off = 0;
+  try {
+    while (off < buf.length) {
+      const n = fs.writeSync(1, buf, off, buf.length - off);
+      if (!n) process.exit(2);
+      off += n;
+    }
+  } catch (err) { process.exit(2); }
+}
 const mode = process.env.FM_ORCA_LIST_MODE;
 const wants = process.argv.slice(1);
 if (mode === "ids") {
-  for (const k of seen) process.stdout.write(k + "\n");
+  if (seen.size) emitAll([...seen].join("\n") + "\n");
   process.exit(0);
 }
 if (mode === "listed") {
   const lines = wants.filter(Boolean).map((w) => w + (seen.has(w) ? " present" : " absent"));
-  if (lines.length) process.stdout.write(lines.join("\n") + "\n");
+  if (lines.length) emitAll(lines.join("\n") + "\n");
   process.exit(0);
 }
 process.exit(seen.has(wants[0] || "") ? 0 : 1);
@@ -563,18 +574,34 @@ fm_orca_terminal_exists() { # <terminal-id>
 }
 
 # Read a fresh, uncached Orca terminal list and emit one validated handle/id
-# per line on stdout. Exit 0 only when the list is complete, count-consistent,
-# and has valid unique terminal identities; exit 2 otherwise (including when
-# the Orca CLI cache is disabled).
+# per line on stdout. The CLI output is buffered under fm_blip_capped, which
+# owns the per-stream byte cap, so the amount read is bounded without any
+# watcher process. Exit 0 only when the list is complete, count-consistent,
+# and has valid unique terminal identities and every output byte was written;
+# exit 2 otherwise (including when the Orca CLI cache is disabled).
 fm_orca_terminal_ids_fresh() {
-  local out rc=0
+  local dir cap pid cli_rc parse_rc=0
   fm_orca_cli_cache_enabled || return 2
   command -v orca >/dev/null 2>&1 || return 2
   command -v node >/dev/null 2>&1 || return 2
-  out=$(fm_orca_cli_exec terminal list --json --limit 5000 2>/dev/null) || rc=$?
-  [ "$rc" -eq 0 ] || return 2
-  [ -n "$out" ] || return 2
-  printf '%s' "$out" | _fm_orca_terminal_list_parse ids
+  dir=$(fm_orca_cli_cache_prepare) || return 2
+  fm_orca_cli_current_pid pid
+  fm_blip_retry_sweep "$dir/staging" cap
+  cap=$(mktemp -d "$dir/staging/cap.$pid.XXXXXX") || return 2
+  if ! fm_blip_capped "$cap" fm_orca_cli_exec terminal list --json --limit 5000; then
+    rm -rf -- "$cap"
+    return 2
+  fi
+  cli_rc=$(cat "$cap/rc" 2>/dev/null)
+  case "$cli_rc" in
+    0) ;;
+    *) rm -rf -- "$cap"; return 2 ;;
+  esac
+  [ -s "$cap/out" ] || { rm -rf -- "$cap"; return 2; }
+  _fm_orca_terminal_list_parse ids < "$cap/out" || parse_rc=$?
+  rm -rf -- "$cap"
+  [ "$parse_rc" -eq 0 ] || return 2
+  return 0
 }
 
 # fm_orca_terminals_listed <id>... prints `<id> present` or `<id> absent` for

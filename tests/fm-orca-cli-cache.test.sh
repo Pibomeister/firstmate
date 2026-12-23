@@ -760,6 +760,8 @@ test_malformed_or_duplicate_terminal_identity_is_not_absence() {
     '{"ok":true,"result":{"terminals":[{"title":"no-id"}],"truncated":false,"totalCount":1}}' \
     '{"ok":true,"result":{"terminals":[{"handle":""}],"truncated":false,"totalCount":1}}' \
     '{"ok":true,"result":{"terminals":[{"handle":"bad\nid"}],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":" "}],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":"term a"}],"truncated":false,"totalCount":1}}' \
     '{"ok":true,"result":{"terminals":[{"handle":"term-a"},{"handle":"term-a"}],"truncated":false,"totalCount":2}}' \
     '{"ok":true,"result":{"terminals":[null],"truncated":false,"totalCount":1}}'; do
     setup_case bad-identity
@@ -962,6 +964,21 @@ term-b present" "$out" "each id was not answered by handle or id"
   assert_equals '' "$out" "a truncated list still answered an id"
   pass "fm_orca_terminals_listed: one complete list answers many ids, and an untrusted one answers none"
 }
+
+test_ids_write_failure_is_unknown() {
+  local rc
+  setup_case write-failure
+  CACHE_SWITCH=1
+  python3 -B -c '
+import json, sys
+terms = [{"handle": "term-%05d" % i} for i in range(20000)]
+json.dump({"ok": True, "result": {"terminals": terms, "truncated": False}}, open(sys.argv[1], "w"))
+' "$LIST" || fail "could not build the oversized terminal list fixture"
+  run_ids_fresh 2>/dev/null | false
+  rc=${PIPESTATUS[0]}
+  assert_equals 2 "$rc" "a fresh list whose output could not be written reported success"
+  pass "fm_orca_terminal_ids_fresh: an unwritable output is unknown, not a silent empty inventory"
+}
 # Optional arguments select existing case functions for focused regressions.
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
@@ -1003,6 +1020,7 @@ fm_test_run \
   test_malformed_or_duplicate_terminal_identity_is_not_absence \
   test_terminal_ids_fresh_bypasses_stale_cache \
   test_terminals_listed_answers_many_ids_from_one_list \
+  test_ids_write_failure_is_unknown \
   test_disabled_cache_skips_list_and_invalidate \
   test_timed_call_keeps_the_rest_of_its_function \
   test_test_seam_keeps_cache_off_until_forced \

@@ -136,7 +136,10 @@
 #     or blocker keeps it visible. A named target requires a missing verdict.
 #     A probe error or timeout does not count as absence. Ships also require
 #     the status-absent verdict from fm-crew-state.sh. Metadata and status
-#     must still match the capture before omission.
+#     must still match the capture before omission. Every read the filter
+#     uses answers present, absent, or unknown; only a proven absent may
+#     omit, and an unknown or failed read keeps the record visible (or
+#     fails the summary when the record itself cannot be captured).
 #     Skipped IDs still satisfy the in-flight metadata check but contribute
 #     no endpoint rows. A positive integer counts.skipped_stale requires exactly
 #     one matching stale_tasks count in omitted[]. Zero or a missing legacy
@@ -682,7 +685,7 @@ SNAPSHOT_GIT_PRELOAD_FILE=
 crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
   local id=$1 captured_meta=${2:-} captured_status=${3:-} raw rest state source detail sep
   local js_state='' js_source='' js_detail='' js_raw=''
-  local report=''
+  local report='' cs_rc=0
   if [ -f "$SNAPSHOT_TASK_DIR/$id.candidate" ]; then report=--report-no-runs; fi
   if [ "$SNAPSHOT_CREW_STATE_LOADED" -eq 1 ]; then
     raw=$(
@@ -699,8 +702,8 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
       FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
       FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
-      fm_run_timed_fn "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" fm_crew_state_exec "$id" ${report:+"$report"} 2>/dev/null || true
-    )
+      fm_run_timed_fn "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" fm_crew_state_exec "$id" ${report:+"$report"} 2>/dev/null
+    ) || cs_rc=$?
   else
     raw=$(
       fm_run_timed "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" \
@@ -717,10 +720,10 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
         FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
         FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
         FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
-        "$SCRIPT_DIR/fm-crew-state.sh" "$id" ${report:+"$report"} 2>/dev/null || true
-    )
+        "$SCRIPT_DIR/fm-crew-state.sh" "$id" ${report:+"$report"} 2>/dev/null
+    ) || cs_rc=$?
   fi
-  if [ -n "$report" ] && [ "$raw" = status-absent ]; then
+  if [ -n "$report" ] && [ "$cs_rc" -eq 0 ] && [ "$raw" = status-absent ]; then
     : > "$SNAPSHOT_TASK_DIR/$id.stale" || return 1
     raw=''
   fi
@@ -1048,12 +1051,39 @@ snapshot_window_drain() {
   return "$SNAPSHOT_WINDOW_RC"
 }
 
+# 0 only when <path> is proven absent: its parent is a searchable directory
+# and neither the name nor a symlink by that name is present. A failed test
+# against an unsearchable parent proves nothing.
+snapshot_path_absent_proven() {  # <path>
+  local parent
+  case "$1" in
+    */*)
+      parent=${1%/*}
+      [ -n "$parent" ] || parent=/
+      ;;
+    *) parent=. ;;
+  esac
+  [ -d "$parent" ] && [ -x "$parent" ] || return 1
+  [ ! -e "$1" ] && [ ! -L "$1" ]
+}
+
+# 0 only when <path> is a regular non-symlink file read to completion, so
+# field readers over it cannot mistake a failed or partial read for an
+# absent field.
+snapshot_file_read_proven() {  # <path>
+  [ -f "$1" ] && [ -r "$1" ] && [ ! -L "$1" ] || return 1
+  cat -- "$1" >/dev/null 2>&1
+}
+
 snapshot_capture_optional() {  # <source> <destination>
   local source=$1 destination=$2
-  [ -f "$source" ] || return 0
+  if snapshot_path_absent_proven "$source"; then
+    return 0
+  fi
+  [ -f "$source" ] || return 1
   cp -p -- "$source" "$destination" && return 0
   # Teardown may remove an optional observation after the existence check.
-  if [ ! -L "$source" ] && [ ! -e "$source" ]; then
+  if snapshot_path_absent_proven "$source"; then
     rm -f -- "$destination"
     return 0
   fi
@@ -1072,7 +1102,8 @@ snapshot_task_generation_is_current() {  # <captured-meta> <id>
   if [ -L "$current_meta" ] && { [ "$OUTPUT_MODE" = secondmate-home-summary ] || [ ! -e "$current_meta" ]; }; then
     return 1
   fi
-  [ -f "$current_meta" ] || return 1
+  [ -f "$current_meta" ] && [ -r "$current_meta" ] && cat -- "$current_meta" >/dev/null 2>&1 || return 1
+  snapshot_file_read_proven "$captured_meta" || return 1
   fm_meta_get_into captured_gen "$captured_meta" spawn_gen
   if [ -n "$captured_gen" ]; then
     fm_meta_get_into current_gen "$current_meta" spawn_gen
@@ -1639,31 +1670,57 @@ snapshot_preload_tmux_panes() {
     idx=$((idx + 1))
   done
   [ "$need_tmux" -eq 1 ] || return 0
-  if LC_ALL=C fm_run_timed_cmd "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
-    tmux list-panes -a -F $'#{session_name}\x1f#{window_id}\x1f#{window_index}\x1f#{pane_id}\x1f#{pane_index}\x1f#{window_name}' \
-    > "$out_file" 2>"$out_file.err"; then
-    local session window_id window_index pane_id pane_index window_name
-    while IFS=$'\x1f' read -r session window_id window_index pane_id pane_index window_name; do
-      [[ -n "$session" && "$window_id" =~ ^@[0-9]+$ && "$window_index" =~ ^[0-9]+$ &&
-         "$pane_id" =~ ^%[0-9]+$ && "$pane_index" =~ ^[0-9]+$ && -n "$window_name" ]] || return 0
-    done < "$out_file" || return 0
-    if [ -s "$out_file" ] && [ -z "$session$window_id$window_index$pane_id$pane_index$window_name" ]; then
-      SNAPSHOT_TMUX_PANES_FILE=$out_file
-      if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
-        local live_spid=''
-        if LC_ALL=C tmux display-message -p '#{pid}' > "$out_file.pid" 2>/dev/null; then
-          IFS= read -r live_spid < "$out_file.pid" || live_spid=''
-          case "$live_spid" in
-            ''|0*|*[!0-9]*) ;;
-            *) SNAPSHOT_TMUX_SERVER_PID=$live_spid ;;
-          esac
-        fi
-      fi
+  local raw_file="$SNAPSHOT_TASK_DIR/tmux-panes.raw" list_rc=0
+  local session window_id window_index pane_id pane_index window_name server_pid
+  local pid_seen='' pid_mixed=0 rows=0 last_byte
+  LC_ALL=C fm_run_timed_cmd "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
+    tmux list-panes -a -F $'#{session_name}\x1f#{window_id}\x1f#{window_index}\x1f#{pane_id}\x1f#{pane_index}\x1f#{window_name}\x1f#{pid}' \
+    > "$raw_file" 2>"$raw_file.err" || list_rc=$?
+  if [ "$list_rc" -eq 0 ]; then
+    [ ! -s "$raw_file.err" ] || return 0
+    if [ -s "$raw_file" ]; then
+      last_byte=$(tail -c 1 -- "$raw_file" 2>/dev/null) || return 0
+      [ -z "$last_byte" ] || return 0
     fi
-  elif [ "$?" -eq 1 ] && [ "$OUTPUT_MODE" = secondmate-home-summary ] &&
-      [ ! -s "$out_file" ] && fm_backend_source tmux &&
-      fm_backend_tmux_server_absent "$(<"$out_file.err")"; then
+    : > "$out_file" || return 0
+    while IFS=$'\x1f' read -r session window_id window_index pane_id pane_index window_name server_pid; do
+      if ! _fm_tmux_preload_row_valid "$session" "$window_id" "$window_index" "$pane_id" "$pane_index" "$window_name"; then
+        rm -f -- "$out_file"
+        return 0
+      fi
+      case "$server_pid" in
+        '') ;;
+        0*|*[!0-9]*) pid_mixed=1 ;;
+        *)
+          if [ -z "$pid_seen" ]; then
+            pid_seen=$server_pid
+          elif [ "$pid_seen" != "$server_pid" ]; then
+            pid_mixed=1
+          fi
+          ;;
+      esac
+      printf '%s\037%s\037%s\037%s\037%s\037%s\n' \
+        "$session" "$window_id" "$window_index" "$pane_id" "$pane_index" "$window_name" >> "$out_file" || {
+        rm -f -- "$out_file"
+        return 0
+      }
+      rows=$((rows + 1))
+    done < "$raw_file" || {
+      rm -f -- "$out_file"
+      return 0
+    }
+    [ "$rows" -gt 0 ] || {
+      rm -f -- "$out_file"
+      return 0
+    }
     SNAPSHOT_TMUX_PANES_FILE=$out_file
+    if [ "$OUTPUT_MODE" = secondmate-home-summary ] && [ "$pid_mixed" -eq 0 ] && [ -n "$pid_seen" ]; then
+      SNAPSHOT_TMUX_SERVER_PID=$pid_seen
+    fi
+  elif [ "$list_rc" -eq 1 ] && [ "$OUTPUT_MODE" = secondmate-home-summary ] &&
+      [ ! -s "$raw_file" ] && fm_backend_source tmux &&
+      fm_backend_tmux_server_absent "$(<"$raw_file.err")"; then
+    : > "$out_file" && SNAPSHOT_TMUX_PANES_FILE=$out_file
   fi
 }
 
@@ -1750,7 +1807,7 @@ snapshot_capture_meta_file() {  # <src-meta> <dest-meta> -> 0 ok, 2 unlinked, 1 
     # Teardown may unlink a task after the glob selected it but before cp opens
     # it. That task is no longer in the inventory; a dangling symlink or other
     # copy failure remains fatal rather than silently producing a partial snapshot.
-    if [ ! -L "$meta" ] && [ ! -e "$meta" ]; then
+    if snapshot_path_absent_proven "$meta"; then
       rm -f -- "$captured_meta" "$captured_meta.copy-error"
       return 2
     fi
@@ -1779,7 +1836,7 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
   for meta in "$SNAPSHOT_TASK_DIR"/*.meta; do
     [ -L "$meta" ] || [ -e "$meta" ] || continue
     snapshot_meta_id_into id "$meta"
-    [ ! -L "$meta" ] && [ -f "$meta" ] && [ -r "$meta" ] || return 1
+    snapshot_file_read_proven "$meta" || return 1
     fm_meta_get_into kind "$meta" kind
     [ -n "$kind" ] || kind=ship
     fm_meta_get_into remote "$meta" remote_host
@@ -1812,7 +1869,7 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
     if [ "$backend" = tmux ] && [ -z "$target" ]; then
       fm_meta_get_into target "$meta" tmux_window_id
     fi
-    if [[ "$backend$target" == *[[:cntrl:]]* ]]; then
+    if [[ "$backend$target" == *[[:cntrl:]]* ]] || { [ "$backend" = orca ] && [[ "$target" == *[[:space:]]* ]]; }; then
       printf 'keep\037%s\037\037\n' "$id" >> "$out_file"
     elif [ -z "$target" ]; then
       printf 'stale_unknown\037%s\037%s\037\n' "$id" "$backend" >> "$out_file"
@@ -1820,6 +1877,27 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
       printf 'probe\037%s\037%s\037%s\n' "$id" "$backend" "$target" >> "$out_file"
     fi
   done
+}
+
+# 0 only when both identities are well-formed members of one identity
+# family, so string inequality can prove the recorded process was replaced.
+# A placeholder or cross-family value compares as different from everything
+# and so proves nothing.
+snapshot_tmux_identities_comparable() {  # <recorded> <current>
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  case " $1 " in *' ? '*) return 1 ;; esac
+  case " $2 " in *' ? '*) return 1 ;; esac
+  case "$1" in
+    proc-starttime=*|linux-starttime=*)
+      [ "${1%%=*}" = "${2%%=*}" ] || return 1
+      case "$1" in *' cmdline-hex='*) ;; *) return 1 ;; esac
+      case "$2" in *' cmdline-hex='*) ;; *) return 1 ;; esac
+      ;;
+    *)
+      case "$2" in proc-starttime=*|linux-starttime=*) return 1 ;; esac
+      ;;
+  esac
+  return 0
 }
 
 # Verify a recorded tmux server process is not still alive (either on an
@@ -1832,8 +1910,8 @@ snapshot_prescreen_stale_bash() {  # <out-tsv>
 # unreadable, indeterminate, or matching-live identity.
 snapshot_tmux_recorded_server_gone() {  # <meta> <task-id> [live-server-pid]
   local meta=$1 id=$2 live_pid=${3:-} spid='' sident='' cur_ident='' proc_root
-  local ps_out='' ps_err='' ps_rc=0 saw_self=0 saw_spid=0 p_tok ps_err_file
-  [ ! -L "$meta" ] && [ -f "$meta" ] && [ -r "$meta" ] || return 1
+  local ps_out='' ps_err='' ps_rc=0 saw_self=0 saw_spid=0 p_tok ps_err_file cur_norm='' _tok_known=0
+  snapshot_file_read_proven "$meta" || return 1
   fm_meta_get_into spid "$meta" tmux_server_pid
   fm_meta_get_into sident "$meta" tmux_server_identity
   if [ -z "$spid" ] && [ -z "$sident" ]; then
@@ -1853,9 +1931,11 @@ snapshot_tmux_recorded_server_gone() {  # <meta> <task-id> [live-server-pid]
   if [ -d "$proc_root/$spid" ]; then
     cur_ident=$(fm_pid_identity "$spid" 2>/dev/null) || return 1
     [ -n "$cur_ident" ] || return 1
-    [ "$(printf '%s' "$cur_ident" | tr '\t\n' '  ')" != "$sident" ] || return 1
+    cur_norm=$(printf '%s' "$cur_ident" | tr '\t\n' '  ')
+    snapshot_tmux_identities_comparable "$sident" "$cur_norm" || return 1
+    [ "$cur_norm" != "$sident" ] || return 1
     return 0
-  elif [ -r "$proc_root/$$/stat" ] && [ ! -e "$proc_root/$spid" ]; then
+  elif [ -r "$proc_root/$$/stat" ] && snapshot_path_absent_proven "$proc_root/$spid"; then
     return 0
   fi
   command -v ps >/dev/null 2>&1 || return 1
@@ -1871,8 +1951,10 @@ snapshot_tmux_recorded_server_gone() {  # <meta> <task-id> [live-server-pid]
     case "$p_tok" in
       ''|*[!0-9]*) return 1 ;;
     esac
-    if [ "$p_tok" = "$$" ]; then saw_self=1; fi
-    if [ "$p_tok" = "$spid" ]; then saw_spid=1; fi
+    _tok_known=0
+    if [ "$p_tok" = "$$" ]; then saw_self=1; _tok_known=1; fi
+    if [ "$p_tok" = "$spid" ]; then saw_spid=1; _tok_known=1; fi
+    [ "$_tok_known" -eq 1 ] || return 1
   done <<EOF_PS
 $ps_out
 EOF_PS
@@ -1880,13 +1962,21 @@ EOF_PS
   if [ "$saw_spid" -eq 1 ]; then
     cur_ident=$(fm_pid_identity "$spid" 2>/dev/null) || return 1
     [ -n "$cur_ident" ] || return 1
-    [ "$(printf '%s' "$cur_ident" | tr '\t\n' '  ')" != "$sident" ] || return 1
+    cur_norm=$(printf '%s' "$cur_ident" | tr '\t\n' '  ')
+    snapshot_tmux_identities_comparable "$sident" "$cur_norm" || return 1
+    [ "$cur_norm" != "$sident" ] || return 1
   fi
   return 0
 }
 
+# One fresh Orca inventory per pass. The reader runs detached into this
+# pass's private files and the caller waits at most
+# FM_SNAPSHOT_ENDPOINT_TIMEOUT for its completion marker; a slower reader
+# is left running untouched and the inventory stays unknown, so no process
+# is ever signalled to bound this read.
 snapshot_preload_orca_terminals() {  # <prescreen-tsv>
   local prescreen_file=$1 bucket id backend target need_orca=0 out_file="$SNAPSHOT_TASK_DIR/orca-terminals.list"
+  local rc_file="$SNAPSHOT_TASK_DIR/orca-terminals.rc" waited=0 max_wait
   SNAPSHOT_ORCA_TERMINALS_FILE=
   while IFS=$'\x1f' read -r bucket id backend target; do
     if [ "$bucket" = probe ] && [ "$backend" = orca ]; then
@@ -1896,7 +1986,18 @@ snapshot_preload_orca_terminals() {  # <prescreen-tsv>
   done < "$prescreen_file" || return 0
   [ "$need_orca" -eq 1 ] || return 0
   fm_backend_source orca || return 0
-  if fm_orca_terminal_ids_fresh > "$out_file" 2>/dev/null; then
+  rm -f -- "$out_file" "$rc_file" "$rc_file.tmp"
+  (
+    fm_orca_terminal_ids_fresh > "$out_file" 2>/dev/null
+    printf '%s\n' "$?" > "$rc_file.tmp" 2>/dev/null
+    mv -f -- "$rc_file.tmp" "$rc_file" 2>/dev/null || true
+  ) </dev/null >/dev/null 2>&1 &
+  max_wait=$((FM_SNAPSHOT_ENDPOINT_TIMEOUT * 20))
+  while [ ! -f "$rc_file" ] && [ "$waited" -lt "$max_wait" ]; do
+    sleep 0.05
+    waited=$((waited + 1))
+  done
+  if [ -f "$rc_file" ] && [ "$(<"$rc_file")" = 0 ]; then
     SNAPSHOT_ORCA_TERMINALS_FILE=$out_file
   else
     rm -f -- "$out_file"
@@ -1905,7 +2006,7 @@ snapshot_preload_orca_terminals() {  # <prescreen-tsv>
 
 snapshot_check_stale_task() {
   local bucket=$1 id=$2 backend=$3 target=$4 kind='' decisions='' meta="$SNAPSHOT_TASK_DIR/$2.meta" rc=0 sock='' wid='' canon_sock='' addr_sock=''
-  [ ! -L "$meta" ] && [ -f "$meta" ] && [ -r "$meta" ] || return 0
+  snapshot_file_read_proven "$meta" || return 0
   if [ "$backend" = tmux ]; then
     fm_meta_get_into sock "$meta" tmux_socket
     if [ -n "$sock" ]; then
@@ -1994,7 +2095,7 @@ snapshot_filter_stale_metas() {
       captured="$SNAPSHOT_TASK_DIR/$id.status"
       [ ! -L "$status_file" ] && { [ ! -e "$status_file" ] || [ -f "$status_file" ]; } || return 1
       status_same=0
-      if { [ ! -e "$status_file" ] && [ ! -e "$captured" ]; } || cmp -s "$status_file" "$captured"; then
+      if { snapshot_path_absent_proven "$status_file" && snapshot_path_absent_proven "$captured"; } || cmp -s "$status_file" "$captured"; then
         status_same=1
       fi
       if [ "$meta_same" -eq 1 ] && [ "$status_same" -eq 1 ]; then
@@ -2022,6 +2123,13 @@ snapshot_capture_tasks() {
   local meta captured_meta id cap_rc=0 status_file
   snapshot_task_cleanup
   SNAPSHOT_TASK_DIR=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-fleet-tasks.XXXXXX") || return 1
+  if [ -e "$STATE" ] || [ -L "$STATE" ]; then
+    if [ ! -d "$STATE" ] || [ ! -r "$STATE" ] || [ ! -x "$STATE" ]; then
+      printf 'fm-fleet-snapshot: state directory is not listable: %s\n' "$STATE" >&2
+      snapshot_task_cleanup
+      return 1
+    fi
+  fi
   # Keep the metadata generation that selected each task beside its observations.
   # Publishers replace metadata atomically, so copying before workers start gives
   # composition one coherent task manifest even if publication or teardown races it.
@@ -3621,6 +3729,9 @@ contribution_tasks_json() {
   if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
     metas=(${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"})
   else
+    if [ -e "$STATE" ] || [ -L "$STATE" ]; then
+      [ -d "$STATE" ] && [ -r "$STATE" ] && [ -x "$STATE" ] || return 1
+    fi
     metas=("$STATE"/*.meta)
   fi
   for meta in ${metas[@]+"${metas[@]}"}; do
@@ -3631,7 +3742,10 @@ contribution_tasks_json() {
         printf 'fm-fleet-snapshot: invalid symlinked metadata record: %s\n' "$record" >&2
         return 1
       fi
-      [ -f "$record" ] || continue 2
+      if snapshot_path_absent_proven "$record"; then
+        continue 2
+      fi
+      [ -f "$record" ] && [ -r "$record" ] || return 1
     done
     merge_authority=unknown
     if fm_merge_authority_resolve "$FM_HOME" "$STATE" "$meta" "$id"; then

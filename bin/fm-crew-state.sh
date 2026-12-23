@@ -28,7 +28,9 @@
 #
 # For home-summary candidates, <id> --report-no-runs returns the single line
 # `status-absent` instead when a fresh status read confirms zero runs on the
-# crew branch, bypassing cached status snapshots and preloaded batches.
+# crew branch - one unambiguous, error-free answer whose observed worktree
+# branch matches the branch recorded in the task metadata - bypassing cached
+# status snapshots and preloaded batches.
 # This lets the snapshot reuse the run check without treating a cached zero or
 # an unavailable status read as evidence of absence.
 #
@@ -550,6 +552,37 @@ nm_run() {  # <args...>
 RUN_OUT=""
 nm_field() {  # <key>
   fm_nm_field "$RUN_OUT" "$1"
+}
+
+# 0 only when $RUN_OUT proves zero runs for this task: exactly one
+# current_branch and one runs_on_current_branch answer, no error answer,
+# the observed worktree branch bound to the branch recorded in the task
+# metadata (a legacy record without one can prove absence only outside
+# --report-no-runs, whose caller filters on this verdict).
+nm_status_absent_proven() {  # [<--report-no-runs>]
+  local line trimmed value cb_count=0 runs_count=0 cb_val='' runs_val='' err_val=''
+  while IFS= read -r line; do
+    trimmed=${line#"${line%%[![:space:]]*}"}
+    case "$trimmed" in
+      current_branch:*|runs_on_current_branch:*|error:*)
+        value=${trimmed#*:}
+        value=$(strip_quotes "${value#"${value%%[![:space:]]*}"}")
+        case "$trimmed" in
+          current_branch:*) cb_count=$((cb_count + 1)); cb_val=$value ;;
+          runs_on_current_branch:*) runs_count=$((runs_count + 1)); runs_val=$value ;;
+          error:*) [ -z "$value" ] || err_val=$value ;;
+        esac
+        ;;
+    esac
+  done <<< "$RUN_OUT"
+  [ "$cb_count" -eq 1 ] && [ "$runs_count" -eq 1 ] && [ -z "$err_val" ] || return 1
+  [ "$cb_val" = "$CREW_BRANCH" ] && [ "$runs_val" = 0 ] || return 1
+  if [ "${1:-}" = --report-no-runs ]; then
+    [ -n "$_META_BRANCH" ] && [ "$CREW_BRANCH" = "$_META_BRANCH" ] || return 1
+  else
+    [ -z "$_META_BRANCH" ] || [ "$CREW_BRANCH" = "$_META_BRANCH" ] || return 1
+  fi
+  return 0
 }
 
 pr_read_record_bounded() {  # <host> <owner> <repo> <number>
@@ -1194,8 +1227,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
     # `axi status` answers a no-run worktree with an explicit
     # `runs_on_current_branch: 0`: the CLI's authoritative absent verdict,
     # which needs no inventory read (the bare `axi` table may be capped).
-    if [ "$(strip_quotes "$(nm_field current_branch)")" = "$CREW_BRANCH" ] \
-      && [ "$(strip_quotes "$(nm_field runs_on_current_branch)")" = 0 ]; then
+    if nm_status_absent_proven "${2:-}"; then
       run_choice="status-absent"
       if [ "${2:-}" = --report-no-runs ]; then
         printf 'status-absent\n'

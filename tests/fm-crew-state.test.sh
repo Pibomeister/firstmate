@@ -8329,6 +8329,48 @@ PY
   pass "--report-no-runs bypasses cached zero-run snapshots and preloaded batches"
 }
 
+test_report_no_runs_requires_recorded_branch_and_unambiguous_zero() {
+  local d=$TMP_ROOT/report-no-runs-binding out
+  reset_fakes
+  mkdir -p "$d/state"
+  make_repo_on_branch "$d/wt-bound" fm/bound-ship
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/bound-ship.meta" "window=fm:fm-bound-ship" "worktree=$d/wt-bound" "kind=ship" "branch=fm/bound-ship"
+  printf 'working [at=1700000000]: idle\n' > "$d/state/bound-ship.status"
+
+  # One unambiguous zero on the recorded branch proves absence.
+  FM_FAKE_AXI_STATUS=$'current_branch: fm/bound-ship\nruns_on_current_branch: 0'
+  out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" bound-ship --report-no-runs)
+  [ "$out" = status-absent ] \
+    || fail "--report-no-runs did not prove absence from one zero on the recorded branch: $out"
+
+  # A zero for the worktree's current branch does not bind to a different
+  # recorded branch.
+  fm_write_meta "$d/state/bound-ship.meta" "window=fm:fm-bound-ship" "worktree=$d/wt-bound" "kind=ship" "branch=fm/recorded-other"
+  out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" bound-ship --report-no-runs)
+  [ "$out" != status-absent ] \
+    || fail "--report-no-runs proved absence from a zero on an unrecorded branch"
+  fm_write_meta "$d/state/bound-ship.meta" "window=fm:fm-bound-ship" "worktree=$d/wt-bound" "kind=ship" "branch=fm/bound-ship"
+
+  # Conflicting counts never prove absence, whichever answer comes first.
+  FM_FAKE_AXI_STATUS=$'current_branch: fm/bound-ship\nruns_on_current_branch: 0\nruns_on_current_branch: 1'
+  out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" bound-ship --report-no-runs)
+  [ "$out" != status-absent ] \
+    || fail "--report-no-runs proved absence from conflicting run counts (zero first)"
+  FM_FAKE_AXI_STATUS=$'current_branch: fm/bound-ship\nruns_on_current_branch: 1\nruns_on_current_branch: 0'
+  out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" bound-ship --report-no-runs)
+  [ "$out" != status-absent ] \
+    || fail "--report-no-runs proved absence from conflicting run counts (zero last)"
+
+  # An explicit error beside a zero never proves absence.
+  FM_FAKE_AXI_STATUS=$'current_branch: fm/bound-ship\nruns_on_current_branch: 0\nerror: daemon wedged'
+  out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" bound-ship --report-no-runs)
+  [ "$out" != status-absent ] \
+    || fail "--report-no-runs proved absence beside an explicit status error"
+
+  pass "--report-no-runs requires the recorded branch and one unambiguous error-free zero"
+}
+
 test_status_snapshot_resolve_git_layout_non_bare_linked_and_subdir() {
   local d=$TMP_ROOT/snap-git-layout main_wt linked_wt head out
   reset_fakes
@@ -8645,6 +8687,7 @@ test_status_snapshot_foreign_branch_unknown_status_falls_back_to_cli
 test_status_snapshot_own_branch_unknown_status_falls_back_to_cli
 test_status_snapshot_handed_off_status_supported
 test_report_no_runs_bypasses_cached_zero_run_snapshot
+test_report_no_runs_requires_recorded_branch_and_unambiguous_zero
 test_status_snapshot_resolve_git_layout_non_bare_linked_and_subdir
 
 echo "all fm-crew-state tests passed"

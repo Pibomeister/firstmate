@@ -2078,7 +2078,9 @@ def cmd_stale_prescreen(args: list) -> int:
                 target = m.get("window") or ""
                 if backend == "tmux" and not target and m.get("tmux_window_id"):
                     target = m["tmux_window_id"]
-            if _has_ctrl(backend) or _has_ctrl(target):
+            if _has_ctrl(backend) or _has_ctrl(target) or (
+                backend == "orca" and any(c.isspace() for c in target)
+            ):
                 rows.append(f"keep\x1f{tid}\x1f\x1f\n")
                 continue
             if not target:

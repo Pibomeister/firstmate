@@ -485,6 +485,8 @@ test_stale_prescreen_classification() {
   printf 'window=fm:fm-g\nbackend=tmux\nkind=secondmate\nspawn_gen=s%s.g\n' "$old_epoch" > "$st/old-secondmate.meta"
   printf 'window=r:h\nremote_host=mac2\nspawn_gen=s%s.h\n' "$old_epoch" > "$st/old-remote.meta"
   printf 'terminal=orca-term-9\nbackend=orca\nspawn_gen=s%s.i\n' "$old_epoch" > "$st/old-orca.meta"
+  printf 'terminal=term 9\nbackend=orca\nspawn_gen=s%s.ws\n' "$old_epoch" > "$st/old-orca-ws.meta"
+  printf 'terminal= \nbackend=orca\nspawn_gen=s%s.wso\n' "$old_epoch" > "$st/old-orca-ws-only.meta"
   printf 'window=fm:fm-j\nbackend=tmux\nspawn_gen=nonnumeric\n' > "$st/mtime-old.meta"
   python3 -B -c 'import os,sys; t=int(sys.argv[2]); os.utime(sys.argv[1], (t,t))' "$st/mtime-old.meta" "$old_epoch"
   ln -s "$st/old-dead.meta" "$st/symlinked.meta"
@@ -519,6 +521,8 @@ want = {
     "old-secondmate": ("keep", "", ""),
     "old-remote": ("keep", "", ""),
     "old-orca": ("probe", "orca", "orca-term-9"),
+    "old-orca-ws": ("keep", "", ""),
+    "old-orca-ws-only": ("keep", "", ""),
     "mtime-old": ("probe", "tmux", "fm:fm-j"),
     "symlinked": ("keep", "", ""),
 }

@@ -1543,9 +1543,9 @@ case "${1:-}" in
       echo "no server running on /tmp/test-socket" >&2
       exit 1
     fi
-    printf 'other-sess\037@42\0371\037%%42\0370\037renamed-scout-win\n'
-    printf 'fmtest\037@43\0372\037%%43\0370\037renamed-ship-win\n'
-    printf 'other-sess\037@44\0373\037%%44\0370\037wid-only-win\n'
+    printf 'other-sess\037@42\0371\037%%42\0370\037renamed-scout-win\037%s\n' "${TMUX_LIVE_PID:-999999}"
+    printf 'fmtest\037@43\0372\037%%43\0370\037renamed-ship-win\037%s\n' "${TMUX_LIVE_PID:-999999}"
+    printf 'other-sess\037@44\0373\037%%44\0370\037wid-only-win\037%s\n' "${TMUX_LIVE_PID:-999999}"
     ;;
   display-message)
     if [ "${TMUX_MODE:-live}" = absent ]; then
@@ -1963,6 +1963,358 @@ SH
   pass "indeterminate ps reads retain live tmux server while affirmative missing-PID proof skips"
 }
 
+test_stale_decision_fold_three_states() {
+  local home="$TMP_ROOT/stale-fold-states" probe
+  mkdir -p "$home/dir.status"
+  printf 'blocked [key=access]: missing access\n' > "$home/open.status"
+  printf 'working: running\ndone: PR https://github.com/o/r/pull/7 ready\n' > "$home/done.status"
+  ln -s "$home/open.status" "$home/link.status"
+
+  fold_probe() {
+    bash -c '. "$1"; v=UNSET; status_open_decisions_into v "$2" scout; printf "%s|%s" "$?" "$v"' \
+      _ "$ROOT/bin/fm-classify-lib.sh" "$1"
+  }
+  done_probe() {
+    bash -c '. "$1"; v=UNSET; status_latest_done_pr_into v "$2"; printf "%s|%s" "$?" "$v"' \
+      _ "$ROOT/bin/fm-classify-lib.sh" "$1"
+  }
+
+  probe=$(fold_probe "$home/open.status")
+  case "$probe" in
+    '0|'*access*) ;;
+    *) fail "a complete fold did not prove its open decision: $probe" ;;
+  esac
+  probe=$(fold_probe "$home/absent.status")
+  [ "$probe" = '0|' ] || fail "an absent status file did not prove an empty fold: $probe"
+  probe=$(fold_probe "$home/dir.status")
+  [ "$probe" = '1|' ] || fail "a non-regular status record was folded as empty: $probe"
+  probe=$(fold_probe "$home/link.status")
+  [ "$probe" = '1|' ] || fail "a symlinked status record was folded as empty: $probe"
+
+  probe=$(done_probe "$home/done.status")
+  [ "$probe" = '0|https://github.com/o/r/pull/7' ] \
+    || fail "a complete status read did not prove its done PR: $probe"
+  probe=$(done_probe "$home/absent.status")
+  [ "$probe" = '0|' ] || fail "an absent status file did not prove no done PR: $probe"
+  probe=$(done_probe "$home/dir.status")
+  [ "$probe" = '1|' ] || fail "a non-regular status record proved no done PR: $probe"
+
+  pass "decision fold and done-PR reads answer present, absent, or unknown without folding a failed read as empty"
+}
+
+test_home_summary_stale_unlistable_state_fails_closed() {
+  local home fakebin now_iso now_epoch old_epoch out rc
+  home="$TMP_ROOT/stale-unlistable-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+  if [ "$(id -u)" -eq 0 ]; then
+    pass "unlistable state refusal is not exercisable as root"
+    return 0
+  fi
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$home/cache" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'unlistable\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fm_write_meta "$home/state/hidden-scout.meta" \
+    "kind=scout" "backend=orca" "terminal=term-gone" "spawn_gen=s${old_epoch}.hs"
+  cat > "$fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = "terminal list --json --limit 5000" ] || exit 1
+printf '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":0}}\n'
+SH
+  chmod +x "$fakebin/orca"
+
+  chmod 0111 "$home/state"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary 2>"$home/snapshot.err") || rc=$?
+  chmod 0755 "$home/state"
+  [ "$rc" -ne 0 ] || fail "an unlistable state directory published a summary: $out"
+  grep -Fq 'not listable' "$home/snapshot.err" \
+    || fail "an unlistable state directory was not the refusal reason: $(cat "$home/snapshot.err")"
+
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed once the state directory was listable again"
+  jq -e '.counts.skipped_stale == 1 and .endpoints == []' <<< "$out" >/dev/null \
+    || fail "a listable state directory did not resume proven stale omission: $out"
+
+  pass "an unlistable state directory refuses the summary instead of reading as zero tasks"
+}
+
+test_home_summary_stale_unreadable_records_fail_closed() {
+  local home fakebin now_iso now_epoch old_epoch out rc
+  home="$TMP_ROOT/stale-unreadable-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+  if [ "$(id -u)" -eq 0 ]; then
+    pass "unreadable record refusal is not exercisable as root"
+    return 0
+  fi
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$home/cache" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'unreadable\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fm_write_meta "$home/state/locked-scout.meta" \
+    "kind=scout" "backend=orca" "terminal=term-gone" "spawn_gen=s${old_epoch}.ls"
+  printf 'working: running\n' > "$home/state/locked-scout.status"
+  cat > "$fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = "terminal list --json --limit 5000" ] || exit 1
+printf '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":0}}\n'
+SH
+  chmod +x "$fakebin/orca"
+
+  chmod 0000 "$home/state/locked-scout.meta"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary 2>/dev/null) || rc=$?
+  chmod 0644 "$home/state/locked-scout.meta"
+  [ "$rc" -ne 0 ] || fail "an unreadable metadata record published a summary: $out"
+
+  chmod 0000 "$home/state/locked-scout.status"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary 2>/dev/null) || rc=$?
+  chmod 0644 "$home/state/locked-scout.status"
+  [ "$rc" -ne 0 ] || fail "an unreadable status record published a summary: $out"
+
+  pass "unreadable metadata or status records refuse the summary instead of reading as absent"
+}
+
+test_home_summary_stale_partial_tmux_inventory_retains() {
+  local home fakebin now_iso now_epoch old_epoch out mode
+  home="$TMP_ROOT/stale-partial-tmux-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'partial-tmux\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fm_write_meta "$home/state/gone-scout.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:gone-scout" "tmux_window_id=@99" \
+    "spawn_gen=s${old_epoch}.gs"
+
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-panes)
+    case "${TMUX_PARTIAL_MODE:?}" in
+      complete)
+        printf 'fmtest\037@1\0371\037%%1\0370\037other\n'
+        ;;
+      truncated)
+        printf 'fmtest\037@1\0371\037%%1\0370\037other\n'
+        printf 'fmtest\037@9\0371'
+        ;;
+      diag)
+        printf 'fmtest\037@1\0371\037%%1\0370\037other\n'
+        echo "tmux: partial inventory" >&2
+        ;;
+      malformed)
+        printf 'fmtest\037BADID\0371\037%%9\0370\037other\n'
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/tmux"
+
+  for mode in truncated diag malformed; do
+    out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      TMUX_PARTIAL_MODE="$mode" \
+      FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+      "$SNAPSHOT" --secondmate-home-summary) \
+      || fail "home summary failed on partial tmux inventory ($mode)"
+    jq -e '.counts.skipped_stale == 0 and [.endpoints[].id] == ["gone-scout"]' <<< "$out" >/dev/null \
+      || fail "a partial tmux inventory ($mode) proved endpoint absence: $out"
+  done
+
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    TMUX_PARTIAL_MODE=complete \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed on a complete tmux inventory"
+  jq -e '.counts.skipped_stale == 1 and .endpoints == []' <<< "$out" >/dev/null \
+    || fail "a complete tmux inventory did not prove endpoint absence: $out"
+
+  pass "only a complete, cleanly read tmux inventory can prove endpoint absence"
+}
+
+test_home_summary_stale_uncomparable_identity_retains() {
+  local home fakebin now_iso now_epoch old_epoch real_ps self_ident out mode
+  home="$TMP_ROOT/stale-identity-shape-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+  real_ps=$(command -v ps)
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$home/no-proc" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'identity-shape\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  self_ident=$(bash -c '. "$1"; id=$(fm_pid_identity "$2") && printf "%s" "$id" | tr "\t\n" "  "' _ "$ROOT/bin/fm-wake-lib.sh" "$$")
+  [ -n "$self_ident" ] || fail "could not read current shell pid identity"
+  fm_write_meta "$home/state/live-server.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:fm-live-server" "tmux_window_id=@60" \
+    "tmux_server_pid=$$" "tmux_server_identity=$self_ident" "spawn_gen=s${old_epoch}.ls"
+
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-panes) printf 'fmtest\037@1\0371\037%%1\0370\037other\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *" -o pid="*)
+    printf '%s\n' "${2%%,*}"
+    case "${FM_PS_SHAPE_MODE:?}" in
+      question) printf '%s\n' "${2#*,}" ;;
+      unexpected) printf '%s\n' 424242 ;;
+    esac
+    exit 0
+    ;;
+  *lstart*)
+    printf '?\n'
+    exit 0
+    ;;
+esac
+exec "${FM_REAL_PS:?}" "$@"
+SH
+  chmod +x "$fakebin/tmux" "$fakebin/ps"
+
+  for mode in question unexpected; do
+    out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+      FM_PROC_ROOT_OVERRIDE="$home/no-proc" \
+      FM_REAL_PS="$real_ps" FM_PS_SHAPE_MODE="$mode" \
+      FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+      "$SNAPSHOT" --secondmate-home-summary) \
+      || fail "home summary failed on uncomparable process evidence ($mode)"
+    jq -e '.counts.skipped_stale == 0 and [.endpoints[].id] == ["live-server"]' <<< "$out" >/dev/null \
+      || fail "uncomparable process evidence ($mode) proved server replacement: $out"
+  done
+
+  pass "placeholder identities and unexpected process rows never prove tmux server replacement"
+}
+
+test_home_summary_stale_inventories_read_once_and_bounded() {
+  local home fakebin now_iso now_epoch old_epoch out
+  home="$TMP_ROOT/stale-read-once-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$home/cache" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'read-once\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fm_write_meta "$home/state/tmux-gone-a.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:gone-a" "tmux_window_id=@91" "spawn_gen=s${old_epoch}.ta"
+  fm_write_meta "$home/state/tmux-gone-b.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:gone-b" "tmux_window_id=@92" "spawn_gen=s${old_epoch}.tb"
+  fm_write_meta "$home/state/orca-gone-a.meta" \
+    "kind=scout" "backend=orca" "terminal=term-gone-a" "spawn_gen=s${old_epoch}.oa"
+  fm_write_meta "$home/state/orca-gone-b.meta" \
+    "kind=scout" "backend=orca" "terminal=term-gone-b" "spawn_gen=s${old_epoch}.ob"
+  : > "$home/tmux-calls"
+  : > "$home/orca-calls"
+  printf '0\n' > "$home/tmux-count"
+  printf '0\n' > "$home/orca-count"
+
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_TMUX_CALLS:?}"
+case "${1:-}" in
+  list-panes)
+    n=$(cat "${FM_TMUX_COUNT:?}")
+    n=$((n + 1))
+    printf '%s\n' "$n" > "$FM_TMUX_COUNT"
+    [ "$n" -eq 1 ] || { echo "tmux: second inventory read" >&2; exit 1; }
+    printf 'fmtest\037@1\0371\037%%1\0370\037other\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FM_ORCA_CALLS:?}"
+[ "$*" = "terminal list --json --limit 5000" ] || exit 1
+if [ -n "${FM_ORCA_SLEEP:-}" ]; then
+  sleep "$FM_ORCA_SLEEP"
+  : > "${FM_ORCA_DONE:?}"
+fi
+n=$(cat "${FM_ORCA_COUNT:?}")
+n=$((n + 1))
+printf '%s\n' "$n" > "$FM_ORCA_COUNT"
+[ "$n" -eq 1 ] || exit 1
+printf '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":0}}\n'
+SH
+  chmod +x "$fakebin/tmux" "$fakebin/orca"
+
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+    FM_TMUX_CALLS="$home/tmux-calls" FM_TMUX_COUNT="$home/tmux-count" \
+    FM_ORCA_CALLS="$home/orca-calls" FM_ORCA_COUNT="$home/orca-count" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed on single-read inventories"
+  jq -e '.counts.skipped_stale == 4 and .endpoints == []' <<< "$out" >/dev/null \
+    || fail "one inventory read per backend did not answer every stale task: $out"
+  if grep -Fq 'display-message' "$home/tmux-calls"; then
+    fail "stale screening read the tmux server pid outside the panes inventory: $(cat "$home/tmux-calls")"
+  fi
+
+  rm -f "$home/state/tmux-gone-a.meta" "$home/state/tmux-gone-b.meta" \
+    "$home/state/orca-gone-a.meta" "$home/state/orca-gone-b.meta"
+  fm_write_meta "$home/state/orca-slow.meta" \
+    "kind=scout" "backend=orca" "terminal=term-slow" "spawn_gen=s${old_epoch}.os"
+  rm -f "$home/orca-done"
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_ORCA_CLI_CACHE=1 FM_ORCA_CLI_CACHE_DIR="$home/cache" \
+    FM_TMUX_CALLS="$home/tmux-calls" FM_TMUX_COUNT="$home/tmux-count" \
+    FM_ORCA_CALLS="$home/orca-calls" FM_ORCA_COUNT="$home/orca-count" \
+    FM_ORCA_SLEEP=30 FM_ORCA_DONE="$home/orca-done" \
+    FM_SNAPSHOT_ENDPOINT_TIMEOUT=1 \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed while the Orca inventory read hung"
+  jq -e '.counts.skipped_stale == 0 and [.endpoints[].id] == ["orca-slow"]' <<< "$out" >/dev/null \
+    || fail "a hung Orca inventory read proved terminal absence: $out"
+  [ ! -e "$home/orca-done" ] \
+    || fail "the summary waited for the hung Orca inventory read instead of bounding its wait"
+
+  pass "tmux and Orca inventories are read once per pass and a hung read stays unknown within its wait bound"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -2254,6 +2606,12 @@ test_home_summary_stale_prescreen_unstamps_colon_at_handoffs
 test_home_summary_stale_check_has_no_timed_wrapper
 test_home_summary_stale_orca_grep_error_retains_task
 test_home_summary_stale_ps_error_retains_live_tmux_server
+test_stale_decision_fold_three_states
+test_home_summary_stale_unlistable_state_fails_closed
+test_home_summary_stale_unreadable_records_fail_closed
+test_home_summary_stale_partial_tmux_inventory_retains
+test_home_summary_stale_uncomparable_identity_retains
+test_home_summary_stale_inventories_read_once_and_bounded
 
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false
