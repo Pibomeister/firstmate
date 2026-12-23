@@ -800,13 +800,18 @@ fm_backend_orca_kill() {  # <terminal-id>
 }
 
 # Plain teardown needs the close result even when no worktree remains to sweep.
+# selector_not_found and terminal_handle_stale both mean Orca no longer
+# recognizes the handle, so the terminal is already gone.
 fm_backend_orca_close_recorded() {  # <terminal-id>
   local out rc=0
   out=$(fm_orca_cli terminal close --terminal "$1" --json 2>/dev/null) || rc=$?
   if [ "$rc" = 0 ] && printf '%s' "$out" | fm_backend_orca_json_ok 2>/dev/null; then
     return 0
   fi
-  [ "$(printf '%s' "$out" | fm_backend_orca_error_code)" = selector_not_found ]
+  case "$(printf '%s' "$out" | fm_backend_orca_error_code)" in
+    selector_not_found|terminal_handle_stale) return 0 ;;
+  esac
+  return 1
 }
 
 # fm_backend_orca_close_worktree_terminals: close every Orca terminal whose
@@ -834,13 +839,15 @@ fm_backend_orca_close_recorded() {  # <terminal-id>
 # exit 2 when an environment or terminal list could not be read completely,
 # so the caller can warn that the counts are a floor; exit 3 when the
 # post-close re-list itself could not be read. With --details, include the
-# candidate handles and their environments on an unconfirmed sweep.
+# candidate handles and their environments on an unconfirmed sweep, plus
+# unconfirmed_remote=1 when an unconfirmed close was on another
+# environment or a terminal hosted on another execution host.
 fm_backend_orca_close_worktree_terminals() {  # <worktree-path> [recorded-terminal-handle] [--details]
   fm_backend_orca_tool_check || return 2
   command -v node >/dev/null 2>&1 || return 2
-  local target=$1 recorded=${2:-} envs env list closed=0 env_count=0 remote_matched=0 rc=0 matches handles proves h relist remaining
+  local target=$1 recorded=${2:-} envs env list closed=0 env_count=0 remote_matched=0 rc=0 matches handles remote_handles proves h relist remaining
   local -a env_args
-  local candidates=
+  local candidates='' unconfirmed_remote=0
   envs=$(orca environment list --json 2>/dev/null | node -e '
 let d; try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
 if (!d || d.ok === false || !d.result || !Array.isArray(d.result.environments)) process.exit(1);
@@ -865,6 +872,7 @@ for (const t of d.result.terminals) {
   else console.log(recorded && t.handle === recorded ? `close ${t.handle}` : `match ${t.handle}`);
 }' "$target" "$env" "$recorded") || { [ "$rc" != 0 ] || rc=2; continue; }
     handles=$(printf '%s\n' "$matches" | sed -n 's/^close //p')
+    remote_handles=$handles
     proves=$(printf '%s\n' "$matches" | sed -n 's/^prove //p')
     if [ "${3:-}" = --details ] && [ -n "$handles$proves" ]; then
       candidates="$candidates $env:[${handles//$'\n'/,} ${proves//$'\n'/,}]"
@@ -892,7 +900,11 @@ EOF
     done <<EOF
 $handles
 EOF
-    relist=$(orca terminal list ${env_args[@]+"${env_args[@]}"} --limit 100000 --json 2>/dev/null) || { rc=3; continue; }
+    relist=$(orca terminal list ${env_args[@]+"${env_args[@]}"} --limit 100000 --json 2>/dev/null) || {
+      rc=3
+      if [ "$env" != local ] || [ -n "$remote_handles" ]; then unconfirmed_remote=1; fi
+      continue
+    }
     remaining=$(printf '%s' "$relist" | WANTED_HANDLES="$handles" node -e '
 const fs = require("fs");
 let d; try { d = JSON.parse(fs.readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
@@ -900,9 +912,16 @@ if (!d || d.ok === false || !d.result || !Array.isArray(d.result.terminals) || d
 const wanted = new Set(String(process.env.WANTED_HANDLES || "").split("\n").filter(Boolean));
 let n = 0;
 for (const t of d.result.terminals) if (t && wanted.has(t.handle)) n++;
-process.stdout.write(String(n) + "\n");') || { rc=3; continue; }
+process.stdout.write(String(n) + "\n");') || {
+      rc=3
+      if [ "$env" != local ] || [ -n "$remote_handles" ]; then unconfirmed_remote=1; fi
+      continue
+    }
     closed=$((closed + $(printf '%s\n' "$handles" | grep -c .) - remaining))
-    [ "$remaining" -eq 0 ] || rc=1
+    if [ "$remaining" -ne 0 ]; then
+      rc=1
+      if [ "$env" != local ] || [ -n "$remote_handles" ]; then unconfirmed_remote=1; fi
+    fi
   done <<EOF
 local
 $envs
@@ -910,6 +929,9 @@ EOF
   printf 'closed=%s environments=%s remote_matched=%s\n' "$closed" "$env_count" "$remote_matched"
   if [ "$rc" = 1 ] || [ "$rc" = 3 ]; then
     [ -z "$candidates" ] || printf 'close candidates:%s\n' "$candidates"
+    if [ "${3:-}" = --details ]; then
+      printf 'unconfirmed_remote=%s\n' "$unconfirmed_remote"
+    fi
   fi
   return "$rc"
 }

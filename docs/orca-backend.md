@@ -93,7 +93,8 @@ Before releasing an existing worktree, cleanup resolves the recorded Orca worktr
 A missing, unreadable, or mismatched identity preserves metadata and stops rather than deleting anything.
 After those checks, plain teardown tries to close the recorded terminal and treats a missing terminal as already closed.
 Any other recorded-close failure stops cleanup with the task metadata intact.
-If the sweep of the copy's other terminals stays unconfirmed, Firstmate saves a warning identifying the terminals to check before it requests worktree removal without force, and a successful removal deletes that saved warning.
+If the sweep of the copy's other terminals stays unconfirmed, Firstmate saves a warning identifying the terminals to check before it requests worktree removal without force.
+A successful removal deletes that saved warning, except when the unconfirmed terminal was on another environment, which the local removal proves nothing about.
 Before that removal, plain teardown scrubs the content its own checks classify as disposable - a reported scout's scratch edits and untracked files, and a ship's untracked `.claude/` and turn-end paths - so the non-forced removal is not refused for that content.
 If Orca still refuses removal, for example because it cannot prove a stopped terminal exited, Firstmate keeps the task metadata.
 The [teardown script header](../bin/fm-teardown.sh) covers local and remote terminal ownership, warning records and refusal rules.
