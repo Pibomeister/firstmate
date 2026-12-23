@@ -1235,6 +1235,22 @@ _fm_fold_line_result() {  # <out-var> <open-set>
 # before any read - a cheap builtin, unlike fm_wake_latest_event's O_NOFOLLOW
 # subprocess read, which exists for that function's much narrower payload-driven
 # path resolution rather than this directory-local glob.
+# 0 only when <path> is proven absent: its parent is a searchable directory
+# and neither the name nor a symlink by that name is present. A failed test
+# against an unsearchable parent proves nothing.
+_fm_status_absent_proven() {  # <path>
+  local parent
+  case "$1" in
+    */*)
+      parent=${1%/*}
+      [ -n "$parent" ] || parent=/
+      ;;
+    *) parent=. ;;
+  esac
+  [ -d "$parent" ] && [ -x "$parent" ] || return 1
+  [ ! -e "$1" ] && [ ! -L "$1" ]
+}
+
 # Three-state read: an absent status file proves no open decisions (empty,
 # exit 0); a regular readable file read to completion proves its fold (exit
 # 0); anything else - symlink, non-regular, unreadable, or a read that does
@@ -1244,7 +1260,7 @@ _fm_fold_line_result() {  # <out-var> <open-set>
 status_open_decisions_into() {  # <out-var> <status-file> [<kind>]
   local __sod_out=$1 __sod_f=$2 __sod_kind=${3:-} __sod_line __sod_resolve __sod_held __sod_open='' __sod_verb __sod_content
   printf -v "$__sod_out" '%s' ''
-  if [ ! -e "$__sod_f" ] && [ ! -L "$__sod_f" ]; then
+  if _fm_status_absent_proven "$__sod_f"; then
     return 0
   fi
   [ -f "$__sod_f" ] && [ -r "$__sod_f" ] && [ ! -L "$__sod_f" ] || return 1
@@ -4371,7 +4387,7 @@ fm_dod_pr_url_from_done_note() {
 status_latest_done_pr_into() {
   local line verb ready='' note url='' pattern='https?://[^[:space:])"]+/pull/[0-9]+' content
   printf -v "$1" '%s' ''
-  if [ ! -e "$2" ] && [ ! -L "$2" ]; then
+  if _fm_status_absent_proven "$2"; then
     return 0
   fi
   [ -f "$2" ] && [ -r "$2" ] && [ ! -L "$2" ] || return 1

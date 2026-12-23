@@ -1999,6 +1999,19 @@ test_stale_decision_fold_three_states() {
   probe=$(done_probe "$home/dir.status")
   [ "$probe" = '1|' ] || fail "a non-regular status record proved no done PR: $probe"
 
+  if [ "$(id -u)" -ne 0 ]; then
+    mkdir -p "$home/sealed"
+    cp "$home/open.status" "$home/sealed/task.status"
+    chmod 0444 "$home/sealed"
+    probe=$(fold_probe "$home/sealed/task.status")
+    chmod 0755 "$home/sealed"
+    [ "$probe" = '1|' ] || fail "an unsearchable parent directory proved an empty fold: $probe"
+    probe=$(done_probe "$home/sealed/task.status")
+    case "$probe" in
+      '1|'*) fail "a searchable again status record stayed unknown: $probe" ;;
+    esac
+  fi
+
   pass "decision fold and done-PR reads answer present, absent, or unknown without folding a failed read as empty"
 }
 
@@ -2315,6 +2328,41 @@ SH
   pass "tmux and Orca inventories are read once per pass and a hung read stays unknown within its wait bound"
 }
 
+test_home_summary_stale_colon_window_name_retained() {
+  local home fakebin now_iso now_epoch old_epoch out
+  home="$TMP_ROOT/stale-colon-window-home"
+  fakebin="$home/fakebin"
+  now_iso="2026-12-15T12:00:00Z"
+  now_epoch=1797336000
+  old_epoch=$((now_epoch - 5 * 86400))
+
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$fakebin"
+  home=$(cd "$home" && pwd -P)
+  printf '# Seeded Firstmate home\n' > "$home/AGENTS.md"
+  printf 'colon-window\n' > "$home/.fm-secondmate-home"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fm_write_meta "$home/state/colon-scout.meta" \
+    "kind=scout" "backend=tmux" "window=fmtest:fix:123" "spawn_gen=s${old_epoch}.cs"
+
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-panes) printf 'fmtest\037@7\0371\037%%7\0370\037fix:123\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/tmux"
+
+  out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
+    "$SNAPSHOT" --secondmate-home-summary) \
+    || fail "home summary failed on a colon window name"
+  jq -e '.counts.skipped_stale == 0 and [.endpoints[].id] == ["colon-scout"]' <<< "$out" >/dev/null \
+    || fail "a live window whose name contains a colon was omitted as stale: $out"
+
+  pass "a tmux window name containing a colon is never proven absent by the preload lookup"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -2612,6 +2660,7 @@ test_home_summary_stale_unreadable_records_fail_closed
 test_home_summary_stale_partial_tmux_inventory_retains
 test_home_summary_stale_uncomparable_identity_retains
 test_home_summary_stale_inventories_read_once_and_bounded
+test_home_summary_stale_colon_window_name_retained
 
 # Consumer boundary: first serialize behind any watcher-started publication,
 # then replace the ledger with a structurally complete but semantically false

@@ -63,4 +63,20 @@ test_contribution_input_propagates_jq_failure() {
   pass "contribution-input propagates a failing jq assembly as a non-zero exit"
 }
 
+test_contribution_input_without_state_dir() {
+  local home out status
+  home="$TMP_ROOT/no-state"
+  mkdir -p "$home/data" "$home/projects" "$home/config"
+  write_backlog "$home"
+
+  out=$(FM_HOME="$home" "$SNAPSHOT" --contribution-input 2>&1)
+  status=$?
+  [ "$status" -eq 0 ] || fail "contribution-input failed without a state directory: $out"
+  out=$(FM_HOME="$home" "$SNAPSHOT" --json 2>&1)
+  status=$?
+  [ "$status" -eq 0 ] || fail "json snapshot failed without a state directory: $out"
+  pass "contribution-input succeeds with zero tasks when the state directory does not exist"
+}
+
 test_contribution_input_propagates_jq_failure
+test_contribution_input_without_state_dir

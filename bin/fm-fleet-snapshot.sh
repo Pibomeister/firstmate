@@ -2123,12 +2123,13 @@ snapshot_capture_tasks() {
   local meta captured_meta id cap_rc=0 status_file
   snapshot_task_cleanup
   SNAPSHOT_TASK_DIR=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-fleet-tasks.XXXXXX") || return 1
-  if [ -e "$STATE" ] || [ -L "$STATE" ]; then
-    if [ ! -d "$STATE" ] || [ ! -r "$STATE" ] || [ ! -x "$STATE" ]; then
-      printf 'fm-fleet-snapshot: state directory is not listable: %s\n' "$STATE" >&2
-      snapshot_task_cleanup
-      return 1
-    fi
+  if snapshot_path_absent_proven "$STATE"; then
+    return 0
+  fi
+  if [ ! -d "$STATE" ] || [ ! -r "$STATE" ] || [ ! -x "$STATE" ]; then
+    printf 'fm-fleet-snapshot: state directory is not listable: %s\n' "$STATE" >&2
+    snapshot_task_cleanup
+    return 1
   fi
   # Keep the metadata generation that selected each task beside its observations.
   # Publishers replace metadata atomically, so copying before workers start gives
@@ -3729,10 +3730,12 @@ contribution_tasks_json() {
   if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
     metas=(${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"})
   else
-    if [ -e "$STATE" ] || [ -L "$STATE" ]; then
+    if snapshot_path_absent_proven "$STATE"; then
+      metas=()
+    else
       [ -d "$STATE" ] && [ -r "$STATE" ] && [ -x "$STATE" ] || return 1
+      metas=("$STATE"/*.meta)
     fi
-    metas=("$STATE"/*.meta)
   fi
   for meta in ${metas[@]+"${metas[@]}"}; do
     snapshot_meta_id_into id "$meta"

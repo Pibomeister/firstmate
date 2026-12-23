@@ -1602,51 +1602,55 @@ _fm_tmux_preload_row_valid() {  # <session> <window-id> <window-index> <pane-id>
   [[ $2 =~ ^@[0-9]+$ && $3 =~ ^[0-9]+$ && $4 =~ ^%[0-9]+$ && $5 =~ ^[0-9]+$ ]]
 }
 
+# Exit 0 present, 1 proven absent from a complete inventory read, 2 unknown.
+# An unparseable target (including a window name containing a colon, which
+# this lookup does not split) is unknown, never absent, so callers fall back
+# to a live check or keep the record.
 fm_tmux_preload_target_exists() {  # <target> [preload-file]
-  local target=${1:-} pfile=${2:-${FM_TMUX_PANES_PRELOAD_FILE:-}} _fm_tpte_last
+  local target=${1:-} pfile=${2:-${FM_TMUX_PANES_PRELOAD_FILE:-}} _fm_tpte_last content
   [ -n "$target" ] && [ -n "$pfile" ] && [ -f "$pfile" ] && [ ! -L "$pfile" ] && [ -r "$pfile" ] || return 2
-  if [ -s "$pfile" ]; then
-    _fm_tpte_last=$(tail -c 1 -- "$pfile" 2>/dev/null) || return 2
-    [ -z "$_fm_tpte_last" ] || return 2
-  fi
+  [ -s "$pfile" ] || return 1
+  _fm_tpte_last=$(tail -c 1 -- "$pfile" 2>/dev/null) || return 2
+  [ -z "$_fm_tpte_last" ] || return 2
+  content=$(cat -- "$pfile" 2>/dev/null) || return 2
   local s w_id w_idx p_id p_idx w_name session selector base pane_index
   case "$target" in
     %*)
       while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
         _fm_tmux_preload_row_valid "$s" "$w_id" "$w_idx" "$p_id" "$p_idx" "$w_name" || return 2
         [ "$p_id" = "$target" ] && return 0
-      done < "$pfile"
+      done <<< "$content"
       return 1
       ;;
     @*)
       while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
         _fm_tmux_preload_row_valid "$s" "$w_id" "$w_idx" "$p_id" "$p_idx" "$w_name" || return 2
         [ "$w_id" = "$target" ] && return 0
-      done < "$pfile"
+      done <<< "$content"
       return 1
       ;;
     *:*:*)
-      return 1
+      return 2
       ;;
     *:*)
       session=${target%%:*}
       selector=${target#*:}
       case "$session" in =*) session=${session#=} ;; esac
       case "$selector" in =*) selector=${selector#=} ;; esac
-      [ -n "$session" ] && [ -n "$selector" ] || return 1
+      [ -n "$session" ] && [ -n "$selector" ] || return 2
       case "$selector" in
         @*)
           while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
             _fm_tmux_preload_row_valid "$s" "$w_id" "$w_idx" "$p_id" "$p_idx" "$w_name" || return 2
             [ "$s" = "$session" ] && [ "$w_id" = "$selector" ] && return 0
-          done < "$pfile"
+          done <<< "$content"
           return 1
           ;;
         *[!0-9]*)
           while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
             _fm_tmux_preload_row_valid "$s" "$w_id" "$w_idx" "$p_id" "$p_idx" "$w_name" || return 2
             [ "$s" = "$session" ] && [ "$w_name" = "$selector" ] && return 0
-          done < "$pfile"
+          done <<< "$content"
           case "$selector" in
             *.*)
               base=${selector%.*}
@@ -1656,7 +1660,7 @@ fm_tmux_preload_target_exists() {  # <target> [preload-file]
               while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
                 _fm_tmux_preload_row_valid "$s" "$w_id" "$w_idx" "$p_id" "$p_idx" "$w_name" || return 2
                 [ "$s" = "$session" ] && [ "$w_idx" = "$base" ] && [ "$p_idx" = "$pane_index" ] && return 0
-              done < "$pfile"
+              done <<< "$content"
               return 1
               ;;
             *) return 1 ;;
@@ -1666,7 +1670,7 @@ fm_tmux_preload_target_exists() {  # <target> [preload-file]
           while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
             _fm_tmux_preload_row_valid "$s" "$w_id" "$w_idx" "$p_id" "$p_idx" "$w_name" || return 2
             [ "$s" = "$session" ] && [ "$w_idx" = "$selector" ] && return 0
-          done < "$pfile"
+          done <<< "$content"
           return 1
           ;;
       esac
@@ -1674,11 +1678,11 @@ fm_tmux_preload_target_exists() {  # <target> [preload-file]
     *)
       session=$target
       case "$session" in =*) session=${session#=} ;; esac
-      [ -n "$session" ] || return 1
+      [ -n "$session" ] || return 2
       while IFS=$'\x1f' read -r s w_id w_idx p_id p_idx w_name; do
         _fm_tmux_preload_row_valid "$s" "$w_id" "$w_idx" "$p_id" "$p_idx" "$w_name" || return 2
         [ "$s" = "$session" ] && return 0
-      done < "$pfile"
+      done <<< "$content"
       return 1
       ;;
   esac
