@@ -1,0 +1,64 @@
+base $ bin/fm-order.sh send --help
+queued 1797993497-0bdbc8fb
+  kind=order state=pending wake=ok nudge=none exit 0 stderr ''
+order store: True pending: 1 wake queue: True
+id=1797993497-0bdbc8fb
+sha256=0bdbc8fb00a40fb6f7bcaa79eeb92a5b6599b7588577bba6e853296fa5ea6af9
+at=2026-12-23T02:38:17Z
+from=unknown
+kind=order body: '--help\n'
+target $ bin/fm-order.sh send
+ exit 2 stderr 'fm-order: usage: fm-order.sh send [--hold] [--from <sender>] [--] <text>... | -\n'
+order store: False pending: 0 wake queue: False
+target $ bin/fm-order.sh send --help
+usage: fm-order.sh send [--hold] [--from <sender>] [--] <text>... | - exit 0 stderr ''
+order store: False pending: 0 wake queue: False
+Home unchanged including order bodies, event log and wake queue.
+target $ bin/fm-order.sh send -h
+usage: fm-order.sh send [--hold] [--from <sender>] [--] <text>... | - exit 0 stderr ''
+order store: False pending: 0 wake queue: False
+Home unchanged including order bodies, event log and wake queue.
+target $ bin/fm-order.sh send --from bot existing order
+queued 1797993500-82962e5d
+  kind=order state=pending wake=ok nudge=none exit 0 stderr ''
+order store: True pending: 1 wake queue: True
+id=1797993500-82962e5d
+sha256=82962e5d6b38e5ce0513451c9a95372f10853fa81f7009e0aedf93c544a7ff34
+at=2026-12-23T02:38:20Z
+from=bot
+kind=order body: 'existing order\n'
+target $ bin/fm-order.sh send --hold --from bot --help -- unwanted
+usage: fm-order.sh send [--hold] [--from <sender>] [--] <text>... | - exit 0 stderr ''
+order store: True pending: 1 wake queue: True
+Home unchanged including order bodies, event log and wake queue.
+target $ bin/fm-order.sh send --hold --from bot -h -- unwanted
+usage: fm-order.sh send [--hold] [--from <sender>] [--] <text>... | - exit 0 stderr ''
+order store: True pending: 1 wake queue: True
+Home unchanged including order bodies, event log and wake queue.
+literal $ bin/fm-order.sh send -- --help
+queued 1797993502-0bdbc8fb
+  kind=order state=pending wake=ok nudge=none exit 0 stderr ''
+order store: True pending: 1 wake queue: True
+id=1797993502-0bdbc8fb
+sha256=0bdbc8fb00a40fb6f7bcaa79eeb92a5b6599b7588577bba6e853296fa5ea6af9
+at=2026-12-23T02:38:22Z
+from=unknown
+kind=order body: '--help\n'
+short $ bin/fm-order.sh send --from bot -- -h
+queued 1797993505-05dc0e47
+  kind=order state=pending wake=ok nudge=none exit 0 stderr ''
+order store: True pending: 1 wake queue: True
+id=1797993505-05dc0e47
+sha256=05dc0e47773fb3a7a4dc132574919f02b6242879820e347dc00a1962a96636b5
+at=2026-12-23T02:38:25Z
+from=bot
+kind=order body: '-h\n'
+hold $ bin/fm-order.sh send --hold -- --help
+queued 1797993509-0bdbc8fb
+  kind=hold state=pending wake=ok nudge=none exit 0 stderr ''
+order store: True pending: 1 wake queue: True
+id=1797993509-0bdbc8fb
+sha256=0bdbc8fb00a40fb6f7bcaa79eeb92a5b6599b7588577bba6e853296fa5ea6af9
+at=2026-12-23T02:38:29Z
+from=unknown
+kind=hold body: '--help\n'
