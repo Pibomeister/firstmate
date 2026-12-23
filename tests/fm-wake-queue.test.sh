@@ -436,16 +436,11 @@ test_drain_preserves_identical_p0_reopenings() {
 # startup queued a heartbeat on every poll. Call it with the leg's PATH and
 # FM_FAKE_NOW_FILE, so the clock read is the one the watcher will make.
 seed_stall_watch_heartbeat() {  # <state-dir>
-  local now stamp
+  local now
   now=$(bash -c '. "$1" >/dev/null 2>&1 || exit 1; fm_epoch_seconds_to t; printf "%s" "$t"' \
     _ "$ROOT/bin/fm-wake-lib.sh") || fail "could not read the watcher clock for the heartbeat seed"
   case "$now" in ''|*[!0-9]*) fail "the watcher clock for the heartbeat seed is not an epoch: $now" ;; esac
-  if stamp=$(date -r "$now" +%Y%m%d%H%M.%S 2>/dev/null); then
-    :
-  else
-    stamp=$(date -d "@$now" +%Y%m%d%H%M.%S) || fail "could not format the heartbeat seed time"
-  fi
-  touch -t "$stamp" "$1/.last-heartbeat" || fail "could not seed the leg heartbeat stamp"
+  fm_touch_epoch "$now" "$1/.last-heartbeat"
 }
 
 # Run one watcher leg of the foreign-stall case at fake time <now>. Each leg
@@ -573,7 +568,7 @@ SH
 # that leg's assertion depends on. The poll ceiling only bounds a hang.
 #
 #   progress <task> <body>     progress marker body is exactly <body>
-#   tick                        one stall cycle finished
+#   tick                        watcher completed a poll (watcher-cycle advanced)
 #   cleared                     paused queue observation cleared its progress marker
 #   defer <task> <row-key> [hold]
 #                              a cycle at least the stall threshold, or [hold]
@@ -628,9 +623,10 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
   shift 3
   local out="$dir/watch-$leg.out" err="$dir/watch-$leg.err"
   local beat="$dir/state/.last-watcher-beat" sent="$dir/sent"
+  local cycle="$dir/state/.watcher-cycle" cycle_start='' cycle_now=''
   local pid i=0 limit=600 met=0
   local marker='' want='' progress='' progress_start='' row_key='' bound=0
-  local body key observed_at=0 first=0 mark=0 mtime
+  local body key observed_at=0 mark=0 mtime
   case "$mode" in
     alert|reject|tick)
       ;;
@@ -666,6 +662,7 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
       ;;
   esac
   [ -z "$progress" ] || progress_start=$(cat "$progress" 2>/dev/null || true)
+  cycle_start=$(cat "$cycle" 2>/dev/null || true)
   rm -f "$beat"
   # These legs pin wake-loop stall behavior only. A large cadence alone does
   # not suppress the first endpoint tick when its marker is absent; seed it so
@@ -705,17 +702,8 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
     met=0
     case "$mode" in
       tick)
-        if [ -e "$beat" ]; then
-          mtime=$(stall_watch_beat_epoch "$beat")
-          if [ "$first" -eq 0 ]; then
-            first=$mtime
-          elif [ "$mtime" -gt "$first" ]; then
-            met=1
-          fi
-        fi
-        if [ "$met" -eq 0 ] && ! is_live_non_zombie "$pid" && stall_watch_has_wake "$out"; then
-          met=1
-        fi
+        cycle_now=$(cat "$cycle" 2>/dev/null || true)
+        [ -n "$cycle_now" ] && [ "$cycle_now" != "$cycle_start" ] && met=1
         ;;
       cleared)
         [ ! -e "$marker" ] && met=1
@@ -759,7 +747,8 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
       wait_for_exit "$pid" 50 || true
       case "$mode" in
         tick)
-          stall_watch_has_wake "$out" && met=1
+          cycle_now=$(cat "$cycle" 2>/dev/null || true)
+          [ -n "$cycle_now" ] && [ "$cycle_now" != "$cycle_start" ] && met=1
           ;;
         cleared)
           [ ! -e "$marker" ] && met=1
@@ -781,7 +770,6 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
       rm -f "$beat"
       FM_SECONDMATE_LIVENESS_SECS=99999999 "$WATCH" >>"$out" 2>>"$err" &
       pid=$!
-      first=0
       mark=0
     fi
     sleep 0.1
