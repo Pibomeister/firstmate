@@ -2137,7 +2137,7 @@ snapshot_prescreen_stale_metas() {
 }
 
 snapshot_filter_stale_metas() {
-  local meta id status_file captured meta_same status_same
+  local meta id status_file captured meta_same status_same kind status_ident
   local -a retained=()
   for meta in ${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"}; do
     snapshot_meta_id_into id "$meta"
@@ -2158,13 +2158,25 @@ snapshot_filter_stale_metas() {
         SNAPSHOT_SKIPPED_STALE_COUNT=$((SNAPSHOT_SKIPPED_STALE_COUNT + 1))
         continue
       fi
+      # The open-decisions fold and its pre-copy identity derive from the
+      # captured status log, so discarding or replacing that capture must
+      # discard or re-fold them too: a surviving fold of the pre-race log
+      # would silently drop a status line appended during observation.
       if ! snapshot_task_generation_is_current "$meta" "$id"; then
-        rm -f -- "$captured" || return 1
+        rm -f -- "$captured" "$SNAPSHOT_TASK_DIR/$id.open-decisions" "$SNAPSHOT_TASK_DIR/$id.status-ident" || return 1
       elif [ "$status_same" -eq 0 ]; then
-        rm -f -- "$captured" || return 1
+        status_ident=''
+        if [ -f "$status_file" ] && [ ! -L "$status_file" ]; then
+          _fm_open_decisions_file_ident_into status_ident "$status_file" || status_ident=''
+        fi
+        rm -f -- "$captured" "$SNAPSHOT_TASK_DIR/$id.open-decisions" "$SNAPSHOT_TASK_DIR/$id.status-ident" || return 1
         snapshot_capture_optional "$status_file" "$captured" || return 1
         if ! snapshot_task_generation_is_current "$meta" "$id"; then
           rm -f -- "$captured" || return 1
+        elif [ -f "$captured" ]; then
+          fm_meta_get_into kind "$meta" kind
+          snapshot_capture_open_decisions "$status_file" "$captured" "${kind:-ship}" \
+            "$SNAPSHOT_TASK_DIR/$id.open-decisions" "$status_ident" || return 1
         fi
       fi
     fi
