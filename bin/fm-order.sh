@@ -28,6 +28,9 @@
 #   fm-order.sh claim-handle
 #   fm-order.sh sweep
 #
+# As send options, `-h` and `--help` print usage and exit 0 without filing
+# an order or hold. Use `send -- --help` to send the literal text `--help`.
+#
 # LIFECYCLE. An order lives in exactly one directory under data/orders/ and
 # moves forward only, by rename:
 #   pending/<id>.order   sent, not yet read by any captain session
@@ -624,17 +627,22 @@ _recover_reserved_order_locked() {  # <id> <sha> <from> <kind> <bodyf>
   )
 }
 
+send_usage() {
+  printf 'usage: fm-order.sh send [--hold] [--from <sender>] [--] <text>... | -\n'
+}
+
 cmd_send() {
   local from=unknown kind=order bodyf sha sha8 id reserved existing state send_rc
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      -h|--help) send_usage; return 0 ;;
       --from) [ "$#" -ge 2 ] || usage_die "send: --from needs a value"; from=$2; shift 2 ;;
       --hold) kind=hold; shift ;;
       --) shift; break ;;
       *) break ;;
     esac
   done
-  [ "$#" -gt 0 ] || usage_die "usage: fm-order.sh send [--hold] [--from <sender>] [--] <text>... | -"
+  [ "$#" -gt 0 ] || usage_die "$(send_usage)"
   case "$from" in *[!A-Za-z0-9._:@/-]*|'') usage_die "send: --from takes A-Za-z0-9._:@/- only" ;; esac
   ensure_dirs
   bodyf=$(mktemp "$ORDERS/.body-XXXXXX")
