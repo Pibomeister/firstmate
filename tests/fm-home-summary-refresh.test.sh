@@ -1517,7 +1517,7 @@ test_home_summary_dangling_metadata_symlink_fails_closed() {
 }
 
 test_home_summary_stale_tmux_identity_and_live_server_retained() {
-  local home fakebin now_iso now_epoch old_epoch self_ident out
+  local home fakebin now_iso now_epoch old_epoch self_ident recycled_ident out
   home="$TMP_ROOT/stale-tmux-identity-home"
   fakebin="$home/fakebin"
   now_iso="2026-12-15T12:00:00Z"
@@ -1534,6 +1534,13 @@ test_home_summary_stale_tmux_identity_and_live_server_retained() {
 
   self_ident=$(bash -c '. "$1"; id=$(fm_pid_identity "$2") && printf "%s" "$id" | tr "\t\n" "  "' _ "$ROOT/bin/fm-wake-lib.sh" "$$")
   [ -n "$self_ident" ] || fail "could not read current shell pid identity"
+  # The recycled-server fixture must carry a well-formed identity in this
+  # host's own family (proc starttime on Linux, ps lstart elsewhere): free
+  # placeholder text is not comparable to a proc-family identity and would
+  # stay retained on Linux instead of proving replacement.
+  recycled_ident=$(bash -c '. "$1"; id=$(fm_pid_identity 1) && printf "%s" "$id" | tr "\t\n" "  "' _ "$ROOT/bin/fm-wake-lib.sh")
+  [ -n "$recycled_ident" ] && [ "$recycled_ident" != "$self_ident" ] \
+    || fail "could not read a distinct earlier-process pid identity"
 
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
@@ -1606,7 +1613,7 @@ SH
     "tmux_server_pid=$$" "tmux_server_identity=$self_ident" "spawn_gen=s${old_epoch}.ul"
   fm_write_meta "$home/state/recycled-srv.meta" \
     "kind=scout" "backend=tmux" "window=fmtest:recycled-srv" "tmux_window_id=@51" \
-    "tmux_server_pid=$$" "tmux_server_identity=different-earlier-process" "spawn_gen=s${old_epoch}.rc"
+    "tmux_server_pid=$$" "tmux_server_identity=$recycled_ident" "spawn_gen=s${old_epoch}.rc"
   out=$(PATH="$fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
     TMUX_MODE=absent \
     FM_SNAPSHOT_NOW="$now_iso" FM_SNAPSHOT_NOW_EPOCH="$now_epoch" \
