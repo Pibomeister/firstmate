@@ -1049,7 +1049,7 @@ tests/fm-mail-check.test.sh 8048
 tests/fm-mail.test.sh 11504
 tests/fm-mcp-reap.test.sh 31753
 tests/fm-memory-gate.test.sh 1079
-tests/fm-memory-guard.test.sh 12464
+tests/fm-memory-guard.test.sh 40632
 tests/fm-merge-gate.test.sh 45000
 tests/fm-merge-local.test.sh 8251
 tests/fm-merge-review-live.test.sh 60
