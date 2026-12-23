@@ -234,11 +234,24 @@
 # (bin/backends/orca.sh's fm_backend_orca_close_worktree_terminals owns the
 # proof); it prints the closed count and warns about path-only remote
 # matches left to that host's own cleanup. On plain Orca teardown,
-# selector_not_found on terminal close means the terminal is already gone.
-# Other close failures and unconfirmed sweeps require a warning saved to
-# state/<id>.orca-unclosed.<suffix>. A missing CLI or failure to save the
-# warning stops cleanup with metadata intact. Plain teardown honors Orca's
-# worktree removal refusals and never passes --force.
+# selector_not_found on the recorded terminal close means the terminal is
+# already gone. Any other recorded-close failure refuses with metadata
+# intact, exactly as other backends do. An unconfirmed sweep of the other
+# terminals in the copy requires a warning saved atomically to
+# state/<id>.orca-unclosed.<suffix> before the non-forced removal, which
+# remains the guard for a terminal Orca cannot prove exited; a successful
+# removal deletes every such saved warning, so a record survives only
+# while an endpoint may still be live. A missing CLI or failure to save
+# the warning stops cleanup with metadata intact. Plain teardown honors Orca's
+# worktree removal refusals and never passes --force. Because a non-forced
+# removal refuses uncommitted and untracked content, plain teardown first
+# scrubs exactly the content its own checks already classified as
+# disposable, after those checks pass: a scout copy is declared scratch, so
+# tracked edits are reset and untracked non-ignored files are cleaned, and
+# a ship copy loses only the untracked .claude/ and turn-end paths the
+# landed-work check tolerates. Ignored files stay, because Git's non-forced
+# removal accepts them. A scout therefore never needs --force, which would
+# skip its report gate, to remove a reported scratch copy.
 # Forced teardown still refuses an unconfirmed sweep. An unreadable initial
 # environment list only warns that the count is a floor.
 # A Herdr presentation journal never authorizes cleanup. Teardown still closes
@@ -2625,6 +2638,32 @@ teardown_scrub_scratch_copy() {
   }
 }
 
+# Plain Orca removal runs without --force, so Git refuses content teardown
+# itself has already classified as disposable (see the script header).
+# Callers run this only after every landed-work and scout report check has
+# passed: a scout copy is declared scratch, and a ship copy loses only the
+# untracked paths read_worktree_dirt tolerates, never tracked files.
+teardown_scrub_orca_disposable_copy() {
+  local wt=$1
+  [ -n "$wt" ] && [ -d "$wt" ] || return 0
+  git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  if [ "$KIND" = scout ]; then
+    git -C "$wt" reset --hard -q HEAD >/dev/null 2>&1 || {
+      echo "error: could not reset scout scratch edits in worktree $wt before Orca removal; teardown aborted" >&2
+      return 1
+    }
+    git -C "$wt" clean -ffdq || {
+      echo "error: could not clean scout scratch in worktree $wt before Orca removal; teardown aborted" >&2
+      return 1
+    }
+  else
+    git -C "$wt" clean -ffdq -- .claude .fm-grok-turnend .fm-kimi-turnend || {
+      echo "error: could not clean tolerated untracked paths in worktree $wt before Orca removal; teardown aborted" >&2
+      return 1
+    }
+  fi
+}
+
 # Callers run this only for a copy that was a Treehouse pool slot before the
 # return; a return removes any other copy, and the pool cannot lose it.
 teardown_note_dirty_return() {
@@ -4219,8 +4258,11 @@ preflight_firstmate_home_herdr_children() {  # <home>
   done
 }
 
-# endpoint_close_refusal handles failed closes outside plain Orca teardown,
-# which preserves a separate warning record (see header).
+# endpoint_close_refusal handles failed closes, including a plain Orca
+# recorded-terminal close that fails for any reason other than the
+# terminal already being gone; only an unconfirmed Orca sweep of the
+# copy's other terminals preserves a separate warning record instead
+# (see header).
 # Reporting such a close as a completed cleanup does not merely
 # leave a stray session behind, it STRANDS one: the durable metadata removed
 # below is the only record of which endpoint belongs to this task, so nothing
@@ -5048,21 +5090,42 @@ fi
 [ "$RELEASE" = 1 ] || [ "$RETIRE" = 1 ] || "$SCRIPT_DIR/fm-remote-job-reap-orphans.sh" >&2 || true
 
 # Preserve a reconciliation target independently of optional task archives.
+# The record is written to a temporary file in the same directory and
+# renamed into place, so a failed write leaves no empty or partial record
+# behind and no reader ever sees one.
 orca_unclosed_warning() {
-  local record warning
+  local tmp record warning
   warning="warning: Orca endpoint for $ID (recorded terminal $T, worktree $WT, spawn_gen=$TEARDOWN_META_SPAWN_GEN) may still be live: $1"
   printf '%s\n' "$warning" >&2
-  if ! record=$(mktemp "$STATE/$ID.orca-unclosed.XXXXXX") || ! printf '%s\n' "$warning" > "$record"; then
+  tmp=$(mktemp "$STATE/.orca-unclosed.XXXXXX") || {
+    echo "error: cannot preserve the Orca close warning for $ID; retaining metadata" >&2
+    return 1
+  }
+  record="$STATE/$ID.orca-unclosed.${tmp##*.}"
+  if ! printf '%s\n' "$warning" > "$tmp" || ! mv "$tmp" "$record"; then
+    rm -f "$tmp"
     echo "error: cannot preserve the Orca close warning for $ID; retaining metadata" >&2
     return 1
   fi
   echo "teardown: saved Orca close warning in $record" >&2
 }
 
+# A successful Orca removal (or a confirmed-gone worktree on the resume
+# path) proves no endpoint from this task survives in the copy, so every
+# saved warning for it is stale and goes with the cleanup.
+orca_unclosed_clear() {
+  local record
+  for record in "$STATE/$ID".orca-unclosed.*; do
+    [ -e "$record" ] || [ -L "$record" ] || continue
+    teardown_remove_artifacts "$STATE" -f "$record" || return 1
+  done
+}
+
 teardown_close_orca_terminal() {
   if [ "$GUARDED_ORCA" = 1 ]; then
     fm_backend_orca_tool_check || return 1
-    fm_backend_orca_close_recorded "$T" || orca_unclosed_warning "recorded terminal could not be closed"
+    fm_backend_orca_close_recorded "$T" \
+      || endpoint_close_refusal "$ID" "$BACKEND" "$T" 0
   else
     fm_backend_kill "$BACKEND" "$T" "$(meta_value "$META" zellij_tab_id)" "fm-$ID" \
       || endpoint_close_refusal "$ID" "$BACKEND" "$T" 0
@@ -5094,6 +5157,7 @@ elif [ "$ORCA_CLEANUP_RESUME" = 1 ]; then
     echo "REFUSED: Orca worktree absence for $ID could no longer be verified; preserving metadata." >&2
     exit 1
   }
+  orca_unclosed_clear || exit 1
 elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   if [ "$ORCA_PATH_MATCH_VERIFIED" != 1 ]; then
     require_orca_worktree_path_match_if_present "$ORCA_WORKTREE_ID" "$WT" || exit 1
@@ -5151,6 +5215,9 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
       *) echo "warning: could not list every Orca environment for task $ID; its terminal count is a floor ($orca_sweep_out)" >&2 ;;
     esac
   fi
+  if [ "$GUARDED_ORCA" = 1 ]; then
+    teardown_scrub_orca_disposable_copy "$WT" || exit 1
+  fi
   orca_remove_error=
   orca_remove_args=()
   [ "$FORCE" = --force ] || orca_remove_args=(--no-force)
@@ -5158,6 +5225,7 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
       ${orca_remove_args[@]+"${orca_remove_args[@]}"} 2>&1); then
     [ -z "$orca_remove_error" ] || printf '%s\n' "$orca_remove_error" >&2
     teardown_progress_mark worktree-removed
+    orca_unclosed_clear || exit 1
   else
     orca_remove_error=${orca_remove_error//$'\n'/; }
     echo "REFUSED: Orca worktree removal failed for task $ID at ${WT:-<missing>}: ${orca_remove_error:-unknown Orca error}; preserving metadata for worktree $ORCA_WORKTREE_ID${T_ORCA:+ and recorded terminal $T_ORCA}." >&2

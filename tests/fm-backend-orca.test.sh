@@ -1546,6 +1546,11 @@ test_scout_teardown_removes_orca_worktree_via_helper() {
   state="$TMP_ROOT/teardown-state"
   config="$TMP_ROOT/teardown-config"
   fm_git_worktree "$proj" "$wt" "fm/$id"
+  printf 'original\n' > "$wt/scratch-tracked"
+  git -C "$wt" add scratch-tracked
+  git -C "$wt" -c user.email=t@t -c user.name=t commit -q -m "scratch base"
+  printf 'scratch edit\n' >> "$wt/scratch-tracked"
+  printf 'scratch new\n' > "$wt/scratch-untracked"
   mkdir -p "$data/$id" "$state" "$config"
   printf 'report\n' > "$data/$id/report.md"
   touch "$state/.last-watcher-beat"
@@ -1568,6 +1573,8 @@ test_scout_teardown_removes_orca_worktree_via_helper() {
     "teardown did not close the recorded Orca terminal"
   assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-teardown::/orca/wt-teardown'$'\x1f''--json' \
     "teardown did not remove the Orca worktree through orca worktree rm"
+  [ -z "$(git -C "$wt" status --porcelain --untracked-files=all)" ] \
+    || fail "reported scout scratch was not scrubbed before the non-forced Orca removal"
   assert_absent "$state/$id.meta" "teardown should remove task metadata"
   pass "fm-teardown.sh backend=orca: scout report gate then helper-backed worktree removal"
 }

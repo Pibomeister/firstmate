@@ -452,9 +452,9 @@ fm_backend_orca_worktree_confirmed_gone() {  # <worktree-id> <recorded-worktree-
 
 # fm_backend_orca_remove_worktree removes a task worktree through Orca. It
 # passes `--force` unless the third argument is `--no-force`, which leaves
-# Orca's own refusals in force: a live terminal or agent session, or a dirty
-# tree, then fails the removal instead of being overridden. Neither form
-# passes `--delete-branch`.
+# Orca's own refusals in force: a dirty tree, or a stopped terminal whose
+# exit Orca cannot prove, then fails the removal instead of being
+# overridden. Neither form passes `--delete-branch`.
 fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path] [--no-force]
   local worktree_id=${1:-} worktree_path=${2:-} out orca_rc=0 json_error='' json_rc=0 error_code='' path_inspection path_state path_error err_file
   local -a force_args=(--force)
