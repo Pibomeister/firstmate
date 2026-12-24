@@ -3674,6 +3674,69 @@ test_matched_state_override_is_honoured() {
   pass "override guard: a matching-name override still steers the read at the captured generation"
 }
 
+# A no-mistakes status field is the rest of the first line whose first word is
+# exactly <key>:, after leading whitespace, with whitespace after the colon
+# dropped; a key that only shares a prefix never matches.
+test_nm_status_field_reads_first_exact_key() {
+  local out
+  out=$(
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-nm-run-lib.sh"
+    doc=$(printf 'run:\n  head_sha: aaa\n\thead:   "fm/x: y"  \n  head: second\nstatus:running')
+    printf '[%s]' "$(fm_nm_field "$doc" head)" "$(fm_nm_field "$doc" head_sha)" \
+      "$(fm_nm_field "$doc" status)" "$(fm_nm_field "$doc" missing)" "$(fm_nm_field "$doc" run)"
+  )
+  assert_equals '["fm/x: y"  ][aaa][running][][]' "$out" "status field reads"
+  pass "a no-mistakes status field reads the first exact key's value"
+}
+
+# The snapshot's one open-decision fold of its captured log is read in place of
+# a second fold, but only beside that captured log and only under this task's
+# own name.
+test_captured_open_decision_fold_is_reused() {
+  reset_fakes
+  local d out
+  d=$(new_case override-open-decisions)
+  make_repo_on_branch "$d/wt" fm/feat-ovr3
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-ovr3.meta" "window=fm:fm-feat-ovr3" "worktree=$d/wt" "kind=ship" "harness=claude"
+  printf 'working: live log line\n' > "$d/state/feat-ovr3.status"
+  mkdir -p "$d/snapshot"
+  fm_write_meta "$d/snapshot/feat-ovr3.meta" "window=fm:fm-feat-ovr3" "worktree=$d/wt" "kind=ship" "harness=claude"
+  printf 'working: captured log line\n' > "$d/snapshot/feat-ovr3.status"
+  printf 'route\tneeds-decision\tchoose a sample route\n' > "$d/snapshot/feat-ovr3.open-decisions"
+  printf 'route\tneeds-decision\tchoose a sample route\n' > "$d/snapshot/feat-other.open-decisions"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" feat-ovr3
+  out=$(FM_CREW_STATE_META_OVERRIDE="$d/snapshot/feat-ovr3.meta" \
+    FM_CREW_STATE_STATUS_OVERRIDE="$d/snapshot/feat-ovr3.status" \
+    FM_CREW_STATE_OPEN_DECISIONS_OVERRIDE="$d/snapshot/feat-ovr3.open-decisions" \
+    run_crew_state "$d" feat-ovr3)
+  assert_contains "$out" "state: parked" "the captured fold's open decision must be read"
+  assert_contains "$out" "choose a sample route" "the captured fold's open decision supplies the detail"
+  out=$(FM_CREW_STATE_META_OVERRIDE="$d/snapshot/feat-ovr3.meta" \
+    FM_CREW_STATE_STATUS_OVERRIDE="$d/snapshot/feat-ovr3.status" \
+    FM_CREW_STATE_OPEN_DECISIONS_OVERRIDE="$d/snapshot/feat-other.open-decisions" \
+    run_crew_state "$d" feat-ovr3)
+  assert_contains "$out" "state: working" "another task's fold must be ignored"
+  assert_contains "$out" "captured log line" "the captured log is folded when the fold override is foreign"
+  out=$(FM_CREW_STATE_OPEN_DECISIONS_OVERRIDE="$d/snapshot/feat-ovr3.open-decisions" \
+    run_crew_state "$d" feat-ovr3)
+  assert_contains "$out" "state: working" "a fold override without its captured log must be ignored"
+  assert_contains "$out" "live log line" "the live log is folded when no captured log is supplied"
+  printf 'needs-decision [key=fallback]: fold from captured log\n' > "$d/snapshot/feat-ovr3.status"
+  chmod 000 "$d/snapshot/feat-ovr3.open-decisions"
+  out=$(FM_CREW_STATE_META_OVERRIDE="$d/snapshot/feat-ovr3.meta" \
+    FM_CREW_STATE_STATUS_OVERRIDE="$d/snapshot/feat-ovr3.status" \
+    FM_CREW_STATE_OPEN_DECISIONS_OVERRIDE="$d/snapshot/feat-ovr3.open-decisions" \
+    run_crew_state "$d" feat-ovr3 2>&1)
+  chmod 600 "$d/snapshot/feat-ovr3.open-decisions"
+  assert_contains "$out" "state: parked" "an unreadable fold override must fall back to folding the captured log"
+  assert_contains "$out" "fold from captured log" "fallback must surface the captured log's open decision"
+  pass "override guard: the captured open-decision fold is reused only beside its own captured log"
+}
+
 # (k) crew_is_provably_working end-to-end over the REAL fm-crew-state.sh (not a
 # canned fake verdict, unlike tests/fm-watch-triage.test.sh's classifier
 # coverage). This is the direct regression pair for the 2026-07-02 herdr
@@ -8208,6 +8271,169 @@ PY
   pass "handed_off runs are supported end-to-end in the SQLite snapshot without CLI fallback"
 }
 
+test_report_no_runs_bypasses_cached_zero_run_snapshot() {
+  local d=$TMP_ROOT/report-no-runs-cache head_fresh out_cached out_preloaded out_empty
+  reset_fakes
+  mkdir -p "$d/state" "$d/preloaded"
+  make_repo_on_branch "$d/wt-fresh" fm/ship-fresh
+  make_repo_on_branch "$d/wt-empty" fm/ship-empty
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/fresh-ship.meta" "window=fm:fm-fresh-ship" "worktree=$d/wt-fresh" "kind=ship" "branch=fm/ship-fresh"
+  fm_write_meta "$d/state/empty-ship.meta" "window=fm:fm-empty-ship" "worktree=$d/wt-empty" "kind=ship" "branch=fm/ship-empty"
+  printf 'working [at=1700000000]: idle\n' > "$d/state/fresh-ship.status"
+  printf 'working [at=1700000000]: idle\n' > "$d/state/empty-ship.status"
+
+  NM_HOME="$d/nm-home"
+  export NM_HOME
+  mkdir -p "$NM_HOME"
+  head_fresh=$(git -C "$d/wt-fresh" rev-parse HEAD)
+  python3 - "$NM_HOME/state.sqlite" "$d/wt-fresh" "$d/wt-empty" <<'PY'
+import sqlite3, sys
+db_path, repo_fresh, repo_empty = sys.argv[1:4]
+with sqlite3.connect(db_path) as db:
+    db.executescript("""
+        CREATE TABLE repos (
+            id TEXT PRIMARY KEY,
+            working_path TEXT NOT NULL,
+            default_branch TEXT,
+            created_at INTEGER
+        );
+        CREATE TABLE runs (
+            id TEXT PRIMARY KEY,
+            repo_id TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            head_sha TEXT NOT NULL,
+            status TEXT NOT NULL,
+            pr_url TEXT,
+            gates_json TEXT,
+            error TEXT,
+            awaiting_agent_since INTEGER,
+            created_at INTEGER
+        );
+        CREATE TABLE step_results (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            step_name TEXT NOT NULL,
+            step_order INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            exit_code INTEGER,
+            duration_ms INTEGER,
+            log_path TEXT,
+            findings_json TEXT,
+            error TEXT,
+            started_at INTEGER,
+            round_started_at INTEGER,
+            completed_at INTEGER,
+            last_activity_at INTEGER,
+            last_activity TEXT,
+            agent_pid INTEGER,
+            auto_fix_limit INTEGER,
+            ci_fix_attempts INTEGER,
+            override_reason TEXT,
+            skip_reason TEXT,
+            approval_reason TEXT
+        );
+    """)
+    db.execute("INSERT INTO repos (id, working_path, default_branch, created_at) VALUES ('repo-fresh', ?, 'main', 1775000000)", (repo_fresh,))
+    db.execute("INSERT INTO repos (id, working_path, default_branch, created_at) VALUES ('repo-empty', ?, 'main', 1775000000)", (repo_empty,))
+PY
+
+  # Warm both the on-disk snapshot cache and a preloaded batch with zero runs.
+  FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=60 \
+    PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" fresh-ship >/dev/null
+  [ -f "$d/state/.nm-status-snapshot.json" ] || fail "cached zero-run status snapshot was not populated"
+  printf 'fresh-ship\t%s\tfm/ship-fresh\t%s\t200\n' "$d/wt-fresh" "$NM_HOME/state.sqlite" \
+    | FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 bash -c '
+        . "$1/bin/fm-nm-run-lib.sh"
+        fm_nm_snapshot_preload_batch 60 "$2" "$3"
+      ' _ "$ROOT" "$d/state" "$d/preloaded"
+  [ -f "$d/preloaded/fresh-ship.ok" ] || fail "preloaded zero-run batch was not populated"
+  grep -Fq 'runs_on_current_branch: 0' "$d/preloaded/fresh-ship.status" \
+    || fail "preloaded batch did not record cached zero runs"
+
+  # Start a new no-mistakes run within FM_NM_SNAPSHOT_TTL.
+  python3 - "$NM_HOME/state.sqlite" "$head_fresh" <<'PY'
+import sqlite3, sys
+db_path, head_sha = sys.argv[1:3]
+with sqlite3.connect(db_path) as db:
+    db.execute(
+        "INSERT INTO runs (id, repo_id, branch, head_sha, status, pr_url, gates_json, error, awaiting_agent_since, created_at) "
+        "VALUES ('01M7FRESHSTART000000000001', 'repo-fresh', 'fm/ship-fresh', ?, 'running', '', '', '', 0, 1775000500)",
+        (head_sha,),
+    )
+    db.execute(
+        "INSERT INTO step_results (run_id, step_name, step_order, status, duration_ms, findings_json, log_path, last_activity_at, last_activity, override_reason, skip_reason) "
+        "VALUES ('01M7FRESHSTART000000000001', 'review', 1, 'running', 0, '', '', 1775000501, 'reviewing', '', '')"
+    )
+PY
+
+  # --report-no-runs must bypass both the cached zero-run snapshot and the preloaded zero-run batch.
+  out_cached=$(FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=60 \
+    PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" fresh-ship --report-no-runs)
+  [ "$out_cached" != status-absent ] \
+    || fail "--report-no-runs accepted stale cached zero-run snapshot instead of reading fresh active run"
+  assert_contains "$out_cached" "state: working" "--report-no-runs reports fresh active run state"
+  assert_contains "$out_cached" "source: run-step" "--report-no-runs attributes fresh run to run-step"
+  assert_contains "$out_cached" "run: 01M7FRESHSTART000000000001" "--report-no-runs reports newly started run id"
+
+  out_preloaded=$(FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=60 \
+    FM_NM_PRELOADED_DIR="$d/preloaded" FM_NM_PRELOADED_KEY=fresh-ship \
+    PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" fresh-ship --report-no-runs)
+  [ "$out_preloaded" != status-absent ] \
+    || fail "--report-no-runs accepted stale preloaded zero-run batch instead of reading fresh active run"
+  assert_contains "$out_preloaded" "run: 01M7FRESHSTART000000000001" "--report-no-runs with preloaded batch reports newly started run id"
+
+  # Fresh read still reports status-absent when state.sqlite truly has zero runs on the branch.
+  out_empty=$(FM_HOST_CACHE=off FM_NM_SNAPSHOT_TTL=60 FM_CREW_STATE_NM_TIMEOUT=60 \
+    PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" empty-ship --report-no-runs)
+  [ "$out_empty" = status-absent ] \
+    || fail "--report-no-runs did not report status-absent for branch with truly zero runs: $out_empty"
+
+  pass "--report-no-runs bypasses cached zero-run snapshots and preloaded batches"
+}
+
+test_report_no_runs_requires_recorded_branch_and_unambiguous_zero() {
+  local d=$TMP_ROOT/report-no-runs-binding out
+  reset_fakes
+  mkdir -p "$d/state"
+  make_repo_on_branch "$d/wt-bound" fm/bound-ship
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/bound-ship.meta" "window=fm:fm-bound-ship" "worktree=$d/wt-bound" "kind=ship" "branch=fm/bound-ship"
+  printf 'working [at=1700000000]: idle\n' > "$d/state/bound-ship.status"
+
+  # One unambiguous zero on the recorded branch proves absence.
+  FM_FAKE_AXI_STATUS=$'current_branch: fm/bound-ship\nruns_on_current_branch: 0'
+  out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" bound-ship --report-no-runs)
+  [ "$out" = status-absent ] \
+    || fail "--report-no-runs did not prove absence from one zero on the recorded branch: $out"
+
+  # A zero for the worktree's current branch does not bind to a different
+  # recorded branch.
+  fm_write_meta "$d/state/bound-ship.meta" "window=fm:fm-bound-ship" "worktree=$d/wt-bound" "kind=ship" "branch=fm/recorded-other"
+  out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" bound-ship --report-no-runs)
+  [ "$out" != status-absent ] \
+    || fail "--report-no-runs proved absence from a zero on an unrecorded branch"
+  fm_write_meta "$d/state/bound-ship.meta" "window=fm:fm-bound-ship" "worktree=$d/wt-bound" "kind=ship" "branch=fm/bound-ship"
+
+  # Conflicting counts never prove absence, whichever answer comes first.
+  FM_FAKE_AXI_STATUS=$'current_branch: fm/bound-ship\nruns_on_current_branch: 0\nruns_on_current_branch: 1'
+  out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" bound-ship --report-no-runs)
+  [ "$out" != status-absent ] \
+    || fail "--report-no-runs proved absence from conflicting run counts (zero first)"
+  FM_FAKE_AXI_STATUS=$'current_branch: fm/bound-ship\nruns_on_current_branch: 1\nruns_on_current_branch: 0'
+  out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" bound-ship --report-no-runs)
+  [ "$out" != status-absent ] \
+    || fail "--report-no-runs proved absence from conflicting run counts (zero last)"
+
+  # An explicit error beside a zero never proves absence.
+  FM_FAKE_AXI_STATUS=$'current_branch: fm/bound-ship\nruns_on_current_branch: 0\nerror: daemon wedged'
+  out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" "$CREW_STATE" bound-ship --report-no-runs)
+  [ "$out" != status-absent ] \
+    || fail "--report-no-runs proved absence beside an explicit status error"
+
+  pass "--report-no-runs requires the recorded branch and one unambiguous error-free zero"
+}
+
 test_status_snapshot_resolve_git_layout_non_bare_linked_and_subdir() {
   local d=$TMP_ROOT/snap-git-layout main_wt linked_wt head out
   reset_fakes
@@ -8388,6 +8614,8 @@ test_remote_dead_reports_remote_verdict
 test_missing_meta
 test_mismatched_state_override_is_ignored
 test_matched_state_override_is_honoured
+test_captured_open_decision_fold_is_reused
+test_nm_status_field_reads_first_exact_key
 test_provably_working_via_runs_list_fallback
 test_not_provably_working_when_stopped
 test_usage_error
@@ -8523,6 +8751,8 @@ test_status_snapshot_linked_worktree_distinct_main_checkout
 test_status_snapshot_foreign_branch_unknown_status_falls_back_to_cli
 test_status_snapshot_own_branch_unknown_status_falls_back_to_cli
 test_status_snapshot_handed_off_status_supported
+test_report_no_runs_bypasses_cached_zero_run_snapshot
+test_report_no_runs_requires_recorded_branch_and_unambiguous_zero
 test_status_snapshot_resolve_git_layout_non_bare_linked_and_subdir
 
 echo "all fm-crew-state tests passed"

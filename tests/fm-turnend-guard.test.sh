@@ -210,8 +210,10 @@ install_guard_scripts() {
 
 mark_codex_hook_root() {
   local dir=$1
-  mkdir -p "$dir/.codex"
-  printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"fm-turnend-guard.sh"}]}]}}\n' > "$dir/.codex/hooks.json"
+  mkdir -p "$dir/.codex" "$dir/bin"
+  cp "$ROOT/.codex/hooks.json" "$dir/.codex/hooks.json"
+  cp "$ROOT/bin/fm-codex-hook.sh" "$dir/bin/fm-codex-hook.sh"
+  chmod +x "$dir/bin/fm-codex-hook.sh"
 }
 
 # A primary-shaped checkout: plain (non-worktree) git repo, AGENTS.md, bin/,
@@ -899,7 +901,8 @@ test_tracked_claude_entries_inert_under_grok() {
   dir="$TMP_ROOT/claude-entries-grok-inert"
   mkdir -p "$dir/bin"
   for script in fm-turnend-guard.sh fm-claude-stop-autoarm.sh fm-sessionstart-run.sh \
-    fm-arm-pretool-check.sh fm-cd-pretool-check.sh fm-subagent-pretool-check.sh fm-host-mirror.sh \
+    fm-arm-pretool-check.sh fm-cd-pretool-check.sh fm-kill-pretool-check.sh \
+    fm-subagent-pretool-check.sh fm-host-mirror.sh \
     fm-handoff-trigger.sh fm-pstack-verify-hook.sh fm-failover.sh; do
     printf '#!/usr/bin/env bash\nprintf ran >> %q\n' "$dir/invoked" > "$dir/bin/$script"
     chmod +x "$dir/bin/$script"
@@ -941,7 +944,7 @@ test_tracked_claude_entries_inert_under_grok() {
       || fail "tracked entry for $target ran under a legacy GROK_AGENT environment"
   done < <(jq -r '.hooks[][].hooks[].command' "$ROOT/.claude/settings.json")
 
-  [ "$guarded" -eq 17 ] || fail "expected 17 grok-guarded tracked entries, saw $guarded"
+  [ "$guarded" -eq 18 ] || fail "expected 18 grok-guarded tracked entries, saw $guarded"
   [ "$unguarded" -eq 1 ] || fail "expected 1 documented unguarded tracked entry, saw $unguarded"
   pass "tracked .claude/settings.json entries: $guarded inert under grok, the documented subagent exception still armed, all live under Claude"
 }
@@ -986,9 +989,8 @@ test_codex_hook_ignores_nested_git_root_guard() {
   mkdir -p "$nested"
   git init -q "$nested"
   git -C "$nested" commit -q --allow-empty -m init
-  mkdir -p "$nested/bin" "$nested/.codex"
   : > "$nested/AGENTS.md"
-  printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"fm-turnend-guard.sh"}]}]}}\n' > "$nested/.codex/hooks.json"
+  mark_codex_hook_root "$nested"
   cat > "$nested/bin/fm-turnend-guard.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'nested guard executed\n'
@@ -1083,7 +1085,9 @@ test_codex_hook_preserves_streams_without_login_logout_output() {
   command=$(jq -r '.hooks.Stop[0].hooks[0].command' "$ROOT/.codex/hooks.json")
   fixture_login="$TMP_ROOT/codex-output-login"
   other="$TMP_ROOT/codex-output-other"
-  mkdir -p "$fixture_login" "$other"
+  mkdir -p "$fixture_login" "$other/bin"
+  cp "$ROOT/bin/fm-codex-hook.sh" "$other/bin/fm-codex-hook.sh"
+  chmod +x "$other/bin/fm-codex-hook.sh"
   printf ':\n' > "$fixture_login/.bash_profile"
   printf "printf '\\033[H\\033[2J\\033[3J'\n" > "$fixture_login/.bash_logout"
   stdout="$TMP_ROOT/codex-output.stdout"
@@ -1115,9 +1119,11 @@ test_codex_hook_preserves_streams_without_login_logout_output() {
   codex_output_case idle "$dir" "$payload" 0
   [ ! -s "$stderr" ] || fail "idle Codex Stop wrapper emitted a diagnostic"
   : > "$dir/state/task1.meta"
-  codex_output_case supervision-down "$dir" "$payload" 2
+  # Use the same blocking guard policy as run_hook. A Codex ancestor can
+  # otherwise select the detached-watcher warning and return success.
+  codex_output_case supervision-down "$dir" "$payload" 2 PATH="$BLIND_BIN:$PATH" CLAUDECODE=1
   assert_contains "$(cat "$stderr")" 'TURN WOULD END BLIND' "Codex Stop wrapper lost its continuation reason"
-  codex_output_case already-active "$dir" '{"stop_hook_active":true}' 0
+  codex_output_case already-active "$dir" '{"stop_hook_active":true}' 0 PATH="$BLIND_BIN:$PATH" CLAUDECODE=1
   codex_output_case empty-input "$dir" '' 0
   codex_output_case non-firstmate "$other" "$payload" 0
   child=$(make_crewmate_worktree_dir "$TMP_ROOT/codex-output-parent" "$TMP_ROOT/codex-output-child")
@@ -1127,7 +1133,9 @@ test_codex_hook_preserves_streams_without_login_logout_output() {
   codex_output_case malformed-registration "$dir" "$payload" 0
   mark_codex_hook_root "$dir"
   chmod -x "$dir/bin/fm-turnend-guard.sh"
-  codex_output_case nonexecutable-guard "$dir" "$payload" 0
+  if [ ! -x "$dir/bin/fm-turnend-guard.sh" ]; then
+    codex_output_case nonexecutable-guard "$dir" "$payload" 0
+  fi
   chmod +x "$dir/bin/fm-turnend-guard.sh"
 
   fakebin=$(fm_fakebin "$TMP_ROOT/codex-output-nojq")

@@ -6,10 +6,12 @@
 # The command does not acquire the session lock, drain wakes, arm watchers,
 # mutate backlog state, or write reports. Its default ledger collector may
 # atomically refresh parent-side cached copies of remote home summaries under
-# state/secondmate-summary-cache; those cached copies, the home-local
-# observation lock/results, and the per-task observation cache below are its
-# fleet-state writes. Run reads can also populate the status cache described
-# in bin/fm-nm-run-lib.sh.
+# state/secondmate-summary-cache, and its open-decision fold advances each
+# task's persisted open-decisions cursor (fm-classify-lib.sh's
+# status_open_decisions_incremental owns that file); those cached copies, the
+# home-local observation lock/results, the per-task observation cache below, and
+# the open-decisions cursor are its fleet-state writes. Run reads can also
+# populate the status cache described in bin/fm-nm-run-lib.sh.
 # Concurrent equivalent readers share the complete observation produced while
 # they waited. Independent later calls compose a new snapshot. See "Per-task
 # observation reuse" below for current_state and endpoint freshness. Worker-observing
@@ -69,8 +71,11 @@
 #     omitted[]; --all-decisions reveals every captain hold available within the
 #     bounded snapshot.
 #   tasks[]: one row per task metadata record captured at snapshot start, sorted
-#     by id. A record removed before capture is omitted. If a captured task's
-#     generation changes while observations run, its selected metadata remains
+#     by id. A record removed before capture is omitted. A dangling metadata
+#     symlink leaves the inventory uncertain, so all three modes report the
+#     path on stderr and fail. Home summaries require regular files and
+#     reject symlinks for metadata and any status logs.
+#     If a task changes generation during observation, its captured metadata remains
 #     but mutable current-state, status, report, and endpoint evidence is discarded
 #     rather than attributed to the replacement generation.
 #     Local current_state is parsed from bin/fm-crew-state.sh <id> and preserves
@@ -82,10 +87,12 @@
 #     fm-classify-lib.sh owns the optional emission-time field, and only the
 #     age derived from it is published here. A future event time leaves that age
 #     unknown rather than clamped to zero.
-#     hints.open_decisions is the keyed open-decision set returned by
-#     fm-classify-lib.sh's authoritative status_open_decisions fold and reconciled
-#     against current_state; hints.pending_decision and hints.blocked_event are
-#     booleans derived from that set.
+#     hints.open_decisions is the keyed open-decision set of the captured log,
+#     folded once per task by snapshot_capture_open_decisions (byte for byte
+#     fm-classify-lib.sh's authoritative status_open_decisions result), shared
+#     with that task's crew-state read, and reconciled against current_state;
+#     hints.pending_decision and hints.blocked_event are booleans derived from
+#     that set.
 #     endpoint.exists is the cheap local backend endpoint-presence read,
 #     bounded by FM_SNAPSHOT_ENDPOINT_TIMEOUT (default 2 seconds); a probe
 #     that hits the bound reports exists null (unknown), never a stall.
@@ -127,6 +134,22 @@
 #     schemas; a live ledger or cached copy missing either declaration or declaring
 #     an unsupported version is unavailable even when it contains no captain holds.
 #     These schemas also accept v1 summaries from older producers.
+#     Only --secondmate-home-summary filters stale local ship and scout records.
+#     The age threshold in fm-classify-lib.sh makes a record a candidate.
+#     A recorded PR, a PR handoff in the latest done note, or an open decision
+#     or blocker keeps it visible. A named target requires a missing verdict.
+#     A probe error or timeout does not count as absence. Ships also require
+#     the status-absent verdict from fm-crew-state.sh. Metadata and status
+#     must still match the capture before omission. Every read the filter
+#     uses answers present, absent, or unknown; only a proven absent may
+#     omit, and an unknown or failed read keeps the record visible (or
+#     fails the summary when the record itself cannot be captured).
+#     Skipped IDs still satisfy the in-flight metadata check but contribute
+#     no endpoint rows. A positive integer counts.skipped_stale requires exactly
+#     one matching stale_tasks count in omitted[]. Zero or a missing legacy
+#     counter requires no such entry. Bearings discloses skips per home.
+#     With any skips, an unmatched keyed parent event is inconclusive because
+#     the summary cannot establish that the corresponding child was absent.
 #   secondmate_landed: {records[],truncated[],unreadable[],partial[]} - the
 #     compatibility landed-work roll-up derived from secondmate_current. Readable
 #     structured homes are partial, not unreadable, when an unavailable child state
@@ -315,6 +338,11 @@ without worker observations or cross-home collection.
 validated registered-home handoff. It is local-only, skips nested secondmate
 aggregation, includes generated_epoch for freshness arithmetic, and marks
 inventory contradictions or unavailable child state invalid.
+It skips stale local child task records under bin/fm-classify-lib.sh's
+FM_STALE_TASK_DAYS / fm_is_stale_task rule (endpoint dead or unknown, no
+recorded PR, at least 3 days old; never kind=secondmate or remote tasks),
+reports the skipped count in counts.skipped_stale, and discloses any non-zero
+skip in omitted[] as {"surface":"stale_tasks","count":N}.
 kind=secondmate meta records are not child inventory for unowned_current or
 terminal_in_flight; they never have backlog rows.
 Its invalidity object names the normalized failure kind and affected ids.
@@ -658,9 +686,11 @@ SNAPSHOT_CREW_STATE_LOADED=0
 SNAPSHOT_TMUX_PANES_FILE=
 SNAPSHOT_TMUX_TAIL40_DIR=
 SNAPSHOT_GIT_PRELOAD_FILE=
-crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
-  local id=$1 captured_meta=${2:-} captured_status=${3:-} raw rest state source detail sep
+crew_state_json() {  # <id> [<captured-meta>] [<captured-status>] [<captured-open-decisions>]
+  local id=$1 captured_meta=${2:-} captured_status=${3:-} captured_open=${4:-} raw rest state source detail sep
   local js_state='' js_source='' js_detail='' js_raw=''
+  local report='' cs_rc=0
+  if [ -f "$SNAPSHOT_TASK_DIR/$id.candidate" ]; then report=--report-no-runs; fi
   if [ "$SNAPSHOT_CREW_STATE_LOADED" -eq 1 ]; then
     raw=$(
       FM_ROOT_OVERRIDE="$FM_ROOT" \
@@ -668,6 +698,7 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       FM_STATE_OVERRIDE="$STATE" \
       FM_CREW_STATE_META_OVERRIDE="$captured_meta" \
       FM_CREW_STATE_STATUS_OVERRIDE="$captured_status" \
+      FM_CREW_STATE_OPEN_DECISIONS_OVERRIDE="$captured_open" \
       FM_DATA_OVERRIDE="$DATA" \
       FM_PROJECTS_OVERRIDE="$PROJECTS" \
       FM_CONFIG_OVERRIDE="$CONFIG" \
@@ -676,8 +707,8 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
       FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
       FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
-      fm_run_timed_fn "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" fm_crew_state_exec "$id" 2>/dev/null || true
-    )
+      fm_run_timed_fn "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" fm_crew_state_exec "$id" ${report:+"$report"} 2>/dev/null
+    ) || cs_rc=$?
   else
     raw=$(
       fm_run_timed "$FM_SNAPSHOT_CREW_STATE_TIMEOUT" \
@@ -686,6 +717,7 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
         FM_STATE_OVERRIDE="$STATE" \
         FM_CREW_STATE_META_OVERRIDE="$captured_meta" \
         FM_CREW_STATE_STATUS_OVERRIDE="$captured_status" \
+        FM_CREW_STATE_OPEN_DECISIONS_OVERRIDE="$captured_open" \
         FM_DATA_OVERRIDE="$DATA" \
         FM_PROJECTS_OVERRIDE="$PROJECTS" \
         FM_CONFIG_OVERRIDE="$CONFIG" \
@@ -694,8 +726,12 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
         FM_TMUX_PANES_PRELOAD_FILE="${SNAPSHOT_TMUX_PANES_FILE:-}" \
         FM_TMUX_TAIL40_PRELOAD_DIR="${SNAPSHOT_TMUX_TAIL40_DIR:-}" \
         FM_GIT_PRELOAD_FILE="${SNAPSHOT_GIT_PRELOAD_FILE:-}" \
-        "$SCRIPT_DIR/fm-crew-state.sh" "$id" 2>/dev/null || true
-    )
+        "$SCRIPT_DIR/fm-crew-state.sh" "$id" ${report:+"$report"} 2>/dev/null
+    ) || cs_rc=$?
+  fi
+  if [ -n "$report" ] && [ "$cs_rc" -eq 0 ] && [ "$raw" = status-absent ]; then
+    : > "$SNAPSHOT_TASK_DIR/$id.stale" || return 1
+    raw=''
   fi
   raw=${raw%%$'\n'*}
   sep=' · '
@@ -963,12 +999,18 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
 SNAPSHOT_TASK_DIR=
 SNAPSHOT_TASK_METAS=()
 SNAPSHOT_TASK_META_COUNT=0
+SNAPSHOT_SKIPPED_STALE_COUNT=0
+SNAPSHOT_SKIPPED_STALE_IDS=()
 
 snapshot_task_cleanup() {
   [ -z "$SNAPSHOT_TASK_DIR" ] || rm -rf -- "$SNAPSHOT_TASK_DIR"
   SNAPSHOT_TASK_DIR=
   SNAPSHOT_TASK_METAS=()
   SNAPSHOT_TASK_META_COUNT=0
+  SNAPSHOT_SKIPPED_STALE_COUNT=0
+  SNAPSHOT_SKIPPED_STALE_IDS=()
+  SNAPSHOT_TMUX_PANES_FILE=
+  SNAPSHOT_TMUX_TAIL40_DIR=
 }
 
 # Sliding window over background jobs: a new job starts the moment any running
@@ -1015,16 +1057,82 @@ snapshot_window_drain() {
   return "$SNAPSHOT_WINDOW_RC"
 }
 
+# 0 only when <path> is proven absent: its parent is a searchable directory
+# and neither the name nor a symlink by that name is present. A failed test
+# against an unsearchable parent proves nothing.
+snapshot_path_absent_proven() {  # <path>
+  local parent
+  case "$1" in
+    */*)
+      parent=${1%/*}
+      [ -n "$parent" ] || parent=/
+      ;;
+    *) parent=. ;;
+  esac
+  [ -d "$parent" ] && [ -x "$parent" ] || return 1
+  [ ! -e "$1" ] && [ ! -L "$1" ]
+}
+
+# 0 only when <path> is a regular non-symlink file read to completion, so
+# field readers over it cannot mistake a failed or partial read for an
+# absent field.
+snapshot_file_read_proven() {  # <path>
+  [ -f "$1" ] && [ -r "$1" ] && [ ! -L "$1" ] || return 1
+  cat -- "$1" >/dev/null 2>&1
+}
+
 snapshot_capture_optional() {  # <source> <destination>
   local source=$1 destination=$2
-  [ -f "$source" ] || return 0
+  if snapshot_path_absent_proven "$source"; then
+    return 0
+  fi
+  [ -f "$source" ] || return 1
   cp -p -- "$source" "$destination" && return 0
   # Teardown may remove an optional observation after the existence check.
-  if [ ! -e "$source" ]; then
+  if snapshot_path_absent_proven "$source"; then
     rm -f -- "$destination"
     return 0
   fi
   return 1
+}
+
+# Fold the captured status log's open decisions once per task per snapshot; the
+# crew-state read and composition both consume this one result. The fold uses
+# the live log's persisted cursor to read new bytes from the immutable capture.
+# See status_open_decisions_incremental for reader overrides. The live log is
+# append-only, so when its identity still matches the pre-copy identity, its
+# first captured-size bytes are the capture. Anything
+# that cannot prove that (a missing or changed file identity, a capture ending
+# mid-line, a kind mismatch, a cursor past the capture, or any read failure)
+# re-folds the capture itself. No capture means no fold file, and consumers fold
+# as before.
+snapshot_capture_open_decisions() {  # <status-log> <status-capture> <kind> <destination> [<pre-copy-ident>]
+  local log=$1 capture=$2 kind=$3 destination=$4 pre_ident=${5:-} size='' log_kind='' want_kind='' last_byte=''
+  [ -f "$capture" ] || return 0
+  if [ -n "$pre_ident" ] && [ -f "$log" ] && [ -r "$log" ] && [ ! -L "$log" ]; then
+    _fm_status_kind_into log_kind "$log"
+    _fm_status_kind_into want_kind "$log" "$kind"
+    if [ "$log_kind" = "$want_kind" ]; then
+      if [ -n "${FM_STATUS_SIZE_READER:-}" ]; then
+        size=$(_fm_status_file_size "$capture") || size=''
+      elif _fm_status_stat_fields "$capture"; then
+        size=$_FM_STAT_SIZE
+      fi
+      case "$size" in
+        ''|*[!0-9]*) size='' ;;
+        0) ;;
+        *)
+          { last_byte=$(LC_ALL=C tail -c 1 -- "$capture" 2>/dev/null && printf x); } 2>/dev/null
+          [ "$last_byte" = $'\nx' ] || size=''
+          ;;
+      esac
+      if [ -n "$size" ] \
+         && status_open_decisions_incremental "$log" "$size" '' strict "$capture" "$pre_ident" > "$destination" 2>/dev/null; then
+        return 0
+      fi
+    fi
+  fi
+  status_open_decisions "$capture" "$kind" > "$destination"
 }
 
 snapshot_mark_optional_present() {  # <source> <destination>
@@ -1036,7 +1144,11 @@ snapshot_mark_optional_present() {  # <source> <destination>
 snapshot_task_generation_is_current() {  # <captured-meta> <id>
   local captured_meta=$1 id=$2 current_meta captured_gen current_gen captured_contents current_contents
   current_meta="$STATE/$id.meta"
-  [ -f "$current_meta" ] || return 1
+  if [ -L "$current_meta" ] && { [ "$OUTPUT_MODE" = secondmate-home-summary ] || [ ! -e "$current_meta" ]; }; then
+    return 1
+  fi
+  [ -f "$current_meta" ] && [ -r "$current_meta" ] && cat -- "$current_meta" >/dev/null 2>&1 || return 1
+  snapshot_file_read_proven "$captured_meta" || return 1
   fm_meta_get_into captured_gen "$captured_meta" spawn_gen
   if [ -n "$captured_gen" ]; then
     fm_meta_get_into current_gen "$current_meta" spawn_gen
@@ -1070,7 +1182,10 @@ snapshot_endpoint_probe() {  # <backend> <target> <id> <kind>
 # Per-task observation reuse. A task's current-state read and endpoint probe
 # are the expensive part of a pass, and every caller in a home - the heartbeat
 # ledger, the home-summary refresh, secondmate reconcile, fleet view, bearings -
-# used to repeat them for every task on every call. A completed local
+# used to repeat them for every task on every call. Home summaries bypass
+# observation lookup for tasks marked .stale or .candidate because cached
+# rows cannot establish the omission conditions described in the header.
+# A completed local
 # observation is kept in the home-private state/.fleet-observation-cache/<id>.obs,
 # keyed by code root, task id, captured metadata and status log, busy generation
 # and record, turn-ended marker, the recorded turn starts the Codex classifier
@@ -1386,25 +1501,33 @@ snapshot_reuse_prune() {
     id=${entry##*/}
     case "$id" in
       .obs.*) [ ! "$entry" -ot "$SNAPSHOT_TASK_DIR" ] || rm -f -- "$entry" ;;
-      *) [ ! -f "$entry" ] || [ -e "$STATE/${id%.obs}.meta" ] || snapshot_reuse_publish "${id%.obs}" ;;
+      *) [ ! -f "$entry" ] || [ -L "$STATE/${id%.obs}.meta" ] || [ -e "$STATE/${id%.obs}.meta" ] || snapshot_reuse_publish "${id%.obs}" ;;
     esac
   done
 }
 
 prefetch_task_observations() {  # <meta> <id>
-  local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
-  local status_capture report_path report_capture
-  local kind backend target endpoint_exists=null agent_alive=not_checked generation_current=1
+  local meta=$1 id=$2 remote_host='' current_file endpoint_file current_pid='' current_rc=0
+  local status_log status_capture status_ident='' open_capture report_path report_capture
+  local kind='' backend='' target='' endpoint_exists=null agent_alive=not_checked generation_current=1
   local reuse_key='' reuse_verdict=miss reuse_observed='' observe_epoch='' observe_iso=''
   fm_meta_get_into remote_host "$meta" remote_host
+  fm_meta_get_into kind "$meta" kind
+  [ -n "$kind" ] || kind=ship
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
   endpoint_file="$SNAPSHOT_TASK_DIR/$id.endpoint"
+  status_log="$STATE/$id.status"
   status_capture="$SNAPSHOT_TASK_DIR/$id.status"
+  open_capture="$SNAPSHOT_TASK_DIR/$id.open-decisions"
   report_path="$DATA/$id/report.md"
   report_capture="$SNAPSHOT_TASK_DIR/$id.report"
 
   snapshot_task_generation_is_current "$meta" "$id" || generation_current=0
   if [ "$generation_current" = 1 ] && [ -z "${SNAPSHOT_REUSE_FORCE_LIVE:-}" ]; then
+    if [ -f "$SNAPSHOT_TASK_DIR/$id.status-ident" ]; then
+      IFS= read -r status_ident < "$SNAPSHOT_TASK_DIR/$id.status-ident" || status_ident=''
+    fi
+    snapshot_capture_open_decisions "$status_log" "$status_capture" "$kind" "$open_capture" "$status_ident" || current_rc=1
     snapshot_mark_optional_present "$report_path" "$report_capture" || current_rc=1
   fi
 
@@ -1413,7 +1536,9 @@ prefetch_task_observations() {  # <meta> <id>
       > "$current_file" || current_rc=1
     agent_alive=unknown
   elif [ "$generation_current" = 1 ]; then
-    if [ "$FM_SNAPSHOT_REUSE_SECS" -gt 0 ]; then
+    if [ "$FM_SNAPSHOT_REUSE_SECS" -gt 0 ] \
+      && [ ! -f "$SNAPSHOT_TASK_DIR/$id.stale" ] \
+      && [ ! -f "$SNAPSHOT_TASK_DIR/$id.candidate" ]; then
       reuse_key=$(snapshot_observation_key "$meta" "$id" "$status_capture") || reuse_key=
       [ -z "$reuse_key" ] || [ -n "${SNAPSHOT_REUSE_FORCE_LIVE:-}" ] \
         || ! snapshot_observation_batch_fresh "$meta" "$id" \
@@ -1425,17 +1550,22 @@ prefetch_task_observations() {  # <meta> <id>
   elif [ -n "$remote_host" ]; then
     :
   elif [ "$generation_current" = 1 ]; then
-    if [ -n "$reuse_key" ]; then
-      observe_epoch=$SNAPSHOT_REUSE_CLOCK
-      observe_iso=$SNAPSHOT_NOW
+    if [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ]; then
+      printf '{"state":"unknown","source":"none","detail":"no live endpoint","raw":""}\n' > "$current_file" || current_rc=1
+    else
+      if [ -n "$reuse_key" ]; then
+        observe_epoch=$SNAPSHOT_REUSE_CLOCK
+        observe_iso=$SNAPSHOT_NOW
+      fi
+      crew_state_json "$id" "$meta" "$status_capture" "$open_capture" > "$current_file" &
+      current_pid=$!
     fi
-    crew_state_json "$id" "$meta" "$status_capture" > "$current_file" &
-    current_pid=$!
-    fm_meta_get_into kind "$meta" kind
     fm_backend_of_meta_into backend "$meta"
     fm_backend_target_of_meta_into target "$meta" "$backend"
     if [ -n "$target" ]; then
-      if [ "$backend" = tmux ] && [ "$kind" != secondmate ] && [ -n "$SNAPSHOT_TMUX_PANES_FILE" ]; then
+      if [ -f "$SNAPSHOT_TASK_DIR/$id.candidate" ] || [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ]; then
+        endpoint_exists=false
+      elif [ "$backend" = tmux ] && [ "$kind" != secondmate ] && [ -n "$SNAPSHOT_TMUX_PANES_FILE" ]; then
         local _pre_rc=0
         fm_tmux_preload_target_exists "$target" "$SNAPSHOT_TMUX_PANES_FILE" || _pre_rc=$?
         if [ "$_pre_rc" -eq 0 ]; then
@@ -1479,7 +1609,7 @@ EOF_PROBE
   # All mutable observations must belong to the metadata generation captured in
   # the manifest. If teardown/relaunch raced any read, discard the whole sample.
   if ! snapshot_task_generation_is_current "$meta" "$id"; then
-    rm -f -- "$status_capture" "$report_capture"
+    rm -f -- "$status_capture" "$open_capture" "$report_capture"
     printf '{"state":"unknown","source":"none","detail":"task generation changed during snapshot","raw":""}\n' \
       > "$current_file" || current_rc=1
     endpoint_exists=null
@@ -1567,10 +1697,13 @@ snapshot_preload_nm_batch() {
 
 SNAPSHOT_PRE_TMUX_PANES_FILE=
 SNAPSHOT_PRE_TMUX_TAIL40_DIR=
+SNAPSHOT_TMUX_SERVER_PID=
+SNAPSHOT_ORCA_TERMINALS_FILE=
 snapshot_preload_tmux_panes() {
   local idx=0 meta remote backend need_tmux=0 out_file="$SNAPSHOT_TASK_DIR/tmux-panes.list"
   SNAPSHOT_TMUX_PANES_FILE=
   SNAPSHOT_TMUX_TAIL40_DIR=
+  SNAPSHOT_TMUX_SERVER_PID=
   if [ -n "$SNAPSHOT_PRE_TMUX_PANES_FILE" ] && [ -f "$SNAPSHOT_PRE_TMUX_PANES_FILE" ]; then
     SNAPSHOT_TMUX_PANES_FILE=$SNAPSHOT_PRE_TMUX_PANES_FILE
     [ -z "$SNAPSHOT_PRE_TMUX_TAIL40_DIR" ] || [ ! -d "$SNAPSHOT_PRE_TMUX_TAIL40_DIR" ] || SNAPSHOT_TMUX_TAIL40_DIR=$SNAPSHOT_PRE_TMUX_TAIL40_DIR
@@ -1589,17 +1722,60 @@ snapshot_preload_tmux_panes() {
     idx=$((idx + 1))
   done
   [ "$need_tmux" -eq 1 ] || return 0
-  if fm_run_timed_cmd "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
-    tmux list-panes -a -F $'#{session_name}\x1f#{window_id}\x1f#{window_index}\x1f#{pane_id}\x1f#{pane_index}\x1f#{window_name}' \
-    > "$out_file" 2>/dev/null; then
-    local first_line=''
-    IFS= read -r first_line < "$out_file" || true
-    case "$first_line" in
-      *$'\x1f'*$'\x1f'*$'\x1f'*$'\x1f'*$'\x1f'*) SNAPSHOT_TMUX_PANES_FILE=$out_file ;;
-      *) rm -f -- "$out_file" ;;
-    esac
-  else
-    rm -f -- "$out_file"
+  local raw_file="$SNAPSHOT_TASK_DIR/tmux-panes.raw" list_rc=0
+  local session window_id window_index pane_id pane_index window_name server_pid
+  local pid_seen='' pid_mixed=0 rows=0 last_byte
+  # tmux sanitizes the \x1f separator to "_" outside a UTF-8 locale, so the
+  # inventory read pins a UTF-8 C locale for tmux itself even when the
+  # caller runs under LC_ALL=C; messages stay in the C locale either way.
+  fm_run_timed_cmd "$FM_SNAPSHOT_ENDPOINT_TIMEOUT" \
+    env LC_ALL=C.UTF-8 tmux list-panes -a -F $'#{session_name}\x1f#{window_id}\x1f#{window_index}\x1f#{pane_id}\x1f#{pane_index}\x1f#{window_name}\x1f#{pid}' \
+    > "$raw_file" 2>"$raw_file.err" || list_rc=$?
+  if [ "$list_rc" -eq 0 ]; then
+    [ ! -s "$raw_file.err" ] || return 0
+    if [ -s "$raw_file" ]; then
+      last_byte=$(tail -c 1 -- "$raw_file" 2>/dev/null) || return 0
+      [ -z "$last_byte" ] || return 0
+    fi
+    : > "$out_file" || return 0
+    while IFS=$'\x1f' read -r session window_id window_index pane_id pane_index window_name server_pid; do
+      if ! _fm_tmux_preload_row_valid "$session" "$window_id" "$window_index" "$pane_id" "$pane_index" "$window_name"; then
+        rm -f -- "$out_file"
+        return 0
+      fi
+      case "$server_pid" in
+        '') ;;
+        0*|*[!0-9]*) pid_mixed=1 ;;
+        *)
+          if [ -z "$pid_seen" ]; then
+            pid_seen=$server_pid
+          elif [ "$pid_seen" != "$server_pid" ]; then
+            pid_mixed=1
+          fi
+          ;;
+      esac
+      printf '%s\037%s\037%s\037%s\037%s\037%s\n' \
+        "$session" "$window_id" "$window_index" "$pane_id" "$pane_index" "$window_name" >> "$out_file" || {
+        rm -f -- "$out_file"
+        return 0
+      }
+      rows=$((rows + 1))
+    done < "$raw_file" || {
+      rm -f -- "$out_file"
+      return 0
+    }
+    [ "$rows" -gt 0 ] || {
+      rm -f -- "$out_file"
+      return 0
+    }
+    SNAPSHOT_TMUX_PANES_FILE=$out_file
+    if [ "$OUTPUT_MODE" = secondmate-home-summary ] && [ "$pid_mixed" -eq 0 ] && [ -n "$pid_seen" ]; then
+      SNAPSHOT_TMUX_SERVER_PID=$pid_seen
+    fi
+  elif [ "$list_rc" -eq 1 ] && [ "$OUTPUT_MODE" = secondmate-home-summary ] &&
+      [ ! -s "$raw_file" ] && fm_backend_source tmux &&
+      fm_backend_tmux_server_absent "$(<"$raw_file.err")"; then
+    : > "$out_file" && SNAPSHOT_TMUX_PANES_FILE=$out_file
   fi
 }
 
@@ -1675,31 +1851,389 @@ snapshot_load_crew_state_lib() {
   fi
 }
 
+snapshot_capture_meta_file() {  # <src-meta> <dest-meta> -> 0 ok, 2 unlinked, 1 error
+  local meta=$1 captured_meta=$2
+  if [ -L "$meta" ] && { [ "$OUTPUT_MODE" = secondmate-home-summary ] || [ ! -e "$meta" ]; }; then
+    printf 'fm-fleet-snapshot: invalid symlinked metadata record: %s\n' "$meta" >&2
+    rm -f -- "$captured_meta" "$captured_meta.copy-error"
+    return 1
+  fi
+  if ! cp -p -- "$meta" "$captured_meta" 2>"$captured_meta.copy-error"; then
+    # Teardown may unlink a task after the glob selected it but before cp opens
+    # it. That task is no longer in the inventory; a dangling symlink or other
+    # copy failure remains fatal rather than silently producing a partial snapshot.
+    if snapshot_path_absent_proven "$meta"; then
+      rm -f -- "$captured_meta" "$captured_meta.copy-error"
+      return 2
+    fi
+    if [ -L "$meta" ]; then
+      printf 'fm-fleet-snapshot: invalid symlinked metadata record: %s\n' "$meta" >&2
+    fi
+    cat "$captured_meta.copy-error" >&2
+    rm -f -- "$captured_meta" "$captured_meta.copy-error"
+    return 1
+  fi
+  if [ "$OUTPUT_MODE" = secondmate-home-summary ] && [ -L "$meta" ]; then
+    printf 'fm-fleet-snapshot: invalid symlinked metadata record: %s\n' "$meta" >&2
+    rm -f -- "$captured_meta" "$captured_meta.copy-error"
+    return 1
+  fi
+  rm -f -- "$captured_meta.copy-error"
+  return 0
+}
+
+# Pure-Bash fallback for stale-prescreen when python3 or fm-cpu-helper.py is
+# unavailable. Uses bin/fm-classify-lib.sh's FM_STALE_TASK_DAYS /
+# fm_is_stale_task / fm_task_age_from_epoch single owner.
+snapshot_prescreen_stale_bash() {  # <out-tsv>
+  local out_file=$1 meta id kind remote gen epoch mtime age pr backend target
+  : > "$out_file" || return 1
+  for meta in "$SNAPSHOT_TASK_DIR"/*.meta; do
+    [ -L "$meta" ] || [ -e "$meta" ] || continue
+    snapshot_meta_id_into id "$meta"
+    snapshot_file_read_proven "$meta" || return 1
+    fm_meta_get_into kind "$meta" kind
+    [ -n "$kind" ] || kind=ship
+    fm_meta_get_into remote "$meta" remote_host
+    if [ "$kind" = secondmate ] || [ -n "$remote" ]; then
+      printf 'keep\037%s\037\037\n' "$id" >> "$out_file"
+      continue
+    fi
+    fm_meta_get_into gen "$meta" spawn_gen
+    epoch=${gen#s}
+    epoch=${epoch%%.*}
+    case "$epoch" in ''|*[!0-9]*) epoch='' ;; esac
+    if [ -z "$epoch" ]; then
+      mtime=$(file_mtime_epoch "$meta")
+      case "$mtime" in ''|*[!0-9]*) epoch='' ;; *) epoch=$mtime ;; esac
+    fi
+    fm_task_age_from_epoch "$SNAPSHOT_EPOCH" "$epoch" age
+    if ! fm_is_stale_task unknown - "$age"; then
+      printf 'keep\037%s\037\037\n' "$id" >> "$out_file"
+      continue
+    fi
+    fm_meta_get_into pr "$meta" pr
+    [ ! -L "$SNAPSHOT_TASK_DIR/$id.status" ] && { [ ! -e "$SNAPSHOT_TASK_DIR/$id.status" ] || [ -f "$SNAPSHOT_TASK_DIR/$id.status" ]; } || return 1
+    [ -n "$pr" ] || status_latest_done_pr_into pr "$SNAPSHOT_TASK_DIR/$id.status" || return 1
+    if [ -n "$pr" ]; then
+      printf 'keep\037%s\037\037\n' "$id" >> "$out_file"
+      continue
+    fi
+    fm_backend_of_meta_into backend "$meta"
+    fm_backend_target_of_meta_into target "$meta" "$backend"
+    if [ "$backend" = tmux ] && [ -z "$target" ]; then
+      fm_meta_get_into target "$meta" tmux_window_id
+    fi
+    if [[ "$backend$target" == *[[:cntrl:]]* ]] || { [ "$backend" = orca ] && [[ "$target" == *[[:space:]]* ]]; }; then
+      printf 'keep\037%s\037\037\n' "$id" >> "$out_file"
+    elif [ -z "$target" ]; then
+      printf 'stale_unknown\037%s\037%s\037\n' "$id" "$backend" >> "$out_file"
+    else
+      printf 'probe\037%s\037%s\037%s\n' "$id" "$backend" "$target" >> "$out_file"
+    fi
+  done
+}
+
+# 0 only when both identities are well-formed members of one identity
+# family, so string inequality can prove the recorded process was replaced.
+# A placeholder or cross-family value compares as different from everything
+# and so proves nothing.
+snapshot_tmux_identities_comparable() {  # <recorded> <current>
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  case " $1 " in *' ? '*) return 1 ;; esac
+  case " $2 " in *' ? '*) return 1 ;; esac
+  case "$1" in
+    proc-starttime=*|linux-starttime=*)
+      [ "${1%%=*}" = "${2%%=*}" ] || return 1
+      case "$1" in *' cmdline-hex='*) ;; *) return 1 ;; esac
+      case "$2" in *' cmdline-hex='*) ;; *) return 1 ;; esac
+      ;;
+    *)
+      case "$2" in proc-starttime=*|linux-starttime=*) return 1 ;; esac
+      ;;
+  esac
+  return 0
+}
+
+# Verify a recorded tmux server process is not still alive (either on an
+# unlinked socket or behind a different server now answering on the socket)
+# using read-only process inspection (no signals, no timeout wrappers).
+# Returns 0 only on affirmative evidence that no conflicting live server
+# identity remains (either the answering server has the same PID, a live procfs
+# or ps enumeration that observes $$ omits spid, or spid is alive with a
+# readable non-matching identity). Returns 1 on any incomplete, malformed,
+# unreadable, indeterminate, or matching-live identity.
+snapshot_tmux_recorded_server_gone() {  # <meta> <task-id> [live-server-pid]
+  local meta=$1 id=$2 live_pid=${3:-} spid='' sident='' cur_ident='' proc_root
+  local ps_out='' ps_err='' ps_rc=0 saw_self=0 saw_spid=0 p_tok ps_err_file cur_norm='' _tok_known=0
+  snapshot_file_read_proven "$meta" || return 1
+  fm_meta_get_into spid "$meta" tmux_server_pid
+  fm_meta_get_into sident "$meta" tmux_server_identity
+  if [ -z "$spid" ] && [ -z "$sident" ]; then
+    return 0
+  fi
+  if [ -z "$spid" ] || [ -z "$sident" ]; then
+    return 1
+  fi
+  case "$spid" in
+    ''|0*|*[!0-9]*) return 1 ;;
+  esac
+  if [ -n "$live_pid" ] && [ "$live_pid" = "$spid" ]; then
+    return 0
+  fi
+  declare -F fm_pid_identity >/dev/null 2>&1 || return 1
+  proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
+  if [ -d "$proc_root/$spid" ]; then
+    cur_ident=$(fm_pid_identity "$spid" 2>/dev/null) || return 1
+    [ -n "$cur_ident" ] || return 1
+    cur_norm=$(printf '%s' "$cur_ident" | tr '\t\n' '  ')
+    snapshot_tmux_identities_comparable "$sident" "$cur_norm" || return 1
+    [ "$cur_norm" != "$sident" ] || return 1
+    return 0
+  elif [ -r "$proc_root/$$/stat" ] && snapshot_path_absent_proven "$proc_root/$spid"; then
+    return 0
+  fi
+  command -v ps >/dev/null 2>&1 || return 1
+  ps_err_file="$SNAPSHOT_TASK_DIR/$id.ps.err"
+  ps_out=$(LC_ALL=C ps -p "$$,$spid" -o pid= 2>"$ps_err_file") || ps_rc=$?
+  ps_err=$(cat "$ps_err_file" 2>/dev/null || printf 'unreadable')
+  rm -f -- "$ps_err_file"
+  [ "$ps_rc" -eq 0 ] && [ -z "$ps_err" ] || return 1
+  while IFS= read -r p_tok || [ -n "$p_tok" ]; do
+    p_tok=${p_tok#"${p_tok%%[![:space:]]*}"}
+    p_tok=${p_tok%"${p_tok##*[![:space:]]}"}
+    [ -n "$p_tok" ] || continue
+    case "$p_tok" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    _tok_known=0
+    if [ "$p_tok" = "$$" ]; then saw_self=1; _tok_known=1; fi
+    if [ "$p_tok" = "$spid" ]; then saw_spid=1; _tok_known=1; fi
+    [ "$_tok_known" -eq 1 ] || return 1
+  done <<EOF_PS
+$ps_out
+EOF_PS
+  [ "$saw_self" -eq 1 ] || return 1
+  if [ "$saw_spid" -eq 1 ]; then
+    cur_ident=$(fm_pid_identity "$spid" 2>/dev/null) || return 1
+    [ -n "$cur_ident" ] || return 1
+    cur_norm=$(printf '%s' "$cur_ident" | tr '\t\n' '  ')
+    snapshot_tmux_identities_comparable "$sident" "$cur_norm" || return 1
+    [ "$cur_norm" != "$sident" ] || return 1
+  fi
+  return 0
+}
+
+# One fresh Orca inventory per pass. The reader runs detached into this
+# pass's private files and the caller waits at most
+# FM_SNAPSHOT_ENDPOINT_TIMEOUT for its completion marker; a slower reader
+# is left running untouched and the inventory stays unknown, so no process
+# is ever signalled to bound this read.
+snapshot_preload_orca_terminals() {  # <prescreen-tsv>
+  local prescreen_file=$1 bucket id backend target need_orca=0 out_file="$SNAPSHOT_TASK_DIR/orca-terminals.list"
+  local rc_file="$SNAPSHOT_TASK_DIR/orca-terminals.rc" waited=0 max_wait
+  SNAPSHOT_ORCA_TERMINALS_FILE=
+  while IFS=$'\x1f' read -r bucket id backend target; do
+    if [ "$bucket" = probe ] && [ "$backend" = orca ]; then
+      need_orca=1
+      break
+    fi
+  done < "$prescreen_file" || return 0
+  [ "$need_orca" -eq 1 ] || return 0
+  fm_backend_source orca || return 0
+  rm -f -- "$out_file" "$rc_file" "$rc_file.tmp"
+  (
+    fm_orca_terminal_ids_fresh > "$out_file" 2>/dev/null
+    printf '%s\n' "$?" > "$rc_file.tmp" 2>/dev/null
+    mv -f -- "$rc_file.tmp" "$rc_file" 2>/dev/null || true
+  ) </dev/null >/dev/null 2>&1 &
+  max_wait=$((FM_SNAPSHOT_ENDPOINT_TIMEOUT * 20))
+  while [ ! -f "$rc_file" ] && [ "$waited" -lt "$max_wait" ]; do
+    sleep 0.05
+    waited=$((waited + 1))
+  done
+  if [ -f "$rc_file" ] && [ "$(<"$rc_file")" = 0 ]; then
+    SNAPSHOT_ORCA_TERMINALS_FILE=$out_file
+  else
+    rm -f -- "$out_file"
+  fi
+}
+
+snapshot_check_stale_task() {
+  local bucket=$1 id=$2 backend=$3 target=$4 kind='' decisions='' meta="$SNAPSHOT_TASK_DIR/$2.meta" rc=0 sock='' wid='' canon_sock='' addr_sock=''
+  snapshot_file_read_proven "$meta" || return 0
+  if [ "$backend" = tmux ]; then
+    fm_meta_get_into sock "$meta" tmux_socket
+    if [ -n "$sock" ]; then
+      fm_backend_source tmux || return 0
+      canon_sock=$(fm_backend_tmux_canonical_socket "$sock" 2>/dev/null) || return 0
+      addr_sock=$(fm_backend_tmux_addressed_socket 2>/dev/null) || return 0
+      [ -n "$canon_sock" ] && [ -n "$addr_sock" ] && [ "$canon_sock" = "$addr_sock" ] || return 0
+    fi
+    fm_meta_get_into wid "$meta" tmux_window_id
+    if [ -n "$wid" ]; then
+      case "$wid" in
+        @[0-9]*)
+          case "${wid#@}" in *[!0-9]*) return 0 ;; esac
+          ;;
+        *) return 0 ;;
+      esac
+    fi
+    snapshot_tmux_recorded_server_gone "$meta" "$id" "$SNAPSHOT_TMUX_SERVER_PID" || return 0
+  fi
+  if [ "$bucket" = probe ]; then
+    case "$backend" in
+      tmux)
+        [ -n "$SNAPSHOT_TMUX_PANES_FILE" ] || return 0
+        rc=0
+        fm_tmux_preload_target_exists "$target" "$SNAPSHOT_TMUX_PANES_FILE" || rc=$?
+        [ "$rc" -eq 1 ] || return 0
+        if [ -n "$wid" ] && [ "$wid" != "$target" ]; then
+          rc=0
+          fm_tmux_preload_target_exists "$wid" "$SNAPSHOT_TMUX_PANES_FILE" || rc=$?
+          [ "$rc" -eq 1 ] || return 0
+        fi
+        ;;
+      orca)
+        [ -n "$SNAPSHOT_ORCA_TERMINALS_FILE" ] && [ -f "$SNAPSHOT_ORCA_TERMINALS_FILE" ] \
+          && [ ! -L "$SNAPSHOT_ORCA_TERMINALS_FILE" ] && [ -r "$SNAPSHOT_ORCA_TERMINALS_FILE" ] || return 0
+        rc=0
+        grep -Fqx -- "$target" "$SNAPSHOT_ORCA_TERMINALS_FILE" >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 1 ] || return 0
+        ;;
+      *)
+        return 0
+        ;;
+    esac
+  fi
+  fm_meta_get_into kind "$meta" kind
+  status_open_decisions_into decisions "$SNAPSHOT_TASK_DIR/$id.status" "${kind:-ship}" || return 1
+  [ -z "$decisions" ] || return 0
+  case "${kind:-ship}" in
+    ship) : > "$SNAPSHOT_TASK_DIR/$id.candidate" ;;
+    scout) : > "$SNAPSHOT_TASK_DIR/$id.stale" ;;
+  esac
+}
+
+snapshot_prescreen_stale_metas() {
+  local prescreen_file="$SNAPSHOT_TASK_DIR/stale-prescreen.tsv"
+  local bucket id backend target
+  if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; then
+    python3 "$SCRIPT_DIR/fm-cpu-helper.py" stale-prescreen \
+      "$SNAPSHOT_TASK_DIR" "$SNAPSHOT_EPOCH" "$FM_STALE_TASK_DAYS" "$prescreen_file" || return 1
+  else
+    snapshot_prescreen_stale_bash "$prescreen_file" || return 1
+  fi
+  snapshot_preload_orca_terminals "$prescreen_file"
+
+  snapshot_window_reset
+  while IFS=$'\x1f' read -r bucket id backend target; do
+    case "$bucket" in probe|stale_unknown) ;; *) continue ;; esac
+    snapshot_window_reap "$SNAPSHOT_READ_CONCURRENCY"
+    snapshot_check_stale_task "$bucket" "$id" "$backend" "$target" </dev/null &
+    snapshot_window_add "$!"
+  done < "$prescreen_file" || return 1
+  snapshot_window_drain
+}
+
+snapshot_filter_stale_metas() {
+  local meta id status_file captured meta_same status_same kind status_ident
+  local -a retained=()
+  for meta in ${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"}; do
+    snapshot_meta_id_into id "$meta"
+    if [ -f "$SNAPSHOT_TASK_DIR/$id.stale" ]; then
+      meta_same=0
+      if [ ! -L "$STATE/$id.meta" ] && cmp -s "$meta" "$STATE/$id.meta"; then
+        meta_same=1
+      fi
+      status_file="$STATE/$id.status"
+      captured="$SNAPSHOT_TASK_DIR/$id.status"
+      [ ! -L "$status_file" ] && { [ ! -e "$status_file" ] || [ -f "$status_file" ]; } || return 1
+      status_same=0
+      if { snapshot_path_absent_proven "$status_file" && snapshot_path_absent_proven "$captured"; } || cmp -s "$status_file" "$captured"; then
+        status_same=1
+      fi
+      if [ "$meta_same" -eq 1 ] && [ "$status_same" -eq 1 ]; then
+        SNAPSHOT_SKIPPED_STALE_IDS[SNAPSHOT_SKIPPED_STALE_COUNT]=$id
+        SNAPSHOT_SKIPPED_STALE_COUNT=$((SNAPSHOT_SKIPPED_STALE_COUNT + 1))
+        continue
+      fi
+      # The open-decisions fold and its pre-copy identity derive from the
+      # captured status log, so discarding or replacing that capture must
+      # discard or re-fold them too: a surviving fold of the pre-race log
+      # would silently drop a status line appended during observation.
+      if ! snapshot_task_generation_is_current "$meta" "$id"; then
+        rm -f -- "$captured" "$SNAPSHOT_TASK_DIR/$id.open-decisions" "$SNAPSHOT_TASK_DIR/$id.status-ident" || return 1
+      elif [ "$status_same" -eq 0 ]; then
+        status_ident=''
+        if [ -f "$status_file" ] && [ ! -L "$status_file" ]; then
+          _fm_open_decisions_file_ident_into status_ident "$status_file" || status_ident=''
+        fi
+        rm -f -- "$captured" "$SNAPSHOT_TASK_DIR/$id.open-decisions" "$SNAPSHOT_TASK_DIR/$id.status-ident" || return 1
+        snapshot_capture_optional "$status_file" "$captured" || return 1
+        if ! snapshot_task_generation_is_current "$meta" "$id"; then
+          rm -f -- "$captured" || return 1
+        elif [ -f "$captured" ]; then
+          fm_meta_get_into kind "$meta" kind
+          snapshot_capture_open_decisions "$status_file" "$captured" "${kind:-ship}" \
+            "$SNAPSHOT_TASK_DIR/$id.open-decisions" "$status_ident" || return 1
+        fi
+      fi
+    fi
+    retained+=("$meta")
+  done
+  SNAPSHOT_TASK_METAS=(${retained[@]+"${retained[@]}"})
+  SNAPSHOT_TASK_META_COUNT=${#retained[@]}
+}
+
 snapshot_capture_tasks() {
-  local meta captured_meta id
+  local meta captured_meta id cap_rc=0 status_file status_ident=''
   snapshot_task_cleanup
   SNAPSHOT_TASK_DIR=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-fleet-tasks.XXXXXX") || return 1
+  if snapshot_path_absent_proven "$STATE"; then
+    return 0
+  fi
+  if [ ! -d "$STATE" ] || [ ! -r "$STATE" ] || [ ! -x "$STATE" ]; then
+    printf 'fm-fleet-snapshot: state directory is not listable: %s\n' "$STATE" >&2
+    snapshot_task_cleanup
+    return 1
+  fi
   # Keep the metadata generation that selected each task beside its observations.
   # Publishers replace metadata atomically, so copying before workers start gives
   # composition one coherent task manifest even if publication or teardown races it.
   for meta in "$STATE"/*.meta; do
-    [ -e "$meta" ] || continue
-    snapshot_meta_id_into id "$meta"
-    captured_meta="$SNAPSHOT_TASK_DIR/$id.meta"
-    if ! cp -- "$meta" "$captured_meta" 2>"$captured_meta.copy-error"; then
-      # Teardown may unlink a task after the glob selected it but before cp opens
-      # it. That task is no longer in the inventory; other copy failures remain
-      # fatal rather than silently producing a partial snapshot.
-      if [ ! -e "$meta" ]; then
-        rm -f -- "$captured_meta" "$captured_meta.copy-error"
-        continue
-      fi
-      cat "$captured_meta.copy-error" >&2
+    [ -L "$meta" ] || [ -e "$meta" ] || continue
+    if [ "$OUTPUT_MODE" = secondmate-home-summary ] && { [ -L "$meta" ] || [ ! -f "$meta" ]; }; then
+      printf 'fm-fleet-snapshot: invalid metadata record: %s\n' "$meta" >&2
       snapshot_task_cleanup
       return 1
     fi
-    rm -f -- "$captured_meta.copy-error"
-    snapshot_capture_optional "$STATE/$id.status" "$SNAPSHOT_TASK_DIR/$id.status" || return 1
+    snapshot_meta_id_into id "$meta"
+    captured_meta="$SNAPSHOT_TASK_DIR/$id.meta"
+    cap_rc=0
+    snapshot_capture_meta_file "$meta" "$captured_meta" || cap_rc=$?
+    if [ "$cap_rc" -eq 2 ]; then
+      continue
+    elif [ "$cap_rc" -ne 0 ]; then
+      snapshot_task_cleanup
+      return 1
+    fi
+    status_file="$STATE/$id.status"
+    if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
+      if [ -L "$status_file" ] || { [ -e "$status_file" ] && [ ! -f "$status_file" ]; }; then
+        snapshot_task_cleanup
+        return 1
+      fi
+    fi
+    status_ident=''
+    if [ -f "$STATE/$id.status" ] && [ ! -L "$STATE/$id.status" ]; then
+      _fm_open_decisions_file_ident_into status_ident "$STATE/$id.status" || status_ident=''
+      [ -z "$status_ident" ] || printf '%s\n' "$status_ident" > "$SNAPSHOT_TASK_DIR/$id.status-ident" || return 1
+    fi
+    if ! snapshot_capture_optional "$status_file" "$SNAPSHOT_TASK_DIR/$id.status"; then
+      snapshot_task_cleanup
+      return 1
+    fi
     SNAPSHOT_TASK_METAS[SNAPSHOT_TASK_META_COUNT]=$captured_meta
     SNAPSHOT_TASK_META_COUNT=$((SNAPSHOT_TASK_META_COUNT + 1))
   done
@@ -1711,9 +2245,13 @@ snapshot_capture_tasks() {
 # fm-timeout-lib.sh.
 prefetch_task_current_states() {
   local meta id index=0 rc=0
-  snapshot_preload_nm_batch
   snapshot_preload_tmux_panes
+  snapshot_preload_nm_batch
   snapshot_preload_git_batch
+  if [ "$OUTPUT_MODE" = secondmate-home-summary ] && ! snapshot_prescreen_stale_metas; then
+    snapshot_task_cleanup
+    return 1
+  fi
   snapshot_load_crew_state_lib
   snapshot_window_reset
   while [ "$index" -lt "$SNAPSHOT_TASK_META_COUNT" ]; do
@@ -1725,6 +2263,9 @@ prefetch_task_current_states() {
     index=$((index + 1))
   done
   snapshot_window_drain || rc=1
+  if [ "$rc" -eq 0 ] && [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
+    snapshot_filter_stale_metas || rc=1
+  fi
   if [ "$rc" -ne 0 ]; then
     snapshot_task_cleanup
     return 1
@@ -1740,7 +2281,7 @@ task_row_json() {  # <captured-meta>
   local branch remote_host remote_root current_file endpoint_file observation_line
   local pr pr_source event_json current_json endpoint_exists agent_alive
   local current_state current_source report_present=false pr_from_status pr_head
-  local open_decisions_tsv meta_present=false report_file_present=false worktree_present=false home_present=false
+  local open_decisions_tsv='' meta_present=false report_file_present=false worktree_present=false home_present=false
   local observed_at freshness
 
   snapshot_meta_id_into id "$meta"
@@ -1799,9 +2340,9 @@ task_row_json() {  # <captured-meta>
       ;;
   esac
 
-  # Durable keyed open-decision set: fold the WHOLE status stream
-  # (fm-classify-lib.sh's status_open_decisions) so a later unrelated event can
-  # never mask a still-open captain decision. The set is derived purely from the
+  # Durable keyed open-decision set: the WHOLE status stream's fold
+  # (snapshot_capture_open_decisions, else status_open_decisions) so a later
+  # unrelated event can never mask a still-open captain decision. The set is derived purely from the
   # keyed fold - never from report bodies or decision-like prose - and then
   # reconciled against the crew LIFECYCLE, which only clears a stale decision the
   # crew has provably moved past. Two lifecycle signals clear it, neither of which
@@ -1816,7 +2357,13 @@ task_row_json() {  # <captured-meta>
   # never clear another concern's keyed decision. A parked/blocked state, or a
   # non-authoritative status-log/none read on a still-live task, keeps the fold's
   # open decision surfacing.
-  open_decisions_tsv=$(status_open_decisions "$status_log" "$kind")
+  if [ -f "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] && [ -r "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+     && [ ! -L "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+     && { open_decisions_tsv=$(<"$SNAPSHOT_TASK_DIR/$id.open-decisions"); } 2>/dev/null; then
+    :
+  else
+    status_open_decisions_into open_decisions_tsv "$status_log" "$kind"
+  fi
   if [ "$kind" != secondmate ] && \
      { { { [ "$current_source" = run-step ] || [ "$current_source" = pane ]; } \
          && [ "$current_state" != parked ] && [ "$current_state" != blocked ]; } \
@@ -1969,7 +2516,13 @@ write_tasks_manifest() {  # <manifest-path>
       fi
       status_log="$SNAPSHOT_TASK_DIR/$id.status"
       status_event_json_into event_json "$status_log" "$STATE/$id.status"
-      status_open_decisions_into open_decisions_tsv "$status_log" "$kind"
+      if [ -f "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] && [ -r "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+         && [ ! -L "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+         && { open_decisions_tsv=$(<"$SNAPSHOT_TASK_DIR/$id.open-decisions"); } 2>/dev/null; then
+        :
+      else
+        status_open_decisions_into open_decisions_tsv "$status_log" "$kind"
+      fi
       snapshot_json_str_into js_id "$id"
       snapshot_json_str_into js_meta "$meta"
       snapshot_json_str_into js_be "$backend"
@@ -2064,7 +2617,7 @@ main_inventory_json() {  # <backlog-json-file> <tasks-json-file>
 # validated parent read needs.
 # This mode never reads parent events or terminal text and never aggregates
 # nested secondmates.
-secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
+secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file> <skipped-stale-ids-json-file>
   # shellcheck source=bin/fm-landed-lib.sh
   # shellcheck disable=SC1091
   [ -n "${FM_LANDED_JQ_DEFS:-}" ] || . "$SCRIPT_DIR/fm-landed-lib.sh"
@@ -2076,10 +2629,14 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
     --argjson queued_n "$FM_SNAPSHOT_SECONDMATE_QUEUED" \
     --argjson decisions_n "$FM_SNAPSHOT_SECONDMATE_DECISIONS" \
     --argjson landed_n "$FM_SNAPSHOT_SECONDMATE_LANDED_PER_HOME" \
+    --argjson skipped_stale "$SNAPSHOT_SKIPPED_STALE_COUNT" \
     --slurpfile backlog "$1" \
-    --slurpfile tasks "$2" --slurpfile contributions "$CONTRIBUTIONS_JSON_FILE" "$FM_LANDED_JQ_DEFS"'
+    --slurpfile tasks "$2" \
+    --slurpfile skipped_stale_ids "$3" \
+    --slurpfile contributions "$CONTRIBUTIONS_JSON_FILE" "$FM_LANDED_JQ_DEFS"'
     ($backlog[0]) as $backlog
     | ($tasks[0]) as $tasks
+    | ($skipped_stale_ids[0]) as $skipped_ids
     | def trunc($n):
       tostring | gsub("\\s+"; " ")
       | if length > $n then .[:$n] + "…" else . end;
@@ -2121,7 +2678,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
     | ([ $tasks[] | select(.current_state.state == "unknown") ]) as $unknown_children
     | ([ $owned_in_flight[]
          | select(.requires_child_metadata)
-         | select(.id as $id | [$tasks[].id] | index($id) | not) ]) as $orphan_in_flight
+         | select(.id as $id | ([$tasks[].id] + $skipped_ids) | index($id) | not) ]) as $orphan_in_flight
     | ([ $tasks[]
          | select(.kind != "secondmate")
          | select(.id as $id | [$owned_in_flight[].id] | index($id) | not)
@@ -2240,14 +2797,16 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           holds:($holds_all | length),
           queued:($queued_all | length),
           landed:($landed_all | length),
-          endpoints:($tasks | length)
+          endpoints:($tasks | length),
+          skipped_stale:$skipped_stale
         },
         omitted:[
           (if ($active_all | length) > $child_n then {surface:"active_children",count:(($active_all | length) - $child_n)} else empty end),
           (if ($decisions_all | length) > $decisions_n then {surface:"decisions_open",count:(($decisions_all | length) - $decisions_n)} else empty end),
           (if ($queued_all | length) > $queued_n then {surface:"queued",count:(($queued_all | length) - $queued_n)} else empty end),
           (if ($tasks | length) > $child_n then {surface:"endpoints",count:(($tasks | length) - $child_n)} else empty end),
-          (if $landed_n > 0 and ($landed_all | length) > $landed_n then {surface:"landed",count:(($landed_all | length) - $landed_n)} else empty end)
+          (if $landed_n > 0 and ($landed_all | length) > $landed_n then {surface:"landed",count:(($landed_all | length) - $landed_n)} else empty end),
+          (if $skipped_stale > 0 then {surface:"stale_tasks",count:$skipped_stale} else empty end)
         ]
       }'
 }
@@ -2488,6 +3047,10 @@ length == 1 and (.[0] |
   and (.holds | type) == "array" and (.queued | type) == "array"
   and (.landed | type) == "array" and (.endpoints | type) == "array"
   and (.counts | type) == "object" and (.omitted | type) == "array"
+  and ((if (.counts | has("skipped_stale")) then .counts.skipped_stale else 0 end) as $ss
+    | ($ss | type) == "number" and $ss >= 0 and ($ss | floor) == $ss
+    and ([.omitted[] | select(.surface == "stale_tasks") | .count]
+         == (if $ss > 0 then [$ss] else [] end)))
 )
 JQ
   snapshot_cache_prepare || true
@@ -2758,6 +3321,7 @@ terminal_evidence_json() {  # <parent-task-json> <event-note> <evidence-contradi
 parent_evidence_reconciliation_json() {  # <summary-json-file> <activities-json> <decisions-json>
   jq -n --slurpfile summary "$1" --argjson activities "$2" --argjson decisions "$3" '
     ($summary[0]) as $summary
+    | (($summary.counts.skipped_stale // 0) == 0) as $no_skipped_stale
     |
     def keyed: . != null and . != "" and . != "default";
     def result($e; $matches; $complete; $surface):
@@ -2775,14 +3339,14 @@ parent_evidence_reconciliation_json() {  # <summary-json-file> <activities-json>
               | select(if ($e.key | keyed) then .id == $e.key else true end)
               | {surface:"active_children",id,key:null,verb:"working"}]) as $matches
            | result($e; $matches;
-               $summary.counts.active_children == ($summary.active_children | length);
+               ($no_skipped_stale and $summary.counts.active_children == ($summary.active_children | length));
                "active_children")
          elif $e.verb == "paused" then
            ([ $summary.holds[]
               | select(if ($e.key | keyed) then .id == $e.key or .blocked_by == $e.key else true end)
               | {surface:"holds",id,key:(.blocked_by // null),verb:"paused"}]) as $matches
            | result($e; $matches;
-               $summary.counts.holds == ($summary.holds | length);
+               ($no_skipped_stale and $summary.counts.holds == ($summary.holds | length));
                "holds")
          else
            $e + {verdict:"inconclusive",compared_to:null,matched:null}
@@ -2794,7 +3358,7 @@ parent_evidence_reconciliation_json() {  # <summary-json-file> <activities-json>
                 | select(if ($e.key | keyed) then .key == $e.key else true end)
                 | {surface:"decisions_open",id,key,verb}]) as $matches
              | result($e; $matches;
-                 $summary.counts.decisions_open == ($summary.decisions_open | length);
+                 ($no_skipped_stale and $summary.counts.decisions_open == ($summary.decisions_open | length));
                  "decisions_open")
            elif $e.verb == "blocked" then
              ([ $summary.decisions_open[]
@@ -2805,7 +3369,8 @@ parent_evidence_reconciliation_json() {  # <summary-json-file> <activities-json>
                   | select(if ($e.key | keyed) then .id == $e.key or .blocked_by == $e.key else true end)
                   | {surface:"holds",id,key:(.blocked_by // null),verb:"blocked"}]) as $matches
              | result($e; $matches;
-                 ($summary.counts.decisions_open == ($summary.decisions_open | length)
+                 ($no_skipped_stale
+                  and $summary.counts.decisions_open == ($summary.decisions_open | length)
                   and $summary.counts.holds == ($summary.holds | length));
                  "decisions_open_or_holds")
            else
@@ -3121,7 +3686,7 @@ if [ "$OUTPUT_MODE" != contribution-input ]; then
 fi
 _backlog_inited=0
 if [ -r "$SCRIPT_DIR/fm-cpu-helper.py" ] && command -v python3 >/dev/null 2>&1; then
-  if [ "$OUTPUT_MODE" = contribution-input ]; then
+  if [ "$OUTPUT_MODE" = contribution-input ] || [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
     if python3 "$SCRIPT_DIR/fm-cpu-helper.py" snapshot-init \
         "$BACKLOG" "$SNAPSHOT_TODAY" "$SNAPSHOT_NOW" "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" \
         "$BACKLOG_JSON_FILE" 2>/dev/null && [ -f "$BACKLOG_JSON_FILE" ]; then
@@ -3243,11 +3808,32 @@ if [ "$_backlog_inited" -eq 0 ]; then
     || { echo "fm-fleet-snapshot: temporary backlog file write failed" >&2; exit 1; }
 fi
 contribution_tasks_json() {
-  local meta id merge_authority kind='' pr='' pr_head='' out='[' sep=''
+  local meta record id merge_authority kind='' pr='' pr_head='' out='[' sep=''
   local js_id='' js_kind='' js_pr='' js_head='' js_ma=''
-  for meta in "$STATE"/*.meta; do
-    [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+  local -a metas=()
+  if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
+    metas=(${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"})
+  else
+    if snapshot_path_absent_proven "$STATE"; then
+      metas=()
+    else
+      [ -d "$STATE" ] && [ -r "$STATE" ] && [ -x "$STATE" ] || return 1
+      metas=("$STATE"/*.meta)
+    fi
+  fi
+  for meta in ${metas[@]+"${metas[@]}"}; do
     snapshot_meta_id_into id "$meta"
+    for record in "$meta" "$STATE/$id.meta"; do
+      if [ -L "$record" ]; then
+        [ -e "$record" ] && continue 2
+        printf 'fm-fleet-snapshot: invalid symlinked metadata record: %s\n' "$record" >&2
+        return 1
+      fi
+      if snapshot_path_absent_proven "$record"; then
+        continue 2
+      fi
+      [ -f "$record" ] && [ -r "$record" ] || return 1
+    done
     merge_authority=unknown
     if fm_merge_authority_resolve "$FM_HOME" "$STATE" "$meta" "$id"; then
       merge_authority=$FM_MERGE_AUTHORITY
@@ -3320,7 +3906,21 @@ FM_CONTRIBUTIONS_NOW="$SNAPSHOT_NOW" FM_CONTRIBUTIONS_NOW_EPOCH="$SNAPSHOT_EPOCH
 
 snapshot_stage summary
 if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
-  secondmate_home_summary_json "$BACKLOG_JSON_FILE" "$TASKS_JSON_FILE" \
+  SKIPPED_STALE_IDS_JSON_FILE="$JSON_TRANSPORT_DIR/skipped-stale-ids.json"
+  {
+    _ss_sep=''
+    _ss_idx=0
+    _ss_js=''
+    printf '['
+    while [ "$_ss_idx" -lt "$SNAPSHOT_SKIPPED_STALE_COUNT" ]; do
+      snapshot_json_str_into _ss_js "${SNAPSHOT_SKIPPED_STALE_IDS[_ss_idx]}"
+      printf '%s%s' "$_ss_sep" "$_ss_js"
+      _ss_sep=','
+      _ss_idx=$((_ss_idx + 1))
+    done
+    printf ']\n'
+  } > "$SKIPPED_STALE_IDS_JSON_FILE" || { echo "fm-fleet-snapshot: temporary skipped-stale file write failed" >&2; exit 1; }
+  secondmate_home_summary_json "$BACKLOG_JSON_FILE" "$TASKS_JSON_FILE" "$SKIPPED_STALE_IDS_JSON_FILE" \
     || { echo "fm-fleet-snapshot: secondmate home summary failed" >&2; exit 1; }
   exit 0
 fi

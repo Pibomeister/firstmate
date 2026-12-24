@@ -26,6 +26,14 @@
 #
 #   state: <working|parked|done|blocked|paused|failed|unknown> · source: <run-step|pane|status-log|remote-endpoint|none> · <detail>
 #
+# For home-summary candidates, <id> --report-no-runs returns the single line
+# `status-absent` instead when a fresh status read confirms zero runs on the
+# crew branch - one unambiguous, error-free answer whose observed worktree
+# branch matches the branch recorded in the task metadata - bypassing cached
+# status snapshots and preloaded batches.
+# This lets the snapshot reuse the run check without treating a cached zero or
+# an unavailable status read as evidence of absence.
+#
 # A run-step reading whose run came from inventory selection ends its detail
 # with a `run: <id>` field naming that run, and a terminal one appends
 # `pr=<url>` after it. The field is always the last clause of the detail so the
@@ -286,8 +294,17 @@ case ${FM_CREW_STATE_META_OVERRIDE:-} in
   "$ID.meta"|*/"$ID.meta") META=$FM_CREW_STATE_META_OVERRIDE ;;
   *) META=$STATE/$ID.meta ;;
 esac
+OPEN_DECISIONS_FILE=
 case ${FM_CREW_STATE_STATUS_OVERRIDE:-} in
-  "$ID.status"|*/"$ID.status") LOG=$FM_CREW_STATE_STATUS_OVERRIDE ;;
+  "$ID.status"|*/"$ID.status")
+    LOG=$FM_CREW_STATE_STATUS_OVERRIDE
+    # The same composition may also supply its one open-decision fold of that
+    # captured log, so this read does not fold the whole log a second time. It
+    # is honoured only beside the captured log it was folded from.
+    case ${FM_CREW_STATE_OPEN_DECISIONS_OVERRIDE:-} in
+      "$ID.open-decisions"|*/"$ID.open-decisions") OPEN_DECISIONS_FILE=$FM_CREW_STATE_OPEN_DECISIONS_OVERRIDE ;;
+    esac
+    ;;
   *) LOG=$STATE/$ID.status ;;
 esac
 NM_TIMEOUT=${FM_CREW_STATE_NM_TIMEOUT:-10}
@@ -417,7 +434,7 @@ map_log_state() {  # <line>
   esac
 }
 
-LOG_LINE=$(status_current_line "$LOG" "$KIND" worker)
+LOG_LINE=$(status_current_line "$LOG" "$KIND" worker "$OPEN_DECISIONS_FILE")
 # Load relief (bin/fm-load-relief.sh) appends its own paused and resolved
 # [key=load-relief] lines without the worker's lock, so one can land just
 # after the worker's done or failed. Such a trailing bookkeeping line never
@@ -544,6 +561,37 @@ nm_run() {  # <args...>
 RUN_OUT=""
 nm_field() {  # <key>
   fm_nm_field "$RUN_OUT" "$1"
+}
+
+# 0 only when $RUN_OUT proves zero runs for this task: exactly one
+# current_branch and one runs_on_current_branch answer, no error answer,
+# the observed worktree branch bound to the branch recorded in the task
+# metadata (a legacy record without one can prove absence only outside
+# --report-no-runs, whose caller filters on this verdict).
+nm_status_absent_proven() {  # [<--report-no-runs>]
+  local line trimmed value cb_count=0 runs_count=0 cb_val='' runs_val='' err_val=''
+  while IFS= read -r line; do
+    trimmed=${line#"${line%%[![:space:]]*}"}
+    case "$trimmed" in
+      current_branch:*|runs_on_current_branch:*|error:*)
+        value=${trimmed#*:}
+        value=$(strip_quotes "${value#"${value%%[![:space:]]*}"}")
+        case "$trimmed" in
+          current_branch:*) cb_count=$((cb_count + 1)); cb_val=$value ;;
+          runs_on_current_branch:*) runs_count=$((runs_count + 1)); runs_val=$value ;;
+          error:*) [ -z "$value" ] || err_val=$value ;;
+        esac
+        ;;
+    esac
+  done <<< "$RUN_OUT"
+  [ "$cb_count" -eq 1 ] && [ "$runs_count" -eq 1 ] && [ -z "$err_val" ] || return 1
+  [ "$cb_val" = "$CREW_BRANCH" ] && [ "$runs_val" = 0 ] || return 1
+  if [ "${1:-}" = --report-no-runs ]; then
+    [ -n "$_META_BRANCH" ] && [ "$CREW_BRANCH" = "$_META_BRANCH" ] || return 1
+  else
+    [ -z "$_META_BRANCH" ] || [ "$CREW_BRANCH" = "$_META_BRANCH" ] || return 1
+  fi
+  return 0
 }
 
 pr_read_record_bounded() {  # <host> <owner> <repo> <number>
@@ -1163,13 +1211,18 @@ NM_SNAPSHOT_ACTIVE=0
 # Scouts and secondmates never drive a no-mistakes validation of their own
 # worktree, so skip the lookup for them and read state from pane/log directly.
 if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/null 2>&1; then
+  if [ "${2:-}" = --report-no-runs ]; then
+    local FM_CREW_STATE_NO_SNAPSHOT=1
+  fi
   if fm_nm_snapshot_load_worktree "$WT" "$CREW_BRANCH" "$NM_TIMEOUT" "$FM_CREW_STATE_RUNS_LIMIT" "$STATE" \
     && { [ -z "$NM_SNAPSHOT_SELECTED_ID" ] || ! fm_nm_run_is_active "$NM_SNAPSHOT_STATUS_OUT" \
       || fm_nm_head_matches_worktree "$WT" "$(strip_quotes "$(fm_nm_field "$NM_SNAPSHOT_STATUS_OUT" head)")"; }; then
     NM_SNAPSHOT_ACTIVE=1
     RUN_OUT=$NM_SNAPSHOT_STATUS_OUT
   else
-    RUN_OUT=$(nm_run axi status)
+    RUN_OUT=$(fm_nm_run_checked "$WT" "$NM_TIMEOUT" axi status) || {
+      if [ "${2:-}" = --report-no-runs ]; then RUN_OUT=""; fi
+    }
   fi
   if [ "$(strip_quotes "$(nm_field error)")" = "repo not initialized (run 'no-mistakes init' first)" ]; then
     RUN_OUT=""
@@ -1183,9 +1236,12 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
     # `axi status` answers a no-run worktree with an explicit
     # `runs_on_current_branch: 0`: the CLI's authoritative absent verdict,
     # which needs no inventory read (the bare `axi` table may be capped).
-    if [ "$(strip_quotes "$(nm_field current_branch)")" = "$CREW_BRANCH" ] \
-      && [ "$(strip_quotes "$(nm_field runs_on_current_branch)")" = 0 ]; then
+    if nm_status_absent_proven "${2:-}"; then
       run_choice="status-absent"
+      if [ "${2:-}" = --report-no-runs ]; then
+        printf 'status-absent\n'
+        exit 0
+      fi
     else
       overview_ok=1
       if [ "$NM_SNAPSHOT_ACTIVE" = 1 ]; then

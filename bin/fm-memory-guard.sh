@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# fm-memory-guard.sh - host memory, swap, and compressor monitoring that names, but
-# never stops, a runaway scratch process.
+# fm-memory-guard.sh - host memory, swap, and compressor monitoring that names a
+# runaway process and, only in mode=stop-scratch, stops a runaway scratch one.
 #
 # Usage:
 #   fm-memory-guard.sh check [--json] [--observe]
-#       Take one read-only sample, record it, and report. --json prints one
-#       JSON object instead of the text lines. --observe forces observe mode
-#       for this pass whatever config/memory-guard says.
+#       Record and report one sample. Manual checks use the configured mode.
+#       In stop-scratch mode, a check can send TERM and then KILL.
+#       --observe prevents stopping for this pass. Observe is the default.
+#       --json prints one JSON object instead of the text lines.
 #   fm-memory-guard.sh --help
 #
 # bin/fm-watchdog.sh runs one check per pass and passes --observe unless its
 # own mode is act. There is no daemon of its own.
 #
-# Sampling is read-only:
+# Sample sources:
 #   macOS  swap from `sysctl -n vm.swapusage` (the used = <n>M|G field), and
 #          compressor occupancy as `sysctl -n vm.compressor.segment.total`
 #          over `vm.compressor.segment.limit`, in percent: the figure a
@@ -22,6 +23,8 @@
 #          and `ps -axo pid=,ucomm=` (Linux uses -eo and comm). The name is
 #          read on its own because it can hold spaces; it is reduced to its
 #          basename. macOS ucomm names the real executable, not argv[0].
+# The sample time is the clock right after the process table read, and the
+# executable name loses the padding macOS adds.
 # A swap read that fails is swap_used_mb=unknown. A process read that fails
 # leaves the top fields as `-` and makes the pass exit 1 unless it alarms;
 # when swap and process reads both fail without an alarm the status is unreadable.
@@ -33,9 +36,17 @@
 #   state/memory-guard.tsv     one sample row per pass, tab-separated, no header:
 #                              epoch swap_used_mb top_pid top_rss_mb top_comm status action
 #                              Trimmed to the newest log_max_rows rows.
-#   state/memory-guard-seen.tsv  pid start first_seen last_seen for each process
-#                              at or over proc_rss_mb.
+#   state/memory-guard-seen.tsv  pid start first_seen last_seen read_secs for
+#                              each process at or over proc_rss_mb; read_secs
+#                              is how long the read that set start took.
 #   state/memory-guard-alarms.tsv  key last_emitted for each alarm in force.
+#   state/memory-guard-stops.tsv  signal attempts and their outcomes,
+#                              stop-scratch only: epoch pid start comm event
+#                              detail. event is signal (detail TERM or KILL),
+#                              stopped (detail: the signal that ended it), or
+#                              stop-failed (detail: why). A signal row is
+#                              written before that signal is sent. Trimmed
+#                              to the newest log_max_rows rows.
 #
 # Keys and defaults:
 #   swap_warn_mb=16384         swap used at or over this is an alarm
@@ -45,27 +56,74 @@
 #   proc_sustained_secs=900    a watched process this long is an alarm
 #   alarm_repeat_secs=3600     an alarm still in force is printed again after this
 #   log_max_rows=2000          sample rows kept
+#   scratch_stop_secs=420      stop-scratch only: a scratch process that has
+#                              held proc_rss_mb this long becomes eligible
+#                              for a stop. Capped at proc_sustained_secs.
 #   mode=observe               observe reports each alarm; reap-scratch also
-#                              classifies each sustained process as below
+#                              classifies each sustained process as below;
+#                              stop-scratch also stops a scratch process
 # A key whose value is not a positive integer keeps its default and prints a
-# stderr note. Any mode other than reap-scratch is observe.
+# stderr note. Any mode other than reap-scratch or stop-scratch is observe.
 #
-# Sustained window: a process is tracked by pid and start time (now - etime,
-# matched within 5 s, so a reused pid starts a new window). A process that
-# drops under proc_rss_mb, or was last seen more than 600 s ago, starts again,
-# so samples must come at least every 600 s for any process to be sustained.
+# Sustained window: a process is tracked by pid and start time (sample time
+# minus etime). Two starts match within 5 s plus the time this process read
+# took and the time the read that set the stored start took, each counted to
+# at most 30 s, so a slow read on a loaded host keeps the window and a reused
+# pid starts a new one. Both starts must predate the first sample even
+# within that tolerance. A gap over 600 s starts a new window.
+# On every sample and recheck, the guard clears the saved window for each
+# PID with confirmed RSS below proc_rss_mb before looking up executable
+# names, even if the table read fails or timing data is incomplete.
+# If the watchdog interrupts that lookup, a rebound still starts a fresh
+# window. An incomplete read cannot authorize a signal or confirm a stop.
 #
-# Status: ok (nothing over a limit), watch (a process over proc_rss_mb, not yet
-# sustained), alarm (swap at or over swap_warn_mb, compressor occupancy at or
-# over compressor_warn_pct, or a sustained process), or
+# Status: ok (nothing over a limit), watch (a watched process with no alarm),
+# alarm (swap at or over swap_warn_mb, compressor occupancy at or over
+# compressor_warn_pct, a sustained process, or a successful or failed
+# scratch stop), or
 # unreadable (swap and process reads both failed without an alarm).
 # Action: none, or a comma list of would-stop:<pid> (a sustained process that
-# is disposable scratch) and spared:<pid> (one that is not).
+# is disposable scratch), spared:<pid> (one that is not), and in stop-scratch
+# stopped:<pid>, stop-failed:<pid>, and stop-deferred:<pid>.
 #
-# The guard never sends a signal in any mode: it contains no kill call. With
-# mode=reap-scratch and no --observe, each sustained process is classified,
-# and the alarm names it as one that would be stopped only when every rule
-# holds; a process that is classified that way is still left running:
+# observe and reap-scratch never send a signal, and neither does any mode with
+# --observe. With mode=reap-scratch and no --observe, each sustained process
+# is classified, and the alarm names it as one that would be stopped only when
+# every rule below holds; it is still left running.
+#
+# With mode=stop-scratch and no --observe, a process that has held proc_rss_mb
+# for scratch_stop_secs is classified by the same rules, and one that passes
+# every rule enters the stop queue. A spared process alarms after proc_sustained_secs as
+# in the other modes and is never signalled, so an agent session, a
+# supervisor, and every process with children stay alarm-only.
+# Stops run largest first. A stop starts only in the first 15 s of a pass, to
+# leave it time inside a caller's 30 s bound; a process left over is named
+# stop-deferred and waits for the next pass. Right before each signal the
+# guard reads that one pid again: it must still have the same start time,
+# user, executable name, and command line, and no child process (pgrep -P),
+# and on Linux /proc/<pid>/exe must still name a shell or interpreter;
+# it must predate the window, be at least scratch_stop_secs old and still
+# use at least proc_rss_mb. An unreadable candidate name or Linux executable
+# during classification fails the check and spares that process.
+# An unreadable stop check means stop-failed. A confirmed change before
+# TERM skips the stop. A start time later than the start tolerance allows
+# is a reused pid; an earlier one is unreadable, since only a backward
+# clock step makes a process look older.
+# After a successful first recheck the guard sends TERM to that pid
+# alone, never to a process group or to another process, waits up to 5 s for
+# it to be gone (absent, a zombie, or its pid reused), and sends KILL when the
+# same process is still there, waiting up to 3 s more. A process that started
+# a child after TERM gets no KILL; it is stop-failed, and the next pass spares
+# it as a process with children. Each signal is written to
+# state/memory-guard-stops.tsv before it is sent. If the write fails, the
+# guard skips that signal. A signal row alone does not prove delivery.
+# After sending a signal the guard tries to record the outcome. A process
+# still running after KILL is stop-failed. Later passes reassess eligibility.
+# A stop or a failed stop is an alarm, so the pass exits 3
+# and reports it; a deferred or changed process alarms only once it is
+# sustained.
+#
+# The rules, all of which must hold:
 #   - it belongs to the guard's own uid and is not the guard or an ancestor;
 #   - no protected name is its command name, its argv[0] basename, any path
 #     component of any argument, or the leading word of one (claude-code,
@@ -90,8 +148,9 @@
 #     a script (its first argument, which must not be an option) under a
 #     disposable temp root (/tmp/fm-*, /private/tmp/fm-*,
 #     /var/folders/<a>/<b>/T/fm-*, or $TMPDIR/fm-*) with no . or ..
-#     segment; the script is an existing regular file, not a symlink, no
-#     sibling extends its name with a space, it is still under a temp root
+#     segment, where a run of slashes counts as one slash; the script is an
+#     existing regular file, not a symlink, no sibling extends its name with
+#     a space, it is still under a temp root
 #     once its directory symlinks are resolved, and the resolved path
 #     carries no protection. A native binary under a temp root is never
 #     scratch, and Bun and Deno never are because they take subcommands.
@@ -101,7 +160,8 @@
 #     name. TMPDIR counts as a temp root only when it resolves under /tmp,
 #     /private/tmp, or /var/folders/<a>/<b>/T. No argument may hold a ..
 #     segment, and an argument that only names a temp path does not make a
-#     process scratch. A child of a test runner gets no special treatment;
+#     process scratch. A child of a test runner gets no special treatment,
+#     and a test-queue run is not a class of its own;
 #   - names and paths are compared without case, since macOS file systems
 #     usually ignore it;
 #   - a script run straight through its shebang on Linux names itself, not
@@ -113,16 +173,19 @@
 # this pass:
 #   memory-guard: status=<s> swap_used_mb=<n|unknown> top_pid=<n|-> top_rss_mb=<n|-> top_comm=<name|-> mode=<m> action=<a>
 #   MEMORY_GUARD_ALARM: <what is over which limit, and what was done>
+# A stop is always printed, whatever alarm_repeat_secs says.
 # An alarm still in force inside alarm_repeat_secs is not printed again.
 #
-# Exit status: 0 for ok or watch, 3 for alarm (even when the sample could not
-# be recorded, so an alarm is never hidden), 1 when sampling or recording
-# (the sample row, or the seen or alarm state) failed without an alarm, 2 for
-# a usage error.
+# Exit status: 3 for alarm, even if another check failed. Without an alarm,
+# exit 1 if process sampling, classification or recording the sample, seen
+# state or alarm state failed, otherwise 0. Usage errors exit 2.
 #
 # Test seams, honoured only with FM_TEST_SEAM=1: FM_MEMORY_GUARD_NOW fixes the
-# clock, FM_MEMORY_GUARD_OS (Darwin|Linux) picks the parser, and
-# FM_MEMORY_GUARD_MEMINFO replaces /proc/meminfo. ps and sysctl come from PATH.
+# clock, FM_MEMORY_GUARD_CLOCK names a file whose first line is the clock at
+# each reading, FM_MEMORY_GUARD_ELAPSED adds seconds to the time the pass has
+# run, FM_MEMORY_GUARD_OS (Darwin|Linux) picks the parser, and
+# FM_MEMORY_GUARD_MEMINFO replaces /proc/meminfo. ps, pgrep, and sysctl come
+# from PATH.
 set -u
 
 usage() {
@@ -157,20 +220,40 @@ CONF=$CONFIG/memory-guard
 LOG=$STATE/memory-guard.tsv
 SEEN=$STATE/memory-guard-seen.tsv
 ALARMS=$STATE/memory-guard-alarms.tsv
+STOPS=$STATE/memory-guard-stops.tsv
 WINDOW_GAP_SECS=600
 START_SLACK_SECS=5
+READ_TOOK_MAX_SECS=30
+STOP_START_MAX_SECS=15
+STOP_TERM_WAIT_SECS=5
+STOP_KILL_WAIT_SECS=3
+TAB=$'\t'
 SELF_PIDS=''
 
-now=
+fixed_now=
+clock_file=
+elapsed_extra=0
 os=
 meminfo=/proc/meminfo
 if [ "${FM_TEST_SEAM:-}" = 1 ]; then
-  now=${FM_MEMORY_GUARD_NOW:-}
+  fixed_now=${FM_MEMORY_GUARD_NOW:-}
+  clock_file=${FM_MEMORY_GUARD_CLOCK:-}
+  case "${FM_MEMORY_GUARD_ELAPSED:-}" in '' | *[!0-9]*) ;; *) elapsed_extra=$FM_MEMORY_GUARD_ELAPSED ;; esac
   os=${FM_MEMORY_GUARD_OS:-}
   meminfo=${FM_MEMORY_GUARD_MEMINFO:-$meminfo}
 fi
-[ -n "$now" ] || now=$(date +%s)
 [ -n "$os" ] || os=$(uname -s)
+
+# clock: a test clock when one is set, else the wall clock.
+clock() {
+  if [ -n "$clock_file" ]; then head -n 1 "$clock_file"
+  elif [ -n "$fixed_now" ]; then printf '%s\n' "$fixed_now"
+  else date +%s
+  fi
+}
+# elapsed: whole seconds this pass has run.
+elapsed() { printf '%s\n' "$((SECONDS + elapsed_extra))"; }
+now=$(clock)
 
 conf_get() {  # <key> -> last value, empty when absent
   [ -f "$CONF" ] || return 0
@@ -199,11 +282,13 @@ proc_rss_mb=$(conf_int proc_rss_mb 8192)
 proc_sustained_secs=$(conf_int proc_sustained_secs 900)
 alarm_repeat_secs=$(conf_int alarm_repeat_secs 3600)
 log_max_rows=$(conf_int log_max_rows 2000)
+scratch_stop_secs=$(conf_int scratch_stop_secs 420)
+[ "$scratch_stop_secs" -le "$proc_sustained_secs" ] || scratch_stop_secs=$proc_sustained_secs
 mode=$(conf_get mode)
 case "$mode" in
   '' | observe) mode=observe ;;
-  reap-scratch) ;;
-  *) printf 'memory-guard: config: mode=%s is not observe or reap-scratch; using observe\n' "$mode" >&2
+  reap-scratch | stop-scratch) ;;
+  *) printf 'memory-guard: config: mode=%s is not observe, reap-scratch, or stop-scratch; using observe\n' "$mode" >&2
     mode=observe ;;
 esac
 [ "$force_observe" = 0 ] || mode=observe
@@ -252,15 +337,52 @@ ps_select() { case "$os" in Darwin) printf '%s\n' -axo ;; *) printf '%s\n' -eo ;
 # executable that really runs. Linux comm is already the executable's name.
 comm_field() { case "$os" in Darwin) printf '%s\n' ucomm ;; *) printf '%s\n' comm ;; esac; }
 
+# A watchdog cutoff during the name lookup must not undo a confirmed drop.
+# Only pid and RSS are needed to end a window, even on an incomplete row.
+reset_drops() {  # raw process table on stdin, optional pid for a recheck
+  [ -s "$SEEN" ] || return 0
+  awk -v lim="$proc_rss_mb" -v pid="${1:-}" '
+    FILENAME == "-" {
+      if ($1 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+$/ && (pid == "" || $1 == pid) && $5 / 1024 < lim) drop[$1] = 1
+      next
+    }
+    !($1 in drop)' - "$SEEN" > "$WORK/remaining" || return 1
+  cmp -s "$WORK/remaining" "$SEEN" || mv -f "$WORK/remaining" "$SEEN"
+}
+
 # Prints pid uid ppid pgid rss_kb etime_secs comm args, tab-separated; comm is
-# the basename of ps comm, and every tab or control byte is a space.
-read_procs() {  # <names-scratch-file>
-  local sel table
+# the basename of ps comm without the padding macOS adds, and every tab or
+# control byte is a space. With a pid it reads that one process. It sets
+# READ_AT to the clock right after the table read and READ_TOOK to how long
+# that read took, because etime is only as old as the read.
+READ_AT=
+READ_TOOK=0
+read_procs() {  # <names-scratch-file> [pid]
+  local sel table before names=$1 complete=1
   sel=$(ps_select)
-  table=$(ps -ww "$sel" pid=,uid=,ppid=,pgid=,rss=,etime=,args= 2>/dev/null) || return 1
-  ps -ww "$sel" "pid=,$(comm_field)=" > "$1" 2>/dev/null || : > "$1"
+  before=$(clock) || complete=0
+  if [ -n "${2:-}" ]; then
+    table=$(ps -ww -o pid=,uid=,ppid=,pgid=,rss=,etime=,args= -p "$2" 2>/dev/null)
+  else
+    table=$(ps -ww "$sel" pid=,uid=,ppid=,pgid=,rss=,etime=,args= 2>/dev/null)
+  fi || complete=0
+  READ_AT=$(clock) || complete=0
   [ -n "$table" ] || return 1
-  printf '%s\n' "$table" | awk -v names="$1" '
+  if ! reset_drops "${2:-}" <<< "$table"; then
+    state_ok=0
+    return 1
+  fi
+  [ "$complete" = 1 ] || return 1
+  [[ $before =~ ^[1-9][0-9]{0,17}$ && $READ_AT =~ ^[1-9][0-9]{0,17}$ ]] || return 1
+  READ_TOOK=$((READ_AT - before))
+  [ "$READ_TOOK" -ge 0 ] || return 1
+  [ "$READ_TOOK" -le "$READ_TOOK_MAX_SECS" ] || READ_TOOK=$READ_TOOK_MAX_SECS
+  if [ -n "${2:-}" ]; then
+    ps -ww -o "pid=,$(comm_field)=" -p "$2" > "$1" 2>/dev/null || names=/dev/null
+  else
+    ps -ww "$sel" "pid=,$(comm_field)=" > "$1" 2>/dev/null || names=/dev/null
+  fi
+  printf '%s\n' "$table" | awk -v names="$names" '
     function secs(e,   d, n, p, t, i) {
       d = 0
       if (index(e, "-")) { split(e, dd, "-"); d = dd[1]; e = dd[2] }
@@ -273,21 +395,23 @@ read_procs() {  # <names-scratch-file>
       while ((getline l < names) > 0) {
         sub(/^[[:space:]]+/, "", l)
         p = l; sub(/[[:space:]].*/, "", p)
-        c = l; sub(/^[^[:space:]]+[[:space:]]*/, "", c)
+        c = l; sub(/^[^[:space:]]+[[:space:]]*/, "", c); sub(/[[:space:]]+$/, "", c)
         if (p ~ /^[0-9]+$/) comm[p] = c
       }
     }
     {
       line = $0; gsub(/[[:cntrl:]]/, " ", line)
-      if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/) next
-      if ($6 !~ /^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+$/) next
+      if ($1 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/) next
+      if ($2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ ||
+          $6 !~ /^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+$/) exit 1
       args = line
       sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]*/, "", args)
       # An unread executable name stays unknown: argv[0] can be rewritten.
       c = ($1 in comm) ? comm[$1] : ""
       c = base(c); gsub(/[[:cntrl:]]/, " ", c); if (c == "") c = "?"
       printf "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", $1, $2, $3, $4, $5, secs($6), c, args
-    }'
+    }' || return 1
+  [ "$names" = "$1" ]
 }
 
 # --- protection -----------------------------------------------------------------
@@ -317,7 +441,10 @@ scratch_roots() {
 # code (-c, -e, -) and an interpreter with no operand have no program path.
 classify_candidates() {  # <candidates-file> <self-pids>
   awk -F'\t' -v cands="$1" -v selfs="$2" -v names="$PROTECTED_NAMES" -v roots="$(scratch_roots | tr '\n' '\t')" -v uid="$(id -u)" '
+    # A run of slashes names the same file as one slash, as in the
+    # "$TMPDIR/fm-x" a trailing-slash macOS TMPDIR gives.
     function under_root(t,   i, n, r) {
+      gsub(/\/\/+/, "/", t)
       if (t == "" || t ~ /(^|\/)\.\.?(\/|$)/) return 0
       n = split(roots, r, "\t")
       for (i = 1; i <= n; i++) if (r[i] != "" && index(t, r[i]) == 1) return 1
@@ -402,14 +529,16 @@ classify_candidates() {  # <candidates-file> <self-pids>
       # Mark every ancestor of a protected process.
       for (p in preason) { q = ppid[p]; hops = 0; while (q in ppid && q != 0 && hops++ < 256) { hasprot[q] = p; q = ppid[q] } }
       for (c in cand) {
-        if (!(c in ppid)) continue
+        if (!(c in ppid) || comm[c] == "?") {
+          printf "%s\tunreadable\texecutable name unknown\n", c
+          continue
+        }
         why = ""
         if (puid[c] != uid) why = "another user"
         else if (c in self) why = "the guard itself"
         else if (c + 0 <= 1) why = "init"
         else if (c in preason) why = preason[c]
         else if (c in hasprot) why = "ancestor of protected pid " hasprot[c]
-        else if (comm[c] == "?") why = "executable name unknown"
         else if (kids[c] > 0) why = "has child processes"
         else {
           s = ""; pg = dotdot(args[c]) ? "" : program(args[c])
@@ -441,7 +570,8 @@ link_count() { stat -c %h -- "$1" 2>/dev/null || stat -f %l -- "$1" 2>/dev/null;
 real_interpreter() {
   local exe
   [ "$os" = Linux ] || return 0
-  exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 1
+  exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 2
+  [ -n "$exe" ] || return 2
   exe=${exe##*/}
   [[ "$exe" =~ ^((ba|z|da|k)?sh|python[0-9.]*|node|ruby|perl|php)$ ]]
 }
@@ -490,10 +620,14 @@ judge() {
         verdict=spared why="program is not a regular file under a disposable temp root"
       elif [ "$(link_count "$phys")" != 1 ]; then
         verdict=spared why="program has another hard link"
-      elif ! real_interpreter "$pid"; then
+      elif real_interpreter "$pid"; then
+        if ! prot=$(resolved_protection "$phys") || [ -z "$prot" ] || [ "$prot" != "not scratch" ]; then
+          verdict=spared why="resolved program: ${prot:-unclassified}"
+        fi
+      elif [ "$?" = 2 ]; then
+        verdict=unreadable why="cannot read running executable"
+      else
         verdict=spared why="running executable is not an interpreter"
-      elif ! prot=$(resolved_protection "$phys") || [ -z "$prot" ] || [ "$prot" != "not scratch" ]; then
-        verdict=spared why="resolved program: ${prot:-unclassified}"
       fi
     fi
     printf '%s\t%s\t%s\n' "$pid" "$verdict" "$why"
@@ -504,7 +638,9 @@ self_pids() {  # the guard and every ancestor
   local p=$$ out='' hops=0
   while [ -n "$p" ] && [ "$p" != 0 ] && [ "$hops" -lt 64 ]; do
     out="$out $p"
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ') || break
+    p=$(ps -o ppid= -p "$p" 2>/dev/null) || return 1
+    p=${p// /}
+    case "$p" in '' | *[!0-9]*) return 1 ;; esac
     hops=$((hops + 1))
   done
   printf '%s\n' "$out"
@@ -524,6 +660,9 @@ procs_ok=1
 state_ok=1
 read_procs "$WORK/names" > "$WORK/procs" || procs_ok=0
 [ -s "$WORK/procs" ] || procs_ok=0
+# etime is as old as the read, so the sample time is the end of the read.
+[ "$procs_ok" = 0 ] || now=$READ_AT
+read_took=$READ_TOOK
 [ "$swap_ok" = 1 ] || echo "memory-guard: swap could not be read on $os" >&2
 [ "$procs_ok" = 1 ] || echo "memory-guard: the process table could not be read" >&2
 
@@ -533,20 +672,30 @@ if [ "$procs_ok" = 1 ]; then
   [ -n "$top_pid" ] || { top_pid=- top_rss=- top_comm=-; }
 fi
 
-# Sustained window bookkeeping: rewrite the seen file from this sample.
+# Sustained window bookkeeping: rewrite the seen file from this sample. A
+# start time is only as exact as the read that gave it, so the match allows
+# for this read and for the read that set the stored start.
+stop_at=0
+[ "$mode" != stop-scratch ] || stop_at=$scratch_stop_secs
 : > "$WORK/seen"
 : > "$WORK/sustained"
+: > "$WORK/stop-due"
 if [ "$procs_ok" = 1 ]; then
   awk -F'\t' -v now="$now" -v lim="$proc_rss_mb" -v sus="$proc_sustained_secs" -v gap="$WINDOW_GAP_SECS" -v slack="$START_SLACK_SECS" \
-      -v seen="$SEEN" -v sout="$WORK/seen" -v susout="$WORK/sustained" '
-    BEGIN { while ((getline l < seen) > 0) { split(l, f, "\t"); if (f[1] ~ /^[0-9]+$/) { st[f[1]] = f[2]; fs[f[1]] = f[3]; ls[f[1]] = f[4] } } }
+      -v took="$read_took" -v stopat="$stop_at" -v seen="$SEEN" -v sout="$WORK/seen" -v susout="$WORK/sustained" -v dueout="$WORK/stop-due" '
+    BEGIN { while ((getline l < seen) > 0) { split(l, f, "\t"); if (f[1] ~ /^[0-9]+$/) { st[f[1]] = f[2]; fs[f[1]] = f[3]; ls[f[1]] = f[4]; tk[f[1]] = (f[5] ~ /^[0-9]+$/) ? f[5] : 0 } } }
     $5 / 1024 >= lim + 0 {
-      pid = $1; start = now - $6; first = now
-      if ((pid in st) && (start - st[pid] <= slack) && (st[pid] - start <= slack) && (now - ls[pid] <= gap)) { first = fs[pid]; start = st[pid] }
-      printf "%s\t%s\t%s\t%s\n", pid, start, first, now > sout
+      pid = $1; start = now - $6; first = now; mine = took
+      if ((pid in st) && (now - ls[pid] <= gap)) {
+        d = start - st[pid]; if (d < 0) d = -d
+        if (start < fs[pid] + 0 && st[pid] + 0 < fs[pid] + 0 && d <= slack + tk[pid] + took) { first = fs[pid]; start = st[pid]; mine = tk[pid] }
+      }
+      printf "%s\t%s\t%s\t%s\t%s\n", pid, start, first, now, mine > sout
       held = now - first
       if (held >= sus + 0) printf "%s\t%d\t%d\t%s\n", pid, $5 / 1024, held, $7 > susout
+      if (stopat + 0 > 0 && held >= stopat + 0) printf "%s\t%d\t%d\t%s\n", pid, $5 / 1024, held, $7 > dueout
     }' "$WORK/procs"
+  cp "$WORK/seen" "$WORK/seen-now" 2>/dev/null || : > "$WORK/seen-now"
   mv -f "$WORK/seen" "$SEEN" 2>/dev/null || { echo "memory-guard: cannot write $SEEN" >&2; state_ok=0; }
 fi
 
@@ -558,23 +707,196 @@ swap_alarm=0
 compressor_alarm=0
 [ -n "$compressor_pct" ] && [ "$compressor_pct" -ge "$compressor_warn_pct" ] && compressor_alarm=1
 
-# Classify each sustained process as would-stop scratch or spared, only in
-# reap-scratch mode; observe does no classification work.
+# Classify each process that is due as scratch or spared: the sustained ones
+# in reap-scratch, the ones past scratch_stop_secs in stop-scratch. observe
+# does no classification work.
 actions=''
 : > "$WORK/verdicts"
-if [ "$mode" = reap-scratch ] && [ -s "$WORK/sustained" ]; then
-  cut -f 1 "$WORK/sustained" > "$WORK/cands"
-  SELF_PIDS=$(self_pids)
-  judge "$WORK/cands" < "$WORK/procs" > "$WORK/verdicts"
+REPORT=$WORK/sustained
+[ "$mode" != stop-scratch ] || REPORT=$WORK/stop-due
+if [ "$mode" != observe ] && [ -s "$REPORT" ]; then
+  cut -f 1 "$REPORT" > "$WORK/cands"
+  if SELF_PIDS=$(self_pids); then
+    judge "$WORK/cands" < "$WORK/procs" > "$WORK/verdicts"
+  else
+    echo "memory-guard: cannot read ancestors" >&2
+    state_ok=0
+  fi
 fi
 
 verdict_of() { awk -F'\t' -v p="$1" '$1 == p { print $2 "\t" $3; exit }' "$WORK/verdicts"; }
 
+# --- stop (mode=stop-scratch only) ------------------------------------------------
+
+# Query the guard too: ps -p alone can exit nonzero for an absent pid.
+# 0 absent or zombie, 1 live, 2 unreadable (including a missing guard).
+proc_gone() {
+  local rows
+  rows=$(ps -o pid=,stat= -p "$1,$$" 2>/dev/null) || return 2
+  printf '%s\n' "$rows" | awk -v p="$1" -v self="$$" '
+    $1 == self && NF == 2 { found = 1 }
+    $1 == p { live = ($2 !~ /^Z/) }
+    NF != 2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[A-Za-z]/ { bad = 1 }
+    END { exit (!found || bad ? 2 : live + 0) }'
+}
+
+# wait_gone <pid> <secs>: 0 gone, 1 timed out, 2 unreadable.
+wait_gone() {
+  local end=$((SECONDS + $2))
+  while :; do
+    if proc_gone "$1"; then return 0
+    elif [ "$?" != 1 ]; then return 2
+    fi
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep 0.2
+  done
+}
+
+# recheck <pid> <start> <read-secs> <uid> <comm> <args> <strict|childless|identity> <first>:
+# 0: identity and age verified. Both signal checks also require RSS at or
+# above the limit, interpreter verification and no children. The identity
+# check after KILL skips those signal requirements.
+# 1: changed. RECHECK_SAME_START is 1 when the pid still
+# holds a process with that start, and RECHECK_CHILD is 1 when that same
+# process has a child. 2: it could not be checked.
+RECHECK_SAME_START=0
+RECHECK_CHILD=0
+recheck() {
+  local row r_uid r_rss r_etime r_comm r_args start d slack rc=0
+  RECHECK_SAME_START=0
+  RECHECK_CHILD=0
+  read_procs "$WORK/recheck-names" "$1" > "$WORK/recheck" || return 2
+  row=$(awk -F'\t' -v p="$1" '$1 == p { print $2 "\t" $5 "\t" $6 "\t" $7 "\t" $8; exit }' "$WORK/recheck")
+  [ -n "$row" ] || return 2
+  IFS=$'\t' read -r r_uid r_rss r_etime r_comm r_args <<EOF
+$row
+EOF
+  [ "$r_comm" != "?" ] || return 2
+  start=$((READ_AT - r_etime))
+  d=$((start - $2))
+  slack=$((START_SLACK_SECS + $3 + READ_TOOK))
+  # A replacement cannot start earlier. A backward clock step can make a live process look older.
+  [ "$d" -ge "$((-slack))" ] || return 2
+  [ "$d" -le "$slack" ] || return 1
+  [ "$start" -lt "$8" ] && [ "$r_etime" -ge "$scratch_stop_secs" ] || return 2
+  RECHECK_SAME_START=1
+  [ "$r_uid" = "$4" ] && [ "$r_comm" = "$5" ] && [ "$r_args" = "$6" ] || return 1
+  [ "$7" != identity ] || return 0
+  [ $((r_rss / 1024)) -ge "$proc_rss_mb" ] || return 1
+  real_interpreter "$1" || return $?
+  command -v pgrep >/dev/null 2>&1 || return 2
+  pgrep -P "$1" >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0) RECHECK_CHILD=1; return 1 ;;
+    1) return 0 ;;
+    *) return 2 ;;
+  esac
+}
+
+# stop_record <pid> <start> <comm> <event> <detail>: append one row to the
+# stop record. False when the row could not be written.
+stop_record() {
+  { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(clock)" "$1" "$2" "$(printf '%s' "$3" | tr '\t\n' '  ')" "$4" "$5" >> "$STOPS"; } 2>/dev/null
+}
+
+# stop_scratch <pid>: stop one eligible process. Sets STOP_OUTCOME to stopped,
+# stop-failed, or changed, and STOP_DETAIL to the signal or the reason.
+STOP_OUTCOME=
+STOP_DETAIL=
+stop_scratch() {
+  local pid=$1 start first took uid comm args rc=0
+  # stop_done <outcome> <detail>: set the outcome of a stop that sent a signal
+  # and record it.
+  stop_done() {
+    STOP_OUTCOME=$1 STOP_DETAIL=$2
+    stop_record "$pid" "$start" "$comm" "$1" "$2" || :
+  }
+  STOP_OUTCOME=stop-failed
+  STOP_DETAIL="it could not be checked before the signal"
+  case "$pid" in '' | *[!0-9]* | 0 | 1) return 0 ;; esac
+  IFS=$'\t' read -r start first took <<EOF
+$(awk -F'\t' -v p="$pid" '$1 == p { printf "%s\t%s\t%s\n", $2, $3, ($5 ~ /^[0-9]+$/ ? $5 : 0); exit }' "$WORK/seen-now")
+EOF
+  IFS=$'\t' read -r uid comm args <<EOF
+$(awk -F'\t' -v p="$pid" '$1 == p { printf "%s\t%s\t%s\n", $2, $7, $8; exit }' "$WORK/procs")
+EOF
+  case "$start" in '' | *[!0-9]*) return 0 ;; esac
+  case "$first" in '' | *[!0-9]*) return 0 ;; esac
+  [ "$start" -lt "$first" ] || return 0
+  [ -n "$uid" ] && [ -n "$comm" ] && [ -n "$args" ] || return 0
+  recheck "$pid" "$start" "$took" "$uid" "$comm" "$args" strict "$first" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) STOP_OUTCOME=changed STOP_DETAIL="changed before the stop"; return 0 ;;
+    *) return 0 ;;
+  esac
+  # No record, no signal: a stop must never be the only trace of itself.
+  if ! stop_record "$pid" "$start" "$comm" signal TERM; then
+    STOP_DETAIL="the stop could not be recorded in $STOPS"
+    return 0
+  fi
+  kill -TERM "$pid" 2>/dev/null || :
+  if wait_gone "$pid" "$STOP_TERM_WAIT_SECS"; then
+    stop_done stopped TERM
+    return 0
+  elif [ "$?" != 1 ]; then
+    stop_done stop-failed "it could not be checked after TERM"
+    return 0
+  fi
+  rc=0
+  recheck "$pid" "$start" "$took" "$uid" "$comm" "$args" childless "$first" || rc=$?
+  if [ "$rc" != 0 ]; then
+    if [ "$rc" = 1 ] && [ "$RECHECK_SAME_START" = 0 ]; then stop_done stopped TERM
+    elif [ "$RECHECK_CHILD" = 1 ]; then stop_done stop-failed "it started a child after TERM and was not signalled again"
+    elif [ "$rc" = 1 ]; then stop_done stop-failed "it changed after TERM and was not signalled again"
+    else stop_done stop-failed "it could not be checked before KILL"
+    fi
+    return 0
+  fi
+  if ! stop_record "$pid" "$start" "$comm" signal KILL; then
+    stop_done stop-failed "KILL could not be recorded in $STOPS and was not sent"
+    return 0
+  fi
+  kill -KILL "$pid" 2>/dev/null || :
+  rc=0
+  wait_gone "$pid" "$STOP_KILL_WAIT_SECS" || rc=$?
+  if [ "$rc" = 1 ]; then
+    recheck "$pid" "$start" "$took" "$uid" "$comm" "$args" identity "$first" || rc=$?
+    if [ "$rc" = 1 ] && [ "$RECHECK_SAME_START" = 0 ]; then rc=0; fi
+  fi
+  if [ "$rc" = 2 ]; then
+    stop_done stop-failed "it could not be checked after KILL"
+  elif [ "$rc" = 0 ]; then
+    stop_done stopped KILL
+  else
+    stop_done stop-failed "it is still running after TERM and KILL"
+  fi
+  return 0
+}
+
+# Work through the eligible processes, largest first, while the pass has time.
+: > "$WORK/stops"
+if [ "$mode" = stop-scratch ] && [ -s "$WORK/verdicts" ]; then
+  awk -F'\t' 'NR == FNR { if ($2 == "eligible") e[$1] = 1; next } ($1 in e)' "$WORK/verdicts" "$WORK/stop-due" |
+    sort -t "$TAB" -k 2,2nr > "$WORK/stop-queue"
+  while IFS=$'\t' read -r -u 3 pid _; do
+    [ -n "$pid" ] || continue
+    if [ "$(elapsed)" -gt "$STOP_START_MAX_SECS" ]; then
+      STOP_OUTCOME=stop-deferred STOP_DETAIL="this pass had no time left"
+    else
+      stop_scratch "$pid"
+    fi
+    printf '%s\t%s\t%s\n' "$pid" "$STOP_OUTCOME" "$STOP_DETAIL" >> "$WORK/stops"
+  done 3< "$WORK/stop-queue"
+fi
+
+stop_of() { awk -F'\t' -v p="$1" '$1 == p { print $2 "\t" $3; exit }' "$WORK/stops"; }
+
 : > "$WORK/alarm-lines"
 : > "$WORK/alarm-keys"
-add_alarm() {  # <key> <line>
+add_alarm() {  # <key> <line> [always]
   printf '%s\n' "$1" >> "$WORK/alarm-keys"
-  printf '%s\t%s\n' "$1" "$2" >> "$WORK/alarm-lines"
+  printf '%s\t%s\t%s\n' "$1" "${3:-}" "$2" >> "$WORK/alarm-lines"
 }
 
 if [ "$swap_alarm" = 1 ]; then
@@ -591,22 +913,55 @@ fi
 
 while IFS=$'\t' read -r pid rss held comm; do
   [ -n "$pid" ] || continue
-  start=$(awk -F'\t' -v p="$pid" '$1 == p { print $2; exit }' "$SEEN" 2>/dev/null)
-  line="pid $pid ($comm) has held $rss MB, at or over $proc_rss_mb MB, for $held s (limit $proc_sustained_secs s)"
+  start=$(awk -F'\t' -v p="$pid" '$1 == p { print $2; exit }' "$WORK/seen-now" 2>/dev/null)
   IFS=$'\t' read -r verdict reason <<EOF
 $(verdict_of "$pid")
 EOF
-  if [ "$mode" != reap-scratch ]; then
-    line="$line. Mode observe: nothing was stopped."
-  elif [ "$verdict" = eligible ]; then
-    actions="$actions${actions:+,}would-stop:$pid"
-    line="$line. Mode reap-scratch: disposable scratch that would be stopped; the guard never signals, so nothing was stopped."
-  else
-    actions="$actions${actions:+,}spared:$pid"
-    line="$line. Mode reap-scratch: spared (${reason:-unclassified}); nothing was stopped."
+  if [ "$verdict" = unreadable ]; then
+    echo "memory-guard: $reason for pid $pid" >&2
+    state_ok=0
   fi
-  add_alarm "proc:$pid:${start:-0}" "$line"
-done < "$WORK/sustained"
+  IFS=$'\t' read -r outcome detail <<EOF
+$(stop_of "$pid")
+EOF
+  sustained=0
+  [ "$held" -lt "$proc_sustained_secs" ] || sustained=1
+  limit=$proc_sustained_secs
+  case "$outcome" in stopped | stop-failed | stop-deferred) limit=$scratch_stop_secs ;; esac
+  line="pid $pid ($comm) has held $rss MB, at or over $proc_rss_mb MB, for $held s (limit $limit s)"
+  always=''
+  case "$mode:$outcome" in
+    stop-scratch:stopped)
+      actions="$actions${actions:+,}stopped:$pid"
+      always=always
+      if [ "$detail" = KILL ]; then line="$line. Mode stop-scratch: disposable scratch, stopped with KILL after it ignored TERM."
+      else line="$line. Mode stop-scratch: disposable scratch, stopped with TERM."
+      fi ;;
+    stop-scratch:stop-failed)
+      actions="$actions${actions:+,}stop-failed:$pid"
+      line="$line. Mode stop-scratch: disposable scratch, but the stop failed ($detail); the next pass tries again." ;;
+    stop-scratch:stop-deferred)
+      actions="$actions${actions:+,}stop-deferred:$pid"
+      [ "$sustained" = 1 ] || continue
+      line="$line. Mode stop-scratch: disposable scratch; its stop waits for the next pass ($detail)." ;;
+    stop-scratch:*)
+      # Not stopped: it alarms as a spared process does, once it is sustained.
+      [ "$sustained" = 1 ] || continue
+      [ "$outcome" != changed ] || reason=$detail
+      actions="$actions${actions:+,}spared:$pid"
+      line="$line. Mode stop-scratch: spared (${reason:-unclassified}); nothing was stopped." ;;
+    reap-scratch:*)
+      if [ "$verdict" = eligible ]; then
+        actions="$actions${actions:+,}would-stop:$pid"
+        line="$line. Mode reap-scratch: disposable scratch that would be stopped; this mode never signals, so nothing was stopped."
+      else
+        actions="$actions${actions:+,}spared:$pid"
+        line="$line. Mode reap-scratch: spared (${reason:-unclassified}); nothing was stopped."
+      fi ;;
+    *) line="$line. Mode observe: nothing was stopped." ;;
+  esac
+  add_alarm "proc:$pid:${start:-0}" "$line" "$always"
+done < "$REPORT"
 [ -n "$actions" ] || actions=none
 
 if [ -s "$WORK/alarm-keys" ]; then status=alarm
@@ -618,11 +973,15 @@ fi
 # Deduplicate: print an alarm only when it is new or older than the repeat time.
 : > "$WORK/alarms-next"
 : > "$WORK/printed"
-while IFS=$'\t' read -r key line; do
+while IFS= read -r row; do
+  key=${row%%"$TAB"*}
   [ -n "$key" ] || continue
+  row=${row#*"$TAB"}
+  always=${row%%"$TAB"*}
+  line=${row#*"$TAB"}
   last=$(awk -F'\t' -v k="$key" '$1 == k { print $2; exit }' "$ALARMS" 2>/dev/null)
   case "$last" in *[!0-9]*) last='' ;; esac
-  if [ -z "$last" ] || [ $((now - last)) -ge "$alarm_repeat_secs" ]; then
+  if [ -n "$always" ] || [ -z "$last" ] || [ $((now - last)) -ge "$alarm_repeat_secs" ]; then
     printf '%s\n' "$line" >> "$WORK/printed"
     last=$now
   fi
@@ -638,6 +997,10 @@ if [ "$record_ok" = 1 ] && [ "$(wc -l < "$LOG" | tr -d ' ')" -gt "$log_max_rows"
   if tail -n "$log_max_rows" "$LOG" > "$WORK/log" && mv -f "$WORK/log" "$LOG"; then :; else record_ok=0; fi
 fi
 [ "$record_ok" = 1 ] || echo "memory-guard: cannot record the sample in $LOG" >&2
+# The stop record is bounded the same way; a failed trim loses no row.
+if [ -s "$WORK/stops" ] && [ -f "$STOPS" ] && [ "$(wc -l < "$STOPS" | tr -d ' ')" -gt "$log_max_rows" ]; then
+  if tail -n "$log_max_rows" "$STOPS" > "$WORK/stops-log" 2>/dev/null; then mv -f "$WORK/stops-log" "$STOPS" 2>/dev/null || :; fi
+fi
 
 json_str() { printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037')"; }
 json_num() { case "$1" in '' | *[!0-9]*) printf 'null' ;; *) printf '%s' "$1" ;; esac; }

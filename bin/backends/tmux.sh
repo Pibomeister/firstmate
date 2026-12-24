@@ -1191,6 +1191,13 @@ fm_backend_tmux_prepare_relaunch() {  # <target> [wait-only|no-wait]
   return 1
 }
 
+fm_backend_tmux_server_absent() {
+  case "$1" in
+    *"no server running on "*|*"error connecting to "*" (No such file or directory)"|*"error connecting to "*" (Connection refused)") return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # fm_backend_tmux_window_inventory: <session-target>'s window names, one per
 # line on stdout, together with a verdict on the READ ITSELF, which is what
 # every caller that must not guess depends on:
@@ -1212,10 +1219,9 @@ fm_backend_tmux_window_inventory() {  # <session-target>
     return 0
   fi
   case "$windows" in
-    *"can't find session:"*|*"no server running on "*|*"error connecting to "*" (No such file or directory)"|*"error connecting to "*" (Connection refused)")
-      return 2
-      ;;
+    *"can't find session:"*) return 2 ;;
   esac
+  fm_backend_tmux_server_absent "$windows" && return 2
   return 1
 }
 
