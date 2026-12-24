@@ -803,17 +803,9 @@ configure_orca_sweep_case() {  # <case-dir> [mode]
 printf '%s\n' "$*" >> "${FM_ORCA_SWEEP_LOG:?}"
 case "${1:-} ${2:-}" in
   "worktree show")
-    if [ "${FM_ORCA_SHOW_GONE_WHEN_ABSENT:-0}" = 1 ] && [ ! -e "${FM_ORCA_RECORDED_PATH:?}" ]; then
-      printf '{"ok":false,"error":{"code":"selector_not_found","message":"selector not found"}}\n'
-      exit 1
-    fi
     printf '{"ok":true,"result":{"worktree":{"id":"wt-task-x1::/orca/wt-task-x1","path":"%s"}}}\n' "${FM_ORCA_RECORDED_PATH:?}" ;;
   "environment list")
-    if [ "${FM_ORCA_NO_REMOTE_ENV:-0}" = 1 ]; then
-      printf '{"ok":true,"result":{"environments":[]}}\n'
-    else
-      printf '{"ok":true,"result":{"environments":[{"id":"env-remote"}]}}\n'
-    fi ;;
+    printf '{"ok":true,"result":{"environments":[{"id":"env-remote"}]}}\n' ;;
   "terminal show")
     printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","ptyId":"","worktreePath":"%s","exitCause":{"kind":"exited"}}}}\n' "$4" "${FM_ORCA_RECORDED_PATH:?}" ;;
   "terminal list")
@@ -851,12 +843,6 @@ case "${1:-} ${2:-}" in
       case "$*" in *"${FM_ORCA_FAIL_REMOTE_HANDLE:-__none__}"*) printf '{"ok":false,"error":{"code":"x","message":"remote close failed"}}\n'; exit 1 ;; esac ;;
     esac
     case "$*" in *"${FM_ORCA_FAIL_HANDLE:-__none__}"*) printf '{"ok":false,"error":{"code":"x","message":"close failed"}}\n'; exit 1 ;; esac
-    if [ -n "${FM_ORCA_LOCAL_CLOSE_STALE_HANDLE:-}" ]; then
-      case "$*" in
-        *--environment*) ;;
-        *"$FM_ORCA_LOCAL_CLOSE_STALE_HANDLE"*) printf '{"ok":false,"error":{"code":"terminal_handle_stale"}}\n'; exit 1 ;;
-      esac
-    fi
     env=local
     [ "${5:-}" != --environment ] || env=$6
     printf '%s %s\n' "$env" "$4" >> "$FM_ORCA_SWEEP_LOG.closed"
@@ -902,7 +888,6 @@ test_orca_guarded_endpoint_cleanup() {
       case_dir=$(make_case "orca-$scenario-$work")
       add_lsof_no_holder "$case_dir"
       configure_orca_sweep_case "$case_dir"
-      printf 'stale warning\n' > "$case_dir/state/task-x1.orca-unclosed.stale"
       wt_commit_file "$case_dir" tracked original
       [ "$work" = unpushed ] || land_shippable_commit "$case_dir"
       case "$work" in
@@ -918,8 +903,6 @@ test_orca_guarded_endpoint_cleanup() {
         [ "$rc" -ne 0 ] && [ -f "$case_dir/state/task-x1.meta" ] && [ -d "$case_dir/wt" ] \
           || fail "$scenario: teardown did not preserve $work work"
         ! grep -Eq 'terminal close|worktree rm' "$case_dir/orca.log" || fail "$work reached cleanup"
-        assert_present "$case_dir/state/task-x1.orca-unclosed.stale" \
-          "$scenario: refusal cleaned a saved warning"
         continue
       fi
       if [ "$scenario" = failed ]; then
@@ -930,8 +913,6 @@ test_orca_guarded_endpoint_cleanup() {
         assert_grep "terminal close" "$case_dir/orca.log" "failed: recorded close not attempted"
         ! grep -q 'worktree rm' "$case_dir/orca.log" \
           || fail "failed: removal attempted after the recorded close failed"
-        assert_present "$case_dir/state/task-x1.orca-unclosed.stale" \
-          "failed: refusal cleaned a saved warning"
         continue
       fi
       expect_code 0 "$rc" "$scenario: $(cat "$case_dir/stderr")"
@@ -939,19 +920,18 @@ test_orca_guarded_endpoint_cleanup() {
       assert_absent "$case_dir/state/task-x1.meta" "$scenario: task remains"
       ! grep -q -- '--force' "$case_dir/orca.log" || fail "$scenario: forced removal"
       if [ "$gone" = 1 ]; then
-        assert_no_grep "may still be live" "$case_dir/stderr" "gone terminal reported live"
+        assert_no_grep "closure unconfirmed" "$case_dir/stderr" "gone terminal reported unconfirmed"
       else
-        assert_grep "may still be live" "$case_dir/stderr" "$scenario: missing close warning"
+        assert_grep "local Orca terminal closure unconfirmed" "$case_dir/stderr" \
+          "$scenario: missing close warning"
       fi
-      record=$(find "$case_dir/state" -name '*orca-unclosed*' | head -1)
-      [ -z "$record" ] || fail "$scenario: successful removal left a saved warning at $record"
     done
   done
-  pass "guarded Orca cleanup completes for gone terminals and unconfirmed sweeps, refuses a failed recorded close, and cleans saved warnings on success"
+  pass "guarded Orca cleanup completes for gone terminals and unconfirmed local sweeps, and refuses a failed recorded close"
 }
 
 test_orca_guarded_removal_refusal_retains_endpoint() {
-  local case_dir rc=0 refusal meta_before record records
+  local case_dir rc=0 refusal meta_before
   case_dir=$(make_case orca-guarded-busy)
   add_lsof_no_holder "$case_dir"
   configure_orca_sweep_case "$case_dir"
@@ -964,7 +944,8 @@ test_orca_guarded_removal_refusal_retains_endpoint() {
     run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
   expect_code 1 "$rc" "teardown must honor Orca's live terminal refusal"
-  assert_grep "may still be live" "$case_dir/stderr" "missing unconfirmed sweep warning"
+  assert_grep "local Orca terminal closure unconfirmed" "$case_dir/stderr" \
+    "missing unconfirmed sweep warning"
   assert_grep "worktree rm" "$case_dir/orca.log" "teardown stopped before guarded removal"
   assert_no_grep "--force" "$case_dir/orca.log" "teardown forced removal"
   refusal=$(grep -F "REFUSED: Orca worktree removal failed" "$case_dir/stderr" || true)
@@ -972,14 +953,7 @@ test_orca_guarded_removal_refusal_retains_endpoint() {
   assert_contains "$refusal" "term-task-x1" "refusal omitted the retained endpoint"
   [ -d "$case_dir/wt" ] || fail "refused worktree was removed"
   [ "$(cat "$case_dir/state/task-x1.meta")" = "$meta_before" ] || fail "refusal changed task metadata"
-  records=$(find "$case_dir/state" -name '*orca-unclosed*')
-  [ "$(printf '%s\n' "$records" | grep -c .)" = 1 ] \
-    || fail "refusal left zero or partial warning records behind: $records"
-  record=$records
-  [ -s "$record" ] || fail "saved warning record is empty"
-  assert_grep "may still be live" "$record" "saved warning record lost the warning"
-  assert_grep "term-task-x1" "$record" "saved warning record lost the terminal identity"
-  pass "guarded teardown retains the endpoint and one complete saved warning when Orca refuses worktree removal"
+  pass "guarded teardown retains the endpoint and task record when Orca refuses worktree removal"
 }
 
 test_orca_guarded_scout_scratch_removed_without_force() {
@@ -1055,32 +1029,35 @@ test_orca_guarded_ship_tolerated_untracked_removed_without_force() {
   pass "guarded Orca teardown scrubs a landed ship's tolerated untracked paths without force"
 }
 
-test_orca_guarded_remote_unconfirmed_keeps_warning() {
-  local case_dir rc=0 record records
-  case_dir=$(make_case orca-guarded-remote-unconfirmed)
-  add_lsof_no_holder "$case_dir"
-  configure_orca_sweep_case "$case_dir"
-  wt_commit_file "$case_dir" tracked original
-  land_shippable_commit "$case_dir"
+test_orca_guarded_remote_unconfirmed_refuses() {
+  local case_dir rc meta_before kind
+  for kind in ship scout; do
+    case_dir=$(make_case "orca-guarded-remote-unconfirmed-$kind")
+    add_lsof_no_holder "$case_dir"
+    configure_orca_sweep_case "$case_dir"
+    wt_commit_file "$case_dir" tracked original
+    if [ "$kind" = scout ]; then
+      sed 's/^kind=ship$/kind=scout/' "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
+      mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
+      prepare_scout_teardown "$case_dir"
+    else
+      land_shippable_commit "$case_dir"
+    fi
+    meta_before=$(cat "$case_dir/state/task-x1.meta")
+    rc=0
+    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+      FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 \
+      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
-  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-    FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-
-  expect_code 0 "$rc" "remote unconfirmed: local cleanup should finish: $(cat "$case_dir/stderr")"
-  assert_absent "$case_dir/wt" "remote unconfirmed: local copy remains"
-  assert_absent "$case_dir/state/task-x1.meta" "remote unconfirmed: task remains"
-  assert_no_grep "--force" "$case_dir/orca.log" "remote unconfirmed: forced removal"
-  assert_grep "keeping the saved Orca close warning" "$case_dir/stderr" \
-    "remote unconfirmed: keep-warning note missing"
-  records=$(find "$case_dir/state" -name '*orca-unclosed*')
-  [ "$(printf '%s\n' "$records" | grep -c .)" = 1 ] \
-    || fail "remote unconfirmed: expected one kept warning record, got: $records"
-  record=$records
-  [ -s "$record" ] || fail "remote unconfirmed: kept warning record is empty"
-  assert_grep "may still be live" "$record" "remote unconfirmed: kept record lost the warning"
-  assert_grep "term-task-x1" "$record" "remote unconfirmed: kept record lost the terminal identity"
-  pass "guarded Orca teardown keeps the saved warning when a remote close stays unconfirmed"
+    expect_code 1 "$rc" "remote unconfirmed $kind: $(cat "$case_dir/stderr")"
+    assert_grep "could not be closed, so it may still be live" "$case_dir/stderr" \
+      "remote unconfirmed $kind: refusal missing"
+    [ -d "$case_dir/wt" ] || fail "remote unconfirmed $kind: local copy removed"
+    [ "$(cat "$case_dir/state/task-x1.meta")" = "$meta_before" ] \
+      || fail "remote unconfirmed $kind: task metadata changed"
+    assert_no_grep "worktree rm" "$case_dir/orca.log" "remote unconfirmed $kind: removal attempted"
+  done
+  pass "guarded Orca teardown refuses and keeps the copy and record when a remote close stays unconfirmed"
 }
 
 test_orca_guarded_scout_scrub_refuses_inside_another_repository() {
@@ -1114,250 +1091,6 @@ test_orca_guarded_scout_scrub_refuses_inside_another_repository() {
     fail "enclosed scout: Orca removal attempted after the scrub refusal"
   fi
   pass "guarded Orca teardown refuses to scrub a scout copy inside another repository"
-}
-
-# Seed the warning an earlier run preserved after a remote close stayed
-# unconfirmed, in the exact one-line shape orca_unclosed_warning writes.
-seed_orca_remote_warning() {  # <case-dir> [spawn_gen] [terminal]
-  local case_dir=$1 gen=${2:-teardown-test-task-x1} handle=${3:-term-task-x1}
-  printf 'warning: Orca endpoint for task-x1 (recorded terminal %s, worktree %s, spawn_gen=%s) may still be live: could not confirm terminal closure (closed=0 environments=2 remote_matched=1; close candidates: env-remote:[%s ]; unconfirmed_remote=1; unconfirmed_environments=env-remote)\n' \
-    "$handle" "$case_dir/wt" "$gen" "$handle" > "$case_dir/state/task-x1.orca-unclosed.seeded"
-}
-
-count_orca_warnings() {  # <case-dir>
-  find "$1/state" -name '*orca-unclosed*' | grep -c . || true
-}
-
-# A first run whose remote close stays unconfirmed, whose local copy is
-# removed, and which then fails writing the status archive leaves a saved
-# warning and a worktree-removed progress record. A plain rerun reaches the
-# resume branch, whose local close of the remote handle reads stale. That
-# local answer proves nothing about the paired environment, so the rerun
-# must sweep that environment, and while the remote terminal is still
-# listed there it must keep the warning and the task record and fail. Once
-# a rerun does close the remote terminal, cleanup may finish.
-test_orca_guarded_remote_warning_survives_ship_rerun() {
-  local case_dir rc record
-  case_dir=$(make_case orca-remote-warning-ship-rerun)
-  add_lsof_no_holder "$case_dir"
-  configure_orca_sweep_case "$case_dir"
-  wt_commit_file "$case_dir" tracked original
-  land_shippable_commit "$case_dir"
-  touch "$case_dir/config/status-archive"
-  chmod 555 "$case_dir/data"
-  rc=0
-  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-    FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 FM_ORCA_SHOW_GONE_WHEN_ABSENT=1 \
-    FM_ORCA_LOCAL_CLOSE_STALE_HANDLE=term-task-x1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  chmod 755 "$case_dir/data"
-  [ "$rc" -ne 0 ] || fail "ship rerun: first run should fail at the status archive: $(cat "$case_dir/stderr")"
-  assert_absent "$case_dir/wt" "ship rerun: first run did not remove the local copy"
-  assert_present "$case_dir/state/task-x1.meta" "ship rerun: first run removed the task record"
-  [ "$(count_orca_warnings "$case_dir")" -ge 1 ] \
-    || fail "ship rerun: first run left no saved remote warning"
-  record=$(find "$case_dir/state" -name '*orca-unclosed*' | head -1)
-  assert_grep "unconfirmed_remote=1" "$record" "ship rerun: saved warning lost its remote marker"
-  [ "$(wc -l < "$record" | tr -d ' ')" = 1 ] \
-    || fail "ship rerun: saved warning is not one line: $(cat "$record")"
-
-  : > "$case_dir/orca.log"
-  rc=0
-  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-    FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 FM_ORCA_SHOW_GONE_WHEN_ABSENT=1 \
-    FM_ORCA_LOCAL_CLOSE_STALE_HANDLE=term-task-x1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  [ "$rc" -ne 0 ] \
-    || fail "ship rerun: rerun deleted the records while the remote terminal stayed listed"
-  assert_grep "not proven closed or gone" "$case_dir/stderr" \
-    "ship rerun: rerun did not name the unproven remote terminal: $(cat "$case_dir/stderr")"
-  assert_present "$case_dir/state/task-x1.meta" "ship rerun: rerun removed the task record"
-  [ "$(count_orca_warnings "$case_dir")" -ge 1 ] \
-    || fail "ship rerun: rerun deleted the saved remote warning"
-  assert_grep "terminal close --terminal term-task-x1 --environment env-remote" "$case_dir/orca.log" \
-    "ship rerun: resume never swept the paired environment"
-
-  rc=0
-  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-    FM_ORCA_SHOW_GONE_WHEN_ABSENT=1 FM_ORCA_LOCAL_CLOSE_STALE_HANDLE=term-task-x1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  expect_code 0 "$rc" "ship rerun: rerun should finish once the remote close is proved: $(cat "$case_dir/stderr")"
-  assert_absent "$case_dir/state/task-x1.meta" "ship rerun: proved rerun retained the task record"
-  [ "$(count_orca_warnings "$case_dir")" = 0 ] \
-    || fail "ship rerun: proved rerun left a saved warning"
-  pass "a ship rerun keeps the saved remote warning and task record until a sweep proves the remote terminal closed"
-}
-
-# The same interrupted-cleanup shape through the ordinary branch: a scout
-# rerun has no copy left to sweep by directory, and a --force ship rerun is
-# not guarded. Neither may delete the preserved warning or the task record
-# while the remote terminal is still listed on its environment.
-test_orca_guarded_remote_warning_survives_scout_and_force_rerun() {
-  local case_dir rc
-  case_dir=$(make_case orca-remote-warning-scout-rerun)
-  add_lsof_no_holder "$case_dir"
-  configure_orca_sweep_case "$case_dir"
-  sed 's/^kind=ship$/kind=scout/' "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
-  mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
-  prepare_scout_teardown "$case_dir"
-  wt_commit_file "$case_dir" tracked original
-  touch "$case_dir/config/status-archive"
-  chmod 555 "$case_dir/data/task-x1"
-  rc=0
-  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-    FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  chmod 755 "$case_dir/data/task-x1"
-  [ "$rc" -ne 0 ] || fail "scout rerun: first run should fail at the status archive: $(cat "$case_dir/stderr")"
-  assert_absent "$case_dir/wt" "scout rerun: first run did not remove the local copy"
-  assert_present "$case_dir/state/task-x1.meta" "scout rerun: first run removed the task record"
-  [ "$(count_orca_warnings "$case_dir")" -ge 1 ] \
-    || fail "scout rerun: first run left no saved remote warning"
-  rc=0
-  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-    FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  [ "$rc" -ne 0 ] \
-    || fail "scout rerun: rerun deleted the records while the remote terminal stayed listed"
-  assert_present "$case_dir/state/task-x1.meta" "scout rerun: rerun removed the task record"
-  [ "$(count_orca_warnings "$case_dir")" -ge 1 ] \
-    || fail "scout rerun: rerun deleted the saved remote warning"
-
-  case_dir=$(make_case orca-remote-warning-force-rerun)
-  add_lsof_no_holder "$case_dir"
-  configure_orca_sweep_case "$case_dir"
-  wt_commit_file "$case_dir" tracked original
-  land_shippable_commit "$case_dir"
-  touch "$case_dir/config/status-archive"
-  chmod 555 "$case_dir/data"
-  rc=0
-  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-    FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  chmod 755 "$case_dir/data"
-  [ "$rc" -ne 0 ] || fail "force rerun: first run should fail at the status archive: $(cat "$case_dir/stderr")"
-  assert_present "$case_dir/state/task-x1.meta" "force rerun: first run removed the task record"
-  [ "$(count_orca_warnings "$case_dir")" -ge 1 ] \
-    || fail "force rerun: first run left no saved remote warning"
-  rc=0
-  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-    FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 \
-    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  [ "$rc" -ne 0 ] \
-    || fail "force rerun: rerun deleted the records while the remote terminal stayed listed"
-  assert_present "$case_dir/state/task-x1.meta" "force rerun: rerun removed the task record"
-  [ "$(count_orca_warnings "$case_dir")" -ge 1 ] \
-    || fail "force rerun: rerun deleted the saved remote warning"
-  pass "scout and --force reruns keep the saved remote warning and task record while the remote terminal stays listed"
-}
-
-# A refused first run (Orca would not remove the copy) preserves a remote
-# warning. A rerun that cannot list the paired environment, or whose
-# environment list no longer names it, has proved nothing about the remote
-# terminal, so it must keep the warning and the task record and fail.
-test_orca_guarded_remote_warning_survives_unreadable_rerun() {
-  local case_dir rc variant record
-  for variant in unreachable unpaired; do
-    case_dir=$(make_case "orca-remote-warning-$variant-rerun")
-    add_lsof_no_holder "$case_dir"
-    configure_orca_sweep_case "$case_dir"
-    wt_commit_file "$case_dir" tracked original
-    land_shippable_commit "$case_dir"
-    rc=0
-    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-      FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 FM_ORCA_REMOVE_RESULT=busy \
-      FM_ORCA_SHOW_GONE_WHEN_ABSENT=1 \
-      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-    [ "$rc" -ne 0 ] || fail "$variant rerun: first run should refuse the busy removal: $(cat "$case_dir/stderr")"
-    assert_present "$case_dir/state/task-x1.meta" "$variant rerun: first run removed the task record"
-    [ "$(count_orca_warnings "$case_dir")" -ge 1 ] \
-      || fail "$variant rerun: first run left no saved remote warning"
-    if [ "$variant" = unpaired ]; then
-      # A warning saved before unconfirmed_environments= existed names its
-      # environment only in the close candidates; the proof must read it
-      # from there.
-      for record in "$case_dir"/state/task-x1.orca-unclosed.*; do
-        sed 's/; unconfirmed_environments=[A-Za-z0-9_,.-]*//' "$record" > "$case_dir/record-new"
-        mv "$case_dir/record-new" "$record"
-      done
-    fi
-    rc=0
-    if [ "$variant" = unreachable ]; then
-      FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-        FM_ORCA_REMOTE_LIST_FAIL=1 FM_ORCA_SHOW_GONE_WHEN_ABSENT=1 \
-        run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-    else
-      FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-        FM_ORCA_NO_REMOTE_ENV=1 FM_ORCA_SHOW_GONE_WHEN_ABSENT=1 \
-        run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-    fi
-    [ "$rc" -ne 0 ] \
-      || fail "$variant rerun: rerun deleted the records without reading the remote environment: $(cat "$case_dir/stderr")"
-    assert_grep "not proven closed or gone" "$case_dir/stderr" \
-      "$variant rerun: rerun did not name the unproven remote terminal: $(cat "$case_dir/stderr")"
-    assert_present "$case_dir/state/task-x1.meta" "$variant rerun: rerun removed the task record"
-    [ "$(count_orca_warnings "$case_dir")" -ge 1 ] \
-      || fail "$variant rerun: rerun deleted the saved remote warning"
-    rc=0
-    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-      FM_ORCA_SHOW_GONE_WHEN_ABSENT=1 FM_ORCA_LOCAL_CLOSE_STALE_HANDLE=term-task-x1 \
-      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-    expect_code 0 "$rc" "$variant rerun: rerun should finish once the remote close is proved: $(cat "$case_dir/stderr")"
-    assert_absent "$case_dir/state/task-x1.meta" "$variant rerun: proved rerun retained the task record"
-    [ "$(count_orca_warnings "$case_dir")" = 0 ] \
-      || fail "$variant rerun: proved rerun left a saved warning"
-  done
-  pass "a rerun that cannot read or no longer lists the paired environment keeps the saved remote warning and task record"
-}
-
-# When the copy directory is already gone, the sweep used to be skipped and
-# the preserved warning cleared. The recorded path is still enough to sweep
-# by, and an unproven remote terminal keeps the records. The --release
-# half of this route (it sweeps and closes nothing) is pinned with the
-# release harness in tests/fm-backend-orca.test.sh.
-test_orca_remote_warning_survives_absent_worktree() {
-  local case_dir rc
-  case_dir=$(make_case orca-remote-warning-absent-scout)
-  add_lsof_no_holder "$case_dir"
-  configure_orca_sweep_case "$case_dir"
-  sed 's/^kind=ship$/kind=scout/' "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
-  mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
-  prepare_scout_teardown "$case_dir"
-  seed_orca_remote_warning "$case_dir"
-  rm -rf "$case_dir/wt"
-  rc=0
-  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-    FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  [ "$rc" -ne 0 ] \
-    || fail "absent scout: teardown deleted the records without proving the remote terminal closed: $(cat "$case_dir/stderr")"
-  assert_present "$case_dir/state/task-x1.meta" "absent scout: teardown removed the task record"
-  assert_present "$case_dir/state/task-x1.orca-unclosed.seeded" \
-    "absent scout: teardown deleted the saved remote warning"
-  pass "an absent copy keeps the saved remote warning and task record while the remote terminal is unproven"
-}
-
-# Warning records are named by task id alone, so an id reused by a later
-# incarnation shares the namespace. The later teardown's clean sweep proves
-# nothing about the earlier incarnation's terminal: its warning stays.
-test_orca_reused_id_keeps_older_remote_warning() {
-  local case_dir rc=0
-  case_dir=$(make_case orca-remote-warning-reused-id)
-  add_lsof_no_holder "$case_dir"
-  configure_orca_sweep_case "$case_dir"
-  wt_commit_file "$case_dir" tracked original
-  land_shippable_commit "$case_dir"
-  seed_orca_remote_warning "$case_dir" older-incarnation term-old
-  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
-    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  expect_code 0 "$rc" "reused id: clean teardown of the later incarnation should finish: $(cat "$case_dir/stderr")"
-  assert_absent "$case_dir/wt" "reused id: later copy remains"
-  assert_absent "$case_dir/state/task-x1.meta" "reused id: later task remains"
-  assert_present "$case_dir/state/task-x1.orca-unclosed.seeded" \
-    "reused id: teardown deleted the older incarnation's saved warning"
-  assert_grep "term-old" "$case_dir/state/task-x1.orca-unclosed.seeded" \
-    "reused id: kept warning lost the older terminal identity"
-  pass "a reused task id's clean teardown leaves the older incarnation's saved remote warning in place"
 }
 
 # Before the scrub guard can refuse, the detach step runs git in the copy.
@@ -7962,12 +7695,7 @@ test_orca_guarded_endpoint_cleanup
 test_orca_guarded_removal_refusal_retains_endpoint
 test_orca_guarded_scout_scratch_removed_without_force
 test_orca_guarded_ship_tolerated_untracked_removed_without_force
-test_orca_guarded_remote_unconfirmed_keeps_warning
-test_orca_guarded_remote_warning_survives_ship_rerun
-test_orca_guarded_remote_warning_survives_scout_and_force_rerun
-test_orca_guarded_remote_warning_survives_unreadable_rerun
-test_orca_remote_warning_survives_absent_worktree
-test_orca_reused_id_keeps_older_remote_warning
+test_orca_guarded_remote_unconfirmed_refuses
 test_orca_guarded_scout_scrub_refuses_inside_another_repository
 test_orca_guarded_detach_refuses_inside_another_repository
 test_orca_teardown_refuses_when_a_swept_terminal_will_not_close

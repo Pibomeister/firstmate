@@ -841,21 +841,20 @@ fm_backend_orca_close_recorded() {  # <terminal-id>
 # post-close re-list itself could not be read. A close failure (1 or 3)
 # outranks an incomplete read (2) in the exit code, so a caller that needs
 # the incomplete read must read it from --details rather than the code.
-# With --details, include the environments actually listed, the candidate
-# handles and their environments on an unconfirmed sweep, plus
-# unconfirmed_remote=1 and the environments it names when an unconfirmed
-# close was on another environment, a terminal was hosted on another
-# execution host, or a paired environment could not be read at all.
+# With --details, include the candidate handles and their environments on an
+# unconfirmed sweep, plus unconfirmed_remote=1 when an unconfirmed close was on
+# another environment, a terminal was hosted on another execution host, or a
+# paired environment could not be read at all.
 fm_backend_orca_close_worktree_terminals() {  # <worktree-path> [recorded-terminal-handle] [--details]
   fm_backend_orca_tool_check || return 2
   command -v node >/dev/null 2>&1 || return 2
   local target=$1 recorded=${2:-} envs env list closed=0 env_count=0 remote_matched=0 rc=0 matches handles remote_handles proves h relist remaining
   local -a env_args
-  local candidates='' unconfirmed_remote=0 read_rc=0 close_rc=0 listed_envs='' unconfirmed_envs=''
+  local candidates='' unconfirmed_remote=0 read_rc=0 close_rc=0
   envs=$(orca environment list --json 2>/dev/null | node -e '
 let d; try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
 if (!d || d.ok === false || !d.result || !Array.isArray(d.result.environments)) process.exit(1);
-for (const e of d.result.environments) if (e && typeof e.id === "string" && e.id) console.log(e.id);') || { envs=; read_rc=2; unconfirmed_remote=1; unconfirmed_envs=unknown; }
+for (const e of d.result.environments) if (e && typeof e.id === "string" && e.id) console.log(e.id);') || { envs=; read_rc=2; unconfirmed_remote=1; }
   while IFS= read -r env; do
     [ -n "$env" ] || continue
     env_count=$((env_count + 1))
@@ -865,7 +864,6 @@ for (const e of d.result.environments) if (e && typeof e.id === "string" && e.id
       read_rc=2
       if [ "$env" != local ]; then
         unconfirmed_remote=1
-        case ",$unconfirmed_envs," in *",$env,"*) ;; *) unconfirmed_envs="${unconfirmed_envs:+$unconfirmed_envs,}$env" ;; esac
       fi
       continue
     }
@@ -885,11 +883,9 @@ for (const t of d.result.terminals) {
       read_rc=2
       if [ "$env" != local ]; then
         unconfirmed_remote=1
-        case ",$unconfirmed_envs," in *",$env,"*) ;; *) unconfirmed_envs="${unconfirmed_envs:+$unconfirmed_envs,}$env" ;; esac
       fi
       continue
     }
-    case ",$listed_envs," in *",$env,"*) ;; *) listed_envs="${listed_envs:+$listed_envs,}$env" ;; esac
     handles=$(printf '%s\n' "$matches" | sed -n 's/^close //p')
     remote_handles=$handles
     proves=$(printf '%s\n' "$matches" | sed -n 's/^prove //p')
@@ -923,7 +919,6 @@ EOF
       close_rc=3
       if [ "$env" != local ] || [ -n "$remote_handles" ]; then
         unconfirmed_remote=1
-        case ",$unconfirmed_envs," in *",$env,"*) ;; *) unconfirmed_envs="${unconfirmed_envs:+$unconfirmed_envs,}$env" ;; esac
       fi
       continue
     }
@@ -938,7 +933,6 @@ process.stdout.write(String(n) + "\n");') || {
       close_rc=3
       if [ "$env" != local ] || [ -n "$remote_handles" ]; then
         unconfirmed_remote=1
-        case ",$unconfirmed_envs," in *",$env,"*) ;; *) unconfirmed_envs="${unconfirmed_envs:+$unconfirmed_envs,}$env" ;; esac
       fi
       continue
     }
@@ -947,7 +941,6 @@ process.stdout.write(String(n) + "\n");') || {
       [ "$close_rc" = 3 ] || close_rc=1
       if [ "$env" != local ] || [ -n "$remote_handles" ]; then
         unconfirmed_remote=1
-        case ",$unconfirmed_envs," in *",$env,"*) ;; *) unconfirmed_envs="${unconfirmed_envs:+$unconfirmed_envs,}$env" ;; esac
       fi
     fi
   done <<EOF
@@ -956,14 +949,10 @@ $envs
 EOF
   if [ "$close_rc" != 0 ]; then rc=$close_rc; elif [ "$read_rc" != 0 ]; then rc=2; else rc=0; fi
   printf 'closed=%s environments=%s remote_matched=%s\n' "$closed" "$env_count" "$remote_matched"
-  if [ "${3:-}" = --details ]; then
-    printf 'listed_environments=%s\n' "$listed_envs"
-  fi
   if [ "$rc" != 0 ]; then
     [ -z "$candidates" ] || printf 'close candidates:%s\n' "$candidates"
     if [ "${3:-}" = --details ]; then
       printf 'unconfirmed_remote=%s\n' "$unconfirmed_remote"
-      printf 'unconfirmed_environments=%s\n' "$unconfirmed_envs"
     fi
   fi
   return "$rc"

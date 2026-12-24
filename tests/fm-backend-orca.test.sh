@@ -913,7 +913,7 @@ SH
 # environment could not be read: the remote read stays unproven and named,
 # so a caller preserving warnings can tell a local failure from a remote
 # one. An unreadable environment list is likewise remote-unproven.
-test_close_worktree_terminals_details_names_unreadable_remote() {
+test_close_worktree_terminals_details_marks_unreadable_remote() {
   orca_case sweep-details-unreadable
   local wt="$CASE_DIR/wt" fb2="$CASE_DIR/sweepbin" out status
   mkdir -p "$wt" "$fb2"
@@ -937,8 +937,6 @@ SH
   [ "$status" -eq 1 ] || fail "a failed close should still exit 1 beside an unreadable environment, got $status: $out"
   assert_contains "$out" "unconfirmed_remote=1" \
     "the unreadable paired environment was hidden behind the failed close: $out"
-  assert_contains "$out" "env-broken" \
-    "details did not name the unreadable paired environment: $out"
   cat > "$fb2/orca" <<'SH'
 #!/usr/bin/env bash
 case "$1 $2" in
@@ -3324,23 +3322,6 @@ test_release_refuses_combination_with_force() {
   pass "fm-teardown.sh --release: cannot be combined with --force or --legacy-record"
 }
 
-# A release sweeps and closes nothing, so a warning an earlier run saved
-# for a terminal on another environment is never proved by it: the
-# release refuses and keeps the warning, the record, and the worktree.
-test_release_refuses_a_saved_remote_warning() {
-  release_case remotewarning
-  printf 'warning: Orca endpoint for %s (recorded terminal term-%s, worktree %s, spawn_gen=release-test-%s) may still be live: could not confirm terminal closure (closed=0 environments=2 remote_matched=1; close candidates: env-remote:[term-%s ]; unconfirmed_remote=1; unconfirmed_environments=env-remote)\n' \
-    "$REL_ID" "$REL_ID" "$REL_WT" "$REL_ID" "$REL_ID" > "$REL_STATE/$REL_ID.orca-unclosed.seeded"
-  release_run --release
-  [ "$REL_RC" -ne 0 ] || fail "a release must refuse while a saved remote warning stands"$'\n'"$REL_OUT"
-  assert_contains "$REL_OUT" "not proven closed or gone" "the refusal must name the unproven remote terminal"
-  assert_not_contains "$(cat "$REL_ORCA/log")" $'orca\x1fworktree\x1frm' "a refused release must remove nothing"
-  assert_present "$REL_STATE/$REL_ID.meta" "a refused release must keep the task record"
-  assert_present "$REL_STATE/$REL_ID.orca-unclosed.seeded" "a refused release must keep the saved warning"
-  assert_present "$REL_WT" "a refused release must keep the worktree"
-  pass "fm-teardown.sh --release: refuses while a saved remote warning stands and keeps the warning, record, and worktree"
-}
-
 test_capture_reads_terminal_tail_json
 test_capture_falls_back_to_text_fields
 test_capture_fails_on_orca_error_json
@@ -3374,7 +3355,7 @@ test_kill_is_best_effort_close
 test_close_worktree_terminals_counts_across_environments
 test_close_worktree_terminals_closes_a_recorded_handle_hosted_elsewhere
 test_close_worktree_terminals_refuses_a_failed_close
-test_close_worktree_terminals_details_names_unreadable_remote
+test_close_worktree_terminals_details_marks_unreadable_remote
 test_close_worktree_terminals_keeps_a_live_local_session
 test_close_worktree_terminals_refuses_an_unreadable_relist
 test_kill_refuses_when_the_orca_cli_is_absent
@@ -3436,4 +3417,3 @@ test_release_restores_a_branch_the_host_dropped
 test_release_keeps_everything_when_orca_refuses_removal
 test_release_refuses_with_the_concrete_reason
 test_release_refuses_combination_with_force
-test_release_refuses_a_saved_remote_warning
