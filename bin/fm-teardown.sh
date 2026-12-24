@@ -240,10 +240,17 @@
 # unconfirmed sweep of the other terminals in the copy requires a warning
 # saved atomically to state/<id>.orca-unclosed.<suffix> before the
 # non-forced removal, which remains the guard for a local terminal Orca
-# cannot prove exited; a successful removal deletes every such saved
-# warning, except one whose unconfirmed terminal was on another
-# environment, which the local removal proves nothing about. A missing
-# CLI or failure to save
+# cannot prove exited; a successful local removal deletes a saved warning
+# only for a terminal that same local proof covers, so a warning whose
+# unconfirmed terminal was on another environment stays, because the local
+# removal proves nothing about it. When an earlier run already preserved
+# such a remote warning, every later run - the resume path, a rerun whose
+# copy is already gone, and --force included - keeps that warning and the
+# task record and refuses until a sweep in that run lists the warning's
+# environment and proves the recorded terminal closed or gone there; a
+# --release, which sweeps and closes nothing, refuses while such a warning
+# stands. A warning naming another incarnation of the same task id is never
+# deleted by this incarnation's teardown. A missing CLI or failure to save
 # the warning stops cleanup with metadata intact. Plain teardown honors Orca's
 # worktree removal refusals and never passes --force. Because a non-forced
 # removal refuses uncommitted and untracked content, plain teardown first
@@ -254,8 +261,10 @@
 # landed-work check tolerates. Ignored files stay, because Git's non-forced
 # removal accepts them. A scout therefore never needs --force, which would
 # skip its report gate, to remove a reported scratch copy.
-# Forced teardown still refuses an unconfirmed sweep. An unreadable initial
-# environment list only warns that the count is a floor.
+# Forced teardown still refuses an unconfirmed sweep. An environment that
+# cannot be listed leaves any remote close unproven: plain teardown saves
+# that as a remote warning, and a plain count-is-a-floor warning remains
+# only where no remote terminal is left unproven by it.
 # A Herdr presentation journal never authorizes cleanup. Teardown still closes
 # only the exact task pane from ordinary endpoint metadata and never calls
 # `workspace close`. It retires the non-authoritative journal only when a
@@ -2640,6 +2649,22 @@ teardown_scrub_scratch_copy() {
   }
 }
 
+# True only when <wt> is itself the top level of its own git worktree.
+# Every git command teardown runs in a copy - the scrub below and the
+# detach and branch delete further down - checks this first: a copy that
+# lost its own .git and now resolves inside an enclosing repository would
+# otherwise apply those commands to that repository's work.
+teardown_worktree_is_own_top() {
+  local wt=$1 top wt_abs top_abs
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+  top=$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null) || return 1
+  [ -n "$top" ] || return 1
+  wt_abs=$(canonical_existing_dir "$wt") || return 1
+  top_abs=$(canonical_existing_dir "$top") || return 1
+  [ -n "$wt_abs" ] && [ -n "$top_abs" ] && [ "$top_abs" = "$wt_abs" ]
+}
+
 # Plain Orca removal runs without --force, so Git refuses content teardown
 # itself has already classified as disposable (see the script header).
 # Callers run this only after every landed-work and scout report check has
@@ -2649,19 +2674,15 @@ teardown_scrub_scratch_copy() {
 # .git and now resolves inside an enclosing repository is refused, because
 # resetting or cleaning there would discard that repository's work.
 teardown_scrub_orca_disposable_copy() {
-  local wt=$1 top wt_abs top_abs
+  local wt=$1
   [ -n "$wt" ] && [ -d "$wt" ] || return 0
   git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
-  top=$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null) || top=
-  wt_abs=$(canonical_existing_dir "$wt") || wt_abs=
-  top_abs=
-  [ -z "$top" ] || top_abs=$(canonical_existing_dir "$top") || top_abs=
-  if [ -z "$wt_abs" ] || [ -z "$top_abs" ] || [ "$top_abs" != "$wt_abs" ]; then
-    echo "error: refusing to scrub $wt before Orca removal: its git top level is ${top_abs:-unreadable}, not the recorded worktree ${wt_abs:-unreadable} itself, so scrubbing could discard work in an enclosing repository; teardown aborted" >&2
+  if ! teardown_worktree_is_own_top "$wt"; then
+    echo "error: refusing to scrub $wt before Orca removal: its git top level is not the recorded worktree $wt itself, so scrubbing could discard work in an enclosing repository; teardown aborted" >&2
     return 1
   fi
   if [ "$KIND" = scout ]; then
-    git -C "$wt" reset --hard -q HEAD >/dev/null 2>&1 || {
+    git -C "$wt" reset --hard -q HEAD || {
       echo "error: could not reset scout scratch edits in worktree $wt before Orca removal; teardown aborted" >&2
       return 1
     }
@@ -5107,8 +5128,11 @@ fi
 # renamed into place, so a failed write leaves no empty or partial record
 # behind and no reader ever sees one.
 orca_unclosed_warning() {
-  local tmp record warning
-  warning="warning: Orca endpoint for $ID (recorded terminal $T, worktree $WT, spawn_gen=$TEARDOWN_META_SPAWN_GEN) may still be live: $1"
+  local tmp record warning detail gen
+  detail=${1//$'\n'/; }
+  gen=$TEARDOWN_META_SPAWN_GEN
+  [ -n "$gen" ] || gen=$(fm_meta_get "$META" spawn_gen 2>/dev/null || true)
+  warning="warning: Orca endpoint for $ID (recorded terminal $T, worktree $WT, spawn_gen=$gen) may still be live: $detail"
   printf '%s\n' "$warning" >&2
   tmp=$(mktemp "$STATE/.orca-unclosed.XXXXXX") || {
     echo "error: cannot preserve the Orca close warning for $ID; retaining metadata" >&2
@@ -5123,15 +5147,110 @@ orca_unclosed_warning() {
   echo "teardown: saved Orca close warning in $record" >&2
 }
 
-# A successful Orca removal (or a confirmed-gone worktree on the resume
-# path) proves no endpoint from this task survives in the copy, so every
-# saved warning for it is stale and goes with the cleanup.
-orca_unclosed_clear() {
+ORCA_REMOTE_PROVEN=0
+ORCA_SWEEP_LISTED_ENVS=
+ORCA_PRIOR_REMOTE_WARNING=0
+
+orca_unclosed_current_gen() {
+  local gen=$TEARDOWN_META_SPAWN_GEN
+  [ -n "$gen" ] || gen=$(fm_meta_get "$META" spawn_gen 2>/dev/null || true)
+  printf '%s' "$gen"
+}
+
+orca_unclosed_record_gen() {  # <record>
+  sed -n 's/.*spawn_gen=\([^, )]*\).*/\1/p' "$1" 2>/dev/null | head -1
+}
+
+# A record with no readable spawn_gen predates the marker and counts as
+# this incarnation's; a readable different spawn_gen is another
+# incarnation of the same task id, whose terminal this run proves
+# nothing about.
+orca_unclosed_record_is_own() {  # <record>
+  local gen current
+  gen=$(orca_unclosed_record_gen "$1")
+  [ -n "$gen" ] || return 0
+  current=$(orca_unclosed_current_gen)
+  [ -n "$current" ] || return 0
+  [ "$gen" = "$current" ]
+}
+
+orca_unclosed_record_is_remote_unproven() {  # <record>
+  grep -q 'unconfirmed_remote=1' "$1" 2>/dev/null
+}
+
+# The environments a saved record names as unconfirmed, comma-separated.
+# Records written before unconfirmed_environments= existed name them in
+# their close candidates instead: `env:[handles]`.
+orca_unclosed_record_envs() {  # <record>
+  local envs
+  envs=$(sed -n 's/.*unconfirmed_environments=\([A-Za-z0-9_,.-]*\).*/\1/p' "$1" 2>/dev/null | head -1)
+  if [ -n "$envs" ]; then
+    printf '%s' "$envs"
+    return 0
+  fi
+  grep -o '[A-Za-z0-9_.-]*:\[' "$1" 2>/dev/null | sed 's/:\[$//' | paste -sd, - || true
+}
+
+# This run proves a saved remote warning only when its sweep completed
+# (ORCA_REMOTE_PROVEN) after listing every environment that record
+# names. A record naming none, or only the unknown set left by an
+# unreadable environment list, is proved by the completed sweep alone.
+orca_unclosed_record_proven() {  # <record>
+  [ "${ORCA_REMOTE_PROVEN:-0}" = 1 ] || return 1
+  local rest env
+  rest=$(orca_unclosed_record_envs "$1")
+  while [ -n "$rest" ]; do
+    env=${rest%%,*}
+    case "$rest" in *,*) rest=${rest#*,} ;; *) rest= ;; esac
+    case "$env" in ''|unknown) continue ;; esac
+    case ",${ORCA_SWEEP_LISTED_ENVS:-}," in
+      *",$env,"*) ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+# Whether an earlier run already preserved a remote warning for this
+# incarnation. Callers read this before this run's own sweep can add a
+# warning of its own.
+orca_unclosed_scan_prior() {
+  ORCA_PRIOR_REMOTE_WARNING=0
   local record
   for record in "$STATE/$ID".orca-unclosed.*; do
     [ -e "$record" ] || [ -L "$record" ] || continue
+    orca_unclosed_record_is_own "$record" || continue
+    orca_unclosed_record_is_remote_unproven "$record" || continue
+    ORCA_PRIOR_REMOTE_WARNING=1
+    return 0
+  done
+}
+
+# A successful local removal, and a confirmed-gone local worktree on the
+# resume path, prove nothing about a terminal on another environment.
+# A saved warning naming one is deleted only when this run's sweep
+# proved it closed or gone (orca_unclosed_record_proven); while one
+# stays unproven the warning and, through the callers' failure, the
+# task record stay. Another incarnation's warning is never deleted
+# here, and never blocks this incarnation's own cleanup either.
+orca_unclosed_clear() {
+  local record kept_remote=0
+  for record in "$STATE/$ID".orca-unclosed.*; do
+    [ -e "$record" ] || [ -L "$record" ] || continue
+    if ! orca_unclosed_record_is_own "$record"; then
+      echo "warning: keeping saved Orca close warning $record: it names another incarnation of task $ID, which this teardown proves nothing about" >&2
+      continue
+    fi
+    if orca_unclosed_record_is_remote_unproven "$record" \
+       && ! orca_unclosed_record_proven "$record"; then
+      kept_remote=1
+      continue
+    fi
     teardown_remove_artifacts "$STATE" -f "$record" || return 1
   done
+  if [ "$kept_remote" = 1 ]; then
+    echo "REFUSED: a saved Orca close warning for $ID names a terminal on another environment that this run has not proven closed or gone; keeping the saved warning and preserving metadata." >&2
+    return 1
+  fi
 }
 
 teardown_close_orca_terminal() {
@@ -5165,13 +5284,30 @@ fi
 if [ "$RETIRE" = 1 ]; then
   :
 elif [ "$ORCA_CLEANUP_RESUME" = 1 ]; then
+  orca_unclosed_scan_prior
   teardown_close_orca_terminal || exit 1
   fm_backend_orca_worktree_confirmed_gone "$ORCA_WORKTREE_ID" "$WT" || {
     echo "REFUSED: Orca worktree absence for $ID could no longer be verified; preserving metadata." >&2
     exit 1
   }
+  # The local close above and the gone local worktree prove nothing about
+  # a terminal on a paired environment: a local close of a remote handle
+  # reads stale there while the terminal stays listed remotely. When an
+  # earlier run preserved a remote warning, sweep by the recorded path -
+  # the directory itself is already gone - so this run can close that
+  # terminal on its own environment or prove it gone there.
+  if [ "$ORCA_PRIOR_REMOTE_WARNING" = 1 ] && [ -n "$WT" ] && fm_backend_source orca; then
+    orca_sweep_rc=0
+    orca_sweep_out=$(fm_backend_orca_close_worktree_terminals "$WT" "$T_ORCA" --details) || orca_sweep_rc=$?
+    ORCA_SWEEP_LISTED_ENVS=$(printf '%s' "$orca_sweep_out" | sed -n 's/^listed_environments=//p' | head -1)
+    [ "$orca_sweep_rc" != 0 ] || ORCA_REMOTE_PROVEN=1
+  fi
   orca_unclosed_clear || exit 1
 elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
+  orca_unclosed_scan_prior
+  if [ "$RELEASE" = 1 ] && [ "$ORCA_PRIOR_REMOTE_WARNING" = 1 ]; then
+    teardown_release_refused "a saved Orca close warning names a terminal on another environment that is not proven closed or gone; a release closes and sweeps nothing, so reconcile that terminal on its environment first"
+  fi
   if [ "$ORCA_PATH_MATCH_VERIFIED" != 1 ]; then
     require_orca_worktree_path_match_if_present "$ORCA_WORKTREE_ID" "$WT" || exit 1
     ORCA_PATH_MATCH_VERIFIED=1
@@ -5183,13 +5319,20 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
     release_require_no_task_processes
     release_require_clean_worktree
   elif [ -d "$WT" ]; then
-    branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
-    if [ "$branch" != "HEAD" ]; then
-      if git -C "$WT" checkout --detach -q 2>/dev/null; then
-        if [ "$branch" != "$orca_created_branch" ]; then
-          git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
+    # Detaching or deleting a branch runs git in the copy, so it needs the
+    # same own-top guard as the scrub below: in a copy that lost its .git
+    # inside another repository, both would act on that repository.
+    if teardown_worktree_is_own_top "$WT"; then
+      branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
+      if [ "$branch" != "HEAD" ]; then
+        if git -C "$WT" checkout --detach -q 2>/dev/null; then
+          if [ "$branch" != "$orca_created_branch" ]; then
+            git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
+          fi
         fi
       fi
+    elif git -C "$WT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      echo "warning: not detaching $WT or deleting its branch: the copy resolves inside another repository, not at its own worktree top level" >&2
     fi
     teardown_remove_artifacts "$STATE" -f "$WT/.claude/settings.local.json" "$WT/.opencode/plugins/fm-turn-end.js" \
       "$WT/.opencode/plugins/fm-busy-state.js" \
@@ -5200,6 +5343,13 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   # remote-tracking containment proof permits deleting it.
   orca_branch_repo=$WT
   [ -d "$WT" ] || orca_branch_repo=$PROJ
+  # A copy resolving inside another repository names that repository to
+  # git, not the task's project; delete the created branch from the
+  # project instead so no branch of the enclosing repository is touched.
+  if [ -d "$WT" ] && ! teardown_worktree_is_own_top "$WT" \
+     && git -C "$WT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    orca_branch_repo=$PROJ
+  fi
   [ "$RELEASE" = 1 ] \
     || fm_backend_orca_safe_delete_created_branch "$orca_branch_repo" "$orca_created_branch" "$BASE_BRANCH" || true
   if [ -n "$T_ORCA" ] && [ "$RELEASE" != 1 ]; then
@@ -5208,9 +5358,17 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   # The header owns which terminals this sweep closes and when it refuses
   # or only warns. The recorded handle is what proves a remote close.
   orca_unclosed_remote=0
-  if [ "$RELEASE" != 1 ] && [ -n "$WT" ] && [ -d "$WT" ] && fm_backend_source orca; then
+  # A copy directory that is already gone still gets a sweep when an
+  # earlier run preserved a remote warning: the sweep matches by the
+  # recorded path, so this run can close the remote terminal on its own
+  # environment or prove it gone there instead of skipping straight to
+  # clearing the warning.
+  if [ "$RELEASE" != 1 ] && [ -n "$WT" ] \
+     && { [ -d "$WT" ] || [ "$ORCA_PRIOR_REMOTE_WARNING" = 1 ]; } && fm_backend_source orca; then
     orca_sweep_rc=0
     orca_sweep_out=$(fm_backend_orca_close_worktree_terminals "$WT" "$T_ORCA" --details) || orca_sweep_rc=$?
+    ORCA_SWEEP_LISTED_ENVS=$(printf '%s' "$orca_sweep_out" | sed -n 's/^listed_environments=//p' | head -1)
+    [ "$orca_sweep_rc" != 0 ] || ORCA_REMOTE_PROVEN=1
     orca_remote_matched=$(printf '%s' "$orca_sweep_out" | sed -n 's/.*remote_matched=\([0-9]*\).*/\1/p')
     case "$orca_remote_matched" in ''|*[!0-9]*) orca_remote_matched=0 ;; esac
     if [ "$orca_remote_matched" -gt 0 ]; then
@@ -5219,7 +5377,7 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
     case "$orca_sweep_rc" in
       0) printf 'teardown: %s Orca terminal(s) closed across %s environment(s) for task %s\n' \
            "$(printf '%s' "$orca_sweep_out" | sed -n 's/^closed=\([0-9]*\).*/\1/p')" \
-           "$(printf '%s' "$orca_sweep_out" | sed -n 's/.*environments=\([0-9]*\).*/\1/p')" "$ID" ;;
+           "$(printf '%s' "$orca_sweep_out" | head -1 | sed -n 's/.*environments=\([0-9]*\).*/\1/p')" "$ID" ;;
       1|3)
         if [ "$GUARDED_ORCA" != 1 ]; then
           endpoint_close_refusal "$ID" "$BACKEND" "worktree:$WT" 0
@@ -5227,7 +5385,20 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
         fi
         case "$orca_sweep_out" in *unconfirmed_remote=1*) orca_unclosed_remote=1 ;; esac
         orca_unclosed_warning "could not confirm terminal closure ($orca_sweep_out)" || exit 1 ;;
-      *) echo "warning: could not list every Orca environment for task $ID; its terminal count is a floor ($orca_sweep_out)" >&2 ;;
+      *)
+        # An incomplete read proves nothing about a paired environment it
+        # could not list, so plain teardown preserves it as a remote
+        # warning instead of only calling the count a floor.
+        case "$orca_sweep_out" in
+          *unconfirmed_remote=1*)
+            if [ "$GUARDED_ORCA" = 1 ]; then
+              orca_unclosed_remote=1
+              orca_unclosed_warning "could not confirm terminal closure ($orca_sweep_out)" || exit 1
+            else
+              echo "warning: could not list every Orca environment for task $ID; its terminal count is a floor (${orca_sweep_out//$'\n'/; })" >&2
+            fi ;;
+          *) echo "warning: could not list every Orca environment for task $ID; its terminal count is a floor (${orca_sweep_out//$'\n'/; })" >&2 ;;
+        esac ;;
     esac
   fi
   if [ "$GUARDED_ORCA" = 1 ]; then
@@ -5242,6 +5413,14 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
     teardown_progress_mark worktree-removed
     if [ "${orca_unclosed_remote:-0}" = 1 ]; then
       echo "warning: keeping the saved Orca close warning for $ID because a terminal on another environment stayed unconfirmed; this local removal proves nothing about it" >&2
+      # A warning first saved by this run is the reconciliation target an
+      # operator retries from. One an earlier run already preserved is a
+      # rerun that still proved nothing remotely, so the task record
+      # stays with it and this run fails.
+      if [ "$ORCA_PRIOR_REMOTE_WARNING" = 1 ]; then
+        echo "REFUSED: a saved Orca close warning for $ID from an earlier run names a terminal on another environment that this run has not proven closed or gone; keeping the saved warning and preserving metadata." >&2
+        exit 1
+      fi
     else
       orca_unclosed_clear || exit 1
     fi
@@ -5257,11 +5436,15 @@ elif [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
 elif [ "$KIND" != secondmate ] && ! teardown_owns_worktree; then
   :
 elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
-  branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
-  if [ "$branch" != "HEAD" ] && [ "$TEARDOWN_WORKTRUNK" = 0 ]; then
-    if git -C "$WT" checkout --detach -q 2>/dev/null; then
-      git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
+  if teardown_worktree_is_own_top "$WT"; then
+    branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
+    if [ "$branch" != "HEAD" ] && [ "$TEARDOWN_WORKTRUNK" = 0 ]; then
+      if git -C "$WT" checkout --detach -q 2>/dev/null; then
+        git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
+      fi
     fi
+  elif git -C "$WT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "warning: not detaching $WT or deleting its branch: the copy resolves inside another repository, not at its own worktree top level" >&2
   fi
   # Remove our hook and environment files so a reused pool worktree cannot fire
   # signals for a dead task or hand a t3code env block or channel statement to

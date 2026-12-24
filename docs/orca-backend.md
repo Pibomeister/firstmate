@@ -95,6 +95,8 @@ After those checks, plain teardown tries to close the recorded terminal and trea
 Any other recorded-close failure stops cleanup with the task metadata intact.
 If the sweep of the copy's other terminals stays unconfirmed, Firstmate saves a warning identifying the terminals to check before it requests worktree removal without force.
 A successful removal deletes that saved warning, except when the unconfirmed terminal was on another environment, which the local removal proves nothing about.
+When an earlier run already preserved such a remote warning, a rerun keeps the warning and the task record and refuses until a sweep in that run proves the remote terminal closed or gone on its own environment.
+A guarded release refuses while such a warning stands, because it sweeps and closes nothing.
 Before that removal, plain teardown scrubs the content its own checks classify as disposable - a reported scout's scratch edits and untracked files, and a ship's untracked `.claude/` and turn-end paths - so the non-forced removal is not refused for that content.
 If Orca still refuses removal, for example because it cannot prove a stopped terminal exited, Firstmate keeps the task metadata.
 The [teardown script header](../bin/fm-teardown.sh) covers local and remote terminal ownership, warning records and refusal rules.
