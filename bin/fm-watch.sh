@@ -6385,6 +6385,15 @@ load_relief_check_detached() {
 # An in-flight publication defers the next launch until a poll sees it finish.
 # A launch that exits 75 (another fleet snapshot was running) published nothing,
 # so the next poll launches again rather than waiting for the idle due.
+# Any other nonzero exit appends one line to STATE/.heartbeat-ledger.log when a
+# poll reaps it: the UTC time, exit code, and last 1024 bytes of the launch's
+# stderr. At 100 lines the log becomes STATE/.heartbeat-ledger.log.1, replacing
+# the previous one. Each launch writes its stderr to its own
+# STATE/.heartbeat-ledger-stderr.<watcher-pid>.* file, removed when the launch is
+# reaped or its ticker exits; a ticker sweeps those of dead watchers at startup.
+# While a launch runs, a poll that finds that file past
+# FLEET_HEARTBEAT_STDERR_MAX bytes cuts it to its last 1024, so it can exceed
+# the limit by at most what one poll period writes.
 # Event delivery and the watcher beat never wait on this ledger. The first launch is
 # immediate unless it falls inside the gap, which leaves it pending for the
 # ticker; the ticker stops when this watcher exits or no longer holds the
@@ -6395,22 +6404,87 @@ FLEET_HEARTBEAT_SEEN=
 FLEET_HEARTBEAT_CHANGE_FILE=$STATE/.heartbeat-ledger-change
 FLEET_HEARTBEAT_CHANGE_GEN=0
 FLEET_HEARTBEAT_LAUNCH_FILE=$STATE/.heartbeat-ledger-launch
+FLEET_HEARTBEAT_LOG_FILE=$STATE/.heartbeat-ledger.log
+FLEET_HEARTBEAT_STDERR_PREFIX=$STATE/.heartbeat-ledger-stderr
+FLEET_HEARTBEAT_STDERR_FILE=
+FLEET_HEARTBEAT_STDERR_MAX=65536
 FLEET_HEARTBEAT_CYCLE=$HEARTBEAT_LEDGER_IDLE
 FLEET_HEARTBEAT_FACTOR=1
 [ "$FLEET_HEARTBEAT_CYCLE" -ge "$POLL_CEILING" ] || FLEET_HEARTBEAT_CYCLE=$POLL_CEILING
 fleet_heartbeat_launch() {
   # Pass the cycle period defined above, never the wake heartbeat cadence
   # (bin/fm-heartbeat.sh stale_after_secs).
+  local stamp
   FLEET_HEARTBEAT_FACTOR=$(fm_load_factor)
+  # A file, never a pipe: a publication or a child it leaves behind can then
+  # hold its stderr open without blocking the ticker. mktemp creates it anew, so
+  # it is never another launch's file or a symlink. Without one, only the
+  # message is lost, not the launch. Append mode keeps writes valid after
+  # fleet_heartbeat_bound_stderr cuts the file.
+  FLEET_HEARTBEAT_STDERR_FILE=$(mktemp "$FLEET_HEARTBEAT_STDERR_PREFIX.$WATCHER_PID.XXXXXX" 2>/dev/null) \
+    || FLEET_HEARTBEAT_STDERR_FILE=
   FM_HOME=$FM_HOME FM_ROOT_OVERRIDE=$FM_ROOT FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
     FM_HEARTBEAT_CYCLE_SECS=$FLEET_HEARTBEAT_CYCLE FM_HEARTBEAT_LOAD_FACTOR=$FLEET_HEARTBEAT_FACTOR \
-    "${FM_HEARTBEAT_BIN:-$SCRIPT_DIR/fm-heartbeat.sh}" --write </dev/null >/dev/null 2>&1 &
+    "${FM_HEARTBEAT_BIN:-$SCRIPT_DIR/fm-heartbeat.sh}" --write \
+    </dev/null >/dev/null 2>>"${FLEET_HEARTBEAT_STDERR_FILE:-/dev/null}" &
   FLEET_HEARTBEAT_PID=$!
-  local stamp
   fm_watch_now stamp
   { printf '%s\n' "$stamp" > "$FLEET_HEARTBEAT_LAUNCH_FILE.$$" \
     && mv -f "$FLEET_HEARTBEAT_LAUNCH_FILE.$$" "$FLEET_HEARTBEAT_LAUNCH_FILE"; } 2>/dev/null \
     || rm -f "$FLEET_HEARTBEAT_LAUNCH_FILE.$$" 2>/dev/null || true
+}
+
+fleet_heartbeat_drop_stderr() {
+  [ -z "$FLEET_HEARTBEAT_STDERR_FILE" ] || rm -f "$FLEET_HEARTBEAT_STDERR_FILE" 2>/dev/null || true
+  FLEET_HEARTBEAT_STDERR_FILE=
+}
+
+# fleet_heartbeat_sweep_stderr: remove capture files whose watcher is gone,
+# which only a killed ticker leaves behind.
+fleet_heartbeat_sweep_stderr() {
+  local f pid
+  for f in "$FLEET_HEARTBEAT_STDERR_PREFIX".*; do
+    pid=${f#"$FLEET_HEARTBEAT_STDERR_PREFIX".}
+    pid=${pid%%.*}
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    [ "$pid" = "$WATCHER_PID" ] || ! kill -0 "$pid" 2>/dev/null || continue
+    rm -f "$f" 2>/dev/null || true
+  done
+}
+
+fleet_heartbeat_bound_stderr() {
+  local size last
+  [ -n "$FLEET_HEARTBEAT_STDERR_FILE" ] || return 0
+  { size=$(wc -c < "$FLEET_HEARTBEAT_STDERR_FILE"); } 2>/dev/null || return 0
+  [ "$size" -gt "$FLEET_HEARTBEAT_STDERR_MAX" ] || return 0
+  last=$(tail -c 1024 "$FLEET_HEARTBEAT_STDERR_FILE" 2>/dev/null | LC_ALL=C tr -d '\000')
+  { printf '%s' "$last" > "$FLEET_HEARTBEAT_STDERR_FILE"; } 2>/dev/null || true
+}
+
+# fleet_heartbeat_log_failure <exit-code>: record one failed launch. Only local
+# file work, and every step is best-effort, so a failure here never stops the
+# ticker. Rotation renames, so a concurrent append by another watcher's ticker
+# lands in one of the two files; its lock is only tried, and a busy one leaves
+# rotation to the next failure.
+fleet_heartbeat_log_failure() {
+  local log=$FLEET_HEARTBEAT_LOG_FILE detail='(not captured)' lines
+  if [ -e "$log" ] || [ -L "$log" ]; then
+    [ -f "$log" ] && [ ! -L "$log" ] || return 0
+  fi
+  if [ -n "$FLEET_HEARTBEAT_STDERR_FILE" ]; then
+    detail=$(tail -c 1024 "$FLEET_HEARTBEAT_STDERR_FILE" 2>/dev/null | LC_ALL=C tr '\000-\037\177' ' ')
+    case "$detail" in *[!\ ]*) ;; *) detail='(none)' ;; esac
+  fi
+  { printf '[%s] exit=%s stderr=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$detail" >> "$log"; } 2>/dev/null \
+    || return 0
+  { lines=$(wc -l < "$log"); } 2>/dev/null || return 0
+  [ "$lines" -ge 100 ] || return 0
+  fm_lock_try_acquire "$log.lock" 2>/dev/null || return 0
+  # Counted again under the lock: another ticker may just have rotated.
+  if { lines=$(wc -l < "$log"); } 2>/dev/null && [ "$lines" -ge 100 ]; then
+    mv -f "$log" "$log.1" 2>/dev/null || true
+  fi
+  fm_lock_release "$log.lock" 2>/dev/null || true
 }
 
 # fleet_heartbeat_in_gap <now>: true while this home's last launch, by any
@@ -6456,11 +6530,12 @@ fleet_heartbeat_ledger_generated() {
 fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the change token seen at its first launch
   local nap now due token generated='' launch_generated='' anchor candidate rc ticker_owner
   FLEET_HEARTBEAT_SEEN=$1
-  trap - EXIT
+  trap fleet_heartbeat_drop_stderr EXIT
   trap 'exit 0' HUP INT TERM
   if [ "${FM_TEST_SEAM:-0}" = 1 ] && [ -n "${FM_WATCH_RANDOM_SEED:-}" ]; then
     RANDOM=$FM_WATCH_RANDOM_SEED
   fi
+  fleet_heartbeat_sweep_stderr
   fm_watch_now now
   if fleet_heartbeat_in_gap "$now"; then
     # No real change token has this value, so the pending publication
@@ -6497,6 +6572,7 @@ fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the change token s
     watch_file_into ticker_owner "$WATCH_LOCK/pid" || true
     [ "$ticker_owner" = "$WATCHER_PID" ] || exit 0
     if [ -n "$FLEET_HEARTBEAT_PID" ] && kill -0 "$FLEET_HEARTBEAT_PID" 2>/dev/null; then
+      fleet_heartbeat_bound_stderr
       continue
     fi
     if [ -n "$FLEET_HEARTBEAT_PID" ]; then
@@ -6504,7 +6580,12 @@ fleet_heartbeat_ticker() {  # runs in its own subshell; $1 is the change token s
       wait "$FLEET_HEARTBEAT_PID" 2>/dev/null || rc=$?
       FLEET_HEARTBEAT_PID=
       fm_watch_now now
-      [ "$rc" -ne 75 ] || due=$now
+      case "$rc" in
+        0) ;;
+        75) due=$now ;;
+        *) fleet_heartbeat_log_failure "$rc" ;;
+      esac
+      fleet_heartbeat_drop_stderr
       # A launch that published nothing leaves generated_epoch unchanged.
       # Preserve the deadline anchored to that publication instead of the
       # later full interval drawn when the skipped launch started.
