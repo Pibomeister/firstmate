@@ -35,7 +35,8 @@
 # and first sighting of a stale hash, never on every wake, so the per-wake triage
 # stays cheap. status_open_decisions_incremental (see "incremental (cursor-backed)
 # open-decisions fold" below) also writes: it persists a per-status-file byte
-# cursor and folded open-set so a drain can skip previously folded lines.
+# cursor and folded open-set as a side effect, so per-drain fleet-wide scans
+# and fleet snapshots can skip previously folded lines.
 # status_home_appends_record writes the per-task home-owned
 # append ledger (see "home-owned status-append ledger" below) so the wake scan
 # can treat this home's own bookkeeping bytes as already owned.
@@ -296,7 +297,7 @@ _fm_status_corr_attempt() {  # <word>
 # prefix, including a sentence that merely starts with a known verb, a label
 # such as Reason: or e.g.:, a URL, or a clock time such as 10:30.
 status_prefix_unrecognized() {  # <status-line>
-  local line verb first rest word
+  local line='' verb='' first rest word
   _fm_status_unstamped "$1" line
   case "$line" in *:*) ;; *) return 1 ;; esac
   case "${line#*:}" in ''|[[:space:]]*) ;; *) return 1 ;; esac
@@ -361,7 +362,7 @@ _fm_status_event_scan_line() {  # <line> <legacy-captain-re>
 
 # 0 when a nonblank <line> is a recognized status event for the scan above.
 _fm_status_line_is_event() {  # <line> <legacy-captain-re>
-  local verb unstamped
+  local verb='' unstamped=''
   case "$1" in *:*) status_line_verb "$1" verb ;; *) verb='' ;; esac
   _fm_status_verb_recognized "$verb" && return 0
   # Unrecognized verb-shaped prefixes (parked:, holding:, bad corr tokens) stay
@@ -417,7 +418,7 @@ status_is_done_verb() {
 # keeps matching a stamped event however the worker spelled the stamp; other
 # metadata and note text remain intact, as do the stored and surfaced event bytes.
 status_is_captain_relevant() {
-  local line=$1 verb unstamped
+  local line=$1 verb='' unstamped=''
   [ -n "$line" ] || return 1
   status_line_verb "$line" verb
   case "$verb" in
@@ -485,7 +486,7 @@ status_is_paused_or_captain_held() {  # <status-line>
 # is the latest worker event. Both scans skip unread-steer events and widen
 # the read when the tail lacks the worker event needed to decide the wait.
 status_declared_wait_line() {  # <status-file>
-  local __sdw_line
+  local __sdw_line=''
   status_declared_wait_line_into __sdw_line "$1"
   [ -z "$__sdw_line" ] || printf '%s\n' "$__sdw_line"
 }
@@ -495,7 +496,7 @@ status_declared_wait_line() {  # <status-file>
 # pause or hold as the latest event, or no resolved line to look past) fork
 # nothing for a log within the read window.
 status_declared_wait_line_into() {  # <out-var> <status-file>
-  local __sdw_out=$1 __sdw_f=$2 __sdw_last __sdw_verb __sdw_resolve __sdw_re
+  local __sdw_out=$1 __sdw_f=$2 __sdw_last='' __sdw_verb='' __sdw_resolve __sdw_re
   printf -v "$__sdw_out" '%s' ''
   last_status_line_into __sdw_last "$__sdw_f" worker
   if status_is_paused_or_captain_held "$__sdw_last"; then
@@ -517,7 +518,7 @@ status_declared_wait_line_into() {  # <out-var> <status-file>
 # resolved lines share a phase key with. Returns 1 when every event is a
 # resolved line, so a caller reading a bounded window knows to widen it.
 _fm_status_declared_wait_scan() {  # <resolve-verb> <legacy-captain-re>
-  local resolve=$1 legacy_re=$2 line verb key keys=$'\n' i=0
+  local resolve=$1 legacy_re=$2 line verb='' key keys=$'\n' i=0
   local -a lines=()
   while IFS= read -r line || [ -n "$line" ]; do
     lines[i]=$line
@@ -630,7 +631,7 @@ _fm_status_at_epoch() {  # <status-line> <out-var> -> 0 and the epoch when known
 # well-formed field is present, 1 when none is, and 2 when one is malformed or
 # repeated. Only this bracketed field is read; note prose never supplies a date.
 _fm_status_until_date() {  # <status-line> <out-var> -> 0 date, 1 absent, 2 malformed
-  local __fm_until_head __fm_until_rest __fm_until_value
+  local __fm_until_head='' __fm_until_rest __fm_until_value
   printf -v "$2" '%s' ''
   _fm_status_unstamped "$1" __fm_until_head
   case "$__fm_until_head" in *:*) __fm_until_head=${__fm_until_head%%:*} ;; *) return 1 ;; esac
@@ -891,7 +892,7 @@ _fm_key_before_colon() {  # <status-line>
 # the caller's check via _fm_decision_slug_ok, exactly as for the before-colon
 # position.
 _fm_key_at_note_head() {  # <status-line> -> raw slug
-  local __fm_knh_out
+  local __fm_knh_out=''
   _fm_key_at_note_head_into "$1" __fm_knh_out || return 1
   printf '%s' "$__fm_knh_out"
 }
@@ -939,7 +940,7 @@ _fm_decision_slug_ok() {  # <slug>
 # status_line_note's <out-var> form strips trailing newlines as $(...) does;
 # its printing form preserves them.
 status_line_note() {  # <status-line> [<out-var>] -> text after the first colon, trimmed
-  local __fm_sln_out
+  local __fm_sln_out=''
   _fm_status_line_note_into "$1" __fm_sln_out
   if [ "$#" -gt 1 ]; then
     _fm_classify_chomp __fm_sln_out
@@ -950,7 +951,7 @@ status_line_note() {  # <status-line> [<out-var>] -> text after the first colon,
 }
 # Unchomped core of status_line_note: the exact bytes it prints.
 _fm_status_line_note_into() {  # <status-line> <out-var>
-  local __fm_sln_n __fm_sln_k __fm_sln_unstamped
+  local __fm_sln_n __fm_sln_k='' __fm_sln_unstamped=''
   _fm_status_unstamped "$1" __fm_sln_unstamped
   case "$__fm_sln_unstamped" in
     *:*) __fm_sln_n=${__fm_sln_unstamped#*:}; __fm_sln_n=${__fm_sln_n#"${__fm_sln_n%%[![:space:]]*}"} ;;
@@ -968,7 +969,7 @@ _fm_status_line_note_into() {  # <status-line> <out-var>
   printf -v "$2" '%s' "$__fm_sln_n"
 }
 _fm_decision_key() {  # <status-line> [<keyless>] -> key slug, or <keyless> (default "default") when no token
-  local __fm_dk_out
+  local __fm_dk_out=''
   if [ "$#" -gt 1 ]; then
     _fm_decision_key_into __fm_dk_out "$1" "$2" || return 1
   else
@@ -979,7 +980,7 @@ _fm_decision_key() {  # <status-line> [<keyless>] -> key slug, or <keyless> (def
 # Out-variable form of _fm_decision_key. The keyless value is assigned as
 # given; a caller that replaced $(...) chomps it when it may end in a newline.
 _fm_decision_key_into() {  # <out-var> <status-line> [<keyless>]
-  local __fm_dk_k __fm_dk_unstamped
+  local __fm_dk_k='' __fm_dk_unstamped=''
   _fm_status_unstamped "$2" __fm_dk_unstamped
   if _fm_key_before_colon "$__fm_dk_unstamped"; then
     __fm_dk_k=${__fm_dk_unstamped%%:*}
@@ -996,7 +997,7 @@ _fm_decision_key_into() {  # <out-var> <status-line> [<keyless>]
 # Drop the record for <key> from a newline-terminated "<key>\t<verb>\t<note>" set.
 # Portable (no associative arrays) so the fold runs on bash 3.2 as well as 4+.
 _fm_decision_drop() {  # <open-set> <key>
-  local __fm_dd_out
+  local __fm_dd_out=''
   _fm_decision_drop_into __fm_dd_out "$1" "$2"
   printf '%s' "$__fm_dd_out"
 }
@@ -1081,26 +1082,32 @@ _fm_is_pending_reply_escalation() {  # <key> <note>
   esac
 }
 
-_fm_status_kind() {
-  local kind
-  _fm_status_kind_into kind "$@"
-  printf '%s' "$kind"
+_fm_status_kind_into() {  # <out-var> <status-file> [<kind>]
+  local __sk_out="$1" __sk_meta="${2%.status}.meta" __sk_kind="${3:-}" __sk_line=''
+  if [ -z "$__sk_kind" ]; then
+    if [ -f "$__sk_meta" ] && [ -r "$__sk_meta" ] && [ ! -L "$__sk_meta" ]; then
+      while IFS= read -r __sk_line || [ -n "$__sk_line" ]; do
+        case "$__sk_line" in kind=*) __sk_kind=${__sk_line#kind=} ;; esac
+      done < "$__sk_meta"
+      __sk_kind=${__sk_kind:-ship}
+    else
+      __sk_kind=unknown
+    fi
+  fi
+  case "$__sk_kind" in
+    ship|scout|secondmate) printf -v "$__sk_out" '%s' "$__sk_kind" ;;
+    *) printf -v "$__sk_out" '%s' unknown ;;
+  esac
 }
 
-_fm_status_kind_into() {  # <out-var> <status-file> [kind]
-  local meta=${2%.status}.meta __fsk_kind=${3:-} line
-  if [ -z "$__fsk_kind" ]; then
-    [ -f "$meta" ] && [ -r "$meta" ] && [ ! -L "$meta" ] || { printf -v "$1" '%s' unknown; return 0; }
-    while IFS= read -r line || [ -n "$line" ]; do
-      case "$line" in kind=*) __fsk_kind=${line#kind=} ;; esac
-    done < "$meta"
-    __fsk_kind=${__fsk_kind:-ship}
-  fi
-  case "$__fsk_kind" in ship|scout|secondmate) printf -v "$1" '%s' "$__fsk_kind" ;; *) printf -v "$1" '%s' unknown ;; esac
+_fm_status_kind() {
+  local __sk_val=''
+  _fm_status_kind_into __sk_val "$1" "${2:-}"
+  printf '%s' "$__sk_val"
 }
 
 _fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed|timed-all] [opening-event-id]
-  local __fm_fold_printed
+  local __fm_fold_printed=''
   _fm_decision_fold_line_into __fm_fold_printed "$@"
   printf '%s' "$__fm_fold_printed"
 }
@@ -1108,9 +1115,9 @@ _fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb
 # `$(_fm_decision_fold_line ...)` captured before: no trailing newline.
 _fm_decision_fold_line_into() {  # <out-var> <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed|timed-all] [opening-event-id]
   local __fm_fl_open=$2 __fm_fl_line=$3 __fm_fl_resolve=$4 __fm_fl_held=$5 __fm_fl_kind=$6
-  local __fm_fl_timed=${7:-} __fm_fl_opening=${8:-unknown} __fm_fl_verb __fm_fl_key __fm_fl_note __fm_fl_unstamped
-  local __fm_fl_epoch __fm_fl_until __fm_fl_stated __fm_fl_old_key __fm_fl_old_verb
-  local __fm_fl_old_epoch __fm_fl_old_note __fm_fl_old_rest __fm_fl_old_opening
+  local __fm_fl_timed=${7:-} __fm_fl_opening=${8:-unknown} __fm_fl_verb='' __fm_fl_key='' __fm_fl_note='' __fm_fl_unstamped=''
+  local __fm_fl_epoch __fm_fl_until __fm_fl_stated='' __fm_fl_old_key __fm_fl_old_verb
+  local __fm_fl_old_epoch __fm_fl_old_note='' __fm_fl_old_rest __fm_fl_old_opening
   # Both colon tests below ask where the head ends, the same question the note
   # and key readers ask, so they read the same unstamped copy those readers do.
   # A worker-written time tag must never decide whether a decision opens or
@@ -1258,7 +1265,7 @@ _fm_status_absent_proven() {  # <path>
 # failed read for an empty fold. Callers that ignore the exit status keep
 # the historical empty-on-failure value.
 status_open_decisions_into() {  # <out-var> <status-file> [<kind>]
-  local __sod_out=$1 __sod_f=$2 __sod_kind=${3:-} __sod_line __sod_resolve __sod_held __sod_open='' __sod_verb __sod_content
+  local __sod_out=$1 __sod_f=$2 __sod_kind=${3:-} __sod_line __sod_resolve __sod_held __sod_open='' __sod_verb='' __sod_content
   printf -v "$__sod_out" '%s' ''
   if _fm_status_absent_proven "$__sod_f"; then
     return 0
@@ -1295,17 +1302,24 @@ status_open_decisions() {  # <status-file> [<kind>]
 # fold's most recently opened record supplies it; a standing declared wait, then
 # the latest recognized event, stands when nothing is open.
 # Actual run/pane evidence is still reconciled by fm-crew-state.sh.
-status_current_line() {  # <status-file> <kind> [worker]
-  local open='' key verb note current=''
-  status_open_decisions_into open "$1" "$2"
+# A caller that already folded this exact file may pass that fold's output file
+# as <open-set-file>; it is read instead of folding again.
+status_current_line() {  # <status-file> <kind> [worker] [<open-set-file>]
+  local open='' key verb note current='' mode=${3:-} open_file=${4:-}
+  if [ -n "$open_file" ] && [ -f "$open_file" ] && [ -r "$open_file" ] && [ ! -L "$open_file" ] \
+     && { open=$(<"$open_file"); } 2>/dev/null; then
+    :
+  else
+    status_open_decisions_into open "$1" "$2"
+  fi
   while IFS=$'\t' read -r key verb note; do
-    if [ "${3:-}" = worker ] && _fm_is_unread_steer_key "$key"; then continue; fi
+    if [ "$mode" = worker ] && _fm_is_unread_steer_key "$key"; then continue; fi
     case "$verb" in ?*) current="$verb [key=$key]: $note" ;; esac
   done <<EOF
 $open
 EOF
   [ -n "$current" ] || current=$(status_declared_wait_line "$1")
-  [ -n "$current" ] || current=$(_fm_latest_status_event "$1" "${3:-}")
+  [ -n "$current" ] || current=$(_fm_latest_status_event "$1" "$mode")
   printf '%s\n' "$current"
 }
 
@@ -1430,7 +1444,7 @@ EOF
 # waiting" as the answer, so a caller that bounds repeated alarms reads this and
 # lets the worker's own next line, or its next busy turn, end the wait.
 status_worker_open_wait_verb() {  # <status-file> [<last-worker-event>]
-  local f=$1 last verb key own
+  local f=$1 last verb='' key own
   last=${2-$(_fm_latest_status_event "$f" worker)}
   [ -n "$last" ] || return 1
   status_line_verb "$last" verb
@@ -1513,7 +1527,7 @@ EOF
 # whose leading word is followed by neither whitespace, a colon, nor a bracket
 # tag cannot be a transition, because the fold's own declaration guard rejects it.
 status_key_closing_verb() {  # <status-file> <key>
-  local f=$1 want=$2 line resolve held open='' was verb='' kind event candidates
+  local f=$1 want=$2 line resolve held open='' was verb='' kind event='' candidates
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   [ -n "$want" ] || return 0
   kind=$(_fm_status_kind "$f")
@@ -1635,7 +1649,9 @@ EOF
 # Optional timed views use separate cursors: `.timed` with version suffix
 # `:timed3`, or `.timed-all` with `:timed-all3` to age keyless events and retain opening identities.
 # status_open_decisions_incremental owns their row format.
-# A long fold normally checkpoints every 64 complete lines for deadline retries.
+# Under a caller-set _FM_OPEN_DECISIONS_DEADLINE, a long fold checkpoints every
+# 64 complete lines for deadline retries; without a deadline, it writes the
+# cursor once at the end.
 # FM_OPEN_DECISIONS_FOLD_VERSION must be bumped whenever
 # _fm_decision_fold_line semantics change, so persisted state from an older
 # interpretation is discarded and rebuilt from byte 0. The kind and fingerprint
@@ -1653,25 +1669,36 @@ EOF
 # failure this reports the already-trusted persisted set unchanged rather than
 # risking a silent invalidation that would wipe it - never a bare "empty" as if
 # nothing were open.
+# A point-in-time reader that has its own whole-file fallback passes `strict`
+# as the fourth argument instead: any read failure then returns 3, so a success
+# is the fold of exactly the first <captured-end-offset> bytes.
+# Passing an <expected-ident> (sixth argument) prevents folding new bytes or
+# advancing the cursor if the live file's identity differs (returning 3 under
+# `strict`, or the trusted set otherwise). When <captured-end-offset>,
+# <expected-ident>, and a regular readable <immutable-capture-file> (fifth
+# argument) are supplied with no FM_STATUS_SPAN_READER or FM_STATUS_SIZE_READER
+# override, the fold reads directly from that capture instead of copying bytes
+# from the live log.
 #
 # Not a pure status-file read: this writes/rewrites the sibling cursor file as a
 # side effect (state/.<task>.open-decisions-cursor), the library's second
 # documented exception to the pure-read rule after crew_absorb_class. The write
 # is atomic (temp file + rename), so a crash between calls leaves either the
 # prior cursor or the new one, never a partial one. bin/fm-wake-drain.sh calls
-# this only after releasing the wake-queue lock, so a hypothetical race between
-# two overlapping drains can at worst redo a little folding work twice - never
-# drop an open decision - because a losing writer's offset can only ever be
-# equal to or behind an already-recorded byte position, and the next call
-# re-derives from whatever offset actually landed on disk.
+# this only after releasing the wake-queue lock, and bin/fm-fleet-snapshot.sh
+# calls it in strict mode, so a hypothetical race between overlapping callers
+# can at worst redo a little folding work twice - never drop an open decision -
+# because a losing writer's offset can only ever be equal to or behind an
+# already-recorded byte position, and the next call re-derives from whatever
+# offset actually landed on disk.
 _fm_open_decisions_cursor_path() {  # <status-file>
-  local path
+  local path=''
   _fm_open_decisions_cursor_path_into path "$1"
   printf '%s' "$path"
 }
 
 _fm_open_decisions_cursor_path_into() {  # <out-var> <status-file>
-  local __fodc_dir __fodc_base
+  local __fodc_dir='' __fodc_base=''
   fm_dirname_to __fodc_dir "$2"
   fm_basename_to __fodc_base "$2"
   printf -v "$1" '%s/.%s.open-decisions-cursor' "$__fodc_dir" "${__fodc_base%.status}"
@@ -1845,7 +1872,7 @@ _fm_status_span_scratch() {  # <status-file>
 }
 
 _fm_status_span_scratch_into() {  # <out-var> <status-file>
-  local __fss_cursor
+  local __fss_cursor=''
   _fm_open_decisions_cursor_path_into __fss_cursor "$2"
   _fm_status_scratch_path_into "$1" "$__fss_cursor.span.$$"
 }
@@ -1884,7 +1911,7 @@ _fm_status_read_span() {  # <status-file> <start-offset> <byte-length>
 # offset would resume mid-line. 2 when the byte could not be read, which
 # callers treat as their ordinary read failure, never as a clean boundary.
 _fm_status_offset_on_line_boundary() {  # <status-file> <offset>
-  local scratch size byte
+  local scratch size byte='' LC_ALL=C
   case "$2" in ''|*[!0-9]*) return 2 ;; esac
   [ "$2" -gt 0 ] || return 0
   scratch=$(_fm_status_scratch_path "$(_fm_open_decisions_cursor_path "$1").boundary.$$")
@@ -1893,25 +1920,28 @@ _fm_status_offset_on_line_boundary() {  # <status-file> <offset>
   size=$(LC_ALL=C wc -c < "$scratch" 2>/dev/null) || { rm -f "$scratch"; return 2; }
   size=${size//[[:space:]]/}
   [ "$size" = 1 ] || { rm -f "$scratch"; return 2; }
-  byte=$(LC_ALL=C command cat "$scratch" 2>/dev/null; printf '.') || { rm -f "$scratch"; return 2; }
+  # The read builtin keeps this byte exact in an async job, where bash 3.2
+  # execs `command cat` inside $(...) and drops any sentinel printed after it.
+  IFS= read -r -n 1 -d '' byte < "$scratch" 2>/dev/null || { rm -f "$scratch"; return 2; }
   rm -f "$scratch"
-  [ "$byte" = $'\n.' ]
+  [ "$byte" = $'\n' ]
 }
 
-status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed|timed-all] [strict]
-  local f=$1 captured_end=${2:-} cf offset ident open='' trusted_open='' cursor_data first rest offset_line ident_line
-  local version='' size actual_size cur_ident resolve held chunk_file chunk_size line cursor_dirty=0
-  local kind fold_version timed=${3:-} read_rc=0 folded='' folded_lines=0 event_offset
-  local persist_offset='' persist_open loop_rc boundary_rc cursor_ahead=0
+status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed|timed-all] [strict] [<immutable-capture-file>] [<expected-ident>]
+  local f=$1 captured_end=${2:-} cf='' offset ident open='' trusted_open='' cursor_data first rest offset_line ident_line
+  local version='' size actual_size cur_ident resolve held chunk_file='' chunk_size line line_verb='' cursor_dirty=0
+  local kind='' fold_version='' timed=${3:-} read_rc=0 folded='' folded_lines=0 event_offset
+  local capture_file=${5:-} expected_ident=${6:-} capture_ok=0 span_source='' read_source='' remove_chunk=0
+  local persist_offset='' persist_open='' loop_rc boundary_rc cursor_ahead=0
   case "$timed" in ''|timed|timed-all) ;; *) return 2 ;; esac
   # `strict` makes every read failure below return 3 instead of 0, for a caller
   # that must not read the already-trusted set (empty without a cursor) as the
   # log's whole open set.
   case "${4:-}" in '') ;; strict) read_rc=3 ;; *) return 2 ;; esac
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return "$read_rc"
-  kind=$(_fm_status_kind "$f")
+  _fm_status_kind_into kind "$f"
   _fm_open_decisions_fold_version_into fold_version "$kind" "$timed"
-  cf=$(_fm_open_decisions_cursor_path "$f")
+  _fm_open_decisions_cursor_path_into cf "$f"
   # A separate cursor keeps the ordinary presentation view byte-compatible.
   # Timed rows are <key> TAB <verb> TAB <epoch-or-unknown> TAB
   # <until-date, `-` absent, `?` malformed> TAB <note>. timed-all replaces the
@@ -1971,6 +2001,10 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
   _fm_status_read_ident_size "$f" || { printf '%s' "$trusted_open"; return "$read_rc"; }
   cur_ident=$_FM_STAT_IDENTITY actual_size=$_FM_STAT_SIZE
   [ -n "$cur_ident" ] || { printf '%s' "$trusted_open"; return "$read_rc"; }
+  if [ -n "$expected_ident" ] && [ "$cur_ident" != "$expected_ident" ]; then
+    [ "$read_rc" != 0 ] || printf '%s' "$trusted_open"
+    return "$read_rc"
+  fi
   actual_size=${actual_size//[[:space:]]/}
   case "$actual_size" in ''|*[!0-9]*) printf '%s' "$trusted_open"; return "$read_rc" ;; esac
   if [ -n "$captured_end" ]; then
@@ -2012,15 +2046,34 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
   fi
 
   if [ "$offset" -lt "$size" ]; then
-    chunk_file=$(_fm_status_scratch_path "$cf.read.$$")
-    _fm_status_read_span "$f" "$offset" "$((size - offset))" > "$chunk_file" 2>/dev/null \
-      || { rm -f "$chunk_file"; printf '%s' "$trusted_open"; return "$read_rc"; }
-    chunk_size=$(LC_ALL=C wc -c < "$chunk_file" 2>/dev/null) \
-      || { rm -f "$chunk_file"; printf '%s' "$trusted_open"; return "$read_rc"; }
-    chunk_size=${chunk_size//[[:space:]]/}
-    case "$chunk_size" in
-      ''|*[!0-9]*) rm -f "$chunk_file"; printf '%s' "$trusted_open"; return "$read_rc" ;;
-    esac
+    if [ -n "$captured_end" ] && [ -n "$expected_ident" ] \
+       && [ -z "${FM_STATUS_SPAN_READER:-}" ] && [ -z "${FM_STATUS_SIZE_READER:-}" ] \
+       && [ -n "$capture_file" ] && [ -f "$capture_file" ] && [ -r "$capture_file" ] && [ ! -L "$capture_file" ]; then
+      capture_ok=1
+    fi
+    # When folding from byte 0 with an immutable point-in-time capture of exact
+    # byte length $size (and no injected span or size reader), read the capture
+    # directly instead of spawning perl + wc + rm to copy it into a second temp
+    # file.
+    if [ "$offset" -eq 0 ] && [ "$capture_ok" -eq 1 ]; then
+      read_source=$capture_file
+      chunk_size=$size
+      remove_chunk=0
+    else
+      span_source=$f
+      [ "$capture_ok" -eq 0 ] || span_source=$capture_file
+      _fm_status_scratch_path_into chunk_file "$cf.read.$$"
+      _fm_status_read_span "$span_source" "$offset" "$((size - offset))" > "$chunk_file" 2>/dev/null \
+        || { rm -f "$chunk_file"; printf '%s' "$trusted_open"; return "$read_rc"; }
+      chunk_size=$(LC_ALL=C wc -c < "$chunk_file" 2>/dev/null) \
+        || { rm -f "$chunk_file"; printf '%s' "$trusted_open"; return "$read_rc"; }
+      chunk_size=${chunk_size//[[:space:]]/}
+      case "$chunk_size" in
+        ''|*[!0-9]*) rm -f "$chunk_file"; printf '%s' "$trusted_open"; return "$read_rc" ;;
+      esac
+      read_source=$chunk_file
+      remove_chunk=1
+    fi
     # Test-only observability seam (off by default, no production behavior
     # change): when set, records exactly how many bytes THIS call folded, so a
     # test can assert the incremental path stays bounded by new appends rather
@@ -2044,39 +2097,50 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
         _fm_status_byte_length "$line"
         persist_offset=$((size - _FM_STATUS_BYTE_LENGTH))
       fi
+      status_line_verb "$line" line_verb
+      case "$line_verb" in
+        needs-decision|blocked|done|failed|"$resolve"|"$held")
+          if [ "$timed" = timed-all ]; then
+            _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind" "$timed" "$cur_ident:$event_offset"
+          else
+            _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind" "$timed"
+          fi
+          ;;
+      esac
       if [ "$timed" = timed-all ]; then
-        _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind" "$timed" "$cur_ident:$event_offset"
         _fm_status_byte_length "$line"
         event_offset=$((event_offset + _FM_STATUS_BYTE_LENGTH + 1))
-      else
-        _fm_decision_fold_line_into open "$open" "$line" "$resolve" "$held" "$kind" "$timed"
       fi
       [ "$loop_rc" -eq 0 ] || break
-      folded="$folded$line"$'\n'
-      folded_lines=$((folded_lines + 1))
-      # A long cold fold saves whole-line progress every 64 lines, so a caller
-      # stopped at its deadline resumes there instead of from byte 0. A caller
-      # that sets _FM_OPEN_DECISIONS_DEADLINE (a $SECONDS value) stops the fold
-      # at the first checkpoint past it with status 124; the fleet scans below
-      # also stop before their next task once a fold past it made progress.
-      if [ "$folded_lines" -ge 64 ]; then
-        _fm_status_byte_length "$folded"
-        if [ "$((offset + _FM_STATUS_BYTE_LENGTH))" -lt "$size" ]; then
-          offset=$((offset + _FM_STATUS_BYTE_LENGTH))
-          if [ "$cursor_ahead" -eq 0 ]; then
-            _fm_open_decisions_write_cursor "$cf" "$fold_version" "$offset" "$cur_ident" "$open" \
-              || true
+      # A long cold fold under a caller-set _FM_OPEN_DECISIONS_DEADLINE (a
+      # $SECONDS value) saves whole-line progress every 64 lines, so a caller
+      # stopped at its deadline resumes there instead of from byte 0; the fold
+      # stops at the first checkpoint past the deadline with status 124, and the
+      # fleet scans below also stop before their next task once a fold past it
+      # made progress. Without a deadline, skip intermediate temp-file
+      # checkpoints and write the cursor once at the end.
+      if [ -n "${_FM_OPEN_DECISIONS_DEADLINE:-}" ]; then
+        folded="$folded$line"$'\n'
+        folded_lines=$((folded_lines + 1))
+        if [ "$folded_lines" -ge 64 ]; then
+          _fm_status_byte_length "$folded"
+          if [ "$((offset + _FM_STATUS_BYTE_LENGTH))" -lt "$size" ]; then
+            offset=$((offset + _FM_STATUS_BYTE_LENGTH))
+            if [ "$cursor_ahead" -eq 0 ]; then
+              _fm_open_decisions_write_cursor "$cf" "$fold_version" "$offset" "$cur_ident" "$open" \
+                || true
+            fi
+            if _fm_open_decisions_deadline_passed; then
+              [ "$remove_chunk" -eq 0 ] || rm -f "$chunk_file"
+              return 124
+            fi
           fi
-          if _fm_open_decisions_deadline_passed; then
-            rm -f "$chunk_file"
-            return 124
-          fi
+          folded=''
+          folded_lines=0
         fi
-        folded=''
-        folded_lines=0
       fi
-    done < "$chunk_file"
-    rm -f "$chunk_file"
+    done < "$read_source"
+    [ "$remove_chunk" -eq 0 ] || rm -f "$chunk_file"
     cursor_dirty=1
   fi
   if [ "$cursor_dirty" -eq 1 ] && [ "$cursor_ahead" -eq 0 ]; then
@@ -2111,8 +2175,8 @@ _fm_status_byte_length() {  # <text>; sets _FM_STATUS_BYTE_LENGTH
 
 # Atomically replace one decision-fold cursor with a consistent offset/open pair.
 _fm_open_decisions_write_cursor() {  # <cursor> <version> <offset> <ident> <open-set>
-  local target
-  target=$(_fm_status_scratch_path "$1.tmp.$$")
+  local target=''
+  _fm_status_scratch_path_into target "$1.tmp.$$"
   {
     printf 'version=%s\n' "$2"
     printf 'offset=%s\n' "$3"
@@ -3390,7 +3454,7 @@ status_new_lines_since_cursor() {  # <status-file> [<captured-end-offset>]
 # Those lines never fold into OPEN DECISIONS, so the drain's unread-status
 # surface is their only guaranteed presentation.
 status_line_is_unread_surface() {  # <status-line>
-  local line=$1 verb key note resolve held prefix
+  local line=$1 verb='' key note resolve held prefix
   [ -n "$line" ] || return 1
   status_line_verb "$line" verb
   [ "$verb" = note ] && return 0
@@ -3608,7 +3672,7 @@ EOF
 }
 
 _fm_status_open_activities_stream() {
-  local line verb key note resolve held open='' pause
+  local line verb='' key='' note='' resolve held open='' pause
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   pause=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
@@ -3864,7 +3928,7 @@ EOF
 }
 
 _fm_status_open_decision_origins() {  # <status-file> [<kind>]
-  local f=$1 line open='' after key verb note number=0 origins=''
+  local f=$1 line open='' after='' key='' verb='' note='' number=0 origins=''
   local resolve held kind
   kind=$(_fm_status_kind "$f" "${2:-}")
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
@@ -4300,7 +4364,7 @@ crew_worktree_written_since() {  # <id> <state> <anchor-file>
 # surface more. An unreadable span surfaces. Scoped to .status files - a mate's
 # bare turn-ended ping always used the ordinary provably-working absorb.
 _fm_secondmate_status_new_lines_routine() {  # <status-file> <state>
-  local f=$1 state=$2 start=0 size chunk line verb
+  local f=$1 state=$2 start=0 size chunk line verb=''
   if declare -F fm_wake_signal_seen_size >/dev/null 2>&1; then
     start=$(fm_wake_signal_seen_size "$state" "$f")
   fi

@@ -6,10 +6,12 @@
 # The command does not acquire the session lock, drain wakes, arm watchers,
 # mutate backlog state, or write reports. Its default ledger collector may
 # atomically refresh parent-side cached copies of remote home summaries under
-# state/secondmate-summary-cache; those cached copies, the home-local
-# observation lock/results, and the per-task observation cache below are its
-# fleet-state writes. Run reads can also populate the status cache described
-# in bin/fm-nm-run-lib.sh.
+# state/secondmate-summary-cache, and its open-decision fold advances each
+# task's persisted open-decisions cursor (fm-classify-lib.sh's
+# status_open_decisions_incremental owns that file); those cached copies, the
+# home-local observation lock/results, the per-task observation cache below, and
+# the open-decisions cursor are its fleet-state writes. Run reads can also
+# populate the status cache described in bin/fm-nm-run-lib.sh.
 # Concurrent equivalent readers share the complete observation produced while
 # they waited. Independent later calls compose a new snapshot. See "Per-task
 # observation reuse" below for current_state and endpoint freshness. Worker-observing
@@ -85,10 +87,12 @@
 #     fm-classify-lib.sh owns the optional emission-time field, and only the
 #     age derived from it is published here. A future event time leaves that age
 #     unknown rather than clamped to zero.
-#     hints.open_decisions is the keyed open-decision set returned by
-#     fm-classify-lib.sh's authoritative status_open_decisions fold and reconciled
-#     against current_state; hints.pending_decision and hints.blocked_event are
-#     booleans derived from that set.
+#     hints.open_decisions is the keyed open-decision set of the captured log,
+#     folded once per task by snapshot_capture_open_decisions (byte for byte
+#     fm-classify-lib.sh's authoritative status_open_decisions result), shared
+#     with that task's crew-state read, and reconciled against current_state;
+#     hints.pending_decision and hints.blocked_event are booleans derived from
+#     that set.
 #     endpoint.exists is the cheap local backend endpoint-presence read,
 #     bounded by FM_SNAPSHOT_ENDPOINT_TIMEOUT (default 2 seconds); a probe
 #     that hits the bound reports exists null (unknown), never a stall.
@@ -682,8 +686,8 @@ SNAPSHOT_CREW_STATE_LOADED=0
 SNAPSHOT_TMUX_PANES_FILE=
 SNAPSHOT_TMUX_TAIL40_DIR=
 SNAPSHOT_GIT_PRELOAD_FILE=
-crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
-  local id=$1 captured_meta=${2:-} captured_status=${3:-} raw rest state source detail sep
+crew_state_json() {  # <id> [<captured-meta>] [<captured-status>] [<captured-open-decisions>]
+  local id=$1 captured_meta=${2:-} captured_status=${3:-} captured_open=${4:-} raw rest state source detail sep
   local js_state='' js_source='' js_detail='' js_raw=''
   local report='' cs_rc=0
   if [ -f "$SNAPSHOT_TASK_DIR/$id.candidate" ]; then report=--report-no-runs; fi
@@ -694,6 +698,7 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       FM_STATE_OVERRIDE="$STATE" \
       FM_CREW_STATE_META_OVERRIDE="$captured_meta" \
       FM_CREW_STATE_STATUS_OVERRIDE="$captured_status" \
+      FM_CREW_STATE_OPEN_DECISIONS_OVERRIDE="$captured_open" \
       FM_DATA_OVERRIDE="$DATA" \
       FM_PROJECTS_OVERRIDE="$PROJECTS" \
       FM_CONFIG_OVERRIDE="$CONFIG" \
@@ -712,6 +717,7 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
         FM_STATE_OVERRIDE="$STATE" \
         FM_CREW_STATE_META_OVERRIDE="$captured_meta" \
         FM_CREW_STATE_STATUS_OVERRIDE="$captured_status" \
+        FM_CREW_STATE_OPEN_DECISIONS_OVERRIDE="$captured_open" \
         FM_DATA_OVERRIDE="$DATA" \
         FM_PROJECTS_OVERRIDE="$PROJECTS" \
         FM_CONFIG_OVERRIDE="$CONFIG" \
@@ -1090,6 +1096,45 @@ snapshot_capture_optional() {  # <source> <destination>
   return 1
 }
 
+# Fold the captured status log's open decisions once per task per snapshot; the
+# crew-state read and composition both consume this one result. The fold uses
+# the live log's persisted cursor to read new bytes from the immutable capture.
+# See status_open_decisions_incremental for reader overrides. The live log is
+# append-only, so when its identity still matches the pre-copy identity, its
+# first captured-size bytes are the capture. Anything
+# that cannot prove that (a missing or changed file identity, a capture ending
+# mid-line, a kind mismatch, a cursor past the capture, or any read failure)
+# re-folds the capture itself. No capture means no fold file, and consumers fold
+# as before.
+snapshot_capture_open_decisions() {  # <status-log> <status-capture> <kind> <destination> [<pre-copy-ident>]
+  local log=$1 capture=$2 kind=$3 destination=$4 pre_ident=${5:-} size='' log_kind='' want_kind='' last_byte=''
+  [ -f "$capture" ] || return 0
+  if [ -n "$pre_ident" ] && [ -f "$log" ] && [ -r "$log" ] && [ ! -L "$log" ]; then
+    _fm_status_kind_into log_kind "$log"
+    _fm_status_kind_into want_kind "$log" "$kind"
+    if [ "$log_kind" = "$want_kind" ]; then
+      if [ -n "${FM_STATUS_SIZE_READER:-}" ]; then
+        size=$(_fm_status_file_size "$capture") || size=''
+      elif _fm_status_stat_fields "$capture"; then
+        size=$_FM_STAT_SIZE
+      fi
+      case "$size" in
+        ''|*[!0-9]*) size='' ;;
+        0) ;;
+        *)
+          { last_byte=$(LC_ALL=C tail -c 1 -- "$capture" 2>/dev/null && printf x); } 2>/dev/null
+          [ "$last_byte" = $'\nx' ] || size=''
+          ;;
+      esac
+      if [ -n "$size" ] \
+         && status_open_decisions_incremental "$log" "$size" '' strict "$capture" "$pre_ident" > "$destination" 2>/dev/null; then
+        return 0
+      fi
+    fi
+  fi
+  status_open_decisions "$capture" "$kind" > "$destination"
+}
+
 snapshot_mark_optional_present() {  # <source> <destination>
   local source=$1 destination=$2
   [ -f "$source" ] || return 0
@@ -1462,19 +1507,27 @@ snapshot_reuse_prune() {
 }
 
 prefetch_task_observations() {  # <meta> <id>
-  local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
-  local status_capture report_path report_capture
-  local kind backend target endpoint_exists=null agent_alive=not_checked generation_current=1
+  local meta=$1 id=$2 remote_host='' current_file endpoint_file current_pid='' current_rc=0
+  local status_log status_capture status_ident='' open_capture report_path report_capture
+  local kind='' backend='' target='' endpoint_exists=null agent_alive=not_checked generation_current=1
   local reuse_key='' reuse_verdict=miss reuse_observed='' observe_epoch='' observe_iso=''
   fm_meta_get_into remote_host "$meta" remote_host
+  fm_meta_get_into kind "$meta" kind
+  [ -n "$kind" ] || kind=ship
   current_file="$SNAPSHOT_TASK_DIR/$id.json"
   endpoint_file="$SNAPSHOT_TASK_DIR/$id.endpoint"
+  status_log="$STATE/$id.status"
   status_capture="$SNAPSHOT_TASK_DIR/$id.status"
+  open_capture="$SNAPSHOT_TASK_DIR/$id.open-decisions"
   report_path="$DATA/$id/report.md"
   report_capture="$SNAPSHOT_TASK_DIR/$id.report"
 
   snapshot_task_generation_is_current "$meta" "$id" || generation_current=0
   if [ "$generation_current" = 1 ] && [ -z "${SNAPSHOT_REUSE_FORCE_LIVE:-}" ]; then
+    if [ -f "$SNAPSHOT_TASK_DIR/$id.status-ident" ]; then
+      IFS= read -r status_ident < "$SNAPSHOT_TASK_DIR/$id.status-ident" || status_ident=''
+    fi
+    snapshot_capture_open_decisions "$status_log" "$status_capture" "$kind" "$open_capture" "$status_ident" || current_rc=1
     snapshot_mark_optional_present "$report_path" "$report_capture" || current_rc=1
   fi
 
@@ -1504,10 +1557,9 @@ prefetch_task_observations() {  # <meta> <id>
         observe_epoch=$SNAPSHOT_REUSE_CLOCK
         observe_iso=$SNAPSHOT_NOW
       fi
-      crew_state_json "$id" "$meta" "$status_capture" > "$current_file" &
+      crew_state_json "$id" "$meta" "$status_capture" "$open_capture" > "$current_file" &
       current_pid=$!
     fi
-    fm_meta_get_into kind "$meta" kind
     fm_backend_of_meta_into backend "$meta"
     fm_backend_target_of_meta_into target "$meta" "$backend"
     if [ -n "$target" ]; then
@@ -1557,7 +1609,7 @@ EOF_PROBE
   # All mutable observations must belong to the metadata generation captured in
   # the manifest. If teardown/relaunch raced any read, discard the whole sample.
   if ! snapshot_task_generation_is_current "$meta" "$id"; then
-    rm -f -- "$status_capture" "$report_capture"
+    rm -f -- "$status_capture" "$open_capture" "$report_capture"
     printf '{"state":"unknown","source":"none","detail":"task generation changed during snapshot","raw":""}\n' \
       > "$current_file" || current_rc=1
     endpoint_exists=null
@@ -2085,7 +2137,7 @@ snapshot_prescreen_stale_metas() {
 }
 
 snapshot_filter_stale_metas() {
-  local meta id status_file captured meta_same status_same
+  local meta id status_file captured meta_same status_same kind status_ident
   local -a retained=()
   for meta in ${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"}; do
     snapshot_meta_id_into id "$meta"
@@ -2106,13 +2158,25 @@ snapshot_filter_stale_metas() {
         SNAPSHOT_SKIPPED_STALE_COUNT=$((SNAPSHOT_SKIPPED_STALE_COUNT + 1))
         continue
       fi
+      # The open-decisions fold and its pre-copy identity derive from the
+      # captured status log, so discarding or replacing that capture must
+      # discard or re-fold them too: a surviving fold of the pre-race log
+      # would silently drop a status line appended during observation.
       if ! snapshot_task_generation_is_current "$meta" "$id"; then
-        rm -f -- "$captured" || return 1
+        rm -f -- "$captured" "$SNAPSHOT_TASK_DIR/$id.open-decisions" "$SNAPSHOT_TASK_DIR/$id.status-ident" || return 1
       elif [ "$status_same" -eq 0 ]; then
-        rm -f -- "$captured" || return 1
+        status_ident=''
+        if [ -f "$status_file" ] && [ ! -L "$status_file" ]; then
+          _fm_open_decisions_file_ident_into status_ident "$status_file" || status_ident=''
+        fi
+        rm -f -- "$captured" "$SNAPSHOT_TASK_DIR/$id.open-decisions" "$SNAPSHOT_TASK_DIR/$id.status-ident" || return 1
         snapshot_capture_optional "$status_file" "$captured" || return 1
         if ! snapshot_task_generation_is_current "$meta" "$id"; then
           rm -f -- "$captured" || return 1
+        elif [ -f "$captured" ]; then
+          fm_meta_get_into kind "$meta" kind
+          snapshot_capture_open_decisions "$status_file" "$captured" "${kind:-ship}" \
+            "$SNAPSHOT_TASK_DIR/$id.open-decisions" "$status_ident" || return 1
         fi
       fi
     fi
@@ -2123,7 +2187,7 @@ snapshot_filter_stale_metas() {
 }
 
 snapshot_capture_tasks() {
-  local meta captured_meta id cap_rc=0 status_file
+  local meta captured_meta id cap_rc=0 status_file status_ident=''
   snapshot_task_cleanup
   SNAPSHOT_TASK_DIR=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-fleet-tasks.XXXXXX") || return 1
   if snapshot_path_absent_proven "$STATE"; then
@@ -2160,6 +2224,11 @@ snapshot_capture_tasks() {
         snapshot_task_cleanup
         return 1
       fi
+    fi
+    status_ident=''
+    if [ -f "$STATE/$id.status" ] && [ ! -L "$STATE/$id.status" ]; then
+      _fm_open_decisions_file_ident_into status_ident "$STATE/$id.status" || status_ident=''
+      [ -z "$status_ident" ] || printf '%s\n' "$status_ident" > "$SNAPSHOT_TASK_DIR/$id.status-ident" || return 1
     fi
     if ! snapshot_capture_optional "$status_file" "$SNAPSHOT_TASK_DIR/$id.status"; then
       snapshot_task_cleanup
@@ -2212,7 +2281,7 @@ task_row_json() {  # <captured-meta>
   local branch remote_host remote_root current_file endpoint_file observation_line
   local pr pr_source event_json current_json endpoint_exists agent_alive
   local current_state current_source report_present=false pr_from_status pr_head
-  local open_decisions_tsv meta_present=false report_file_present=false worktree_present=false home_present=false
+  local open_decisions_tsv='' meta_present=false report_file_present=false worktree_present=false home_present=false
   local observed_at freshness
 
   snapshot_meta_id_into id "$meta"
@@ -2271,9 +2340,9 @@ task_row_json() {  # <captured-meta>
       ;;
   esac
 
-  # Durable keyed open-decision set: fold the WHOLE status stream
-  # (fm-classify-lib.sh's status_open_decisions) so a later unrelated event can
-  # never mask a still-open captain decision. The set is derived purely from the
+  # Durable keyed open-decision set: the WHOLE status stream's fold
+  # (snapshot_capture_open_decisions, else status_open_decisions) so a later
+  # unrelated event can never mask a still-open captain decision. The set is derived purely from the
   # keyed fold - never from report bodies or decision-like prose - and then
   # reconciled against the crew LIFECYCLE, which only clears a stale decision the
   # crew has provably moved past. Two lifecycle signals clear it, neither of which
@@ -2288,7 +2357,13 @@ task_row_json() {  # <captured-meta>
   # never clear another concern's keyed decision. A parked/blocked state, or a
   # non-authoritative status-log/none read on a still-live task, keeps the fold's
   # open decision surfacing.
-  open_decisions_tsv=$(status_open_decisions "$status_log" "$kind")
+  if [ -f "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] && [ -r "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+     && [ ! -L "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+     && { open_decisions_tsv=$(<"$SNAPSHOT_TASK_DIR/$id.open-decisions"); } 2>/dev/null; then
+    :
+  else
+    status_open_decisions_into open_decisions_tsv "$status_log" "$kind"
+  fi
   if [ "$kind" != secondmate ] && \
      { { { [ "$current_source" = run-step ] || [ "$current_source" = pane ]; } \
          && [ "$current_state" != parked ] && [ "$current_state" != blocked ]; } \
@@ -2441,7 +2516,13 @@ write_tasks_manifest() {  # <manifest-path>
       fi
       status_log="$SNAPSHOT_TASK_DIR/$id.status"
       status_event_json_into event_json "$status_log" "$STATE/$id.status"
-      status_open_decisions_into open_decisions_tsv "$status_log" "$kind"
+      if [ -f "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] && [ -r "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+         && [ ! -L "$SNAPSHOT_TASK_DIR/$id.open-decisions" ] \
+         && { open_decisions_tsv=$(<"$SNAPSHOT_TASK_DIR/$id.open-decisions"); } 2>/dev/null; then
+        :
+      else
+        status_open_decisions_into open_decisions_tsv "$status_log" "$kind"
+      fi
       snapshot_json_str_into js_id "$id"
       snapshot_json_str_into js_meta "$meta"
       snapshot_json_str_into js_be "$backend"
