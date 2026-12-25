@@ -70,14 +70,26 @@
 #                   script paths, which use the bounded automatic scheduler.
 #   --per-script-timeout-secs N
 #                   terminate a script that runs longer than N seconds and
-#                   record it as exit 124 (0 disables, the default). The
-#                   --changed applies 1500s automatically, above the current
-#                   slowest CI hint with margin; exceeding it becomes a bounded
-#                   failure, not proof of a hang. --max-wall-ms is checked
-#                   after the run and so cannot catch a hang on its own.
-#                   With a bound set, external interruption cleanup is outside
-#                   this runner's guarantee; the configured bound remains
-#                   authoritative.
+#                   record it as exit 124. Outside --changed, queued runs
+#                   default to 900s and direct runs have no per-script limit.
+#                   Pass 0 to disable this limit outside --changed.
+#                   --max-wall-ms is checked after the run and so cannot catch
+#                   a hang on its own. With a bound set, external interruption
+#                   cleanup is outside this runner's guarantee; the configured
+#                   bound remains authoritative.
+#   --suite-timeout-secs N
+#                   bound the whole run by wall clock: every script gets at
+#                   most the time left until N seconds after the runner
+#                   started, a script still running then is terminated and
+#                   recorded as exit 124, and a script not yet started is not
+#                   started and is recorded as exit 124 too (0 disables, the
+#                   default outside --changed). Counted from this runner's own
+#                   start, after any test-queue admission. A --changed run
+#                   selects its files, primary-checkout check included, under
+#                   the same bound, its time left rounded up to whole seconds:
+#                   a selection still running at the bound is stopped,
+#                   nothing starts, and the run fails as one that executed no
+#                   test. A failed git listing stops the selection with exit 2.
 #   --max-wall-ms N fail the run when its measured invocation wall clock exceeds
 #                   N milliseconds, including an empty selection. It is
 #                   evaluated after selection and suite execution and cannot
@@ -86,15 +98,29 @@
 #                   sinks that block finalization are explicitly out of scope.
 #   -h, --help      print this header
 #
+# --changed is always bounded. Its default is 300s per script for direct runs
+# and 900s for queued runs. An explicit 0 uses 300s. The default suite limit
+# is 900s (also used for --suite-timeout-secs 0). With the default
+# per-script bound, only a script on the explicit changed_long_script_runtimes
+# allowlist, each entry a recorded successful runtime above 300s, gets the
+# suite bound as its own; the scheduling weight tables never set a bound, and
+# a positive --per-script-timeout-secs applies to every script alike.
+# Reaching either bound does not prove a hang.
+#
 # Per-script machine-parseable markers (stdout):
 #   FM_TEST_BEGIN <iso8601> <script> family=<family> expected_gate_skip=<class>
-#   FM_TEST_END <iso8601> <script> exit=<code> duration_ms=<n> gate_skip=<true|false>
+#   FM_TEST_END <iso8601> <script> exit=<code> duration_ms=<n> gate_skip=<true|false> [timed_out=<true|false>]
 #
 # After all scripts (stdout):
-#   FM_TEST_SUMMARY total=<n> failed=<n> skipped_gate=<n> duration_ms=<n>
-#   FM_TEST_SUMMARY_FAMILY family=<name> count=<n> duration_ms=<n> failed=<n>
+#   FM_TEST_SUMMARY total=<n> failed=<n> skipped_gate=<n> [timed_out=<n>] duration_ms=<n>
+#   FM_TEST_SUMMARY_FAMILY family=<name> count=<n> duration_ms=<n> failed=<n> [timed_out=<n>]
 #   FM_TEST_SLOWEST rank=<k> script=<path> duration_ms=<n>
 #   FM_TEST_BUDGET max_wall_ms=<n> duration_ms=<n>   (only with --max-wall-ms)
+# Queued runs use timed_out instead of failed for scripts a deadline stops
+# or prevents from starting. A script's own exit 124 still counts as failed.
+# The same fields appear in queued JSON results. Aggregate summaries include
+# timed_out when any input reports it. Direct runs omit the field and count
+# timeouts under failed. Both kinds of run exit non-zero on timeout.
 #
 # Placement refusal:
 #   A task worker is assigned an isolated worktree, and that placement is
@@ -105,12 +131,48 @@
 #   against. Inspection modes execute nothing and stay available, and a run with
 #   no FM_TASK_ID set is unchanged.
 #
+# Machine-wide admission:
+#   A broad selection (--all, --family, --lane, --proven-isolated) that would
+#   execute at least one script waits in the machine-wide test line
+#   (bin/fm-test-queue.sh, which owns the line, its slots, and its load ceiling)
+#   before it runs: the runner re-executes itself as that queue's served
+#   command, labelled with its selection. A targeted selection (--changed or
+#   script paths) runs at once, so prompt validation never waits behind a broad
+#   suite. Inspection modes, refusals, and an empty selection never queue.
+#   A run that already holds a served ticket (FM_TEST_QUEUE_HELD) is admitted by
+#   the queue's own nesting rule, so wrapping this runner in
+#   `fm-test-queue.sh run --` stays correct and never takes a second ticket.
+#   Inside a served ticket the run uses at most 2 concurrent inner scripts:
+#   a larger automatic or explicit --jobs is lowered to 2 after the --jobs
+#   admission checks above have passed, and the timing artifact records the
+#   lowered count. A runner started by one of this runner's own scripts
+#   (FM_TEST_RUN_INNER, exported to every script it runs) leaves admission,
+#   that cap, and the queued timeout policy above to the outer run.
+#   The served command names its interpreter as plain `bash`, so a run the
+#   queue offloads to another host finds that host's own Bash; the Bash 5
+#   re-exec above then applies there. A run given --json is never offloaded:
+#   it may still wait in the local line, but it always runs on this machine, so
+#   the timing artifact lands at the path the caller named.
+#   FM_TEST_RUN_QUEUE selects admission: auto (default) queues broad
+#   selections except on a GitHub Actions runner (GITHUB_ACTIONS=true), whose
+#   dedicated machine needs no shared line; off runs them at once. Any other
+#   value is a usage error. When admission applies but
+#   bin/fm-test-queue.sh is missing beside this runner, the run refuses instead
+#   of bypassing the line. A queued run exits with the queue's status: the
+#   suite's own, 125 when the queue cannot run it, or 128+N for a signal.
+#
 # Exit status is non-zero if any selected script exits non-zero, a configured
 # --fail-on-gate-skip token appears, the measured duration exceeds
-# --max-wall-ms, timing-artifact finalization fails, or a concurrent worker
-# violates its isolation check. Other gate skips (first meaningful line
-# matching ^skip:) remain successful and are counted as skipped_gate; each one
-# is logged with its reason and recorded in the timing artifact.
+# --max-wall-ms, timing-artifact finalization fails, a concurrent worker
+# violates its isolation check, or the run executed no test. Other gate skips
+# (first meaningful line matching ^skip:) remain successful and are counted as
+# skipped_gate; each one is logged with its reason and recorded in the timing
+# artifact. A run executed no test when every selected script gate-skipped or
+# was not started under --suite-timeout-secs, or when the selection is empty:
+# a run that executed no test cannot pass, so it exits 1. The one exception is
+# a documentation-only --changed run: when every changed file is README.md,
+# LICENSE, assets/*, docs/* or .gitignore that maps to no test, the run prints
+# one line saying so and exits 0, unless it exceeded --max-wall-ms.
 #
 # expected_gate_skip classes name why a family is allowed to skip: herdr (the
 # pinned real-Herdr lane), optional-binary (a backend whose binary is optional),
@@ -156,15 +218,18 @@
 # smaller, so it is accepted, named on stderr, and counted as serial_oversized;
 # only splitting that script shrinks it. Neither figure is an execution timeout
 # or proof of observed headroom: refresh growing files from CI measurements.
-# --changed is conservative: it over-selects related families rather than
-# under-selecting, and never expands to the complete suite unless --all. The one
-# place it is deliberately narrow is a bin/ path with no curated family: a test
-# that names it is selected as that SCRIPT, because the reference is per-script
-# evidence. Consumer bin/ scripts still resolve through the curated map, so
-# recorded family-level coupling still expands to the whole family.
+# --changed favors related families and never expands to the complete suite.
+# It checks both paths of a rename so moving a file out of the Claude seed
+# tree still selects the catalog drift check in fm-quota-choose.test.sh.
+# Seed changes add that script to the tests normally selected for the path.
+# For a bin/ path with no curated family, a direct test reference selects
+# only the script that names it. The curated map still selects whole
+# families for bin/ scripts that consume that path.
 # tests/lib.sh, tests/fixtures.sh, tests/*-helpers.sh, tests/*-common.sh and
-# tests/*-fixture.sh are shared files that map to the suites naming them; a
-# fixture under tests/fixtures/<dir>/ or a recorded capture under
+# tests/*-fixture.sh map to suites that name them, even after removal.
+# With no readers, --changed rejects a helper that still exists (including
+# a dangling symlink) but skips a removed path so a rename can retire it.
+# A fixture under tests/fixtures/<dir>/ or a recorded capture under
 # tests/captures/<dir>/ is mapped by that directory instead. Curated family
 # arms above those also name individual tests/ files explicitly.
 set -eu
@@ -211,7 +276,9 @@ now_ms() {
 RUN_STARTED_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 RUN_STARTED_MS=$(now_ms)
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+SELF="$ROOT/bin/$(basename "${BASH_SOURCE[0]}")"
+ORIG_ARGS=("$@")
 cd "$ROOT" || exit 1
 
 MODE=
@@ -232,23 +299,47 @@ FAIL_ON_GATE_SKIP=
 JOBS=1
 JOBS_EXPLICIT=0
 JOBS_MAX=8
+# Concurrent inner scripts allowed inside one served test-queue slot (header
+# "Machine-wide admission").
+SLOT_JOBS_MAX=2
 MAX_WALL_MS=
 PER_SCRIPT_TIMEOUT_SECS=0
-# Bound applied automatically on the automatic --changed path, derived from
-# measured healthy runtimes with margin rather than picked: the slowest measured
-# script is tests/fm-watch-triage.test.sh at about 593s under CI load (the hint
-# table below records that loaded figure). 1500s keeps every measured script
-# under the bound with roughly 2.5x headroom over the slowest loaded measurement,
-# and it stays under the 30-minute normal CI tier so a wedged script fails here,
-# with its output, before the job cap
-# cancels the lane. It is a guard, not a speed control: a HUNG script becomes a
-# bounded failure instead of an unbounded suite, which is the shape that
-# silently outruns a caller's invocation budget.
-CHANGED_DEFAULT_TIMEOUT_SECS=1500
+PER_SCRIPT_TIMEOUT_EXPLICIT=0
+QUEUE_DEFAULT_PER_SCRIPT_TIMEOUT_SECS=900
+SUITE_TIMEOUT_SECS=0
+# The bounds --changed applies when its caller gives none (header "--changed is
+# always bounded"). Without them a wedged selection waited on one script after
+# another, each under its own long bound, for hours. They are guards, not speed
+# controls: a HUNG script becomes a bounded failure, and the whole selection
+# ends within the suite bound plus a few seconds of termination grace. A script
+# on the changed_long_script_runtimes allowlist gets the suite bound as its own
+# instead, so a suite recorded above the default is not failed for its usual
+# length.
+CHANGED_DEFAULT_TIMEOUT_SECS=300
+CHANGED_DEFAULT_SUITE_TIMEOUT_SECS=900
+# 1 when --changed applied its default per-script bound, which is when the
+# changed_long_script_runtimes allowlist applies.
+CHANGED_LONG_SCRIPT_EXCEPTION=0
+# 1 when the --changed file selection reached the suite bound before it
+# finished, and 1 when every changed file is documentation the selection maps
+# to no test (header "Exit status").
+SELECTION_TIMED_OUT=0
+DOCS_ONLY_SELECTION=0
+TIMEOUT_LIB_LOADED=0
+
+# Source bin/fm-timeout-lib.sh once, for the selection bound and the script
+# bounds alike.
+load_timeout_lib() {
+  [ "$TIMEOUT_LIB_LOADED" -eq 0 ] || return 0
+  [ -r "$ROOT/bin/fm-timeout-lib.sh" ] || die "per-script timeout helper not found: bin/fm-timeout-lib.sh"
+  # shellcheck source=bin/fm-timeout-lib.sh
+  . "$ROOT/bin/fm-timeout-lib.sh"
+  TIMEOUT_LIB_LOADED=1
+}
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
-PORTABLE_SERIAL_SHARDS=25
+PORTABLE_SERIAL_SHARDS=29
 
 # Fixed balance estimate for a portable-serial script with no measurement.
 # Replace it with a measured hint when CI timing becomes available.
@@ -334,21 +425,21 @@ family_for_basename_var() {
   case "$1" in
     fm-arm-pretool-check.test.sh|fm-ask-user-authority.test.sh|\
     fm-bearings-board.test.sh|\
-    fm-brief.test.sh|fm-dod-lib.test.sh|fm-merge-local.test.sh|fm-vendor-auth-probe.test.sh|\
+    fm-brief.test.sh|fm-dod-lib.test.sh|fm-goal-integrity.test.sh|fm-merge-local.test.sh|fm-vendor-auth-probe.test.sh|\
     fm-calm-pi-extension.test.sh|fm-cd-pretool-check.test.sh|\
     fm-classify-decision-key.test.sh|\
     fm-composer-ghost.test.sh|fm-composer-lib.test.sh|fm-context-reading.test.sh|\
-    fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|\
-    fm-agent-kit-pin.test.sh|fm-documentation-audiences.test.sh|fm-ensure-agents-md.test.sh|fm-forge-detect.test.sh|fm-grok-harness.test.sh|\
+    fm-cpu-helper.test.sh|fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|\
+    fm-agent-kit-pin.test.sh|fm-documentation-audiences.test.sh|fm-ensure-agents-md.test.sh|fm-forge-detect.test.sh|fm-formal-fleet-lock.test.sh|fm-grok-harness.test.sh|\
     fm-fork-free-helpers.test.sh|\
     fm-harness-precedence.test.sh|fm-install-herdr.test.sh|\
-    fm-kimi-harness.test.sh|fm-devin-harness.test.sh|fm-commandcode-harness.test.sh|fm-cortex-harness.test.sh|fm-muse-harness.test.sh|fm-rovo-harness.test.sh|fm-agy-harness.test.sh|fm-droid-harness.test.sh|fm-omp-harness.test.sh|fm-polytoken-harness.test.sh|fm-herdr-lab.test.sh|fm-lint.test.sh|\
+    fm-kimi-harness.test.sh|fm-devin-harness.test.sh|fm-commandcode-harness.test.sh|fm-cortex-harness.test.sh|fm-muse-harness.test.sh|fm-rovo-harness.test.sh|fm-agy-harness.test.sh|fm-droid-harness.test.sh|fm-omp-harness.test.sh|fm-polytoken-harness.test.sh|fm-herdr-lab.test.sh|fm-herdr-owned-xdg.test.sh|fm-lint.test.sh|\
     fm-lint-workflows.test.sh|\
     fm-operational-input.test.sh|fm-pi-primary-types.test.sh|fm-read-repetition.test.sh|\
     fm-calm-claude-mod.test.sh|\
-    fm-harness-adapter-references.test.sh|fm-project-mode.test.sh|fm-park.test.sh|\
-    fm-send-popup-settle.test.sh|fm-send-settle.test.sh|\
-    fm-subagent-pretool-check.test.sh|\
+    fm-harness-adapter-references.test.sh|fm-project-mode.test.sh|fm-park.test.sh|fm-parser-properties.test.sh|\
+    fm-send-popup-settle.test.sh|fm-send-settle.test.sh|fm-state-verify.test.sh|\
+    fm-subagent-pretool-check.test.sh|fm-pstack-verify-hook.test.sh|\
     fm-supervision-instructions.test.sh|fm-task-delivery.test.sh|\
     fm-timeout-lib.test.sh|fm-bash-compat.test.sh|fm-quiet-hours.test.sh|\
     fm-tmux-submit-busy.test.sh|fm-trace-context-lib.test.sh|\
@@ -367,10 +458,11 @@ family_for_basename_var() {
     fm-mail.test.sh|fm-mail-check.test.sh|\
     fm-turnend-foreign-owner-arm-fix.test.sh|\
     fm-wake-queue.test.sh|fm-wake-ledger.test.sh|fm-watch-arm.test.sh|fm-watch-checkpoint.test.sh|fm-watch-recovery-loop.test.sh|\
-    fm-watch-inbox-meta.test.sh|fm-watch-open-decisions.test.sh|\
+    fm-watch-inbox-meta.test.sh|fm-watch-open-decisions.test.sh|fm-watch-stale-backoff.test.sh|\
     fm-watch-triage.test.sh|fm-watch-triage-pause.test.sh|fm-watch-triage-wedge-defer.test.sh|fm-watch-triage-fork.test.sh|fm-task-inbox.test.sh|fm-watch-inbox-recovery.test.sh|\
-    fm-watcher-lock.test.sh|fm-inactive-reconcile.test.sh|fm-watch-wedge-cap.test.sh|\
-    fm-watch-wedge-cap-unconfigured-parity.test.sh|fm-supervision-bounds.test.sh|fm-watcher-replacement.test.sh)
+    fm-watcher-lock.test.sh|fm-inactive-reconcile.test.sh|fm-pr-behind.test.sh|fm-watch-wedge-cap.test.sh|\
+    fm-watch-wedge-cap-unconfigured-parity.test.sh|fm-supervision-bounds.test.sh|fm-watcher-replacement.test.sh|\
+    fm-watch-dispatch-record.test.sh|fm-watch-ak-learn.test.sh)
       REPLY_FAMILY=watcher-wake-lock
       ;;
     fm-afk-inject-herdr-e2e.test.sh|fm-afk-launch.test.sh|fm-backend-autodetect-smoke.test.sh|\
@@ -380,7 +472,7 @@ family_for_basename_var() {
     fm-backend-herdr-focus-flash-e2e.test.sh|\
     fm-backend-herdr-stale-active-tab-e2e.test.sh|\
     fm-backend-herdr-agent-exit-shell-e2e.test.sh|\
-    fm-herdr-attached-viewer-live-e2e.test.sh|fm-herdr-session-cleanup-e2e.test.sh|\
+    fm-herdr-attached-viewer-live-e2e.test.sh|fm-herdr-owned-xdg-live-e2e.test.sh|fm-herdr-session-cleanup-e2e.test.sh|\
     fm-backend-herdr-smoke.test.sh|fm-backend-herdr-workspace-per-home-e2e.test.sh|\
     fm-control-herdr-smoke.test.sh)
       REPLY_FAMILY=real-herdr-gated
@@ -400,12 +492,13 @@ family_for_basename_var() {
       ;;
     fm-backlog-atomicity.test.sh|\
     fm-bootstrap.test.sh|fm-bootstrap-network-parallel.test.sh|fm-fleet-sync.test.sh|fm-gate-refuse.test.sh|fm-gotmp.test.sh|\
-    fm-session-start.test.sh|fm-sessionstart-nudge.test.sh|fm-startup-network.test.sh|\
+    fm-session-start.test.sh|fm-sessionstart-nudge.test.sh|fm-startup-network.test.sh|fm-unpushed-reconcile.test.sh|\
     fm-tangle-guard.test.sh|fm-update.test.sh)
       REPLY_FAMILY=session-bootstrap
       ;;
     fm-afk-pi-herdr-return-e2e.test.sh|\
     fm-bearings-board-lavish-live-e2e.test.sh|\
+    fm-orca-board-live-e2e.test.sh|\
     fm-claude-stop-autoarm-live-e2e.test.sh|\
     fm-cmux-claude-composer-live-e2e.test.sh|\
     fm-composer-matrix-live-e2e.test.sh|\
@@ -417,7 +510,7 @@ family_for_basename_var() {
     fm-grok-stop-live-e2e.test.sh|fm-harness-adapter-instructions-live-e2e.test.sh|\
     fm-harness-liveness-drift-live-e2e.test.sh|fm-backend-hc-liveness-live-e2e.test.sh|\
     fm-kimi-trust-prompt-live-e2e.test.sh|\
-    fm-devin-signals-live-e2e.test.sh|fm-commandcode-signals-live-e2e.test.sh|fm-cortex-signals-live-e2e.test.sh|fm-hermes-signals-live-e2e.test.sh|fm-hermes-profile-safety-live-e2e.test.sh|fm-hermes-gateway-coexistence-live-e2e.test.sh|fm-muse-signals-live-e2e.test.sh|fm-rovo-signals-live-e2e.test.sh|fm-agy-signals-live-e2e.test.sh|fm-agy-spawn-live-e2e.test.sh|fm-droid-signals-live-e2e.test.sh|fm-droid-orca-signals-live-e2e.test.sh|fm-kiro-signals-live-e2e.test.sh|fm-polytoken-signals-live-e2e.test.sh|\
+    fm-devin-signals-live-e2e.test.sh|fm-commandcode-signals-live-e2e.test.sh|fm-cortex-signals-live-e2e.test.sh|fm-hermes-signals-live-e2e.test.sh|fm-hermes-profile-safety-live-e2e.test.sh|fm-hermes-gateway-coexistence-live-e2e.test.sh|fm-muse-signals-live-e2e.test.sh|fm-rovo-signals-live-e2e.test.sh|fm-agy-signals-live-e2e.test.sh|fm-agy-spawn-live-e2e.test.sh|fm-droid-signals-live-e2e.test.sh|fm-droid-orca-signals-live-e2e.test.sh|fm-droid-secondmate-orca-live-e2e.test.sh|fm-kiro-signals-live-e2e.test.sh|fm-polytoken-signals-live-e2e.test.sh|\
     fm-launch-prompt-signals-live-e2e.test.sh|fm-backend-t3code-live-e2e.test.sh|\
     fm-backend-t3code-pr-tools-live-e2e.test.sh|\
     fm-pi-seeded-home-trust-live-e2e.test.sh|\
@@ -446,7 +539,10 @@ family_for_basename_var() {
     fm-backend-rex-composer-live-e2e.test.sh|\
     fm-warm-compact-herdr-live-e2e.test.sh|\
     fm-watch-wedge-cap-live.test.sh|fm-read-repetition-live.test.sh|\
-    fm-watchdog-live.test.sh|fm-usage-limit-pane-live.test.sh)
+    fm-watchdog-live.test.sh|fm-usage-limit-pane-live.test.sh|\
+    fm-merge-review-live.test.sh|fm-failover-live-e2e.test.sh|\
+    fm-permission-route-live-e2e.test.sh|\
+    fm-priority-worker-live-e2e.test.sh|fm-worktrunk.test.sh)
       REPLY_FAMILY=live-harness-optin
       ;;
     fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
@@ -460,13 +556,19 @@ family_for_basename_var() {
     fm-trace-context-spawn.test.sh|fm-spawn-worktree-settle.test.sh|\
     fm-spawn-compact-adviser-disable.test.sh|\
     fm-spawn-compact-adviser-disable-remote.test.sh|fm-codex-shell-env.test.sh|\
-    fm-project-capacity.test.sh|\
+    fm-project-capacity.test.sh|fm-lane-preflight.test.sh|fm-bug-bot-handoff.test.sh|\
     fm-teardown-endpoint-safety.test.sh)
       REPLY_FAMILY=backend-dispatch
       ;;
     fm-check-unregister.test.sh|fm-pipeline-spend.test.sh|fm-pr-check-security.test.sh|\
     fm-pr-health.test.sh|fm-pr-merge.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
-    fm-review-diff.test.sh|fm-teardown.test.sh|fm-x-mode.test.sh)
+    fm-rsi-conflicts.test.sh|fm-rsi-instrument.test.sh|fm-rsi-measure.test.sh|\
+    fm-task-records.test.sh|\
+    fm-merge-gate.test.sh|fm-merge-review.test.sh|fm-review-diff.test.sh|fm-self-land.test.sh|fm-teardown.test.sh|\
+    fm-teardown-retire.test.sh|\
+    fm-closeout.test.sh|fm-task-reap.test.sh|\
+    fm-salvage.test.sh|\
+    fm-x-mode.test.sh)
       REPLY_FAMILY=pr-forge
       ;;
     fm-afk-contract.test.sh|fm-afk-inject-e2e.test.sh|fm-afk-return.test.sh|fm-auto-away.test.sh|\
@@ -476,7 +578,7 @@ family_for_basename_var() {
       REPLY_FAMILY=afk
       ;;
     fm-bearings-board-render.test.sh|fm-bearings-snapshot.test.sh|fm-contributions.test.sh|\
-    fm-fleet-snapshot-view.test.sh|fm-home-summary-refresh.test.sh)
+    fm-fleet-snapshot-view.test.sh|fm-home-summary-refresh.test.sh|fm-refresh-singleflight.test.sh)
       REPLY_FAMILY=snapshot-bearings
       ;;
     fm-backend-cmux.test.sh|fm-backend-cmux-smoke.test.sh)
@@ -491,7 +593,7 @@ family_for_basename_var() {
     fm-backend-zellij.test.sh|fm-backend-zellij-smoke.test.sh)
       REPLY_FAMILY=zellij
       ;;
-    fm-backend-orca.test.sh|fm-orca-cli-cache.test.sh|fm-terminal-reap.test.sh)
+    fm-backend-orca.test.sh|fm-orca-buffer-cap.test.sh|fm-orca-cli-cache.test.sh|fm-terminal-reap.test.sh)
       REPLY_FAMILY=orca
       ;;
     fm-backend-tern.test.sh|fm-backend-tern-smoke.test.sh)
@@ -502,21 +604,23 @@ family_for_basename_var() {
       ;;
     fm-branch-supervision.test.sh|fm-busy-adapter-wiring.test.sh|\
     fm-busy-state.test.sh|fm-capacity.test.sh|fm-captain-record.test.sh|fm-disk-alarm.test.sh|fm-classify-corr-token.test.sh|\
-    fm-claude-account-quota.test.sh|\
+    fm-claude-account-quota.test.sh|fm-quota-guard.test.sh|\
     fm-claude-stop-autoarm.test.sh|fm-cursor-harness.test.sh|\
     fm-dispatch-resolve.test.sh|\
     fm-extension-binding.test.sh|fm-gitignore-config.test.sh|fm-health-verdict.test.sh|\
+    fm-host-audit.test.sh|fm-host-cleanup.test.sh|fm-host-ledger.test.sh|fm-host-reclaim.test.sh|\
     fm-no-mistakes-required.test.sh|fm-peek-remote.test.sh|\
     fm-pending-reply.test.sh|fm-pi-branch-extension.test.sh|\
     fm-procevent-extension-errors.test.sh|fm-procevent-factory.test.sh|fm-procevent-no-mistakes.test.sh|fm-procevent-quota.test.sh|fm-procevent-when.test.sh|fm-procevent.test.sh|\
     fm-escalate.test.sh|fm-escalation-class-map.test.sh|\
     fm-incident-ledger.test.sh|fm-layer-chain.test.sh|fm-live-gate.test.sh|\
-    fm-project-origin.test.sh|fm-public-followup.test.sh|fm-quota-choose.test.sh|\
+    fm-project-origin.test.sh|fm-public-followup.test.sh|fm-quota-alloc.test.sh|fm-quota-choose.test.sh|\
     fm-remote-entrypoint.test.sh|fm-remote-secondmate-parent-binding.test.sh|\
     fm-send-remote-delivery.test.sh|fm-soak-record.test.sh|fm-spawn-pool-base-freshen.test.sh|\
     fm-test-fixture-cleanup.test.sh|fm-test-fixtures.test.sh|\
     fm-voice-relay.test.sh|fm-wake-drain-open-decisions-cursor.test.sh|\
-    fm-wake-drain-open-decisions.test.sh|fm-wake-drain-outcome-backstop.test.sh)
+    fm-wake-drain-open-decisions.test.sh|fm-wake-drain-outcome-backstop.test.sh|fm-wake-drain-latency.test.sh|\
+    fm-dispatch-record.test.sh)
       REPLY_FAMILY=standalone
       ;;
     *)
@@ -825,6 +929,7 @@ tests/fm-backlog-handoff.test.sh 69985
 tests/fm-backlog-read-bound.test.sh 25674
 tests/fm-bash-compat.test.sh 1094
 tests/fm-bearings-board-lavish-live-e2e.test.sh 77
+tests/fm-orca-board-live-e2e.test.sh 60
 tests/fm-bearings-board-render.test.sh 19733
 tests/fm-bearings-board.test.sh 48250
 tests/fm-bearings-snapshot.test.sh 226520
@@ -851,11 +956,13 @@ tests/fm-classify-decision-key.test.sh 4835
 tests/fm-claude-stop-autoarm-live-e2e.test.sh 68
 tests/fm-claude-stop-autoarm.test.sh 61708
 tests/fm-claude-trust.test.sh 20790
+tests/fm-closeout.test.sh 120000
 tests/fm-cmux-claude-composer-live-e2e.test.sh 84
 tests/fm-codex-catalog-live-e2e.test.sh 55
 tests/fm-codex-continuity-live-e2e.test.sh 82
 tests/fm-codex-hook-layer-live-e2e.test.sh 91
 tests/fm-codex-shell-env.test.sh 71000
+tests/fm-codex-win-hooks.test.sh 10134
 tests/fm-commandcode-harness.test.sh 13984
 tests/fm-commandcode-signals-live-e2e.test.sh 82
 tests/fm-composer-codex-idle-live-e2e.test.sh 55
@@ -866,6 +973,7 @@ tests/fm-control-relaunch.test.sh 299339
 tests/fm-control.test.sh 102498
 tests/fm-cortex-harness.test.sh 10154
 tests/fm-cortex-signals-live-e2e.test.sh 56
+tests/fm-cpu-helper.test.sh 1500
 tests/fm-cursor-harness.test.sh 30092
 tests/fm-cursor-primary-live-e2e.test.sh 53
 tests/fm-cursor-primary.test.sh 102575
@@ -879,7 +987,9 @@ tests/fm-documentation-audiences.test.sh 2412
 tests/fm-dod-lib.test.sh 4083
 tests/fm-droid-harness.test.sh 103064
 tests/fm-droid-orca-signals-live-e2e.test.sh 93
+tests/fm-droid-secondmate-orca-live-e2e.test.sh 60
 tests/fm-droid-signals-live-e2e.test.sh 54
+tests/fm-droid-supervision.test.sh 3000
 tests/fm-extension-binding.test.sh 27628
 tests/fm-fleet-learnings.test.sh 4033
 tests/fm-fleet-ledger.test.sh 23806
@@ -887,12 +997,15 @@ tests/fm-fleet-snapshot-contribution-input.test.sh 508
 tests/fm-fleet-snapshot-view.test.sh 30073
 tests/fm-fleet-sync.test.sh 40304
 tests/fm-forge-detect.test.sh 271
+tests/fm-formal-fleet-lock.test.sh 1000
 tests/fm-fork-free-helpers.test.sh 920
+tests/fm-gate-fixture-lib.test.sh 2526
 tests/fm-gate-refuse.test.sh 15587
 tests/fm-gemini-harness.test.sh 1167
 tests/fm-git-push-guard.test.sh 1333
 tests/fm-git-strip-ai-trailers.test.sh 4125
 tests/fm-gitignore-config.test.sh 67
+tests/fm-goal-integrity.test.sh 17416
 tests/fm-gotmp.test.sh 1890
 tests/fm-grok-continuity-live-e2e.test.sh 54
 tests/fm-grok-quota-handoff-live-e2e.test.sh 58
@@ -906,14 +1019,20 @@ tests/fm-harness-liveness-drift-live-e2e.test.sh 1038
 tests/fm-harness-precedence.test.sh 4680
 tests/fm-heartbeat.test.sh 128044
 tests/fm-herdr-groups.test.sh 4623
+tests/fm-herdr-owned-xdg.test.sh 19396
 tests/fm-herdr-pi-stale-registration-live-e2e.test.sh 82
 tests/fm-herdr-secondmate-watch-live-e2e.test.sh 59
 tests/fm-herdr-session-cleanup.test.sh 10131
 tests/fm-herdr-submit-confirm-live-e2e.test.sh 84
 tests/fm-herdr-version-floor-live-e2e.test.sh 74
 tests/fm-home-summary-refresh.test.sh 48737
+tests/fm-host-audit.test.sh 204035
+tests/fm-host-cleanup.test.sh 2500
+tests/fm-host-ledger.test.sh 2500
+tests/fm-host-reclaim.test.sh 20000
 tests/fm-host-mirror-live-e2e.test.sh 70
 tests/fm-host-mirror.test.sh 14895
+tests/fm-hung-ladder.test.sh 45000
 tests/fm-inactive-reconcile.test.sh 70720
 tests/fm-inbox.test.sh 6907
 tests/fm-jev-mem-guard.test.sh 364
@@ -925,11 +1044,18 @@ tests/fm-lint-workflows.test.sh 1857
 tests/fm-live-gate.test.sh 11102
 tests/fm-live-lab-up-mate.test.sh 17915
 tests/fm-live-lab.test.sh 81645
+tests/fm-load-relief.test.sh 12302
 tests/fm-mail-check.test.sh 8048
 tests/fm-mail.test.sh 11504
+tests/fm-mcp-reap.test.sh 31753
+tests/fm-memory-gate.test.sh 1079
+tests/fm-memory-guard.test.sh 40632
+tests/fm-merge-gate.test.sh 45000
 tests/fm-merge-local.test.sh 8251
+tests/fm-merge-review-live.test.sh 60
+tests/fm-merge-review.test.sh 8500
 tests/fm-monitor-watchdog-manager.test.sh 336
-tests/fm-monitor-watchdog.test.sh 56986
+tests/fm-monitor-watchdog.test.sh 302047
 tests/fm-muse-harness.test.sh 58029
 tests/fm-muse-signals-live-e2e.test.sh 50
 tests/fm-nm-test-contract.test.sh 2593
@@ -940,12 +1066,17 @@ tests/fm-on.test.sh 18771
 tests/fm-opencode-abs-cwd-rail-live-e2e.test.sh 55
 tests/fm-opencode-primary-live-e2e.test.sh 69
 tests/fm-operational-input.test.sh 2856
+tests/fm-orca-buffer-cap.test.sh 26000
 tests/fm-orca-cli-cache.test.sh 32339
-tests/fm-order.test.sh 12265
+tests/fm-order.test.sh 11861
 tests/fm-parent-channel-scan-exclusion.test.sh 4265
 tests/fm-park.test.sh 2189
+tests/fm-parser-properties.test.sh 3000
 tests/fm-peek-remote.test.sh 1093
 tests/fm-pending-reply.test.sh 65326
+tests/fm-permission-prompt.test.sh 160717
+tests/fm-permission-route-live-e2e.test.sh 60
+tests/fm-permission-route.test.sh 23332
 tests/fm-pi-branch-extension.test.sh 117091
 tests/fm-pi-branch-live-e2e.test.sh 83
 tests/fm-pi-branch-responsiveness-live-e2e.test.sh 13146
@@ -964,6 +1095,9 @@ tests/fm-pr-resync.test.sh 24602
 tests/fm-pr-reviewers.test.sh 252
 tests/fm-pr-state-live-e2e.test.sh 82
 tests/fm-pr-state.test.sh 934
+tests/fm-rsi-conflicts.test.sh 4223
+tests/fm-rsi-instrument.test.sh 27571
+tests/fm-rsi-measure.test.sh 1693
 tests/fm-procevent-extension-errors.test.sh 102406
 tests/fm-procevent-no-mistakes.test.sh 11554
 tests/fm-procevent-quota.test.sh 20181
@@ -972,7 +1106,9 @@ tests/fm-procevent.test.sh 339254
 tests/fm-project-capacity.test.sh 74931
 tests/fm-project-mode.test.sh 651
 tests/fm-project-origin.test.sh 220
+tests/fm-pstack-verify-hook.test.sh 12000
 tests/fm-public-followup.test.sh 465889
+tests/fm-quota-alloc.test.sh 9597
 tests/fm-quota-array-dispatch-live-e2e.test.sh 52
 tests/fm-quota-choose.test.sh 4619
 tests/fm-read-repetition-live.test.sh 1185
@@ -996,9 +1132,12 @@ tests/fm-remote-secondmate-parent-binding.test.sh 83979
 tests/fm-remote-secondmate-relaunch.test.sh 1037
 tests/fm-remote-secondmate-trace-context.test.sh 157409
 tests/fm-remote-transport-lanes.test.sh 77333
+tests/fm-reset-audit.test.sh 45000
+tests/fm-resume-doorbell.test.sh 6000
 tests/fm-review-check.test.sh 1931
 tests/fm-rovo-harness.test.sh 20426
 tests/fm-rovo-signals-live-e2e.test.sh 73
+tests/fm-salvage.test.sh 20000
 tests/fm-secondmate-busy-contract-live-e2e.test.sh 6382
 tests/fm-secondmate-harness.test.sh 249628
 tests/fm-secondmate-inbox-guard.test.sh 10965
@@ -1009,6 +1148,7 @@ tests/fm-secondmate-restart.test.sh 79643
 tests/fm-secondmate-safety.test.sh 93702
 tests/fm-secondmate-sync.test.sh 57570
 tests/fm-self-heal-issue.test.sh 2087
+tests/fm-self-land.test.sh 20000
 tests/fm-self-repo-role.test.sh 8373
 tests/fm-send-agy-confirm.test.sh 6831
 tests/fm-send-inbox-doorbell-live-e2e.test.sh 91
@@ -1033,11 +1173,12 @@ tests/fm-spawn-external-review.test.sh 7577
 tests/fm-spawn-manual-pr-text.test.sh 8535
 tests/fm-spawn-orca-worktree.test.sh 138694
 tests/fm-spawn-pool-base-freshen.test.sh 194296
-tests/fm-spawn-worktree-settle.test.sh 12770
+tests/fm-spawn-worktree-settle.test.sh 62447
 tests/fm-startup-growth-check.test.sh 6543
 tests/fm-startup-memory-budget.test.sh 10536
 tests/fm-startup-network.test.sh 79596
 tests/fm-stat-shadowing.test.sh 58
+tests/fm-state-verify.test.sh 3000
 tests/fm-stow-cascade.test.sh 3412
 tests/fm-subagent-pretool-check.test.sh 1761
 tests/fm-successor-endpoint.test.sh 19227
@@ -1056,10 +1197,13 @@ tests/fm-tangle-guard.test.sh 14296
 tests/fm-task-budget-live-e2e.test.sh 54
 tests/fm-task-budget.test.sh 43903
 tests/fm-task-delivery.test.sh 79979
+tests/fm-task-reap.test.sh 31500
 tests/fm-task-inbox-codex-busy-live-e2e.test.sh 54
 tests/fm-task-inbox.test.sh 142283
+tests/fm-task-records.test.sh 599
 tests/fm-tasks-axi.test.sh 3140
 tests/fm-teardown-endpoint-safety.test.sh 59363
+tests/fm-teardown-retire.test.sh 10000
 tests/fm-teardown.test.sh 374320
 tests/fm-terminal-reap.test.sh 18332
 tests/fm-test-fixture-cleanup.test.sh 2235
@@ -1086,13 +1230,14 @@ tests/fm-wake-drain-outcome-backstop.test.sh 50922
 tests/fm-wake-drain-unread-status.test.sh 29469
 tests/fm-wake-queue.test.sh 211009
 tests/fm-warm-compact-herdr-live-e2e.test.sh 56
-tests/fm-warm-compact.test.sh 448
+tests/fm-warm-compact.test.sh 6200
 tests/fm-watch-arm.test.sh 389394
 tests/fm-watch-checkpoint.test.sh 525605
 tests/fm-watch-inbox-meta.test.sh 468
 tests/fm-watch-inbox-recovery.test.sh 55825
 tests/fm-watch-open-decisions.test.sh 81501
 tests/fm-watch-recovery-loop.test.sh 62091
+tests/fm-watch-stale-backoff.test.sh 25267
 tests/fm-watch-triage-fork.test.sh 120141
 tests/fm-watch-triage-pause.test.sh 568429
 tests/fm-watch-triage-wedge-defer.test.sh 661765
@@ -1102,7 +1247,9 @@ tests/fm-watch-wedge-cap-unconfigured-parity.test.sh 60531
 tests/fm-watch-wedge-cap.test.sh 424173
 tests/fm-usage-limit-pane-live.test.sh 90
 tests/fm-usage-limit-pane-pending.test.sh 4000
+tests/fm-watchdog-herdr-path.test.sh 1937
 tests/fm-watchdog-live.test.sh 89
+tests/fm-watchdog-publication.test.sh 212000
 tests/fm-watchdog.test.sh 527813
 tests/fm-watcher-lock.test.sh 73024
 tests/fm-watcher-readiness.test.sh 41841
@@ -1114,6 +1261,7 @@ tests/fm-backend-hc-liveness-live-e2e.test.sh 9000
 tests/fm-backend-hc-smoke.test.sh 3700
 tests/fm-backend-hc.test.sh 4000
 tests/fm-claude-account-quota.test.sh 2492
+tests/fm-quota-guard.test.sh 44000
 tests/fm-codex-stop-park.test.sh 35000
 tests/fm-herdr-projected-cd-live-e2e.test.sh 28000
 tests/fm-install-herdr.test.sh 1000
@@ -1125,6 +1273,8 @@ tests/fm-captain-record.test.sh 18894
 tests/fm-codex-stop-thread-live-e2e.test.sh 60
 tests/fm-context-reading.test.sh 15142
 tests/fm-handoff-launch.test.sh 5980
+tests/fm-handoff-launch-runtime.test.sh 82167
+tests/fm-supervisor-failover.test.sh 39563
 tests/fm-hc-lab.test.sh 4348
 tests/fm-health-verdict.test.sh 10966
 tests/fm-hermes-gateway-coexistence-live-e2e.test.sh 60
@@ -1137,6 +1287,7 @@ tests/fm-escalation-class-map.test.sh 6000
 tests/fm-incident-ledger.test.sh 30626
 tests/fm-kiro-harness.test.sh 35000
 tests/fm-kiro-signals-live-e2e.test.sh 60
+tests/fm-lane-register.test.sh 52000
 tests/fm-lane-vitals.test.sh 9527
 tests/fm-layer-chain.test.sh 29492
 tests/fm-procevent-factory.test.sh 25000
@@ -1149,7 +1300,45 @@ tests/fm-session-start-drift.test.sh 13657
 tests/fm-soak-record.test.sh 35000
 tests/fm-stop-policy-live-e2e.test.sh 60
 tests/fm-stop-policy.test.sh 36274
+tests/fm-stall-ledger.test.sh 20000
 tests/fm-wake-ledger.test.sh 25000
+tests/fm-afk-preallow.test.sh 20000
+tests/fm-tmux-relaunch-input.test.sh 8356
+tests/fm-unpushed-reconcile.test.sh 150000
+tests/fm-agent-pgrp.test.sh 5000
+tests/fm-board.test.sh 5000
+tests/fm-bug-bot-handoff.test.sh 15000
+tests/fm-delegated.test.sh 160000
+tests/fm-dispatch-record.test.sh 44781
+tests/fm-watch-dispatch-record.test.sh 41145
+tests/fm-watch-ak-learn.test.sh 20000
+tests/fm-orca-board.test.sh 5000
+tests/fm-enumeration-completeness.test.sh 5000
+tests/fm-failover-live-e2e.test.sh 5000
+tests/fm-failover-relaunch.test.sh 30000
+tests/fm-failover.test.sh 295000
+tests/fm-fmd.test.sh 5000
+tests/fm-fmd-shadow.test.sh 10000
+tests/fm-goal-digest.test.sh 45000
+tests/fm-handoff-close.test.sh 30000
+tests/fm-handoff-prompt-cap.test.sh 5000
+tests/fm-lane-preflight.test.sh 121903
+tests/fm-load-throttle.test.sh 80000
+tests/fm-orca-watchdog.test.sh 130000
+tests/fm-procevent-board.test.sh 15000
+tests/fm-pr-behind.test.sh 15000
+tests/fm-priority-worker-live-e2e.test.sh 45000
+tests/fm-refresh-singleflight.test.sh 40000
+tests/fm-stall-watch.test.sh 125000
+tests/fm-task-inbox-receipts.test.sh 15000
+tests/fm-unblock.test.sh 10000
+tests/fm-wake-drain-latency.test.sh 10000
+tests/fm-agent-chrome.test.sh 12837
+tests/fm-handoff-reconcile.test.sh 27350
+tests/fm-kill-pretool-check.test.sh 5024
+tests/fm-review-file-lib.test.sh 2672
+tests/fm-watch-fork-budget.test.sh 27
+tests/fm-worktrunk.test.sh 77
 EOF
 }
 
@@ -1499,6 +1688,7 @@ lanes = []
 all_scripts = []
 failed = 0
 skipped = 0
+timed_out = None
 total = 0
 wall_ms = 0
 for path in inputs:
@@ -1516,6 +1706,8 @@ for path in inputs:
     total += int(summary.get("total") or 0)
     failed += int(summary.get("failed") or 0)
     skipped += int(summary.get("skipped_gate") or 0)
+    if "timed_out" in summary:
+        timed_out = (timed_out or 0) + int(summary["timed_out"])
     wall_ms = max(wall_ms, int(summary.get("duration_ms") or 0))
     for s in doc.get("scripts") or []:
         row = dict(s)
@@ -1537,9 +1729,13 @@ agg = {
     "scripts": all_scripts,
     "slowest": all_scripts[:15],
 }
+timeout_field = ""
+if timed_out is not None:
+    agg["summary"]["timed_out"] = timed_out
+    timeout_field = f" timed_out={timed_out}"
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps(agg, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-print(f"FM_TEST_AGGREGATE lanes={len(lanes)} total={total} failed={failed} skipped_gate={skipped} critical_path_duration_ms={wall_ms}")
+print(f"FM_TEST_AGGREGATE lanes={len(lanes)} total={total} failed={failed} skipped_gate={skipped}{timeout_field} critical_path_duration_ms={wall_ms}")
 PY
 }
 
@@ -1675,7 +1871,7 @@ families_for_unmapped_bin() {
     BIN_FALLBACK_DEPTH=$((BIN_FALLBACK_DEPTH + 1))
     while IFS= read -r consumer; do
       [ -n "$consumer" ] || continue
-      out=$(families_for_changed_path "$consumer" | grep -v '^__unmapped__:' || true)
+      out=$(families_for_changed_path "$consumer" | grep -v -e '^__unmapped__:' -e '^__docs__:' || true)
       if [ -n "$out" ]; then
         printf '%s\n' "$out"
         found=1
@@ -1686,11 +1882,22 @@ families_for_unmapped_bin() {
   [ "$found" -eq 1 ]
 }
 
+families_for_shared_helper() {
+  local path=$1
+  shift
+  if ! families_for_test_reference "${path##*/}" "$@" && { [ -e "$path" ] || [ -L "$path" ]; }; then
+    printf '%s\n' "__unmapped__:$path"
+  fi
+}
+
 # Conservative path → family map. Over-selects rather than under-selects.
 # Never expands to the complete suite.
 families_for_changed_path() {
   local path=$1 fixture_ref capture_ref
   case "$path" in
+    .agents/skills/*|.claude/settings.json|.claude/skills|.claude/mods/firstmate-calm/*)
+      printf '%s\n' __script__:fm-quota-choose.test.sh
+      ;;
     bin/fm-remote*|bin/fm-secondmate*)
       printf '%s\n' "__script__:fm-remote-inherit-generation.test.sh"
       ;;
@@ -1734,10 +1941,13 @@ families_for_changed_path() {
     bin/fm-test-linux.sh|tests/linux/Dockerfile)
       printf '%s\n' "__script__:fm-test-linux.test.sh"
       ;;
-    bin/backends/herdr*|bin/fm-herdr-lab.sh|tests/herdr-test-safety.sh|tests/herdr-client-pair-fixture.sh)
+    bin/backends/herdr*|bin/fm-herdr-lab.sh|bin/fm-herdr-owned-xdg.sh|tests/herdr-test-safety.sh|tests/herdr-client-pair-fixture.sh|tests/herdr-owned-xdg.sh)
       printf '%s\n' real-herdr-gated
       printf '%s\n' backend-dispatch
       printf '%s\n' pure-contract-unit
+      printf '%s\n' "__script__:fm-herdr-owned-xdg-live-e2e.test.sh"
+      printf '%s\n' "__script__:fm-herdr-secondmate-watch-live-e2e.test.sh"
+      printf '%s\n' "__script__:fm-watchdog-herdr-path.test.sh"
       ;;
     bin/fm-herdr-session-cleanup.sh)
       printf '%s\n' session-bootstrap
@@ -1769,9 +1979,9 @@ families_for_changed_path() {
       printf '%s\n' backend-dispatch
       printf '%s\n' "__script__:fm-backend-hc-liveness-live-e2e.test.sh"
       ;;
-    bin/fm-install-hc.sh|bin/fm-hc-ci-cleanup.sh)
+    bin/fm-install-hc.sh)
       printf '%s\n' pure-contract-unit
-      # Pin or cleanup changes also select the hc family so the real lane's
+      # Pin changes also select the hc family so the real lane's
       # coverage re-runs, mirroring the real-herdr-gated arm above.
       printf '%s\n' hc
       ;;
@@ -1789,8 +1999,7 @@ families_for_changed_path() {
       families_for_unmapped_bin "$path" || true
       ;;
     tests/t3-fake-*)
-      families_for_test_reference "$(basename "$path")" t3-fake-lib.sh \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path" t3-fake-lib.sh
       ;;
     bin/fm-backend.sh|bin/fm-backend-hometag-lib.sh)
       printf '%s\n' backend-dispatch
@@ -1811,13 +2020,29 @@ families_for_changed_path() {
       printf '%s\n' '__script__:fm-handoff-trigger.test.sh'
       printf '%s\n' '__script__:fm-handoff-trigger-live-e2e.test.sh'
       ;;
+    bin/fm-pstack-verify-hook.sh)
+      printf '%s\n' '__script__:fm-pstack-verify-hook.test.sh'
+      ;;
     bin/fm-captain-nudge.sh|bin/fm-captain-nudge-lib.sh)
       printf '%s\n' '__script__:fm-captain-nudge.test.sh'
       ;;
-    bin/fm-watchdog.sh|bin/fm-watchdog-lib.sh)
+    bin/fm-permission-route.sh)
+      # The route answers a prompt the vendor raises: the portable suite pins
+      # its verdicts, the wiring suite drives the hooks the spawn generates, and
+      # the live guard asks the installed Claude Code.
+      printf '%s\n' "__script__:fm-permission-route.test.sh"
+      printf '%s\n' "__script__:fm-permission-prompt.test.sh"
+      printf '%s\n' "__script__:fm-busy-adapter-wiring.test.sh"
+      printf '%s\n' "__script__:fm-permission-route-live-e2e.test.sh"
+      ;;
+    bin/fm-watchdog.sh|bin/fm-watchdog-lib.sh|bin/fm-permission-prompt.sh)
       printf '%s\n' watcher-wake-lock
+      printf '%s\n' "__script__:fm-permission-prompt.test.sh"
+      printf '%s\n' "__script__:fm-permission-route.test.sh"
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
       printf '%s\n' "__script__:fm-watchdog.test.sh"
+      printf '%s\n' "__script__:fm-watchdog-herdr-path.test.sh"
+      printf '%s\n' "__script__:fm-quota-guard.test.sh"
       printf '%s\n' "__script__:fm-watchdog-live.test.sh"
       printf '%s\n' "__script__:fm-usage-limit-pane-live.test.sh"
       printf '%s\n' "__script__:fm-usage-limit-pane-pending.test.sh"
@@ -1826,6 +2051,7 @@ families_for_changed_path() {
     bin/fm-watch*|bin/fm-classify-lib.sh)
       printf '%s\n' watcher-wake-lock
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
+      printf '%s\n' "__script__:fm-parser-properties.test.sh"
       ;;
     bin/fm-wake*|bin/fm-inactive-reconcile.sh|\
     bin/fm-daemon*|bin/fm-turnend-guard*|bin/fm-guard.sh)
@@ -1859,6 +2085,7 @@ families_for_changed_path() {
       ;;
     bin/fm-blip-retry-lib.sh)
       printf '%s\n' "__script__:fm-blip-retry.test.sh"
+      printf '%s\n' "__script__:fm-orca-buffer-cap.test.sh"
       ;;
     bin/fm-on.sh)
       printf '%s\n' secondmate
@@ -1871,7 +2098,7 @@ families_for_changed_path() {
       printf '%s\n' secondmate
       ;;
     bin/fm-session-start.sh|bin/fm-fleet-sync.sh|\
-    bin/fm-sessionstart-nudge.sh|bin/fm-startup-network.sh|bin/fm-tangle*|bin/fm-update.sh|\
+    bin/fm-sessionstart-nudge.sh|bin/fm-startup-network.sh|bin/fm-unpushed-reconcile.sh|bin/fm-tangle*|bin/fm-update.sh|\
     bin/fm-gate-refuse*|bin/fm-lock*)
       printf '%s\n' session-bootstrap
       ;;
@@ -1886,12 +2113,16 @@ families_for_changed_path() {
       printf '%s\n' "__script__:fm-dispatch-resolve.test.sh"
       printf '%s\n' "__script__:fm-capacity.test.sh"
       printf '%s\n' "__script__:fm-claude-account-quota.test.sh"
+      printf '%s\n' "__script__:fm-quota-guard.test.sh"
       ;;
     bin/fm-procevent-quota.sh)
       printf '%s\n' "__script__:fm-procevent-quota.test.sh"
       ;;
     bin/fm-procevent-factory.sh)
       printf '%s\n' "__script__:fm-procevent-factory.test.sh"
+      ;;
+    bin/fm-quota-alloc.sh)
+      printf '%s\n' "__script__:fm-quota-alloc.test.sh"
       ;;
     bin/fm-quota-choose.sh|bin/fm-claude-seed.manifest)
       printf '%s\n' "__script__:fm-quota-choose.test.sh"
@@ -1900,15 +2131,32 @@ families_for_changed_path() {
     bin/fm-claude-account-quota.sh)
       printf '%s\n' "__script__:fm-claude-account-quota.test.sh"
       ;;
+    bin/fm-quota-guard.sh|bin/fm-quota-guard-check-lib.sh)
+      printf '%s\n' "__script__:fm-quota-guard.test.sh"
+      printf '%s\n' "__script__:fm-watchdog.test.sh"
+      ;;
     bin/fm-dispatch-resolve.sh)
       printf '%s\n' "__script__:fm-dispatch-resolve.test.sh"
+      ;;
+    bin/fm-lane-preflight-lib.sh)
+      printf '%s\n' "__script__:fm-lane-preflight.test.sh"
+      ;;
+    bin/fm-bug-bot-handoff.py)
+      printf '%s\n' "__script__:fm-bug-bot-handoff.test.sh"
       ;;
     bin/fm-capacity.sh)
       printf '%s\n' "__script__:fm-capacity.test.sh"
       printf '%s\n' "__script__:fm-project-capacity.test.sh"
       ;;
-    bin/fm-disk-alarm.sh)
+    bin/fm-disk-alarm.sh|bin/fm-disk-retry.sh)
       printf '%s\n' "__script__:fm-disk-alarm.test.sh"
+      ;;
+    bin/fm-host-reclaim.sh)
+      printf '%s\n' "__script__:fm-host-reclaim.test.sh"
+      ;;
+    bin/fm-memory-guard.sh)
+      printf '%s\n' "__script__:fm-memory-guard.test.sh"
+      printf '%s\n' "__script__:fm-watchdog.test.sh"
       ;;
     bin/fm-env-lib.sh)
       # The one .env accessor, sourced by bin/fm-x-lib.sh (Relay token) and
@@ -1967,12 +2215,12 @@ families_for_changed_path() {
       printf '%s\n' __script__:fm-pi-primary-types.test.sh
       printf '%s\n' live-harness-optin
       ;;
-    .cursor/agent-kit.md|.cursor/bin/ak|.cursor/bin/ak-gate.mjs|bin/fm-agent-kit-pin.sh)
+    .cursor/agent-kit.md|.cursor/catalog.yaml|.cursor/bin/ak|.cursor/bin/ak.js|.cursor/bin/ak-gate.mjs|bin/fm-agent-kit-pin.sh)
       printf '%s\n' "__script__:fm-agent-kit-pin.test.sh"
       ;;
     .cursor/skills/*|.cursor/agents/*|.cursor/rules/*|.cursor/roles/*|\
     .cursor/references/*|.cursor/schemas/*|.cursor/templates/*|\
-    .cursor/licenses/*|.cursor/catalog.yaml)
+    .cursor/licenses/*)
       # Vendored overlay content has no Firstmate behavior test of its own.
       # Any other .cursor path falls through to the reference-scan catch-all.
       ;;
@@ -1987,6 +2235,10 @@ families_for_changed_path() {
       # The run tier's two harness-supplied facts (source vocabulary and
       # context-reset stdout injection) only show up against a real harness.
       printf '%s\n' __script__:fm-pi-windows-shell-invocation.test.sh
+      printf '%s\n' __script__:fm-pstack-verify-hook.test.sh
+      if [ "$path" = .codex/hooks.json ]; then
+        printf '%s\n' __script__:fm-codex-win-hooks.test.sh
+      fi
       printf '%s\n' session-bootstrap
       printf '%s\n' live-harness-optin
       ;;
@@ -2017,22 +2269,46 @@ families_for_changed_path() {
       printf '%s\n' watcher-wake-lock
       printf '%s\n' "__script__:fm-procevent-quota.test.sh"
       ;;
+    bin/fm-closeout.sh)
+      printf '%s\n' "__script__:fm-closeout.test.sh"
+      ;;
+    bin/fm-task-reap.sh)
+      printf '%s\n' "__script__:fm-task-reap.test.sh"
+      printf '%s\n' "__script__:fm-closeout.test.sh"
+      ;;
+    bin/fm-salvage.sh)
+      printf '%s\n' "__script__:fm-salvage.test.sh"
+      ;;
     bin/fm-teardown.sh)
       printf '%s\n' pr-forge
+      printf '%s\n' "__script__:fm-closeout.test.sh"
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
       ;;
-    bin/fm-pr-*|bin/fm-merge-local.sh|bin/fm-review-diff.sh|\
+    bin/fm-merge-review.sh)
+      printf '%s\n' pr-forge
+      printf '%s\n' "__script__:fm-merge-review-live.test.sh"
+      ;;
+    bin/fm-pr-behind.sh)
+      printf '%s\n' "__script__:fm-pr-behind.test.sh"
+      ;;
+    bin/fm-pr-*|bin/fm-merge-gate*|bin/fm-merge-local.sh|bin/fm-review-diff.sh|bin/fm-self-land.sh|\
     bin/fm-x-*|bin/fm-check*|bin/fm-pipeline-spend.sh)
       printf '%s\n' pr-forge
       ;;
-    bin/fm-nm-run-lib.sh)
-      # Shared no-mistakes run-attribution primitives, sourced by
-      # bin/fm-crew-state.sh (pure-contract-unit), bin/fm-teardown.sh's
-      # pre-teardown run abort (pr-forge), and bin/fm-rex-marks.sh's
-      # validation progress (rex).
+    bin/fm-nm-run-lib.sh|bin/fm-nm-snapshot.py)
+      # Shared no-mistakes run-attribution primitives and read-only SQLite
+      # snapshot helper, used by bin/fm-crew-state.sh (pure-contract-unit),
+      # bin/fm-fleet-snapshot.sh (snapshot-bearings), bin/fm-heartbeat.sh,
+      # bin/fm-ready-pr-discovery.sh, bin/fm-teardown.sh's pre-teardown run
+      # abort (pr-forge), and bin/fm-rex-marks.sh's validation progress (rex).
+      # Its ci-monitor readers also decide the completion listener's wake.
       printf '%s\n' pure-contract-unit
+      printf '%s\n' snapshot-bearings
       printf '%s\n' pr-forge
       printf '%s\n' rex
+      printf '%s\n' __script__:fm-procevent-no-mistakes.test.sh
+      printf '%s\n' "__script__:fm-heartbeat.test.sh"
+      printf '%s\n' "__script__:fm-ready-pr-discovery.test.sh"
       ;;
     bin/fm-control-lib.sh)
       printf '%s\n' backend-dispatch
@@ -2046,6 +2322,7 @@ families_for_changed_path() {
       printf '%s\n' backend-dispatch
       printf '%s\n' pure-contract-unit
       printf '%s\n' live-harness-optin
+      printf '%s\n' "__script__:fm-permission-prompt.test.sh"
       ;;
     bin/fm-spawn.sh|bin/fm-send.sh|bin/fm-harness.sh|\
     bin/fm-peek.sh|bin/fm-composer*)
@@ -2067,9 +2344,23 @@ families_for_changed_path() {
       printf '%s\n' watcher-wake-lock
       printf '%s\n' live-harness-optin
       ;;
+    bin/fm-cpu-helper.py)
+      printf '%s\n' pure-contract-unit
+      printf '%s\n' snapshot-bearings
+      printf '%s\n' "__script__:fm-heartbeat.test.sh"
+      ;;
     bin/fm-bearings-snapshot.sh|bin/fm-fleet-snapshot.sh|bin/fm-fleet-view.sh|bin/fm-contributions.sh|bin/fm-contributions.jq|\
     bin/fm-home-summary-refresh.sh)
       printf '%s\n' snapshot-bearings
+      ;;
+    bin/fm-host-audit.sh)
+      printf '%s\n' "__script__:fm-host-audit.test.sh"
+      ;;
+    bin/fm-host-cleanup.sh)
+      printf '%s\n' "__script__:fm-host-cleanup.test.sh"
+      ;;
+    bin/fm-host-ledger.sh)
+      printf '%s\n' "__script__:fm-host-ledger.test.sh"
       ;;
     bin/fm-ci-select.sh)
       printf '%s\n' "__script__:fm-ci-select.test.sh"
@@ -2084,8 +2375,8 @@ families_for_changed_path() {
     bin/fm-lint.sh|bin/fm-lint-workflows.sh|bin/fm-install-shellcheck.sh|\
     bin/fm-install-actionlint.sh|\
     bin/fm-brief.sh|bin/fm-ensure-agents-md.sh|bin/fm-crew-state.sh|\
-    bin/fm-captain-hold.sh|bin/fm-hold-reason-lib.sh|bin/fm-decision-hold.sh|bin/fm-supervision*|bin/fm-transition-lib.sh|\
-    bin/fm-tmux-lib.sh|bin/fm-marker-lib.sh|bin/fm-operational-input.sh|bin/fm-tasks-axi-lib.sh|\
+    bin/fm-captain-hold.sh|bin/fm-hold-reason-lib.sh|bin/fm-supervision*|bin/fm-transition-lib.sh|\
+    bin/fm-tmux-lib.sh|bin/fm-operational-input.sh|bin/fm-tasks-axi-lib.sh|\
     bin/fm-vendor-auth-probe.sh|\
     bin/fm-primary-scope-lib.sh|bin/fm-project-mode.sh|bin/fm-forge-detect.sh|bin/fm-promote.sh|bin/fm-park.sh|\
     bin/fm-ff-lib.sh|bin/fm-gotmp*|bin/*pretool*)
@@ -2102,6 +2393,9 @@ families_for_changed_path() {
     .agents/skills/*/SKILL.md)
       printf '%s\n' pure-contract-unit
       ;;
+    .agents/skills/*|.claude/skills)
+      families_for_test_reference "$path" || true
+      ;;
     .github/workflows/ci.yml|.no-mistakes.yaml)
       printf '%s\n' pure-contract-unit
       printf '%s\n' real-herdr-gated
@@ -2110,6 +2404,13 @@ families_for_changed_path() {
     docs/fm-test-isolation-proof.json)
       printf '%s\n' pure-contract-unit
       ;;
+    fmd/*)
+      # No suite builds the crate; these hold bash to the fixtures and rules
+      # fmd mirrors, and check fmd itself where a binary exists.
+      printf '%s\n' "__script__:fm-fmd.test.sh"
+      printf '%s\n' "__script__:fm-fmd-shadow.test.sh"
+      printf '%s\n' "__script__:fm-parser-properties.test.sh"
+      ;;
     .github/*|.gitattributes|.tasks.toml|AGENTS.md|CLAUDE.md|CONTRIBUTING.md|\
     docs/configuration.md|docs/supervision-protocols/*)
       printf '%s\n' pure-contract-unit
@@ -2117,13 +2418,11 @@ families_for_changed_path() {
     tests/git-config-helpers.sh)
       # The reference scan is not transitive, so match the two helpers that
       # source this one as well: most suites inherit it only through them.
-      families_for_test_reference git-config-helpers.sh lib.sh herdr-test-safety.sh \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path" lib.sh herdr-test-safety.sh
       ;;
     tests/wake-helpers.sh)
       # Both supervision suites inherit wake fixtures through their helper.
-      families_for_test_reference wake-helpers.sh supervision-host-helpers.sh \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path" supervision-host-helpers.sh
       ;;
     tests/fixtures/*/*)
       # A fixture belongs to whichever suite reads its directory, found by the
@@ -2153,8 +2452,10 @@ families_for_changed_path() {
       # tests/*-fixture.sh would otherwise swallow a nested
       # tests/fixtures/<dir>/<name>-fixture.sh and scan for its basename
       # instead of the fixture directory its readers actually name.
-      families_for_test_reference "$(basename "$path")" \
-        || printf '%s\n' "__unmapped__:$path"
+      families_for_shared_helper "$path"
+      ;;
+    tests/fixtures/codex-hooks-win-bash-exe-broken.json)
+      printf '%s\n' "__script__:fm-codex-win-hooks.test.sh"
       ;;
     bin/*)
       # A deleted script has no consuming suite left to select, the same rule
@@ -2168,7 +2469,14 @@ families_for_changed_path() {
     tests/*)
       printf '%s\n' "__unmapped__:$path"
       ;;
+    tools/formal/*|docs/formal/*)
+      printf '%s\n' "__script__:fm-formal-fleet-lock.test.sh"
+      ;;
+    tools/replay/*|docs/rfc/captain-session-replay.md)
+      printf '%s\n' "__script__:fm-state-verify.test.sh"
+      ;;
     README.md|LICENSE|assets/*|docs/*|.gitignore)
+      printf '%s\n' "__docs__:$path"
       ;;
     *)
       if [ -e "$path" ]; then
@@ -2185,7 +2493,8 @@ families_for_changed_path() {
 }
 
 select_changed() {
-  local base=$1 path entry fam script_name s
+  local base=$1 path entry fam script_name s path_is_docs changed_paths=0 docs_paths=0
+  local paths=$2
   local -a wanted_families=()
   local -a wanted_scripts=()
 
@@ -2193,11 +2502,25 @@ select_changed() {
     die "changed-file base ref not found: $base (pass --base <ref>)"
   fi
 
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
+  # A listing that fails leaves its changes unclassified, so it stops the run
+  # rather than letting the other listings decide it, for example as a
+  # documentation-only change.
+  git -C "$ROOT" diff -z --name-only --no-renames "${base}...HEAD" >"$paths" 2>/dev/null \
+    || die "cannot list the files changed since $base: git diff -z --name-only --no-renames ${base}...HEAD failed"
+  git -C "$ROOT" diff -z --name-only --no-renames HEAD >>"$paths" 2>/dev/null \
+    || die "cannot list the uncommitted changes: git diff -z --name-only --no-renames HEAD failed"
+  git -C "$ROOT" ls-files -z --others --exclude-standard >>"$paths" 2>/dev/null \
+    || die "cannot list the untracked files: git ls-files -z --others --exclude-standard failed"
+
+  while IFS= read -r -d '' path; do
+    changed_paths=$((changed_paths + 1))
+    path_is_docs=0
     while IFS= read -r entry; do
       [ -n "$entry" ] || continue
       case "$entry" in
+        __docs__:*)
+          path_is_docs=1
+          ;;
         __script__:*)
           script_name=${entry#__script__:}
           wanted_scripts+=("$script_name")
@@ -2210,9 +2533,8 @@ select_changed() {
           ;;
       esac
     done < <(families_for_changed_path "$path")
-  done < <(git -C "$ROOT" diff --name-only "${base}...HEAD" 2>/dev/null; \
-           git -C "$ROOT" diff --name-only HEAD 2>/dev/null; \
-           git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null)
+    [ "$path_is_docs" -eq 0 ] || docs_paths=$((docs_paths + 1))
+  done <"$paths"
 
   # Dedup families
   local f seen_f
@@ -2241,8 +2563,63 @@ select_changed() {
   done
 
   if [ "${#SCRIPTS[@]}" -eq 0 ]; then
-    log "no tests selected for changes vs $base (map is conservative; use --all for the complete suite)"
+    if [ "$changed_paths" -gt 0 ] && [ "$docs_paths" -eq "$changed_paths" ]; then
+      DOCS_ONLY_SELECTION=1
+    else
+      log "no tests selected for changes vs $base (map is conservative; use --all for the complete suite)"
+    fi
   fi
+}
+
+# Run select_changed under the time left in --suite-timeout-secs (header
+# "--changed is always bounded"): a stalled git read or mapping scan ends the
+# selection at the bound, and SELECTION_TIMED_OUT=1 leaves SCRIPTS empty so the
+# run fails as one that executed no test. The selection runs in a bounded
+# subshell, which hands back its scripts and documentation-only result in a
+# file; a refusal inside it (exit 2) ends this run with the same status.
+select_changed_within_suite_bound() {  # <base>
+  local base=$1 left_ms left out rc=0 s
+  left_ms=$(( SUITE_TIMEOUT_SECS * 1000 - ($(now_ms) - RUN_STARTED_MS) ))
+  if [ "$left_ms" -le 0 ]; then
+    SELECTION_TIMED_OUT=1
+    return 0
+  fi
+  # The bound takes whole seconds. Rounding the time left up, not down, keeps
+  # the startup's few milliseconds from refusing the selection outright under
+  # a one-second suite bound; the selection can end under a second past it.
+  left=$(( (left_ms + 999) / 1000 ))
+  load_timeout_lib
+  out=$(mktemp "${TMPDIR:-/tmp}/fm-test-run-selection.XXXXXX") \
+    || die "cannot create a temporary file for the changed-file selection"
+  fm_run_timed_fn "$left" select_changed_into "$base" "$out" || rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    rm -f "$out"
+    SELECTION_TIMED_OUT=1
+    return 0
+  fi
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$out"
+    exit "$rc"
+  fi
+  while IFS= read -r s; do
+    case "$s" in
+      __docs_only__) DOCS_ONLY_SELECTION=1 ;;
+      ?*) add_script "$s" ;;
+    esac
+  done <"$out"
+  rm -f "$out"
+}
+
+# shellcheck disable=SC2329 # Invoked indirectly through fm_run_timed_fn.
+select_changed_into() {  # <base> <file>
+  local s
+  refuse_primary_checkout_for_task
+  select_changed "$1" "$2"
+  : >"$2"
+  for s in "${SCRIPTS[@]+"${SCRIPTS[@]}"}"; do
+    printf '%s\n' "$s" >>"$2"
+  done
+  [ "$DOCS_ONLY_SELECTION" -eq 0 ] || printf '__docs_only__\n' >>"$2"
 }
 
 detect_gate_skip() {
@@ -2299,19 +2676,20 @@ write_json_artifact() {
   local total=$5
   local failed=$6
   local skipped=$7
-  local duration=$8
-  local selection=$9
-  local records_file=${10}
-  local families_file=${11}
+  local timed_out=${QUEUED_RUN:+$8}
+  local duration=$9
+  local selection=${10}
+  local records_file=${11}
+  local families_file=${12}
 
   if ! command -v python3 >/dev/null 2>&1; then
     die "--json requires python3 to emit a valid timing artifact"
   fi
 
-  python3 - "$out" "$started" "$finished" "$run_id" "$total" "$failed" "$skipped" "$duration" "$selection" "$records_file" "$families_file" <<'PY'
+  python3 - "$out" "$started" "$finished" "$run_id" "$total" "$failed" "$skipped" "$timed_out" "$duration" "$selection" "$records_file" "$families_file" <<'PY'
 import json, sys
 
-out, started, finished, run_id, total, failed, skipped, duration, selection, records_file, families_file = sys.argv[1:]
+out, started, finished, run_id, total, failed, skipped, timed_out, duration, selection, records_file, families_file = sys.argv[1:]
 
 scripts = []
 with open(records_file, encoding="utf-8") as fh:
@@ -2319,7 +2697,7 @@ with open(records_file, encoding="utf-8") as fh:
         line = line.rstrip("\n")
         if not line:
             continue
-        path, family, expected, exit_s, dur_s, gate, reason = line.split("\t")
+        path, family, expected, exit_s, dur_s, gate, reason, to_s = line.split("\t")
         scripts.append({
             "path": path,
             "family": family,
@@ -2328,6 +2706,7 @@ with open(records_file, encoding="utf-8") as fh:
             "exit": int(exit_s),
             "gate_skip": gate == "true",
             "gate_skip_reason": reason,
+            **({"timed_out": to_s == "true"} if timed_out else {}),
         })
 
 families = []
@@ -2336,12 +2715,13 @@ with open(families_file, encoding="utf-8") as fh:
         line = line.rstrip("\n")
         if not line:
             continue
-        name, count_s, dur_s, failed_s = line.split("\t")
+        name, count_s, dur_s, failed_s, to_s = line.split("\t")
         families.append({
             "name": name,
             "count": int(count_s),
             "duration_ms": int(dur_s),
             "failed": int(failed_s),
+            **({"timed_out": int(to_s)} if timed_out else {}),
         })
 
 doc = {
@@ -2353,6 +2733,7 @@ doc = {
         "total": int(total),
         "failed": int(failed),
         "skipped_gate": int(skipped),
+        **({"timed_out": int(timed_out)} if timed_out else {}),
         "duration_ms": int(duration),
     },
     "scripts": scripts,
@@ -2448,10 +2829,21 @@ while [ "$#" -gt 0 ]; do
     --per-script-timeout-secs)
       [ "$#" -gt 1 ] || die "--per-script-timeout-secs requires a whole number of seconds"
       PER_SCRIPT_TIMEOUT_SECS=$2
+      PER_SCRIPT_TIMEOUT_EXPLICIT=1
       shift 2
       ;;
     --per-script-timeout-secs=*)
       PER_SCRIPT_TIMEOUT_SECS=${1#--per-script-timeout-secs=}
+      PER_SCRIPT_TIMEOUT_EXPLICIT=1
+      shift
+      ;;
+    --suite-timeout-secs)
+      [ "$#" -gt 1 ] || die "--suite-timeout-secs requires a whole number of seconds"
+      SUITE_TIMEOUT_SECS=$2
+      shift 2
+      ;;
+    --suite-timeout-secs=*)
+      SUITE_TIMEOUT_SECS=${1#--suite-timeout-secs=}
       shift
       ;;
     --list)
@@ -2587,6 +2979,15 @@ fi
 case "$PER_SCRIPT_TIMEOUT_SECS" in
   ''|*[!0-9]*) die "--per-script-timeout-secs requires a whole number of seconds (0 disables)" ;;
 esac
+case "$SUITE_TIMEOUT_SECS" in
+  ''|*[!0-9]*) die "--suite-timeout-secs requires a whole number of seconds (0 disables)" ;;
+esac
+
+case "${FM_TEST_RUN_QUEUE:-auto}" in
+  auto) if [ "${GITHUB_ACTIONS:-}" = true ]; then QUEUE_ADMISSION=0; else QUEUE_ADMISSION=1; fi ;;
+  off) QUEUE_ADMISSION=0 ;;
+  *) die "FM_TEST_RUN_QUEUE must be auto or off (got '${FM_TEST_RUN_QUEUE}')" ;;
+esac
 
 # Refuse before any suite is selected or run. The inspection modes execute
 # nothing: --list-families, --list-concurrent-safe-families, --list-lanes,
@@ -2594,8 +2995,26 @@ esac
 # already exited above, and --list/--list-scheduled print their selection and
 # exit below. An unset MODE still falls through to the usage error, so a caller
 # who named no selection mode is told that rather than this.
-if [ -n "${MODE:-}" ] && [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ]; then
+# A --changed run makes this check first inside its bounded selection
+# (select_changed_into), so its git reads count against the suite bound too.
+if [ -n "${MODE:-}" ] && [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ] \
+  && [ "$MODE" != changed ]; then
   refuse_primary_checkout_for_task
+fi
+
+QUEUED_RUN=
+if [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ -n "${FM_TEST_QUEUE_HELD:-}" ]; then
+  QUEUED_RUN=true
+  if [ "$PER_SCRIPT_TIMEOUT_EXPLICIT" -eq 0 ]; then
+    PER_SCRIPT_TIMEOUT_SECS=$QUEUE_DEFAULT_PER_SCRIPT_TIMEOUT_SECS
+  fi
+fi
+if [ "${MODE:-}" = changed ]; then
+  if [ "$PER_SCRIPT_TIMEOUT_EXPLICIT" -eq 0 ] || [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
+    CHANGED_LONG_SCRIPT_EXCEPTION=1
+    [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ] || PER_SCRIPT_TIMEOUT_SECS=$CHANGED_DEFAULT_TIMEOUT_SECS
+  fi
+  [ "$SUITE_TIMEOUT_SECS" -gt 0 ] || SUITE_TIMEOUT_SECS=$CHANGED_DEFAULT_SUITE_TIMEOUT_SECS
 fi
 
 case "${MODE:-}" in
@@ -2616,7 +3035,18 @@ case "${MODE:-}" in
     SELECTION_DESC="proven-isolated"
     ;;
   changed)
-    select_changed "$BASE_REF"
+    # --list and --list-scheduled print a selection and run nothing, so only a
+    # run spends its suite bound on selecting.
+    if [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ]; then
+      select_changed_within_suite_bound "$BASE_REF"
+    else
+      selection_paths=$(mktemp "${TMPDIR:-/tmp}/fm-test-run-selection.XXXXXX") \
+        || die "cannot create a temporary file for the changed-file selection"
+      trap 'rm -f "$selection_paths"' EXIT
+      select_changed "$BASE_REF" "$selection_paths"
+      rm -f "$selection_paths"
+      trap - EXIT
+    fi
     SELECTION_DESC="changed:base=$BASE_REF"
     ;;
   scripts)
@@ -2660,19 +3090,27 @@ if [ "$LIST_ONLY" -eq 1 ] || [ "$LIST_SCHEDULED" -eq 1 ]; then
   exit 0
 fi
 
-# An empty selection is a clean result, not a no-op that falls through. Exiting
-# here also keeps every array expansion below off the empty-array path: under
-# `set -u`, bash 3.2 (the stock macOS shell) treats "${arr[@]}" on an empty
-# array as an unbound-variable error, while bash 4.4+ makes it a harmless no-op.
-# A contributor on stock macOS who changes only documentation must still get
-# total=0 and exit 0 rather than a crash.
+# An empty selection reports its summary here rather than falling through.
+# Exiting here also keeps every array expansion below off the empty-array path:
+# under `set -u`, bash 3.2 (the stock macOS shell) treats "${arr[@]}" on an
+# empty array as an unbound-variable error, while bash 4.4+ makes it a harmless
+# no-op. A contributor on stock macOS who changes only documentation still gets
+# total=0 and the summary rather than a crash, and exit 1, because a run that
+# executed no test cannot pass (header "Exit status").
 if [ "${#SCRIPTS[@]}" -eq 0 ]; then
-  log "nothing to run"
+  empty_rc=1
+  if [ "$SELECTION_TIMED_OUT" -eq 1 ]; then
+    log "nothing to run: the changed-file selection did not finish within the suite bound of ${SUITE_TIMEOUT_SECS}s, and a run that executed no test cannot pass"
+  elif [ "$DOCS_ONLY_SELECTION" -eq 1 ]; then
+    log "nothing to run: this is a documentation-only change (every changed file is README.md, LICENSE, assets/*, docs/* or .gitignore, which map to no test), so it passes"
+    empty_rc=0
+  else
+    log "nothing to run: the selection is empty, and a run that executed no test cannot pass"
+  fi
   empty_finished_ms=$(now_ms)
   empty_duration=$((empty_finished_ms - RUN_STARTED_MS))
   [ "$empty_duration" -ge 0 ] || empty_duration=0
-  empty_rc=0
-  printf 'FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0 duration_ms=%s\n' "$empty_duration"
+  printf 'FM_TEST_SUMMARY total=0 failed=0 skipped_gate=0%s duration_ms=%s\n' "${QUEUED_RUN:+ timed_out=0}" "$empty_duration"
   # The budget covers the whole invocation, so a selection phase that outran it
   # still fails - reporting zero work is not the same as reporting no time.
   if [ -n "$MAX_WALL_MS" ]; then
@@ -2690,7 +3128,7 @@ if [ "${#SCRIPTS[@]}" -eq 0 ]; then
     empty_finished_iso=$(now_iso)
     mkdir -p "$(dirname "$JSON_PATH")"
     write_json_artifact "$JSON_PATH" "$RUN_STARTED_ISO" "$empty_finished_iso" \
-      "fm-test-run-${RUN_STARTED_MS}-$$" 0 0 0 "$empty_duration" \
+      "fm-test-run-${RUN_STARTED_MS}-$$" 0 0 0 0 "$empty_duration" \
       "$SELECTION_DESC" "$empty_rec" "$empty_fam"
     rm -f "$empty_rec" "$empty_fam"
   fi
@@ -2713,9 +3151,6 @@ done
 # and --all is a deliberate complete regression.
 AUTO_CONCURRENCY=0
 if { [ "$MODE" = changed ] || [ "$MODE" = scripts ]; } && [ "$JOBS_EXPLICIT" -eq 0 ]; then
-  if [ "$MODE" = changed ] && [ "${#SCRIPTS[@]}" -gt 0 ] && [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
-    PER_SCRIPT_TIMEOUT_SECS=$CHANGED_DEFAULT_TIMEOUT_SECS
-  fi
   auto_admissible=0
   for s in "${SCRIPTS[@]}"; do
     script_allows_concurrency "$s" && auto_admissible=$((auto_admissible + 1))
@@ -2753,6 +3188,35 @@ if [ "$JOBS" -gt 1 ] && [ "$AUTO_CONCURRENCY" -eq 0 ]; then
     fi
   done
 fi
+
+# Machine-wide admission and the per-slot inner-script cap (header "Machine-wide
+# admission"). Placed after every refusal and the empty-selection exit, so only
+# a run that will execute scripts ever takes a ticket.
+if [ "${FM_TEST_RUN_ADMITTED:-}" = 1 ]; then
+  unset FM_TEST_RUN_ADMITTED
+  [ -f "${FM_TEST_QUEUE_HELD:-}" ] \
+    || die "queue admission returned without a served ticket (FM_TEST_QUEUE_HELD is empty or missing)"
+elif [ "${FM_TEST_RUN_INNER:-}" != 1 ] && [ "$QUEUE_ADMISSION" -eq 1 ]; then
+  case "$MODE" in
+    all|family|lane|proven-isolated)
+      queue_bin="$ROOT/bin/fm-test-queue.sh"
+      [ -f "$queue_bin" ] && [ -r "$queue_bin" ] \
+        || die "broad selection $SELECTION_DESC needs the machine-wide test queue, but $queue_bin is missing; set FM_TEST_RUN_QUEUE=off only on a dedicated machine"
+      export FM_TEST_RUN_ADMITTED=1
+      [ -z "$JSON_PATH" ] || export FM_TEST_QUEUE_REMOTE_DISABLE=1
+      exec "$BASH" "$queue_bin" run --label "fm-test-run $SELECTION_DESC" -- \
+        bash "$SELF" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
+      ;;
+  esac
+fi
+if [ "$QUEUED_RUN" = true ] && [ "$JOBS" -gt "$SLOT_JOBS_MAX" ]; then
+  log "inside a served test-queue ticket: lowering --jobs $JOBS to $SLOT_JOBS_MAX inner scripts per slot"
+  case "$SELECTION_DESC" in
+    *";jobs=$JOBS") SELECTION_DESC="${SELECTION_DESC%;jobs="$JOBS"};jobs=$SLOT_JOBS_MAX" ;;
+  esac
+  JOBS=$SLOT_JOBS_MAX
+fi
+export FM_TEST_RUN_INNER=1
 
 # Split the run into proven concurrent phases and an unproven remainder.
 # Individually proven scripts share one phase. Scripts admitted only by a family
@@ -2796,10 +3260,8 @@ if [ "$JOBS" -gt 1 ]; then
   rm -f "$SCHEDULE_TMP"
 fi
 
-if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
-  [ -r "$ROOT/bin/fm-timeout-lib.sh" ] || die "per-script timeout helper not found: bin/fm-timeout-lib.sh"
-  # shellcheck source=bin/fm-timeout-lib.sh
-  . "$ROOT/bin/fm-timeout-lib.sh"
+if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ] || [ "$SUITE_TIMEOUT_SECS" -gt 0 ]; then
+  load_timeout_lib
 fi
 
 RUN_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run.XXXXXX")
@@ -2833,13 +3295,16 @@ RUN_ID="fm-test-run-${RUN_STARTED_MS}-$$"
 TOTAL=0
 FAILED=0
 SKIPPED_GATE=0
+TIMED_OUT=0
+NOT_STARTED=0
 AGG_RC=0
+LAST_SCRIPT_TIMED_OUT=false
 
 # Family accumulators as TSV lines updated in-memory via temp files.
-# family -> count, duration_ms, failed
+# family -> count, duration_ms, failed, timed_out
 family_bump() {
-  local fam=$1 dur=$2 failed_delta=$3
-  local line name count duration failed_count rest
+  local fam=$1 dur=$2 failed_delta=$3 timed_out_delta=${4:-0}
+  local line name count duration failed_count timed_out_count rest
   local found=0
   local tmp="$RUN_TMP/families.new"
   : >"$tmp"
@@ -2850,25 +3315,28 @@ family_bump() {
       count=${rest%%$'\t'*}
       rest=${rest#*$'\t'}
       duration=${rest%%$'\t'*}
-      failed_count=${rest#*$'\t'}
+      rest=${rest#*$'\t'}
+      failed_count=${rest%%$'\t'*}
+      timed_out_count=${rest#*$'\t'}
       if [ "$name" = "$fam" ]; then
         count=$((count + 1))
         duration=$((duration + dur))
         failed_count=$((failed_count + failed_delta))
+        timed_out_count=$((timed_out_count + timed_out_delta))
         found=1
       fi
-      printf '%s\t%s\t%s\t%s\n' "$name" "$count" "$duration" "$failed_count" >>"$tmp"
+      printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$count" "$duration" "$failed_count" "$timed_out_count" >>"$tmp"
     done <"$FAMILIES_TSV"
   fi
   if [ "$found" -eq 0 ]; then
-    printf '%s\t%s\t%s\t%s\n' "$fam" 1 "$dur" "$failed_delta" >>"$tmp"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$fam" 1 "$dur" "$failed_delta" "$timed_out_delta" >>"$tmp"
   fi
   mv "$tmp" "$FAMILIES_TSV"
 }
 
 record_script_result() {
-  local script=$1 rc=$2 duration=$3 out=$4 end_iso=$5
-  local base family expected gate_skip gate_reason fail_delta
+  local script=$1 rc=$2 duration=$3 out=$4 end_iso=$5 timed_out=${6:-false}
+  local base family expected gate_skip gate_reason fail_delta timed_out_delta
   base=$(basename "$script")
   family=$(family_for_basename "$base")
   expected=$(expected_gate_skip_for_family "$family")
@@ -2876,6 +3344,7 @@ record_script_result() {
   if [ -n "$FAIL_ON_GATE_SKIP" ] && detect_gate_skip_token "$out" "$FAIL_ON_GATE_SKIP"; then
     log "required gate skip token seen in $script: skip: $FAIL_ON_GATE_SKIP"
     rc=1
+    timed_out=false
   fi
 
   gate_skip=false
@@ -2889,19 +3358,24 @@ record_script_result() {
     log "gate skip: $script: ${gate_reason:-<no reason given>}"
   fi
 
-  printf 'FM_TEST_END %s %s exit=%s duration_ms=%s gate_skip=%s\n' \
-    "$end_iso" "$script" "$rc" "$duration" "$gate_skip"
+  printf 'FM_TEST_END %s %s exit=%s duration_ms=%s gate_skip=%s%s\n' \
+    "$end_iso" "$script" "$rc" "$duration" "$gate_skip" "${QUEUED_RUN:+ timed_out=$timed_out}"
 
   fail_delta=0
-  if [ "$rc" -ne 0 ]; then
+  timed_out_delta=0
+  if [ "$timed_out" = true ]; then
+    TIMED_OUT=$((TIMED_OUT + 1))
+    timed_out_delta=1
+    AGG_RC=1
+  elif [ "$rc" -ne 0 ]; then
     FAILED=$((FAILED + 1))
     fail_delta=1
     AGG_RC=1
   fi
 
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$script" "$family" "$expected" "$rc" "$duration" "$gate_skip" "$gate_reason" >>"$RECORDS"
-  family_bump "$family" "$duration" "$fail_delta"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$script" "$family" "$expected" "$rc" "$duration" "$gate_skip" "$gate_reason" "$timed_out" >>"$RECORDS"
+  family_bump "$family" "$duration" "$fail_delta" "$timed_out_delta"
   TOTAL=$((TOTAL + 1))
 }
 
@@ -3016,15 +3490,108 @@ run_script_group() {  # <id> <command...>
   return "$rc"
 }
 
+# The scripts whose recorded successful runtime exceeds the direct --changed
+# default of 300s, one "<path> <ms>" per line. These alone get the suite
+# bound under either per-script default (header "--changed is always
+# bounded"). Each runtime is a slowest successful sample taken under the
+# measurement provenance docs/fm-test-portable-shards.md records (Ubuntu CI
+# timing artifacts, or a provisional local measurement that doc names). A
+# derived or rounded estimate is not a
+# recorded runtime and never qualifies a script. The list is independent of the
+# scheduling weight tables: editing a weight never changes a timeout.
+changed_long_script_runtimes() {
+  cat <<'EOF'
+tests/fm-captain-hold-lifecycle.test.sh 659650
+tests/fm-lint.test.sh 433053
+tests/fm-monitor-watchdog.test.sh 302047
+tests/fm-pr-check-security.test.sh 382322
+tests/fm-pr-merge.test.sh 442015
+tests/fm-procevent.test.sh 339254
+tests/fm-public-followup.test.sh 465889
+tests/fm-remote-secondmate-lifecycle-e2e.test.sh 575847
+tests/fm-session-start.test.sh 391855
+tests/fm-spawn-dispatch-profile.test.sh 518005
+tests/fm-supervision-host-park.test.sh 351454
+tests/fm-teardown.test.sh 374320
+tests/fm-test-run.test.sh 521211
+tests/fm-watch-arm.test.sh 389394
+tests/fm-watch-checkpoint.test.sh 525605
+tests/fm-watch-triage-pause.test.sh 568429
+tests/fm-watch-triage-wedge-defer.test.sh 661765
+tests/fm-watch-triage.test.sh 736368
+tests/fm-watch-wedge-cap.test.sh 424173
+tests/fm-watchdog.test.sh 527813
+EOF
+}
+
+# Set SCRIPT_BOUND (seconds, 0 for none) and SCRIPT_BOUND_KIND (per-script or
+# suite) for a script about to start, from the per-script bound, the
+# changed_long_script_runtimes allowlist, and the time left under
+# --suite-timeout-secs. Return 1, setting
+# nothing, when the suite bound has already been reached, so the script must
+# not start.
+SCRIPT_BOUND=0
+SCRIPT_BOUND_KIND=per-script
+script_bound() {  # <script>
+  local bound=$PER_SCRIPT_TIMEOUT_SECS kind=per-script left
+  if [ "$CHANGED_LONG_SCRIPT_EXCEPTION" -eq 1 ] && [ "$SUITE_TIMEOUT_SECS" -gt 0 ] \
+    && changed_long_script_runtimes | awk -v want="$1" '$1 == want { found = 1 } END { exit !found }'; then
+    bound=$SUITE_TIMEOUT_SECS
+  fi
+  if [ "$SUITE_TIMEOUT_SECS" -gt 0 ]; then
+    left=$(( (SUITE_TIMEOUT_SECS * 1000 - ($(now_ms) - RUN_STARTED_MS)) / 1000 ))
+    [ "$left" -ge 1 ] || return 1
+    if [ "$bound" -eq 0 ] || [ "$left" -lt "$bound" ]; then
+      bound=$left
+      kind=suite
+    fi
+  fi
+  SCRIPT_BOUND=$bound
+  SCRIPT_BOUND_KIND=$kind
+}
+
+# Record a script the suite bound kept from starting.
+record_not_started() {  # <script>
+  local script=$1 base family expected out
+  base=$(basename "$script")
+  family=$(family_for_basename "$base")
+  expected=$(expected_gate_skip_for_family "$family")
+  NOT_STARTED=$((NOT_STARTED + 1))
+  out="$RUN_TMP/not-started.$NOT_STARTED"
+  printf 'FM_TEST_BEGIN %s %s family=%s expected_gate_skip=%s\n' \
+    "$(now_iso)" "$script" "$family" "$expected"
+  printf 'not ok - %s was not started: the suite bound of %ss was reached\n' \
+    "$script" "$SUITE_TIMEOUT_SECS" | tee "$out"
+  record_script_result "$script" 124 0 "$out" "$(now_iso)" "${QUEUED_RUN:-false}"
+}
+
+# fm_run_timed with job control on for the call, so a bounded script receives
+# INT and QUIT with their default disposition, as an unbounded one does under
+# run_script_group. A non-interactive shell without job control starts an
+# asynchronous command with both ignored, and a signal ignored at entry cannot
+# be restored inside the script; the external timeout mechanism starts the
+# script that way.
+run_timed_script() {  # <bound> <command...>
+  local monitor_was_on=0 rc
+  case $- in *m*) monitor_was_on=1 ;; esac
+  set -m
+  fm_run_timed "$@"
+  rc=$?
+  [ "$monitor_was_on" -eq 1 ] || set +m
+  return "$rc"
+}
+
 # Run <script>, capturing output to <out>. <stream> 1 also echoes it live.
-# <id> only has to be unique within this run. When PER_SCRIPT_TIMEOUT_SECS is
-# positive, a script that outruns it is terminated and reported as exit 124: a
-# hung script must become a bounded failure rather than an unbounded suite,
-# because an unbounded suite is what silently outruns its caller's budget.
+# <id> only has to be unique within this run. When <bound> is positive, a
+# script that outruns it is terminated and reported as exit 124: a hung script
+# must become a bounded failure rather than an unbounded suite, because an
+# unbounded suite is what silently outruns its caller's budget. <kind> names
+# which bound it was (per-script or suite) for the not ok line.
 # Without a bound the script still runs in a process group of its own
 # (run_script_group), so no script shares the runner's group in either mode.
-run_script_bounded() {  # <script> <out> <stream> <id>
-  local script=$1 out=$2 stream=$3 id=$4
+run_script_bounded() {  # <script> <out> <stream> <id> <bound> <kind>
+  local script=$1 out=$2 stream=$3 id=$4 bound=$5 kind=$6
+  LAST_SCRIPT_TIMED_OUT=false
   # Declaring the variables local first keeps the helper's export scoped to this
   # call and its child script, so the runner's own environment is left as the
   # caller had it.
@@ -3033,14 +3600,23 @@ run_script_bounded() {  # <script> <out> <stream> <id>
   . "$ROOT/tests/git-config-helpers.sh" || return
   local rc stream_pipe tee_pid
   set +e
-  if [ "$stream" -eq 1 ]; then
-    if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
-      # Expansion is intentionally deferred to the child bash passed to -c.
-      # shellcheck disable=SC2016
-      fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash -c \
-        'bash "$1" 2>&1 | tee "$2"; exit "${PIPESTATUS[0]}"' _ "$script" "$out"
-      rc=$?
-    elif [ "$SCRIPT_GROUPS" -eq 1 ]; then
+  if [ "$bound" -gt 0 ]; then
+    : >"$out"
+    # shellcheck disable=SC2016
+    run_timed_script "$bound" bash -c '
+      if [ "$3" = 1 ]; then
+        bash "$1" 2>&1 | tee "$2"
+        rc=${PIPESTATUS[0]}
+      else
+        bash "$1" >"$2" 2>&1
+        rc=$?
+      fi
+      if [ "$rc" = 124 ]; then : >"$2.exit124"; fi
+      exit "$rc"
+    ' _ "$script" "$out" "$stream"
+    rc=$?
+  elif [ "$stream" -eq 1 ]; then
+    if [ "$SCRIPT_GROUPS" -eq 1 ]; then
       # tee stays in the runner's group and reads a pipe, so a script that
       # signals its own group cannot cut its captured output short.
       stream_pipe="$RUN_TMP/stream.$id"
@@ -3060,9 +3636,6 @@ run_script_bounded() {  # <script> <out> <stream> <id>
       bash "$script" 2>&1 | tee "$out"
       rc=${PIPESTATUS[0]}
     fi
-  elif [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
-    fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash "$script" >"$out" 2>&1
-    rc=$?
   elif [ "$SCRIPT_GROUPS" -eq 1 ]; then
     run_script_group "$id" bash "$script" >"$out" 2>&1
     rc=$?
@@ -3070,9 +3643,15 @@ run_script_bounded() {  # <script> <out> <stream> <id>
     bash "$script" >"$out" 2>&1
     rc=$?
   fi
-  if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ] && [ "$rc" -eq 124 ]; then
-    printf 'not ok - %s exceeded the per-script bound of %ss and was terminated\n' \
-      "$script" "$PER_SCRIPT_TIMEOUT_SECS" >>"$out"
+  if [ "$bound" -gt 0 ] && [ "$rc" -eq 124 ] && [ ! -e "$out.exit124" ]; then
+    LAST_SCRIPT_TIMED_OUT=${QUEUED_RUN:-false}
+    if [ "$kind" = suite ]; then
+      printf 'not ok - %s reached the suite bound of %ss and was terminated\n' \
+        "$script" "$SUITE_TIMEOUT_SECS" >>"$out"
+    else
+      printf 'not ok - %s exceeded the per-script bound of %ss and was terminated\n' \
+        "$script" "$bound" >>"$out"
+    fi
     [ "$stream" -eq 1 ] && tail -1 "$out"
   fi
   return "$rc"
@@ -3081,6 +3660,10 @@ run_script_bounded() {  # <script> <out> <stream> <id>
 run_one_serial() {
   local script=$1
   local base family expected out begin_iso begin_ms end_ms end_iso duration rc
+  if ! script_bound "$script"; then
+    record_not_started "$script"
+    return 0
+  fi
   base=$(basename "$script")
   family=$(family_for_basename "$base")
   expected=$(expected_gate_skip_for_family "$family")
@@ -3093,7 +3676,7 @@ run_one_serial() {
 
   set +e
   # Stream live output while retaining a copy for gate-skip detection.
-  run_script_bounded "$script" "$out" 1 "s$TOTAL"
+  run_script_bounded "$script" "$out" 1 "s$TOTAL" "$SCRIPT_BOUND" "$SCRIPT_BOUND_KIND"
   rc=$?
   set -e
   : "${rc:=1}"
@@ -3104,7 +3687,7 @@ run_one_serial() {
   if [ "$duration" -lt 0 ]; then
     duration=0
   fi
-  record_script_result "$script" "$rc" "$duration" "$out" "$end_iso"
+  record_script_result "$script" "$rc" "$duration" "$out" "$end_iso" "$LAST_SCRIPT_TIMED_OUT"
 }
 
 if [ "$JOBS" -eq 1 ]; then
@@ -3128,7 +3711,7 @@ else
   }
 
   wait_one_job_worker() {
-    local slot=$1 pid idx work script rc duration mode out end_iso
+    local slot=$1 pid idx work script rc duration mode out end_iso timed_out
     pid=${WORKER_PIDS[$slot]}
     idx=${WORKER_IDX[$slot]}
     script=${WORKER_SCRIPTS[$slot]}
@@ -3142,6 +3725,7 @@ else
     work="$RUN_TMP/w$idx"
     rc=$(cat "$work/exit" 2>/dev/null || echo 1)
     duration=$(cat "$work/duration_ms" 2>/dev/null || echo 0)
+    timed_out=$(cat "$work/timed_out" 2>/dev/null || echo false)
     out="$work/output"
     end_iso=$(now_iso)
     # Replay captured output after the worker finishes so markers stay ordered.
@@ -3155,10 +3739,11 @@ else
         *)
           log "isolation failure: worker root mode is $mode, expected 0700 ($work)"
           rc=1
+          timed_out=false
           ;;
       esac
     fi
-    record_script_result "$script" "$rc" "$duration" "$out" "$end_iso"
+    record_script_result "$script" "$rc" "$duration" "$out" "$end_iso" "$timed_out"
   }
 
   worker_pid_is_running() {
@@ -3197,6 +3782,10 @@ else
     while [ "$active_workers" -ge "$JOBS" ]; do
       wait_one_completed_job_worker
     done
+    if ! script_bound "$script"; then
+      record_not_started "$script"
+      continue
+    fi
     worker_n=$((worker_n + 1))
     work="$RUN_TMP/w$worker_n"
     mkdir -p "$work/tmp"
@@ -3216,7 +3805,7 @@ else
       cd "$ROOT" || exit 1
       begin_ms=$(now_ms)
       set +e
-      run_script_bounded "$script" "$work/output" 0 "w$worker_n"
+      run_script_bounded "$script" "$work/output" 0 "w$worker_n" "$SCRIPT_BOUND" "$SCRIPT_BOUND_KIND"
       rc=$?
       set -e
       end_ms=$(now_ms)
@@ -3225,6 +3814,7 @@ else
         duration=0
       fi
       printf '%s\n' "$duration" >"$work/duration_ms"
+      printf '%s\n' "$LAST_SCRIPT_TIMED_OUT" >"$work/timed_out"
       printf '%s\n' "$rc" >"$work/exit"
       exit 0
     ) &
@@ -3250,21 +3840,30 @@ if [ "$RUN_DURATION" -lt 0 ]; then
   RUN_DURATION=0
 fi
 
-printf 'FM_TEST_SUMMARY total=%s failed=%s skipped_gate=%s duration_ms=%s\n' \
-  "$TOTAL" "$FAILED" "$SKIPPED_GATE" "$RUN_DURATION"
+printf 'FM_TEST_SUMMARY total=%s failed=%s skipped_gate=%s%s duration_ms=%s\n' \
+  "$TOTAL" "$FAILED" "$SKIPPED_GATE" "${QUEUED_RUN:+ timed_out=$TIMED_OUT}" "$RUN_DURATION"
+
+if [ "$NOT_STARTED" -gt 0 ]; then
+  log "suite bound of ${SUITE_TIMEOUT_SECS}s reached: $NOT_STARTED script(s) not started for $SELECTION_DESC"
+fi
+# A run that executed no test cannot pass (header "Exit status").
+if [ $((TOTAL - SKIPPED_GATE - NOT_STARTED)) -le 0 ]; then
+  log "executed no test: $TOTAL selected, $SKIPPED_GATE gate-skipped, $NOT_STARTED not started; a run that executed no test cannot pass"
+  AGG_RC=1
+fi
 
 if [ -s "$FAMILIES_TSV" ]; then
   # Stable family summary order by name.
-  sort -t$'\t' -k1,1 "$FAMILIES_TSV" | while IFS=$'\t' read -r name count duration failed_count; do
-    printf 'FM_TEST_SUMMARY_FAMILY family=%s count=%s duration_ms=%s failed=%s\n' \
-      "$name" "$count" "$duration" "$failed_count"
+  sort -t$'\t' -k1,1 "$FAMILIES_TSV" | while IFS=$'\t' read -r name count duration failed_count timed_out_count; do
+    printf 'FM_TEST_SUMMARY_FAMILY family=%s count=%s duration_ms=%s failed=%s%s\n' \
+      "$name" "$count" "$duration" "$failed_count" "${QUEUED_RUN:+ timed_out=$timed_out_count}"
   done
 fi
 
 # Slowest scripts (top 15) from records.
 if [ -s "$RECORDS" ]; then
   rank=1
-  sort -t$'\t' -k5,5nr "$RECORDS" | head -n 15 | while IFS=$'\t' read -r path _family _expected _rc duration _gate; do
+  sort -t$'\t' -k5,5nr "$RECORDS" | head -n 15 | while IFS=$'\t' read -r path _family _expected _rc duration _gate _reason _timed_out; do
     printf 'FM_TEST_SLOWEST rank=%s script=%s duration_ms=%s\n' \
       "$rank" "$path" "$duration"
     rank=$((rank + 1))
@@ -3282,7 +3881,7 @@ if [ -n "$JSON_PATH" ]; then
   set +e
   write_json_artifact "$JSON_PATH" \
     "$RUN_STARTED_ISO" "$RUN_FINISHED_ISO" "$RUN_ID" \
-    "$TOTAL" "$FAILED" "$SKIPPED_GATE" "$RUN_DURATION" \
+    "$TOTAL" "$FAILED" "$SKIPPED_GATE" "$TIMED_OUT" "$RUN_DURATION" \
     "$SELECTION_DESC" "$RECORDS" "$FAMILIES_TSV"
   json_rc=$?
   set -e

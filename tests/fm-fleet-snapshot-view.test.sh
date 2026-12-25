@@ -12,6 +12,12 @@ TMP_ROOT=$(fm_test_tmproot fm-fleet-snapshot)
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 
+# This suite verifies snapshot meaning and rendering, not read deadlines.
+# Leave room for nested fixture probes on a loaded host.
+export FM_SNAPSHOT_ENDPOINT_TIMEOUT=${FM_SNAPSHOT_ENDPOINT_TIMEOUT:-20}
+export FM_CREW_STATE_PANE_TIMEOUT=${FM_CREW_STATE_PANE_TIMEOUT:-15}
+export FM_SNAPSHOT_CREW_STATE_TIMEOUT=${FM_SNAPSHOT_CREW_STATE_TIMEOUT:-30}
+
 make_fakebin() {  # <dir>
   local fb
   fb=$(fm_fakebin "$1")
@@ -180,7 +186,7 @@ test_fixture_snapshot_json() {
     | .secondmate_projects == ["alpha","beta","gamma"]
       and .endpoint.agent_alive == "alive"
       and (.actions.watch | contains("do not routinely fm-peek"))
-  ' >/dev/null || fail "secondmate return-channel guidance missing"
+  ' >/dev/null || fail "secondmate return-channel guidance missing: $out"
   printf '%s' "$out" | jq -e '
     .tasks[] | select(.id == "secondmate-task")
     | .paths.status_log.last_event
@@ -557,6 +563,10 @@ EOF
 
 test_backlog_tasks_axi_forms_and_overrides() {
   local home data projects fakebin out view
+  # This fixture checks parsing, overrides, and rendering, not read deadlines.
+  # Give the nested endpoint read and its enclosing state read time to finish
+  # on a loaded host instead of asserting against a timed-out observation.
+  local -x FM_CREW_STATE_PANE_TIMEOUT=15 FM_SNAPSHOT_CREW_STATE_TIMEOUT=30
   home=$(make_home overrides)
   data=$TMP_ROOT/override-data
   projects=$TMP_ROOT/override-projects
@@ -685,6 +695,10 @@ EOF
       and .paths.report.path == ($data + "/bold-task/report.md")
       and .paths.report.present == true
   ' >/dev/null || fail "bold task did not join to override-backed backlog and report"
+  printf '%s' "$out" | jq -e '
+    .tasks[] | select(.id == "bold-task")
+    | .current_state.state == "done" and .current_state.source == "status-log"
+  ' >/dev/null || fail "override task observation did not resolve its done status: $out"
   view=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_DATA_OVERRIDE="$data" FM_PROJECTS_OVERRIDE="$projects" "$VIEW")
   assert_contains "$view" "| bold-task | done / status-log | scout | alpha | tmux | present | $data/bold-task/report.md" \
     "view should render bold in-flight row from snapshot"
@@ -794,7 +808,9 @@ test_view_renders_snapshot() {
   home=$(make_home view)
   write_fixture "$home"
   fakebin=$(make_fakebin "$home")
-  view=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$VIEW")
+  # This checks rendering, not the endpoint deadline. A loaded host can
+  # spend the production two-second bound starting the fixture probe.
+  view=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_SNAPSHOT_ENDPOINT_TIMEOUT=20 "$VIEW")
   assert_contains "$view" "| ship-task | working / pane | ship | alpha | tmux | present | https://github.com/kunchenguid/firstmate/pull/9" \
     "view should render ship row from snapshot"
   assert_contains "$view" "| queued-task | Queued Task | alpha | ship | ship-task | -" \
@@ -823,7 +839,7 @@ test_view_renders_dead_secondmate_agent_status() {
     "projects=alpha, beta"
   printf 'working: watching delegated scope\n' > "$home/state/dead-secondmate.status"
   fakebin=$(make_fakebin "$home")
-  view=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$VIEW")
+  view=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_SNAPSHOT_ENDPOINT_TIMEOUT=20 "$VIEW")
   assert_contains "$view" "| dead-secondmate | unknown / none | secondmate | $home/secondmate-home | tmux | present / dead |" \
     "view should distinguish a present secondmate endpoint from a dead agent"
   assert_contains "$view" "| dead-secondmate | unknown / none | secondmate | $home/secondmate-home | tmux | present / dead | - | $home/secondmate-home (absent) |" \
@@ -940,6 +956,140 @@ test_open_decision_clears_on_keyed_resolution() {
       and (.hints.open_decisions | length) == 0
   ' >/dev/null || fail "keyed resolution must clear the open decision: $out"
   pass "durable fold clears a decision only on a keyed resolution"
+}
+
+# Repeated snapshots reuse the persisted open-decision fold: an unchanged log
+# folds no bytes, a grown log folds only its appended bytes, and the published
+# decisions match a whole-log fold at every step. A capture ending mid-line is
+# never folded through the persisted cursor.
+test_repeated_snapshots_fold_only_new_status_bytes() {
+  local home fakebin out probe status before appended full folded
+  home=$(make_home fold-reuse)
+  mkdir -p "$home/secondmate-home"
+  fm_write_meta "$home/state/fold-reuse.meta" \
+    "window=firstmate:fm-fold-reuse" \
+    "worktree=$home/secondmate-home" \
+    "project=$home/secondmate-home" \
+    "harness=codex" \
+    "kind=secondmate" \
+    "mode=secondmate" \
+    "home=$home/secondmate-home" \
+    "projects=alpha"
+  status="$home/state/fold-reuse.status"
+  probe="$home/probe.tsv"
+  : > "$probe"
+  printf 'needs-decision [key=route]: choose a sample route\n' > "$status"
+  printf 'working: routine line %s\n' 1 2 3 4 5 6 7 8 >> "$status"
+  fakebin=$(make_fakebin "$home")
+
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_OPEN_DECISIONS_READ_PROBE="$probe" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e '.tasks[] | select(.id == "fold-reuse")
+    | (.hints.open_decisions | map(.key)) == ["route"] and .hints.pending_decision == true' >/dev/null \
+    || fail "first snapshot must publish the open decision: $out"
+  folded=$(grep -cF "$(printf '%s\t' "$status")" "$probe")
+  [ "$folded" = 1 ] || fail "first snapshot must fold the log exactly once, folded $folded times"
+
+  : > "$probe"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_OPEN_DECISIONS_READ_PROBE="$probe" "$SNAPSHOT" --json)
+  [ ! -s "$probe" ] || fail "an unchanged log must fold no bytes on a repeated snapshot: $(cat "$probe")"
+  printf '%s' "$out" | jq -e '.tasks[] | select(.id == "fold-reuse")
+    | (.hints.open_decisions | map(.key)) == ["route"]' >/dev/null \
+    || fail "the reused fold must still publish the open decision: $out"
+
+  before=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  printf 'resolved [key=route]: route chosen\n' >> "$status"
+  appended=$(( $(LC_ALL=C wc -c < "$status" | tr -d '[:space:]') - before ))
+  : > "$probe"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_OPEN_DECISIONS_READ_PROBE="$probe" "$SNAPSHOT" --json)
+  assert_equals "$(cut -f2 "$probe")" "$appended" "a grown log folds only its appended bytes"
+  full=$(bash -c '. "$1"; status_open_decisions "$2"' _ "$ROOT/bin/fm-classify-lib.sh" "$status")
+  assert_equals "$full" "" "the whole-log fold has no open decision after the resolution"
+  printf '%s' "$out" | jq -e '.tasks[] | select(.id == "fold-reuse")
+    | (.hints.open_decisions | length) == 0 and .hints.pending_decision == false' >/dev/null \
+    || fail "the incremental fold must publish the resolution: $out"
+
+  printf 'needs-decision [key=next]: choose the next step' >> "$status"
+  : > "$probe"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_OPEN_DECISIONS_READ_PROBE="$probe" "$SNAPSHOT" --json)
+  [ ! -s "$probe" ] || fail "a capture ending mid-line must not advance the persisted cursor: $(cat "$probe")"
+  printf '%s' "$out" | jq -e '.tasks[] | select(.id == "fold-reuse")
+    | (.hints.open_decisions | map(.key)) == ["next"]' >/dev/null \
+    || fail "a capture ending mid-line must still publish its whole-capture fold: $out"
+
+  printf '\0' >> "$status"
+  : > "$probe"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_OPEN_DECISIONS_READ_PROBE="$probe" "$SNAPSHOT" --json)
+  [ ! -s "$probe" ] || fail "a capture ending with a NUL byte must not advance the persisted cursor: $(cat "$probe")"
+  printf '%s' "$out" | jq -e '.tasks[] | select(.id == "fold-reuse")
+    | (.hints.open_decisions | map(.key)) == ["next"]' >/dev/null \
+    || fail "a capture ending with a NUL byte must still publish its whole-capture fold: $out"
+  pass "repeated snapshots fold only new status bytes and match the whole-log fold"
+}
+
+test_snapshot_identity_race_does_not_poison_persisted_cursor() {
+  local home fakebin out status cursor calls reader gen2 size_reader capture rc
+  home=$(make_home fold-race)
+  mkdir -p "$home/secondmate-home"
+  fm_write_meta "$home/state/fold-race.meta" \
+    "window=firstmate:fm-fold-race" \
+    "worktree=$home/secondmate-home" \
+    "project=$home/secondmate-home" \
+    "harness=codex" \
+    "kind=secondmate" \
+    "mode=secondmate" \
+    "home=$home/secondmate-home" \
+    "projects=alpha"
+  status="$home/state/fold-race.status"
+  cursor="$home/state/.fold-race.open-decisions-cursor"
+  calls="$home/ident-calls"
+  reader="$home/ident-reader"
+  gen2="$home/gen2.status"
+  printf 'needs-decision [key=stale]: gen-1 decision\nworking: pad line one\n' > "$status"
+  printf 'working: gen-2 clean start with enough bytes to exceed gen-1 capture\n' > "$gen2"
+  : > "$calls"
+  cat > "$reader" <<SH
+#!/usr/bin/env bash
+printf 'x\n' >> "$calls"
+count=\$(wc -l < "$calls" | tr -d '[:space:]')
+if [ "\$count" -eq 1 ]; then
+  printf 'strong:1:gen1\n'
+else
+  if [ "\$count" -eq 2 ]; then
+    cp -- "$gen2" "$status"
+  fi
+  printf 'strong:1:gen2\n'
+fi
+SH
+  chmod +x "$reader"
+  fakebin=$(make_fakebin "$home")
+
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_STATUS_IDENTITY_READER="$reader" "$SNAPSHOT" --json >/dev/null \
+    || fail "snapshot during an identity race failed"
+  [ ! -e "$cursor" ] \
+    || fail "an identity mismatch between pre-copy and post-copy must not persist a cursor: $(cat "$cursor")"
+
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e '.tasks[] | select(.id == "fold-race")
+    | (.hints.open_decisions | length) == 0 and .hints.pending_decision == false' >/dev/null \
+    || fail "gen-2 snapshot surfaced stale gen-1 open decisions after identity race: $out"
+
+  # Guard capture fast path when FM_STATUS_SIZE_READER overrides byte length.
+  rm -f -- "$cursor"
+  capture="$home/capture.status"
+  size_reader="$home/size-reader"
+  printf 'working: prefix\nneeds-decision [key=after]: past synthetic size\n' > "$status"
+  cp -- "$status" "$capture"
+  printf '#!/usr/bin/env bash\nprintf "16\\n"\n' > "$size_reader"
+  chmod +x "$size_reader"
+  out=$(FM_STATUS_SIZE_READER="$size_reader" bash -c '
+    . "$1"
+    ident=""
+    _fm_open_decisions_file_ident_into ident "$2"
+    status_open_decisions_incremental "$2" 16 "" strict "$3" "$ident"
+  ' _ "$ROOT/bin/fm-classify-lib.sh" "$status" "$capture") || rc=$?
+  [ "${rc:-0}" -eq 0 ] || fail "strict fold with FM_STATUS_SIZE_READER failed"
+  assert_equals "$out" "" "capture fast path must be bypassed when FM_STATUS_SIZE_READER is set"
+  pass "snapshot identity race does not poison persisted cursor and size reader bypasses capture fast path"
 }
 
 # A COMPLETED scout report must never be read as a pending decision. A scout that
@@ -1183,6 +1333,11 @@ test_session_endpoint_comes_from_the_lock_sidecar() {
   pass "the fleet snapshot and view read the lock sidecar endpoint"
 }
 
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit
+fi
+
 fm_test_run \
   test_session_endpoint_comes_from_the_lock_sidecar \
   test_empty_fleet_json \
@@ -1197,6 +1352,8 @@ fm_test_run \
   test_secondmate_open_decision_survives_live_endpoint \
   test_open_decision_transfers_to_captain_hold \
   test_open_decision_clears_on_keyed_resolution \
+  test_repeated_snapshots_fold_only_new_status_bytes \
+  test_snapshot_identity_race_does_not_poison_persisted_cursor \
   test_completed_scout_report_is_pointer_not_pending \
   test_parked_scout_decision_stays_pending \
   test_scout_reports_include_teardown_reports \

@@ -110,9 +110,28 @@ fm_control_harness_family() {  # <recorded-harness>
   esac
 }
 
+# Shared read-only preflight for Droid secondmate candidates, used by fresh
+# spawn, direct relaunch and control-plane relaunch before any endpoint
+# changes. bin/fm-droid-supervision.sh owns the checks; a laboratory opt-in is
+# never one of them. Without a home the candidate cannot be checked, so it is
+# refused.
+fm_control_droid_secondmate_admit() {  # <backend> <kind> <harness> [home]
+  [ "$2" = secondmate ] && [ "$3" = droid ] || return 0
+  if [ -z "${4:-}" ]; then
+    if [ "$1" != orca ]; then
+      printf 'error: Droid secondmate wake admission requires Orca (selected backend: %s)\n' "$1" >&2
+    else
+      echo 'error: Droid secondmate wake admission requires the candidate secondmate home' >&2
+    fi
+    return 1
+  fi
+  "$(dirname -- "${BASH_SOURCE[0]}")/fm-droid-supervision.sh" preflight "$1" "$4"
+}
+
 # Which task kinds an adapter is verified to run. muse, gemini, rovo, devin,
 # commandcode, polytoken, cortex, and kiro are crewmate/scout adapters only: none has a primary
-# supervision protocol, and bin/fm-spawn.sh refuses a --secondmate launch on any of them. The control
+# supervision protocol, and bin/fm-spawn.sh refuses a --secondmate launch on any of them. Droid runs
+# a secondmate only on the Orca route that fm_control_droid_secondmate_admit admits. The control
 # plane asks this BEFORE it stops anything, so an incompatible relaunch target is
 # refused while the current agent is still running rather than after it has
 # been stopped.
@@ -121,7 +140,7 @@ fm_control_harness_supports_kind() {  # <harness> <kind>
   fm_control_harness_supported "$harness" || return 1
   case "$harness" in
     hermes) case "$kind" in ship|scout) ;; *) return 1 ;; esac ;;
-    muse|gemini|rovo|devin|commandcode|polytoken|cortex|droid|kiro) [ "$kind" != secondmate ] || return 1 ;;
+    muse|gemini|rovo|devin|commandcode|polytoken|cortex|kiro) [ "$kind" != secondmate ] || return 1 ;;
   esac
   return 0
 }
@@ -334,13 +353,10 @@ fm_control_relaunch_resume_flag() {  # <harness> <registered-agent>
   return 0
 }
 
-# Which named keys a backend adapter can deliver. Every session provider
-# normalizes Enter, Ctrl+C, and the Ctrl+U composer clear. Orca accepts raw
-# Escape and Ctrl+U bytes, verified against Droid; keep that capability scoped
-# to Droid until another harness's response is proven live. T3 has no composer
-# to clear, so Ctrl+U has nothing to do there; Escape and Ctrl+C are both a
-# turn interrupt (bin/backends/t3code.sh's fm_backend_t3code_send_key).
-fm_control_backend_supports_key() {  # <backend> <key> [harness]
+# Which named keys a backend adapter can deliver.
+# T3 has no composer to clear, so Ctrl+U has nothing to do there; Escape and
+# Ctrl+C are both a turn interrupt (bin/backends/t3code.sh's fm_backend_t3code_send_key).
+fm_control_backend_supports_key() {  # <backend> <key> [harness] [target] [label]
   local backend=${1-} key=${2-}
   case "$backend" in
     tmux|herdr|zellij|cmux|paseo|rex|tern|hc)
@@ -349,7 +365,20 @@ fm_control_backend_supports_key() {  # <backend> <key> [harness]
     orca)
       case "$key" in
         Enter|C-c) return 0 ;;
-        Escape|C-u) [ "${3:-}" = droid ] && return 0 ;;
+        Escape|C-u)
+          [ "${3:-}" = droid ] || return 1
+          if [ "$#" -ge 4 ]; then
+            case "${5:-}" in
+              fm-?*) ;;
+              *) return 1 ;;
+            esac
+            declare -F fm_backend_source >/dev/null 2>&1 || return 1
+            fm_backend_source orca || return 1
+            declare -F fm_backend_orca_recorded_droid >/dev/null 2>&1 || return 1
+            fm_backend_orca_recorded_droid "${4:-}" "${5:-}" || return 1
+          fi
+          return 0
+          ;;
       esac
       ;;
     t3code)
@@ -609,15 +638,6 @@ $out
 EOF
 }
 
-# Each read writes to a file, never a pipe: a tmux client hands its output
-# descriptor to the server, so a stopped server would hold a captured pipe open
-# long after the bound stopped the client.
-_fm_control_tmux_read() {  # <socket> <out-file> <tmux-args...>
-  local sock=$1 file=$2
-  shift 2
-  fm_run_timed 5 env -u TMUX -u TMUX_PANE tmux -S "$sock" "$@" > "$file" 2>&1
-}
-
 # fm_control_tmux_absence_verdict <target> <meta>: the tmux half of the absence
 # proof, from the server identity a tmux spawn records (tmux_socket,
 # tmux_server_pid, tmux_server_identity, tmux_window_id). Read-only: every read
@@ -632,7 +652,7 @@ _fm_control_tmux_read() {  # <socket> <out-file> <tmux-args...>
 #   - Either way, no other same-user process may have its working directory in
 #     the copy (the scanner and the firstmate control scripts above it aside).
 fm_control_tmux_absence_verdict() {  # <target> <meta>
-  local meta=$2 lib sock spid sident wid wt out rc recorded_alive=0 wtc path pathc p holders anc self_chain comm rf scan_budget
+  local meta=$2 lib sock spid sident wid wt out server wtc path pathc p holders anc self_chain comm rf scan_budget
   lib=${BASH_SOURCE[0]}
   # shellcheck source=bin/fm-timeout-lib.sh
   command -v fm_run_timed >/dev/null 2>&1 || . "${lib%/*}/fm-timeout-lib.sh"
@@ -649,23 +669,12 @@ fm_control_tmux_absence_verdict() {  # <target> <meta>
     printf 'unproven\ttmux absence cannot be proven from a task record: the record does not carry the endpoint'"'"'s socket identity, and a server-wide window inventory only describes the tmux server this process addresses, so a window absent from it may still be alive on another'
     return 0
   fi
-  if fm_pid_alive "$spid"; then
-    out=$(fm_pid_identity "$spid" 2>/dev/null) || out=
-    if [ -z "$out" ]; then
-      printf 'unproven\tthe recorded tmux server pid %s is alive but its identity could not be read' "$spid"
-      return 0
-    fi
-    [ "$(printf '%s' "$out" | tr '\t\n' '  ')" != "$sident" ] || recorded_alive=1
-  fi
-  rf=$(mktemp "${TMPDIR:-/tmp}/fm-tmux-proof.XXXXXX") || { printf 'unproven\ta scratch file for the tmux reads could not be made'; return 0; }
-  _fm_control_tmux_read "$sock" "$rf" display-message -p '#{pid}'
-  rc=$?
-  out=$(cat "$rf" 2>/dev/null)
-  rm -f "$rf"
-  if [ "$rc" -eq 0 ]; then
-    case "$out" in '' | *[!0-9]*) printf 'unproven\tthe tmux server on %s answered with something other than its pid' "$sock"; return 0 ;; esac
-    if [ "$out" = "$spid" ] && [ "$recorded_alive" -eq 1 ]; then
-      _fm_control_tmux_read "$sock" "$rf" list-windows -a -F '#{window_id}' \
+  server=$(fm_backend_tmux_recorded_server "$sock" "$spid" "$sident")
+  case "$server" in
+    gone) ;;
+    same)
+      rf=$(mktemp "${TMPDIR:-/tmp}/fm-tmux-proof.XXXXXX") || { printf 'unproven\ta scratch file for the tmux reads could not be made'; return 0; }
+      fm_backend_tmux_read_socket "$sock" "$rf" list-windows -a -F '#{window_id}' \
         || { rm -f "$rf"; printf 'unproven\tthe recorded tmux server on %s could not list its windows' "$sock"; return 0; }
       out=$(cat "$rf" 2>/dev/null)
       rm -f "$rf"
@@ -673,7 +682,7 @@ fm_control_tmux_absence_verdict() {  # <target> <meta>
         printf 'unproven\tthe recorded tmux server on %s still has the task'"'"'s window %s, under whatever name' "$sock" "$wid"
         return 0
       fi
-      _fm_control_tmux_read "$sock" "$rf" list-panes -a -F '#{pane_current_path}' \
+      fm_backend_tmux_read_socket "$sock" "$rf" list-panes -a -F '#{pane_current_path}' \
         || { rm -f "$rf"; printf 'unproven\tthe recorded tmux server on %s could not list its panes' "$sock"; return 0; }
       out=$(cat "$rf" 2>/dev/null)
       rm -f "$rf"
@@ -687,23 +696,9 @@ fm_control_tmux_absence_verdict() {  # <target> <meta>
       done <<EOF
 $out
 EOF
-    elif [ "$recorded_alive" -eq 1 ]; then
-      printf 'unproven\tthe recorded tmux server pid %s is still alive while another server answers on %s' "$spid" "$sock"
-      return 0
-    fi
-  elif fm_timed_out "$rc"; then
-    printf 'unproven\tthe tmux server on %s did not answer within its bound' "$sock"
-    return 0
-  else
-    case "$out" in
-      *"no server running"* | *"No such file or directory"* | *"Connection refused"*) ;;
-      *) printf 'unproven\tthe tmux server on %s could not be read: %s' "$sock" "$out"; return 0 ;;
-    esac
-    if [ "$recorded_alive" -eq 1 ]; then
-      printf 'unproven\tthe recorded tmux server pid %s is still alive but its socket %s does not answer' "$spid" "$sock"
-      return 0
-    fi
-  fi
+      ;;
+    *) printf '%s' "$server"; return 0 ;;
+  esac
   # The scan runs from / so its own processes are never holders.
   scan_budget=${FM_CONTROL_CWD_SCAN_BUDGET:-20}
   case "$scan_budget" in '' | *[!0-9]* | 0) scan_budget=20 ;; esac
@@ -1075,9 +1070,11 @@ fm_control_feedback_dialog_dismiss() {  # <harness> <screen> [mode]
   fi
   printf '%s\n' "$screen" \
     | LC_ALL=C sed -e $'s/\033\\[[0-9;?<>=]*[ -\\/]*[@-~]//g' -e $'s/\033\\][^\a]*\a//g' -e $'s/\r//g' \
-    | awk -v fam="$family" -v mode="$mode" '
+    | LC_ALL=C awk -v fam="$family" -v mode="$mode" '
+      # Byte semantics in every locale: multibyte glyphs are alternations,
+      # never bracket members, because a C-locale bracket matches each byte.
       function is_border_row(r) {
-        return (r ~ /^[ \t]*[│┃─━╭╮╰╯┌┐└┘| \t-]+[ \t]*$/)
+        return (r ~ /^[ \t]*(│|┃|─|━|╭|╮|╰|╯|┌|┐|└|┘|[| \t-])+[ \t]*$/)
       }
       function is_prompt_row(r) {
         return (r ~ /^[ \t]*((│|┃|[|])[ \t]+)?(❯|›|⟩|→|❭|>)[ \t]*((│|┃|[|])[ \t]*)?$/)
@@ -1127,7 +1124,8 @@ fm_control_feedback_dialog_dismiss() {  # <harness> <screen> [mode]
             continue
           }
           if (is_border_row(tail[j])) {
-            if (tail[j] ~ /^[ \t]*[╰└]/) {
+            # Alternation, not a class: mawk treats [╰└] as bytes, so ─ and ❯ match.
+            if (tail[j] ~ /^[ \t]*(╰|└)/) {
               if (!no_prompt_after(j)) return 0
               marker_cut = j
               return 1
@@ -1226,30 +1224,36 @@ fm_control_feedback_dialog_dismiss() {  # <harness> <screen> [mode]
     '
 }
 
-# fm_control_send_feedback_dismiss <backend> <target> <dismiss-key> [<expected-label>]
+# fm_control_send_feedback_dismiss <backend> <target> <dismiss-key> [<expected-label>] [<harness>]
 # Delivers the dismiss choice resolved by fm_control_feedback_dialog_dismiss to
 # <backend>:<target> without ever pressing Enter or typing feedback text.
 # Only `0` (literal single-key skip/dismiss) and `Escape` are permitted.
-fm_control_send_feedback_dismiss() {  # <backend> <target> <dismiss-key> [<expected-label>]
-  local backend=${1-} target=${2-} key=${3-} label=${4-} fn
+# Escape goes only through fm_backend_send_key, and only where
+# fm_control_backend_supports_key allows it for <harness>; otherwise this
+# returns 5 and sends nothing.
+fm_control_send_feedback_dismiss() {  # <backend> <target> <dismiss-key> [<expected-label>] [<harness>]
+  local backend=${1-} target=${2-} key=${3-} label=${4-} harness=${5-} fn
   [ -n "$backend" ] && [ -n "$target" ] && [ -n "$key" ] || return 1
   if declare -F fm_backend_source >/dev/null 2>&1; then
     fm_backend_source "$backend" >/dev/null 2>&1 || return 1
   fi
   case "$key" in
     Escape)
-      if [ "$backend" = orca ] && declare -F fm_backend_orca_send_literal >/dev/null 2>&1; then
-        fm_backend_orca_send_literal "$target" $'\033'
-      else
-        fm_backend_send_key "$backend" "$target" Escape "$label"
-      fi
+      fm_control_backend_supports_key "$backend" Escape "$harness" "$target" "$label" || return 5
+      fm_backend_send_key "$backend" "$target" Escape "$label"
       ;;
     0)
-      fn="fm_backend_${backend}_send_literal"
-      if declare -F "$fn" >/dev/null 2>&1; then
-        "$fn" "$target" 0 "$label"
+      # Zellij's literal send is bracketed paste, which inserts `0` into the
+      # comment field instead of running the Dismiss/Skip binding.
+      if [ "$backend" = zellij ]; then
+        fm_backend_zellij_write_chars "$target" 0 "$label"
       else
-        return 1
+        fn="fm_backend_${backend}_send_literal"
+        if declare -F "$fn" >/dev/null 2>&1; then
+          "$fn" "$target" 0 "$label"
+        else
+          return 1
+        fi
       fi
       ;;
     *)
@@ -1355,9 +1359,12 @@ fm_control_acquire_feedback_claim() {  # <claim-dir>
 # Returns:
 #   0 - claimed, sent key, re-captured, and verified the dialog is gone
 #   1 - <screen> does not match a known feedback/bug-report dialog for <harness>
-#   2 - already claimed, live capture empty/failed/cleared, or unchanged sticky dialog; no key sent
+#   2 - already claimed, live capture empty/failed/cleared, unchanged sticky dialog,
+#       or a live dialog <screen> did not show; no key sent
 #   3 - claimed, but key delivery failed
 #   4 - claimed and key sent, but re-capture did not prove the dialog gone
+#   5 - the dialog needs a key <backend> cannot deliver for <harness>
+#       (fm_control_backend_supports_key); no key sent, no marker written
 fm_control_dismiss_feedback_dialog() {
   local state_dir=${1-} backend=${2-} target=${3-} harness=${4-} screen=${5-}
   local label=${6-} settle=${7-0.2} call_timeout=${8:-20}
@@ -1371,6 +1378,9 @@ fm_control_dismiss_feedback_dialog() {
   dismiss_key=${spec#*$'\t'}
   FM_CONTROL_FEEDBACK_DIALOG_ID=$dialog_id
   FM_CONTROL_FEEDBACK_DISMISS_KEY=$dismiss_key
+  if [ "$dismiss_key" = Escape ] && ! fm_control_backend_supports_key "$backend" Escape "$harness" "$target" "$label"; then
+    return 5
+  fi
   wkey=$(fm_control_feedback_window_key "$backend" "$target")
   [ -n "$wkey" ] || return 1
   marker="$state_dir/.feedback-dismissed-$wkey"
@@ -1397,7 +1407,7 @@ fm_control_dismiss_feedback_dialog() {
   fi
   if [ -z "$dialog_id" ]; then
     fm_control_release_feedback_claim "$claim"
-    return 1
+    return 2
   fi
   dialog_id=${spec%%$'\t'*}
   dismiss_key=${spec#*$'\t'}
@@ -1405,13 +1415,17 @@ fm_control_dismiss_feedback_dialog() {
   FM_CONTROL_FEEDBACK_DIALOG_ID=$dialog_id
   # shellcheck disable=SC2034
   FM_CONTROL_FEEDBACK_DISMISS_KEY=$dismiss_key
+  if [ "$dismiss_key" = Escape ] && ! fm_control_backend_supports_key "$backend" Escape "$harness" "$target" "$label"; then
+    fm_control_release_feedback_claim "$claim"
+    return 5
+  fi
   phash=$(fm_control_feedback_pane_hash "$live" "$harness")
   prev_marker=$(cat "$marker" 2>/dev/null || true)
   if [ "$prev_marker" = "$phash" ]; then
     fm_control_release_feedback_claim "$claim"
     return 2
   fi
-  if ! fm_run_timed_fn "$call_timeout" fm_control_send_feedback_dismiss "$backend" "$target" "$dismiss_key" "$label" >/dev/null 2>&1; then
+  if ! fm_run_timed_fn "$call_timeout" fm_control_send_feedback_dismiss "$backend" "$target" "$dismiss_key" "$label" "$harness" >/dev/null 2>&1; then
     fm_control_release_feedback_claim "$claim"
     return 3
   fi

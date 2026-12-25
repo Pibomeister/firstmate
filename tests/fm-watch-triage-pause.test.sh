@@ -14,6 +14,27 @@ set -u
 # shellcheck source=tests/watch-triage-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/watch-triage-helpers.sh"
 
+# Each watcher cycle here is a whole bin/fm-watch.sh process, and on a loaded
+# host one cycle can outlast the helpers' standard 100-poll (10s) budget, so a
+# healthy watcher was reaped before it decided. As in fm-watch-triage.test.sh,
+# every exit wait of at least that budget gets FM_TEST_WAIT_POLLS polls instead
+# (default 1200, 120s); each wait still returns the moment the watcher exits.
+FM_PAUSE_WAIT_FLOOR=${FM_TEST_WAIT_POLLS:-1200}
+case "$FM_PAUSE_WAIT_FLOOR" in
+  ''|*[!0-9]*)
+    printf 'not ok - FM_TEST_WAIT_POLLS must be a whole number of polls, got %s\n' "'$FM_PAUSE_WAIT_FLOOR'" >&2
+    exit 1
+    ;;
+esac
+eval "fm_pause_base_wait_for_exit() $(declare -f wait_for_exit | tail -n +2)"
+wait_for_exit() {  # <pid> [polls]
+  local polls=${2:-50}
+  if [ "$polls" -ge 100 ] && [ "$polls" -lt "$FM_PAUSE_WAIT_FLOOR" ]; then
+    polls=$FM_PAUSE_WAIT_FLOOR
+  fi
+  fm_pause_base_wait_for_exit "$1" "$polls"
+}
+
 TMP_ROOT=$(fm_test_tmproot fm-watch-triage-pause-tests)
 mkdir -p "$TMP_ROOT/crew-state-bin"
 FM_CREW_STATE_BIN=$(make_fake_crew_state "$TMP_ROOT/crew-state-bin")
@@ -70,7 +91,7 @@ test_nonterminal_stale_not_working_surfaced() {
 # The confidently dead endpoint behind the same verb is the opposite case and
 # is pinned in test_dead_paused_escalates_but_captain_held_is_bounded_and_live_gate_surfaces.
 test_nonterminal_stale_paused_absorbed_then_resurfaced() {
-  local dir state fakebin out drain_out capture_file window key pane_hash sig pid back statusf
+  local dir state fakebin out drain_out capture_file window key pane_hash sig pid back statusf now
   dir=$(make_case nonterminal-stale-paused); state="$dir/state"; fakebin="$dir/fakebin"
   out="$dir/watch.out"; drain_out="$dir/drain.out"; capture_file="$dir/pane.txt"
   window="test:fm-held"
@@ -88,13 +109,14 @@ test_nonterminal_stale_paused_absorbed_then_resurfaced() {
   printf '1\n' > "$state/.count-$key"
   # crew_absorb_class reads the declared pause from fm-crew-state.sh.
   export FM_FAKE_CREW_STATE='state: paused · source: status-log · holding for the upstream tool release'
+  now=$(( $(date +%s) + 30 ))
 
   # Phase A: first sight of a live paused crew surfaces at once - no wedge
   # timer, and the pause flag is recorded so later polls use the cadence.
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_FAKE_TMUX_CURRENT_COMMAND=grok \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_PAUSE_RESURFACE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
-    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WATCH_ONCE=1 FM_WATCH_NOW="$now" "$WATCH" > "$out" &
   pid=$!
   wait_for_exit "$pid" 100 || fail "watcher did not surface a live declared pause on first sight: $(cat "$out")"
   grep -Fx "stale: $window" "$out" >/dev/null || fail "first sight of a live pause did not print the bare stale wake"
@@ -115,7 +137,7 @@ test_nonterminal_stale_paused_absorbed_then_resurfaced() {
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_FAKE_TMUX_CURRENT_COMMAND=grok \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_PAUSE_RESURFACE_SECS=240 FM_POLL=1 FM_SIGNAL_GRACE=1 \
-    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WATCH_ONCE=1 FM_WATCH_NOW="$((now + 500))" "$WATCH" > "$out" &
   pid=$!
   wait_for_exit "$pid" 100 || fail "watcher did not re-surface a declared pause past the threshold"
   grep -F "stale: $window" "$out" >/dev/null || fail "re-surface did not print a stale wake"

@@ -11,6 +11,8 @@ set -u
 # A fleet pane already carries GIT_CONFIG core.hooksPath. These cases set the
 # Git config they assert on themselves, so drop the inherited one before any git command.
 unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_PARAMETERS
+# The agent-kit supervisor declaration lands under each spawn's throwaway HOME.
+unset XDG_STATE_HOME AK_LIFECYCLE_SUPERVISOR_DECLARATION
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -33,9 +35,7 @@ T3_TASK_IDS="$TMP_ROOT/task-ids"
 cleanup() {
   local pid id
   for pid in "$WATCH_PID" "$PROVIDER_PID"; do
-    [ -n "$pid" ] || continue
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
+    t3_stop_and_reap "$pid"
   done
   if [ -f "$T3_TASK_IDS" ]; then
     while IFS= read -r id; do
@@ -59,6 +59,7 @@ t3_uid() {  # <base> -> <base><run-tag>, recorded for cleanup
 # A claude spawn writes workspace trust into the launching user's own store
 # (${CLAUDE_CONFIG_DIR:-$HOME}), so both are pinned to a throwaway home.
 SPAWN_HOME="$TMP_ROOT/user-home"
+SPAWN_DECLARATION="$SPAWN_HOME/.local/state/firstmate/agent-kit/supervisor-declaration.json"
 mkdir -p "$SPAWN_HOME"
 
 # t3_case <name> [thread-status] -> sets CASE_DIR, CONFIG, LOG, REPO
@@ -1164,15 +1165,31 @@ SH
     # Like the other deferrals, the consult resets the idle timer and leaves
     # the escalation count to the next transcript change.
     assert_absent "$state/.wake-queue" "a running T3 session must not queue a wake"
-    kill "$WATCH_PID" 2>/dev/null || true
+    if ! t3_bounded_stop "$WATCH_PID"; then
+      t3_reap_survivor "$WATCH_PID"
+      WATCH_PID=
+      fail "the fixture watcher ignored the stop"
+    fi
   elif [ "$expected" = dead ]; then
     # A stopped or failed session is a dead agent: the shared dead-record probe
     # reports it once instead of aging it on the wedge ladder.
     assert_contains "$(cat "$out")" 'agent dead' "a stopped or failed T3 session must be reported as a dead agent"
+    if ! t3_bounded_stop "$WATCH_PID"; then
+      t3_reap_survivor "$WATCH_PID"
+      WATCH_PID=
+      fail "the fixture watcher ignored the stop after the dead-agent report"
+    fi
   else
     assert_contains "$(cat "$out")" 'demand-deep-inspection' "a T3 thread that is not running must still escalate"
+    # The escalation was delivered. Stop the fixture before waiting on it,
+    # as the absorb and dead branches do, with the same bounded grace.
+    if ! t3_bounded_stop "$WATCH_PID"; then
+      t3_reap_survivor "$WATCH_PID"
+      WATCH_PID=
+      fail "the fixture watcher ignored the stop after the escalation"
+    fi
   fi
-  wait "$WATCH_PID" 2>/dev/null || true
+  [ -z "$WATCH_PID" ] || wait "$WATCH_PID" 2>/dev/null || true
   WATCH_PID=
   pass "T3 stale watcher: harness=$harness status=$session turn=${turn:-fresh} -> $expected"
 }
@@ -1547,8 +1564,8 @@ test_spawn_leases_slot_creates_thread_and_starts_launch_turn() {
   assert_contains "$(t3_request "$turn" 'r.arguments.message')" "Verify the T3 lifecycle behavior under test." "the first message must carry the brief body"
   assert_present "$wt/.claude/settings.local.json" "spawn must still arm the Claude busy hooks in the worktree before the launch turn"
   local settings="$wt/.claude/settings.local.json"
-  [ "$(t3_json_field "$settings" 'Object.keys(d.hooks).sort().join(" ")')" = "SessionEnd Stop StopFailure UserPromptSubmit" ] \
-    || fail "the env merge must keep the busy hooks, got hooks '$(t3_json_field "$settings" 'Object.keys(d.hooks || {})')'"
+  [ "$(t3_json_field "$settings" 'Object.keys(d.hooks).sort().join(" ")')" = "PermissionRequest PostToolUse PostToolUseFailure SessionEnd Stop StopFailure UserPromptSubmit" ] \
+    || fail "the env merge must keep the busy and permission-route hooks, got hooks '$(t3_json_field "$settings" 'Object.keys(d.hooks || {})')'"
   [ "$(t3_json_field "$settings" 'd.env.GOTMPDIR')" = "/tmp/fm-$id/gotmp" ] || fail "settings env must carry GOTMPDIR, got '$(t3_json_field "$settings" 'd.env')'"
   [ "$(t3_json_field "$settings" 'd.env.FM_TASK_ID')" = "$id" ] || fail "a ship worker's settings env must carry FM_TASK_ID"
   [ "$(t3_json_field "$settings" 'd.env.FM_TASK_INBOX')" = "$state/$id.inbox" ] || fail "a ship worker's settings env must carry its steering inbox"
@@ -1559,7 +1576,9 @@ test_spawn_leases_slot_creates_thread_and_starts_launch_turn() {
   [ "$(t3_json_field "$settings" 'd.env.COMPACT_ADVISER_DISABLE')" = 1 ] || fail "settings env must carry the compact-adviser kill switch every launch carries"
   [ "$(t3_json_field "$settings" 'd.env.AK_LIFECYCLE_POLICY')" = "unattended" ] || fail "settings env must carry the agent-kit unattended policy every launch carries"
   [ "$(t3_json_field "$settings" 'd.env.AK_LIFECYCLE_SUPERVISOR')" = "firstmate" ] || fail "settings env must name Firstmate as the agent-kit supervisor"
-  [ "$(t3_json_field "$settings" 'Object.keys(d.env).sort().join(" ")')" = "AK_LIFECYCLE_POLICY AK_LIFECYCLE_SUPERVISOR COMPACT_ADVISER_DISABLE FM_T3CODE_ENV_KEYS FM_TASK_ID FM_TASK_INBOX GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GOTMPDIR" ] || fail "a worker env block carries the task inbox and Git hook with the launch environment"
+  [ "$(t3_json_field "$settings" 'd.env.AK_LIFECYCLE_SUPERVISOR_DECLARATION')" = "$SPAWN_DECLARATION" ] || fail "settings env must carry Firstmate's agent-kit supervisor declaration path"
+  [ -f "$SPAWN_DECLARATION" ] || fail "a T3 launch must provision the supervisor declaration it names"
+  [ "$(t3_json_field "$settings" 'Object.keys(d.env).sort().join(" ")')" = "AK_LIFECYCLE_POLICY AK_LIFECYCLE_SUPERVISOR AK_LIFECYCLE_SUPERVISOR_DECLARATION COMPACT_ADVISER_DISABLE FM_HOME FM_T3CODE_ENV_KEYS FM_TASK_ID FM_TASK_INBOX GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GOTMPDIR" ] || fail "a worker env block carries the task inbox and Git hook with the launch environment"
   t3_excluded "$wt" .claude/settings.local.json || fail "the settings file must be git-excluded"
   assert_present "$wt/CLAUDE.local.md" "a claude worker gets the task-worker channel statement as CLAUDE.local.md"
   assert_grep "task worker launched by Firstmate" "$wt/CLAUDE.local.md" "CLAUDE.local.md must carry the channel statement"
@@ -1604,6 +1623,7 @@ test_spawn_codex_scout_writes_toml_env_with_traceparent() {
   [ "$(t3_toml_env "$toml" COMPACT_ADVISER_DISABLE)" = 1 ] || fail "config.toml must set the compact-adviser kill switch"
   [ "$(t3_toml_env "$toml" AK_LIFECYCLE_POLICY)" = "unattended" ] || fail "config.toml must set the agent-kit unattended policy"
   [ "$(t3_toml_env "$toml" AK_LIFECYCLE_SUPERVISOR)" = "firstmate" ] || fail "config.toml must name Firstmate as the agent-kit supervisor"
+  [ "$(t3_toml_env "$toml" AK_LIFECYCLE_SUPERVISOR_DECLARATION)" = "$SPAWN_DECLARATION" ] || fail "config.toml must carry Firstmate's agent-kit supervisor declaration path"
   tp=$(t3_toml_env "$toml" TRACEPARENT)
   case "$tp" in 00-????????????????????????????????-????????????????-??) ;; *) fail "config.toml must set a W3C TRACEPARENT when trace context is on, got '$(cat "$toml")'" ;; esac
   grep -qxF "traceparent=$tp" "$state/$id.meta" || fail "the delivered TRACEPARENT must be the one recorded in the meta, got '$(grep '^traceparent=' "$state/$id.meta")'"
@@ -1612,6 +1632,64 @@ test_spawn_codex_scout_writes_toml_env_with_traceparent() {
   t3_excluded "$wt" .codex/config.toml || fail "config.toml must be git-excluded"
   [ "$(t3_dispatch_types)" = "t3_thread_launch t3_thread_send" ] || fail "spawn must launch then send the brief, got '$(t3_dispatch_types)'"
   pass "fm-spawn.sh --backend t3code codex: writes .codex/config.toml with GOTMPDIR, FM_TASK_ID, and TRACEPARENT"
+}
+
+# t3_spawn_refused_declaration <case> <id-prefix> <harness> [spawn args...]:
+# spawn a T3 worker whose agent-kit supervisor declaration location sits inside
+# a git repository, with a stale declaration path in the spawn environment.
+# Sets T3_REFUSED_WT and T3_REFUSED_OUT for the caller.
+t3_spawn_refused_declaration() {
+  local case_name=$1 prefix=$2 harness=$3 proj wt data state id fb
+  shift 3
+  id=$(t3_uid "$prefix")
+  t3_task_id "$id"
+  t3_case "$case_name"
+  proj="$CASE_DIR/spawn-project"; wt="$CASE_DIR/spawn-wt"; data="$CASE_DIR/data"; state="$CASE_DIR/state"
+  fm_git_worktree "$proj" "$wt" "fm/$id"
+  mkdir -p "$data/$id" "$state" "$CASE_DIR/home/state" "$CASE_DIR/state-repo/state"
+  git -C "$CASE_DIR/state-repo" init -q
+  # Preserved settings, git-excluded as an earlier spawn leaves them, already
+  # carry a stale declaration path.
+  mkdir -p "$wt/.claude"
+  printf '%s\n' '{"env":{"AK_LIFECYCLE_SUPERVISOR_DECLARATION":"/stale/declaration.json"}}' > "$wt/.claude/settings.local.json"
+  printf '%s\n' /.claude/settings.local.json >> "$(git -C "$wt" rev-parse --path-format=absolute --git-path info/exclude)"
+  write_spawn_brief "$data" "$id"
+  touch "$state/.last-watcher-beat"
+  FM_T3_PROJ="$proj" t3_world_set 'w.projects[0].workspaceRoot = process.env.FM_T3_PROJ'
+  fb=$(make_treehouse_fakebin "$CASE_DIR")
+  T3_REFUSED_WT=$wt
+  T3_REFUSED_OUT=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$fb:$PATH" FM_T3_TREEHOUSE_LOG="$LOG" FM_T3_TREEHOUSE_WT="$wt" \
+    XDG_STATE_HOME="$CASE_DIR/state-repo/state" AK_LIFECYCLE_SUPERVISOR_DECLARATION=/stale/declaration.json \
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$CONFIG" \
+    FM_PROJECTS_OVERRIDE="$CASE_DIR/unused-projects" FM_SPAWN_NO_GUARD=1 \
+    "$ROOT/bin/fm-spawn.sh" "$id" "$proj" "$harness" "$@" --backend t3code 2>&1 )
+  expect_code 0 $? "a T3 spawn with a refused declaration location should still launch"$'\n'"$T3_REFUSED_OUT"
+  assert_contains "$T3_REFUSED_OUT" "without AK_LIFECYCLE_SUPERVISOR_DECLARATION" \
+    "the spawn must warn that the worker launches without a declaration"
+  [ ! -e "$CASE_DIR/state-repo/state/firstmate" ] || fail "a refused declaration location must gain no file"
+}
+
+# A refused declaration still overrides the key, with an empty value: T3 never
+# runs the pane prefix that unsets it, so an omitted key would let a stale value
+# from the provider environment or preserved settings reach the worker.
+test_spawn_refused_declaration_empties_claude_settings_env() {
+  local settings
+  t3_spawn_refused_declaration refused-claude t3refusedz1 claude --mode no-mistakes --yolo off --model claude-sonnet-5 --effort high
+  settings="$T3_REFUSED_WT/.claude/settings.local.json"
+  [ "$(t3_json_field "$settings" 'd.env.AK_LIFECYCLE_SUPERVISOR_DECLARATION')" = "" ] \
+    || fail "a refused declaration must be set empty in the Claude settings env, got '$(t3_json_field "$settings" 'd.env.AK_LIFECYCLE_SUPERVISOR_DECLARATION')'"
+  [ "$(t3_json_field "$settings" 'd.env.AK_LIFECYCLE_SUPERVISOR')" = firstmate ] || fail "the supervisor name must still be set"
+  pass "fm-spawn.sh --backend t3code claude: a refused declaration is set empty in the settings env"
+}
+
+test_spawn_refused_declaration_empties_codex_toml_env() {
+  local toml
+  t3_require_tomllib test_spawn_refused_declaration_empties_codex_toml_env || return 0
+  t3_spawn_refused_declaration refused-codex t3refusedz2 codex --scout --model gpt-5.6-sol
+  toml="$T3_REFUSED_WT/.codex/config.toml"
+  [ "$(t3_toml_env "$toml" AK_LIFECYCLE_SUPERVISOR_DECLARATION)" = "" ] \
+    || fail "a refused declaration must be set empty in config.toml, got '$(t3_toml_env "$toml" AK_LIFECYCLE_SUPERVISOR_DECLARATION)'"
+  pass "fm-spawn.sh --backend t3code codex: a refused declaration is set empty in config.toml"
 }
 
 # Codex applies the worktree's .codex/config.toml only when its main checkout
@@ -1756,11 +1834,11 @@ test_spawn_secondmate_runs_thread_in_home_with_env() {
   settings="$home/.claude/settings.local.json"
   assert_present "$settings" "a claude secondmate home gets .claude/settings.local.json"
   [ "$(t3_json_field "$settings" 'd.hooks')" = undefined ] || fail "a secondmate home carries no busy hooks"
-  [ "$(t3_json_field "$settings" 'd.env.FM_T3CODE_ENV_KEYS.split(",").length')" = 17 ] || fail "the env block should carry GOTMPDIR plus the secondmate environment, got $(t3_json_field "$settings" 'Object.keys(d.env)')"
+  [ "$(t3_json_field "$settings" 'd.env.FM_T3CODE_ENV_KEYS.split(",").length')" = 20 ] || fail "the env block should carry GOTMPDIR plus the secondmate environment, got $(t3_json_field "$settings" 'Object.keys(d.env)')"
   [ "$(t3_json_field "$settings" 'd.env.CAPTAIN_VAR')" = keep ] || fail "the home's own env entries must survive the T3 environment install"
   [ "$(t3_json_field "$settings" 'd.permissions.allow[0]')" = 'Bash(ls:*)' ] || fail "the home's own settings must survive the T3 environment install"
   [ "$(t3_json_field "$settings" 'd.env.LAVISH_AXI_HOST')" = undefined ] || fail "a key an earlier spawn wrote and this one does not must not linger"
-  [ "$(t3_json_field "$settings" 'Object.keys(d.env).length')" = 19 ] || fail "the env block should hold the home's entry, the 17 Firstmate keys, and their list, got $(t3_json_field "$settings" 'Object.keys(d.env)')"
+  [ "$(t3_json_field "$settings" 'Object.keys(d.env).length')" = 22 ] || fail "the env block should hold the home's entry, the 20 Firstmate keys, and their list, got $(t3_json_field "$settings" 'Object.keys(d.env)')"
   [ "$(t3_json_field "$settings" 'd.env.GOTMPDIR')" = "/tmp/fm-$id/gotmp" ] || fail "settings env must carry GOTMPDIR"
   read_settings() { t3_json_field "$settings" "d.env[\"$1\"]"; }
   assert_t3_secondmate_env read_settings "claude secondmate settings env" "$home" "$thread" autoarm "$id"
@@ -2513,10 +2591,9 @@ TH
   chmod +x "$fb/treehouse"
   out=$( PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$root" FM_HOME="$CASE_DIR/home" \
     FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
+    "$ROOT/bin/fm-teardown.sh" "$id" --force --no-kill 2>&1 )
   rc=$?
-  kill "$provider" 2>/dev/null || true
-  wait "$provider" 2>/dev/null || true
+  t3_stop_and_reap "$provider"
   expect_code 0 "$rc" "pooled t3code secondmate teardown should succeed"$'\n'"$out"
   [ "$(cat "$CASE_DIR/return.log" 2>/dev/null)" = provider-gone ] \
     || fail "the slot must be returned exactly once, after the provider process ended and without the T3 environment, got '$(cat "$CASE_DIR/return.log" 2>/dev/null)'"$'\n'"$out"
@@ -2556,7 +2633,7 @@ test_nested_t3_secondmate_home_reaped_before_removal() {
   PROVIDER_PID=$!
   out=$( FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" \
     FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
+    FM_TEARDOWN_NO_KILL=1 "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
   rc=$?
   expect_code 0 "$rc" "forced teardown of a T3 secondmate with a nested T3 secondmate should succeed"$'\n'"$out"
   ! kill -0 "$PROVIDER_PID" 2>/dev/null || fail "a provider process rooted in the nested secondmate's home must be ended before that home is removed"$'\n'"$out"
@@ -2591,7 +2668,9 @@ test_claude_pr_tool_clause_version_boundary() {
 # through the idempotent kill before any replacement thread is launched; when
 # that proof fails, the thread and its record stay and nothing is spawned.
 test_t3_secondmate_missing_thread_reproves_close_before_replacement() {
-  local thread=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012 root state out
+  local thread=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef012 root out
+  local replacement=mcp:0b1c2d3e-5f6a-4b7c-8d9e-789abcdef013
+  local unavailable='w.failTools = { t3_thread_read: { code: "unavailable", message: "read unavailable" } }'
   t3_case secondmate-missing completed
   t3_world "$(t3_thread_json "$thread" completed true)"
   root="$CASE_DIR/fake-root"
@@ -2606,6 +2685,7 @@ test_t3_secondmate_missing_thread_reproves_close_before_replacement() {
 . "$0/bin/fm-secondmate-liveness-lib.sh"
 fm_secondmate_liveness_probe "$1" smgone poll
 printf "probe=%s kill=%s\n" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_KILL"
+[ ! -f "$STATE/replacement.meta" ] || mv "$STATE/replacement.meta" "$1"
 node -e "const fs=require(\"fs\"); let w=JSON.parse(fs.readFileSync(process.env.WORLD,\"utf8\")); eval(process.env.BETWEEN); fs.writeFileSync(process.env.WORLD, JSON.stringify(w))"
 fm_secondmate_liveness_relaunch "$1" smgone && echo relaunched=yes || echo "relaunched=no status=$FM_SM_LIVE_STATUS reason=$FM_SM_LIVE_REASON"
 ' "$ROOT" "$1/smgone.meta" 2>&1
@@ -2615,11 +2695,19 @@ fm_secondmate_liveness_relaunch "$1" smgone && echo relaunched=yes || echo "rela
   assert_contains "$out" "relaunched=yes" "a proven archive lets the replacement launch: $out"
   assert_grep "SPAWN smgone --secondmate" "$CASE_DIR/spawns" "the guarded secondmate spawn runs after the proven close"
   : > "$CASE_DIR/spawns"
-  out=$(run_relaunch "$CASE_DIR/state-fail" 'w.failTools = { t3_thread_read: { code: "unavailable", message: "read unavailable" } }')
+  mkdir -p "$CASE_DIR/state-replaced"
+  fm_write_meta "$CASE_DIR/state-replaced/replacement.meta" "window=fm-smgone" "kind=secondmate" "harness=claude" "backend=t3code" "t3_thread_id=$replacement" "home=$CASE_DIR/sm-home"
+  out=$(run_relaunch "$CASE_DIR/state-replaced" "$unavailable")
+  assert_contains "$out" "probe=relaunchable kill=1" "the original missing thread must require close proof: $out"
+  assert_contains "$out" "relaunched=no status=deferred reason=endpoint read 'unreadable'" "an unreadable replacement must defer: $out"
+  assert_absent "$CASE_DIR/state-replaced/.secondmate-relaunch-smgone" "a replacement must not consume recovery budget"
+  [ ! -s "$CASE_DIR/spawns" ] || fail "an unreadable replacement must not trigger another spawn"
+  t3_world_set 'delete w.failTools'
+  out=$(run_relaunch "$CASE_DIR/state-fail" "$unavailable")
   assert_contains "$out" "relaunched=no status=skipped reason=could not prove the old t3code endpoint $thread closed" "an unproved close must stop recovery: $out"
   [ ! -s "$CASE_DIR/spawns" ] || fail "no replacement may be spawned after an unproved close, got $(cat "$CASE_DIR/spawns")"
   assert_grep "t3_thread_id=$thread" "$CASE_DIR/state-fail/smgone.meta" "the endpoint record is kept"
-  assert_grep failed "$CASE_DIR/state-fail/.secondmate-relaunch-smgone" "the refused attempt is recorded in the relaunch ledger"
+  [ "$(cut -f2 "$CASE_DIR/state-fail/.secondmate-relaunch-smgone")" = $'attempt\nfailed' ] || fail "an unproved close must record exactly one attempt and failure"
   pass "secondmate liveness backend=t3code: a missing thread re-proves its archive before replacement, and an unproved close spawns nothing"
 }
 
@@ -2784,6 +2872,8 @@ test_untracked_codex_config_is_preserved
 test_codex_cleanup_without_journal_needs_no_python
 test_codex_worker_ignores_untracked_config_in_main_checkout
 test_spawn_codex_scout_writes_toml_env_with_traceparent
+test_spawn_refused_declaration_empties_claude_settings_env
+test_spawn_refused_declaration_empties_codex_toml_env
 test_spawn_codex_warns_unless_codex_trusts_the_project
 test_spawn_secondmate_runs_thread_in_home_with_env
 test_spawn_codex_secondmate_writes_toml_env

@@ -16,7 +16,7 @@ set -u
 if [ "${FM_TEST_LEASE_HARNESS:-0}" != 1 ]; then
   harness_dir=$(fm_test_tmproot fm-branch-supervision-harness)
   ln -s /bin/bash "$harness_dir/pi"
-  FM_TEST_LEASE_HARNESS=1 "$harness_dir/pi" "$ROOT/tests/fm-branch-supervision.test.sh"
+  FM_TEST_LEASE_HARNESS=1 "$harness_dir/pi" "$ROOT/tests/fm-branch-supervision.test.sh" "$@"
   exit $?
 fi
 
@@ -162,6 +162,40 @@ test_branch_prompt_routes_completed_scouts_through_guarded_cleanup() {
       "branch prompt does not include the complete $skill policy"
   done
   pass "emitted branch prompt routes completed scouts through existing policies and leased cleanup, preserving unfinished work"
+}
+
+test_branch_prompt_delivers_priority_supervision() {
+  local prompt
+  prompt=$(FM_HOME="$TMP_ROOT/priority-prompt-home" bash "$ROOT/bin/fm-branch-prompt.sh") \
+    || fail "branch prompt generator failed"
+
+  # The generated system prompt is the delivered interface shared by Pi and
+  # the supervision host. This checks delivery, not model interpretation.
+  assert_contains "$prompt" \
+    "Inspect every prioritized worker on every supervision cycle until it is terminal, even when the wake concerns another task." \
+    "headless supervision omits every-cycle priority inspection"
+  assert_contains "$prompt" \
+    "Resolve questions from the order, code, or evidence already in hand instead of letting that worker park on a self-servable question; apply the existing lease and approval boundaries before acting." \
+    "priority inspection lost self-servable recovery or its authority boundaries"
+  assert_contains "$prompt" \
+    "Handle each P0 blocker alarm in that cycle while other lanes continue." \
+    "headless supervision omits handling the P0 alarm"
+  assert_contains "$prompt" \
+    "Give an already-authorized P0 or other prioritized order a dedicated worker immediately without stopping an existing lane." \
+    "priority dispatch can still wait behind ordinary work"
+  assert_contains "$prompt" \
+    "Pass its intake priority to \`fm-spawn.sh --priority\`; that script owns backlog-row verification and the explicit caller authority used when automatic backlog enforcement does not apply, including a manual backend." \
+    "headless priority dispatch lost the supported flag or truthful verification boundary"
+  assert_contains "$prompt" \
+    "Ordinary dispatch stays within the record's spend cap; prioritized dispatch uses only the existing narrow admission exception and preserves all other budget, approval, security, disk, backend, and isolation gates." \
+    "priority dispatch lost the ordinary cap or independent safety gates"
+  assert_contains "$prompt" \
+    "work the words explicitly call for is dispatched from a queued backlog item" \
+    "priority dispatch broadened the away mandate"
+  assert_contains "$prompt" \
+    "spawn new tasks or workers (\`bin/fm-spawn.sh\` refuses your actor)" \
+    "priority dispatch removed attended branch limits"
+  pass "emitted branch prompt delivers priority dispatch and inspection within existing authority"
 }
 
 # --- append-only outcome store ------------------------------------------------
@@ -1709,9 +1743,104 @@ WRAPPER
   pass "the away spend cap is rechecked under the task-set lock so concurrent spawns cannot both publish"
 }
 
+test_away_spend_cap_excludes_dead_endpoints_and_reports_truthfully() {
+  local home root fb out status
+  home="$TMP_ROOT/away-live-cap-home"
+  root="$TMP_ROOT/away-live-cap-root"
+  fb="$TMP_ROOT/away-live-cap-bin"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$root/bin" "$fb"
+  git init -q -b main "$root"
+  git -C "$root" commit -q --allow-empty -m init
+  cat > "$fb/orca" <<'SH'
+#!/usr/bin/env bash
+if [ "$1 $2" = "terminal list" ]; then
+  echo '{"result":{"terminals":[],"truncated":true}}'
+  exit 0
+fi
+term='' prev=''
+for a in "$@"; do
+  [ "$prev" != --terminal ] || term=$a
+  prev=$a
+done
+case "$term" in
+  term-live-*)
+    printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":true,"writable":true,"executionHostId":"local","ptyId":"p1","worktreePath":"/tmp/wt"}}}\n' "$term"
+    ;;
+  term-dead-*)
+    printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","exitCause":{"kind":"exit"}}}}\n' "$term"
+    ;;
+  term-stale-*)
+    printf '{"ok":false,"error":{"code":"terminal_handle_stale","message":"stale"}}\n'
+    ;;
+  term-err-*)
+    echo 'error: orca unreachable' >&2
+    exit 1
+    ;;
+esac
+SH
+  chmod +x "$fb/orca"
+
+  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 2 >/dev/null || fail "away entry failed"
+
+  # 1 live Orca worker + 3 dead Orca records under cap of 2 -> must NOT hit cap.
+  fm_write_meta "$home/state/live-1.meta" "window=fm-live-1" "kind=ship" "backend=orca" "terminal=term-live-1"
+  fm_write_meta "$home/state/dead-1.meta" "window=fm-dead-1" "kind=ship" "backend=orca" "terminal=term-dead-1"
+  fm_write_meta "$home/state/dead-2.meta" "window=fm-dead-2" "kind=ship" "backend=orca" "terminal=term-dead-2"
+  fm_write_meta "$home/state/dead-3.meta" "window=fm-dead-3" "kind=ship" "backend=orca" "terminal=term-dead-3"
+
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1) || true
+  assert_not_contains "$out" "caps concurrent workers" \
+    "dead Orca endpoints must not fill the away spend cap: $out"
+
+  fm_write_meta "$home/state/live-2.meta" "window=fm-live-2" "kind=ship" "backend=orca" "terminal=term-live-2"
+  status=0
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1) || status=$?
+  [ "$status" -eq 1 ] || fail "two live workers at cap 2 exited $status, not 1: $out"
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live in this home;" \
+    "refusal must report the live count: $out"
+
+  cat > "$fb/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-windows) echo fm-restart ;;
+  list-panes|display-message) echo bash ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fb/tmux"
+  fm_write_meta "$home/state/restart.meta" "kind=ship" "window=s:fm-restart" "project=$root" "worktree=$root"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" restart --relaunch 2>&1) || true
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live" \
+    "relaunch must compete for a free slot without counting itself: $out"
+  rm -f "$home/state/restart.meta"
+  rm -f "$home/state/live-2.meta"
+  fm_write_meta "$home/state/stale.meta" "kind=ship" "backend=orca" "terminal=term-stale-1"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1) || true
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live" "stale handle released a slot: $out"
+  rm "$home/state/stale.meta"
+  fm_write_meta "$home/state/err-1.meta" "window=fm-err-1" "kind=ship" "backend=orca" "terminal=term-err-1"
+  status=0
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_ORCA_CLI_CACHE=0 PATH="$fb:$PATH" \
+    "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1) || status=$?
+  [ "$status" -eq 1 ] || fail "live + unreadable at cap 2 exited $status, not 1: $out"
+  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live in this home;" \
+    "unreadable worker must retain its slot: $out"
+  pass "the away spend cap excludes dead endpoints and counts unreadable workers on admission"
+}
+
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit
+fi
+
 test_branch_prompt_is_byte_stable_and_above_cache_floor
 test_branch_prompt_home_include_is_appended_last
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup
+test_branch_prompt_delivers_priority_supervision
 test_outcome_store_is_append_only_with_cursor_reads
 test_outcome_append_keeps_a_bounded_display_tail
 test_outcome_tail_keeps_whole_newest_rows_within_its_byte_budget
@@ -1746,4 +1875,5 @@ test_branch_cannot_force_teardown_or_directly_relaunch
 test_away_record_relocates_main_owned_actions_to_the_branch
 test_away_branch_spawn_requires_queued_dispatchable_work
 test_away_spend_cap_is_rechecked_under_the_task_set_lock
+test_away_spend_cap_excludes_dead_endpoints_and_reports_truthfully
 test_quiet_record_never_caps_a_present_captains_spawn

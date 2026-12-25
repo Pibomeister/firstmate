@@ -2163,6 +2163,419 @@ SH
   pass "seeded dispatcher, adapter, production-owner, and test-local diagnostics preserve parity"
 }
 
+test_rejects_broad_pkill_and_killall_invocations() {
+  local tmp fakebin log lint_copy entry target line out rc
+  tmp=$(fm_test_tmproot fm-lint-pkill)
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/shellcheck.log"
+  mkdir -p "$tmp/repo/bin" "$tmp/repo/tests"
+  lint_copy="$tmp/repo/bin/fm-lint.sh"
+  cp "$LINT" "$lint_copy"
+  chmod +x "$lint_copy"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+
+  # shellcheck disable=SC2016 # fixture lines are literal script text.
+  for entry in \
+    'bin/bad.sh|pkill -f "fm-watch"' \
+    'bin/bad.sh|pkill -KILL -f "fm-watch"' \
+    'bin/bad.sh|pkill -9f "fm-watch"' \
+    'bin/bad.sh|pkill --parent 1 -f "fm-watch"' \
+    'bin/bad.sh|pkill "fm-watch" -f' \
+    'bin/bad.sh|/usr/bin/pkill -f "fm-watch"' \
+    'bin/bad.sh|command pkill -f "fm-watch"' \
+    'bin/bad.sh|trap '\''pkill -f fm-watch'\'' EXIT' \
+    'bin/bad.sh|killall sleep' \
+    'bin/bad.sh|env /usr/bin/killall -9 sleep' \
+    'bin/bad.sh|pkill -f foo  # fm-lint: pkill-ok bin may not opt out' \
+    'tests/bad.test.sh|pkill -f "some-pattern"' \
+    'tests/bad.test.sh|killall sleep' \
+    'tests/bad.test.sh|killall sleep  # fm-lint: pkill-ok killall cannot opt out' \
+    'tests/bad.test.sh|pkill -f foo  # fm-lint: pkill-ok'
+  do
+    target=${entry%%|*}
+    line=${entry#*|}
+    printf '#!/usr/bin/env bash\n%s\n' "$line" > "$tmp/repo/$target"
+    rc=0
+    out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" "$target" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "lint accepted forbidden process-kill call in $target: $line"
+    case "$line" in
+      *killall*)
+        assert_contains "$out" "killall is forbidden" \
+          "lint did not report killall violation in $target: $line"
+        ;;
+      *)
+        assert_contains "$out" "pkill -f is forbidden" \
+          "lint did not report pkill -f violation in $target: $line"
+        ;;
+    esac
+    rm -f "$tmp/repo/$target"
+  done
+
+  # shellcheck disable=SC2016 # fixture lines are literal script text.
+  for entry in \
+    'bin/ok.sh|pkill -P "$pid" 2>/dev/null || true' \
+    'bin/ok.sh|pkill -TERM -P "$pid" 2>/dev/null || true' \
+    'bin/ok.sh|RE='\''kill -9|pkill|killall'\''' \
+    'bin/ok.sh|echo "pkill -f fm-watch"' \
+    'tests/ok.test.sh|pkill -P "$pid" 2>/dev/null || true' \
+    'tests/ok.test.sh|pkill -f "$tmp/helper"  # fm-lint: pkill-ok scoped fixture' \
+    'tests/ok.test.sh|assert_cmd "pkill -f /bin/fm-watch.sh"'
+  do
+    target=${entry%%|*}
+    line=${entry#*|}
+    printf '#!/usr/bin/env bash\n%s\n' "$line" > "$tmp/repo/$target"
+    rc=0
+    out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" "$target" 2>&1) || rc=$?
+    [ "$rc" -eq 0 ] || fail "lint rejected clean process-kill line in $target: $line"$'\n'"$out"
+    rm -f "$tmp/repo/$target"
+  done
+
+  # Arithmetic bit-shift `<<` must not blind subsequent lines as a heredoc.
+  cat > "$tmp/repo/bin/arith-shift.sh" <<'SH'
+#!/usr/bin/env bash
+hb=$(( 1 * (1 << streak) ))
+killall sleep
+SH
+  rc=0
+  out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" bin/arith-shift.sh 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "arithmetic bit-shift << blinded process-kill hygiene check"$'\n'"$out"
+  assert_contains "$out" "killall is forbidden" \
+    "killall after arithmetic bit-shift << was not reported"
+  rm -f "$tmp/repo/bin/arith-shift.sh"
+  pass "fm-lint.sh rejects killall and broad pkill -f while allowing targeted pkill -P and data strings"
+}
+
+test_rejects_commands_test_in_no_mistakes_yaml() {
+  local tmp fakebin log lint_copy out rc
+  tmp=$(fm_test_tmproot fm-lint-nomistakes)
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/shellcheck.log"
+  mkdir -p "$tmp/repo/bin/backends" "$tmp/repo/tests"
+  lint_copy="$tmp/repo/bin/fm-lint.sh"
+  cp "$LINT" "$lint_copy"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/bin/fm-lint-workflows.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/bin/backends/noop.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/tests/noop.test.sh"
+  chmod +x "$lint_copy" "$tmp/repo/bin/fm-lint-workflows.sh"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+
+  cat > "$tmp/repo/.no-mistakes.yaml" <<'YAML'
+commands:
+  lint: 'bin/fm-lint.sh'
+  test: 'bash bin/fm-test-run.sh'
+YAML
+  rc=0
+  out=$(cd "$tmp/repo" && CI=true PATH="$fakebin:$PATH" "$lint_copy" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "lint accepted commands.test in .no-mistakes.yaml"$'\n'"$out"
+  assert_contains "$out" "commands.test is forbidden" "lint did not explain commands.test ban"
+
+  cat > "$tmp/repo/.no-mistakes.yaml" <<'YAML'
+commands: { lint: 'bin/fm-lint.sh', test: 'bash tests/foo.test.sh' }
+YAML
+  rc=0
+  out=$(cd "$tmp/repo" && CI=true PATH="$fakebin:$PATH" "$lint_copy" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "lint accepted inline flow commands.test in .no-mistakes.yaml"$'\n'"$out"
+  assert_contains "$out" "commands.test is forbidden" "lint did not catch inline flow commands.test"
+
+  cat > "$tmp/repo/.no-mistakes.yaml" <<'YAML'
+"commands": {
+  lint: 'bin/fm-lint.sh',
+  test: 'bash tests/foo.test.sh'
+}
+YAML
+  rc=0
+  out=$(cd "$tmp/repo" && CI=true PATH="$fakebin:$PATH" "$lint_copy" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "lint accepted multi-line flow commands.test in .no-mistakes.yaml"$'\n'"$out"
+  assert_contains "$out" "commands.test is forbidden" "lint did not catch multi-line flow commands.test"
+
+  cat > "$tmp/repo/.no-mistakes.yaml" <<'YAML'
+commands:
+  lint: |
+    bin/fm-lint.sh
+    # test: comment inside block scalar
+test:
+  instructions: |
+    Run targeted tests.
+YAML
+  rc=0
+  out=$(cd "$tmp/repo" && CI=true PATH="$fakebin:$PATH" "$lint_copy" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "lint rejected valid .no-mistakes.yaml without commands.test"$'\n'"$out"
+  pass "fm-lint.sh rejects commands.test in .no-mistakes.yaml while allowing top-level test config"
+}
+
+test_enforces_lib_layering_and_lazy_state_dir() {
+  local tmp fakebin log lint_copy out rc fresh_home bad_mkdir bad_src
+  tmp=$(fm_test_tmproot fm-lint-lib-layering)
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/shellcheck.log"
+  mkdir -p "$tmp/repo/bin"
+  lint_copy="$tmp/repo/bin/fm-lint.sh"
+  cp "$LINT" "$lint_copy"
+  chmod +x "$lint_copy"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+
+  cat > "$tmp/repo/bin/fm-sample-lib.sh" <<'SH'
+#!/usr/bin/env bash
+mkdir -p "$STATE"
+SH
+  rc=0
+  out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" bin/fm-sample-lib.sh 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "lint accepted top-level mkdir in bin/*-lib.sh"$'\n'"$out"
+  assert_contains "$out" "must not run top-level mkdir on source" \
+    "lint did not identify top-level mkdir violation"
+
+  # Bypasses: env wrapper, double-quoted $(), trailing after single-line func, and after arithmetic <<.
+  # shellcheck disable=SC2016 # fixture lines are literal script text.
+  for bad_mkdir in \
+    'env mkdir -p "$STATE"' \
+    'x="$(mkdir -p "$STATE")"' \
+    'helper() { :; }; mkdir -p "$STATE"' \
+    $'hb=$(( 1 << shift ))\nmkdir -p "$STATE"'
+  do
+    printf '#!/usr/bin/env bash\n%s\n' "$bad_mkdir" > "$tmp/repo/bin/fm-sample-lib.sh"
+    rc=0
+    out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" bin/fm-sample-lib.sh 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "lint accepted top-level mkdir bypass: $bad_mkdir"$'\n'"$out"
+    assert_contains "$out" "must not run top-level mkdir on source" \
+      "lint did not identify top-level mkdir bypass: $bad_mkdir"
+  done
+
+  # Bypasses for non-library sourcing: inside function, --, continuation, and nested $() quotes.
+  # shellcheck disable=SC2016 # fixture lines are literal script text.
+  for bad_src in \
+    $'helper() {\n  . "$DIR/fm-other.sh"\n}' \
+    'source -- "$DIR/fm-other.sh"' \
+    $'source \\\n  "$DIR/fm-other.sh"' \
+    '. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-other.sh"'
+  do
+    printf '#!/usr/bin/env bash\n%s\n' "$bad_src" > "$tmp/repo/bin/fm-sample-lib.sh"
+    rc=0
+    out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" bin/fm-sample-lib.sh 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "lint accepted non-lib source bypass: $bad_src"$'\n'"$out"
+    assert_contains "$out" "must not source non-library script fm-other.sh" \
+      "lint did not identify non-library source bypass: $bad_src"
+  done
+
+  cat > "$tmp/repo/bin/fm-sample-lib.sh" <<'SH'
+#!/usr/bin/env bash
+. "$DIR/fm-other-lib.sh"
+helper() {
+  mkdir -p "$STATE"
+}
+SH
+  rc=0
+  out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" bin/fm-sample-lib.sh 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "lint rejected clean bin/*-lib.sh"$'\n'"$out"
+
+  # With FM_WAKE_LIB_LAZY_STATE=1, sourcing bin/fm-wake-lib.sh is side-effect-free
+  # on a fresh FM_HOME while writing a wake lazily creates $STATE and appends cleanly.
+  # Default sourcing retains legacy $STATE creation for existing CLI callers.
+  fresh_home="$tmp/fresh-home"
+  mkdir -p "$fresh_home"
+  # shellcheck disable=SC2016 # variables expand in the child bash shell
+  out=$(FM_WAKE_LIB_LAZY_STATE=1 FM_HOME="$fresh_home" FM_STATE_OVERRIDE="$fresh_home/state" bash -c '
+    . "$1"
+    [ ! -e "$STATE" ] || { printf "state created on lazy source\n"; exit 1; }
+    fm_wake_append signal test-key "hello" || exit 1
+    [ -d "$STATE" ] && [ -s "$FM_WAKE_QUEUE" ] || { printf "wake append failed\n"; exit 1; }
+  ' _ "$ROOT/bin/fm-wake-lib.sh" 2>&1) \
+    || fail "bin/fm-wake-lib.sh failed lazy state-dir check"$'\n'"$out"
+  mkdir -p "$tmp/compat-home"
+  # shellcheck disable=SC2016 # variables expand in the child bash shell
+  out=$(FM_HOME="$tmp/compat-home" FM_STATE_OVERRIDE="$tmp/compat-home/state" bash -c '
+    . "$1"
+    [ -d "$STATE" ] || { printf "legacy default state creation broken\n"; exit 1; }
+  ' _ "$ROOT/bin/fm-wake-lib.sh" 2>&1) \
+    || fail "bin/fm-wake-lib.sh broke default legacy state creation"$'\n'"$out"
+  pass "fm-lint.sh enforces bin/*-lib.sh layering and bin/fm-wake-lib.sh supports lazy state-dir init"
+}
+
+test_enforces_heredoc_bash_compat_ratchet() {
+  local tmp fakebin log lint_copy out rc
+  tmp=$(fm_test_tmproot fm-lint-heredoc-compat)
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/shellcheck.log"
+  mkdir -p "$tmp/repo/bin"
+  lint_copy="$tmp/repo/bin/fm-lint.sh"
+  cp "$LINT" "$lint_copy"
+  chmod +x "$lint_copy"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+
+  printf '#!/usr/bin/env bash\nfm_bash_compat_apply() { :; }\n' > "$tmp/repo/bin/fm-bash-compat-lib.sh"
+  cat > "$tmp/repo/bin/fm-helper-lib.sh" <<'SH'
+#!/usr/bin/env bash
+# shellcheck source=bin/fm-bash-compat-lib.sh
+. "$DIR/fm-bash-compat-lib.sh"
+SH
+
+  # New heredoc script without compat source must fail.
+  cat > "$tmp/repo/bin/fm-new-tool.sh" <<'SH'
+#!/usr/bin/env bash
+cat <<'EOF'
+hello
+EOF
+SH
+  rc=0
+  out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" bin/fm-new-tool.sh 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "lint accepted new heredoc script without fm-bash-compat-lib.sh"$'\n'"$out"
+  assert_contains "$out" "without sourcing bin/fm-bash-compat-lib.sh" \
+    "lint did not report missing heredoc compat source"
+
+  # New here-string script without compat source must fail.
+  cat > "$tmp/repo/bin/fm-new-tool.sh" <<'SH'
+#!/usr/bin/env bash
+IFS=: read -r a b <<< "x:y"
+printf '%s %s\n' "$a" "$b"
+SH
+  rc=0
+  out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" bin/fm-new-tool.sh 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "lint accepted new here-string script without fm-bash-compat-lib.sh"$'\n'"$out"
+  assert_contains "$out" "without sourcing bin/fm-bash-compat-lib.sh" \
+    "lint did not report missing here-string compat source"
+
+  # Transitive compat source via helper library passes.
+  cat > "$tmp/repo/bin/fm-new-tool.sh" <<'SH'
+#!/usr/bin/env bash
+# shellcheck source=bin/fm-helper-lib.sh
+. "$DIR/fm-helper-lib.sh"
+cat <<'EOF'
+hello
+EOF
+SH
+  rc=0
+  out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" bin/fm-new-tool.sh 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "lint rejected heredoc script with transitive compat source"$'\n'"$out"
+
+  # Quoted << text and arithmetic bit-shift << are not heredocs and pass.
+  cat > "$tmp/repo/bin/fm-new-tool.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "not << a heredoc"
+x=$(( 1 << shift ))
+printf '%s\n' "$x"
+SH
+  rc=0
+  out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" bin/fm-new-tool.sh 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "lint rejected quoted or arithmetic << as a heredoc"$'\n'"$out"
+
+  # fm-bash-compat-lib.sh itself must never contain a heredoc.
+  cat > "$tmp/repo/bin/fm-bash-compat-lib.sh" <<'SH'
+#!/usr/bin/env bash
+cat <<'EOF'
+forbidden
+EOF
+SH
+  rc=0
+  out=$(cd "$tmp/repo" && PATH="$fakebin:$PATH" "$lint_copy" bin/fm-bash-compat-lib.sh 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "lint accepted a heredoc inside fm-bash-compat-lib.sh"$'\n'"$out"
+  assert_contains "$out" "fm-bash-compat-lib.sh must not contain a here-document" \
+    "lint did not reject heredoc inside fm-bash-compat-lib.sh"
+  pass "fm-lint.sh enforces the ratcheted fm-bash-compat-lib.sh heredoc/here-string gate"
+}
+
+test_syntax_checks_auxiliary_python_and_mjs() {
+  local tmp fakebin log lint_copy out rc checked=0
+  tmp=$(fm_test_tmproot fm-lint-aux-syntax)
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/shellcheck.log"
+  mkdir -p "$tmp/repo/bin/backends" "$tmp/repo/tests"
+  lint_copy="$tmp/repo/bin/fm-lint.sh"
+  cp "$LINT" "$lint_copy"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/bin/fm-lint-workflows.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/bin/backends/noop.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/tests/noop.test.sh"
+  chmod +x "$lint_copy" "$tmp/repo/bin/fm-lint-workflows.sh"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+
+  if command -v python3 >/dev/null 2>&1; then
+    checked=$((checked + 1))
+    printf 'def broken(:\n  pass\n' > "$tmp/repo/bin/bad.py"
+    rc=0
+    out=$(cd "$tmp/repo" && CI=true PATH="$fakebin:$PATH" "$lint_copy" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "lint accepted a Python syntax error in bin/bad.py"$'\n'"$out"
+    [ ! -d "$tmp/repo/bin/__pycache__" ] || fail "Python syntax check polluted bin/ with __pycache__"
+    printf 'def ok():\n    return 1\n' > "$tmp/repo/bin/bad.py"
+  fi
+
+  if command -v node >/dev/null 2>&1; then
+    checked=$((checked + 1))
+    printf 'export function broken( { }\n' > "$tmp/repo/bin/bad.mjs"
+    rc=0
+    out=$(cd "$tmp/repo" && CI=true PATH="$fakebin:$PATH" "$lint_copy" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "lint accepted a JS syntax error in bin/bad.mjs"$'\n'"$out"
+    printf 'export function ok() { return 1; }\n' > "$tmp/repo/bin/bad.mjs"
+  fi
+
+  if [ "$checked" -eq 0 ]; then
+    pass "SKIP (neither python3 nor node installed): auxiliary syntax check"
+    return
+  fi
+
+  rc=0
+  out=$(cd "$tmp/repo" && CI=true PATH="$fakebin:$PATH" "$lint_copy" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "lint rejected valid bin/*.py and bin/*.mjs"$'\n'"$out"
+  [ ! -d "$tmp/repo/bin/__pycache__" ] || fail "valid Python syntax check polluted bin/ with __pycache__"
+  pass "fm-lint.sh syntax-checks bin/*.py and bin/*.mjs without polluting bin/__pycache__"
+}
+
+test_doc_audience_check_rejects_em_dash_outside_fences() {
+  local tmp repo out rc em_dash
+  tmp=$(fm_test_tmproot fm-doc-emdash)
+  repo="$tmp/repo"
+  mkdir -p "$repo/docs"
+  git -C "$repo" init -q
+  printf '%s\n' '[Setup](docs/setup.md) [Policy](docs/policy.md)' > "$repo/README.md"
+  printf '%s\n' '# Setup' > "$repo/docs/setup.md"
+  printf '%s\n' '# Policy' > "$repo/docs/policy.md"
+  cat > "$repo/docs/documentation-audiences.json" <<'JSON'
+{
+  "version": 1,
+  "scope": {"trackedPatterns": ["*.md", "*.mdx", "*.rst", "*.txt", "docs/examples/*"]},
+  "allowedAudiences": ["public-product", "operator-current"],
+  "setupAudiences": ["public-product", "operator-current"],
+  "readmeSetupTargets": ["docs/setup.md"],
+  "requiredOwnerPointers": [
+    {"source": "README.md", "target": "docs/policy.md"}
+  ],
+  "surfaces": [
+    {"path": "README.md", "audience": "public-product"},
+    {"path": "docs/policy.md", "audience": "operator-current"},
+    {"path": "docs/setup.md", "audience": "operator-current"}
+  ]
+}
+JSON
+  git -C "$repo" add README.md docs
+
+  # Em dash inside a fenced code block is allowed.
+  em_dash=$(python3 -c 'print("\u2014", end="")')
+  # shellcheck disable=SC2016 # markdown code fence backticks are literal.
+  printf '# Policy\n\n```text\nliteral %s inside fence\n```\n' "$em_dash" > "$repo/docs/policy.md"
+  git -C "$repo" add docs/policy.md
+  rc=0
+  out=$("$ROOT/bin/fm-doc-audience-check.sh" --root "$repo" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "fm-doc-audience-check.sh rejected an em dash inside a code fence"$'\n'"$out"
+
+  # Inline triple-backtick code span is NOT a fenced block (CommonMark) so
+  # an em dash after it on the same or following line must still fail.
+  # shellcheck disable=SC2016 # inline code backticks are literal.
+  printf '# Policy\n\n```code``` %s still prose.\n' "$em_dash" > "$repo/docs/policy.md"
+  git -C "$repo" add docs/policy.md
+  rc=0
+  out=$("$ROOT/bin/fm-doc-audience-check.sh" --root "$repo" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "fm-doc-audience-check.sh treated inline triple backticks as a fence"$'\n'"$out"
+  assert_contains "$out" "em dash (U+2014) is forbidden" \
+    "fm-doc-audience-check.sh did not reject em dash after inline triple backticks"
+
+  # Em dash in prose outside code fences must fail.
+  printf '# Policy\n\nProse %s banned.\n' "$em_dash" > "$repo/docs/policy.md"
+  git -C "$repo" add docs/policy.md
+  rc=0
+  out=$("$ROOT/bin/fm-doc-audience-check.sh" --root "$repo" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "fm-doc-audience-check.sh accepted an em dash in tracked Markdown prose"$'\n'"$out"
+  assert_contains "$out" "em dash (U+2014) is forbidden" \
+    "fm-doc-audience-check.sh did not explain the em-dash violation"
+  pass "fm-doc-audience-check.sh rejects U+2014 em dashes in tracked prose while ignoring fenced code"
+}
+
 test_help_reports_the_complete_interface
 test_list_files_reports_the_shell_inventory
 test_canonical_partitions_preserve_full_lint
@@ -2198,6 +2611,12 @@ test_pinned_shellcheck_memory_limit
 test_sidecar_result_exit_reflects_final_status
 test_roots_sidecar_records_per_root_lifecycle
 test_seeded_module_boundary_parity
+test_rejects_broad_pkill_and_killall_invocations
+test_rejects_commands_test_in_no_mistakes_yaml
+test_enforces_lib_layering_and_lazy_state_dir
+test_enforces_heredoc_bash_compat_ratchet
+test_syntax_checks_auxiliary_python_and_mjs
+test_doc_audience_check_rejects_em_dash_outside_fences
 test_changed_mode_lints_only_the_changed_file
 test_ci_forces_full_lint_even_with_empty_diff
 test_main_branch_forces_full_lint

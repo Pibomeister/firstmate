@@ -45,6 +45,7 @@ case "\$2" in
   kern.memorystatus_level) [ -n "$3" ] && echo "$3" ;;
   hw.logicalcpu) [ -n "$4" ] && echo "$4" ;;
   hw.memsize) [ -f "$fakebin/memsize" ] && cat "$fakebin/memsize" ;;
+  vm.swapusage) [ -f "$fakebin/swapusage" ] && cat "$fakebin/swapusage" ;;
   kern.boottime) [ -f "$fakebin/boottime" ] && echo "{ sec = \$(cat "$fakebin/boottime"), usec = 0 } Thu Oct  8 21:11:00 2026" ;;
 esac
 SH
@@ -401,6 +402,170 @@ CFG
   pass "limits close lanes with named reasons, and --admit exits 0, 75, or 1"
 }
 
+test_pr_ready_lanes_free_their_place() {
+  local home fakebin out rc i
+  home=$(make_home prready 4 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-prready" 0.50 60 8 20971520)
+  printf '4\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --admit); rc=$?
+  expect_code 75 "$rc" "four busy lanes at a cap of 4 must defer: $out"
+  i=0
+  while [ "$i" -lt 4 ]; do
+    printf 'pr=https://github.com/o/r/pull/%s\n' "$i" >> "$home/state/ship-$i.meta"
+    i=$((i + 1))
+  done
+  out=$(run_capacity_jq "$home" "$fakebin" --admit); rc=$?
+  expect_code 0 "$rc" "four PR-ready lanes at a cap of 4 must admit: $out"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" 'capacity: free_lanes=4 reason=ok lanes=4 target=4 ' "PR-ready lanes must still be counted but hold no place"
+  pass "a lane that recorded its ready PR frees its place in the admission verdict"
+}
+
+test_finished_lanes_release_their_place() {
+  local home fakebin out rc
+  home=$(make_home finished 2 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-finished" 0.50 60 8 20971520)
+  printf '1\n' > "$home/config/lane-capacity"
+  printf 'done [at=1]: PR https://github.com/o/r/pull/1 checks green\n' > "$home/state/ship-0.status"
+  printf 'working [at=1]: implementing\n' > "$home/state/ship-1.status"
+  out=$(run_capacity_jq "$home" "$fakebin" --admit); rc=$?
+  expect_code 75 "$rc" "one live lane at a cap of 1 must defer: $out"
+  printf 'failed [at=1]: checks failed\n' > "$home/state/ship-1.status"
+  out=$(run_capacity_jq "$home" "$fakebin" --admit); rc=$?
+  expect_code 0 "$rc" "finished lanes at a cap of 1 must admit: $out"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" 'capacity: free_lanes=1 reason=ok lanes=2 target=1 ' "finished lanes must hold no place"
+  pass "finished lanes release their place while a live lane still holds one"
+}
+
+test_spawn_gate_uses_one_load_ceiling() {
+  local home fakebin out rc
+  home=$(make_home spawngate 1 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-spawngate" 24.00 5 16 20971520)
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 0 "$rc" "the spawn gate without config must admit: $out"
+  printf '4\nmax-load1 40\nreserve-flag %s/reserved.flag\n' "$home" > "$home/config/lane-capacity"
+  : > "$home/reserved.flag"
+  out=$(run_capacity_jq "$home" "$fakebin" --admit); rc=$?
+  expect_code 75 "$rc" "the advisory verdict must still hold for cpu, memory, and reserve: $out"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 0 "$rc" "load 24 under max-load1 40 with advisory holds must admit a spawn: $out"
+  fakebin=$(make_probes "$TMP_ROOT/p-spawngate-hot" 41.00 60 16 20971520)
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "load 41 over max-load1 40 must defer a spawn"
+  assert_contains "$out" 'load: 41.00 at or over its ceiling 40 (max-load1)' "the deferral must name the load ceiling"
+  printf '4\n' > "$home/config/lane-capacity"
+  fakebin=$(make_probes "$TMP_ROOT/p-spawngate-cores" 16.00 60 16 20971520)
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "without max-load1, load at the core count must defer"
+  assert_contains "$out" 'ceiling 16 (logical cores)' "the deferral must name the core-count ceiling"
+  printf '1\n' > "$home/config/lane-capacity"
+  fakebin=$(make_probes "$TMP_ROOT/p-spawngate-full" 0.50 60 16 20971520)
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a full lane cap must defer"
+  assert_contains "$out" 'full: 1 of 1 lanes hold a place' "the deferral must name the lane cap"
+  printf '1\nbogus 1\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 1 "$rc" "an invalid declaration must refuse"
+  printf '1\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate ship-0); rc=$?
+  expect_code 0 "$rc" "the spawning task's own record must not count against itself: $out"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate other-task); rc=$?
+  expect_code 75 "$rc" "another task's record must still count at a full cap"
+  pass "the spawn gate holds only on the lane cap and one load ceiling, and never counts the spawner's own record"
+}
+
+# The memory terms are opt-in keys; with either set the spawn gate defers on
+# the memory start check's verdict, read here from fake memory_pressure and
+# vm.swapusage probes.
+test_spawn_gate_enforces_memory_terms() {
+  local home fakebin out rc
+  home=$(make_home memgate 1 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-memgate" 0.50 60 16 20971520)
+  printf '#!/usr/bin/env bash\ncat "%s/pressure"\n' "$fakebin" > "$fakebin/memory_pressure"
+  chmod +x "$fakebin/memory_pressure"
+  printf 'System-wide memory free percentage: 20%%\n' > "$fakebin/pressure"
+  printf 'total = 8192.00M  used = 100.00M  free = 8092.00M  (encrypted)\n' > "$fakebin/swapusage"
+  printf '4\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 0 "$rc" "without the memory keys low free memory stays advisory: $out"
+  printf '4\nmin-mem-free-pct 25\nmax-swap-mb 4096\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "20% free under min-mem-free-pct 25 must defer a spawn"
+  assert_contains "$out" 'deferred: memory-start:' "memory deferrals must be distinguishable from load holds"
+  assert_contains "$out" 'memory: free memory 20% is under 25%' "the deferral must name the free-memory term"
+  printf 'System-wide memory free percentage: 25%%\n' > "$fakebin/pressure"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 0 "$rc" "25% free with little swap must admit: $out"
+  printf 'total = 8192.00M  used = 4.00G  free = 4096.00M  (encrypted)\n' > "$fakebin/swapusage"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "4 GiB of swap used must defer a spawn"
+  assert_contains "$out" 'swap used 4096 MB is at or over 4096 MB' "the deferral must name the swap term"
+  printf '4\nmin-mem-free-pct 2x\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 1 "$rc" "a malformed memory key must refuse"
+  pass "the spawn gate enforces the opt-in memory and swap terms and refuses a malformed one"
+}
+
+test_priority_spawn_honors_memory_but_bypasses_load() {
+  local home fakebin project out rc
+  home=$(make_home priority-memory 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-priority-memory" 24.00 60 16 20971520)
+  project="$home/projects/alpha"
+  mkdir -p "$project" "$home/data"
+  git -C "$project" init -q
+  git -c user.name=test -c user.email=test@example.com -C "$project" commit -q --allow-empty -m init
+  printf '#!/usr/bin/env bash\necho "System-wide memory free percentage: 20%%"\n' > "$fakebin/memory_pressure"
+  chmod +x "$fakebin/memory_pressure"
+  printf 'total = 8192.00M  used = 100.00M  free = 8092.00M  (encrypted)\n' > "$fakebin/swapusage"
+  printf '4\nmax-load1 40\nmin-mem-free-pct 25\n' > "$home/config/lane-capacity"
+  rc=0
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' FM_CONFIG_OVERRIDE='' FM_PROJECTS_OVERRIDE='' \
+    FM_SPAWN_NO_GUARD=1 PATH="$fakebin:$PATH" "$ROOT/bin/fm-spawn.sh" prio-memory "$project" codex \
+    --priority 4 --mode no-mistakes --yolo off 2>&1) || rc=$?
+  expect_code 75 "$rc" "priority must not bypass a memory hold: $out"
+  assert_contains "$out" 'deferred: memory-start:' "priority refusal names the memory hold"
+  assert_absent "$home/state/prio-memory.meta" "memory refusal creates no task record"
+  printf '4\nmax-load1 10\n' > "$home/config/lane-capacity"
+  rc=0
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' FM_CONFIG_OVERRIDE='' FM_PROJECTS_OVERRIDE='' \
+    FM_SPAWN_NO_GUARD=1 PATH="$fakebin:$PATH" "$ROOT/bin/fm-spawn.sh" prio-load "$project" codex \
+    --priority 4 --mode no-mistakes --yolo off 2>&1) || rc=$?
+  expect_code 1 "$rc" "priority must pass a load-only hold and reach brief validation: $out"
+  assert_contains "$out" 'admitted past the lane capacity deferral' "priority passes the load-only capacity hold"
+  assert_contains "$out" 'has no brief' "admitted spawn reaches the next validation boundary"
+  pass "priority spawns stop on memory holds and pass load-only holds"
+}
+
+test_spawn_gate_follows_load_relief_levels() {
+  local home fakebin out rc
+  home=$(make_home relieflevels 1 0)
+  printf '4\nmax-load1 20\n' > "$home/config/lane-capacity"
+  fakebin=$(make_probes "$TMP_ROOT/p-relieflevels" 18.00 60 16 20971520)
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 0 "$rc" "load 18 under max-load1 20 with no paused worker must admit: $out"
+  mkdir -p "$home/state/load-relief/paused"
+  printf 'id=w\npaused_epoch=1\n' > "$home/state/load-relief/paused/w"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "load 18 over the resume level 15 while a worker is paused must defer"
+  assert_contains "$out" 'load: 18.00 at or over the load-relief resume level 15 while 1 worker(s) stay paused for load' "the deferral must name the resume level and the paused worker"
+  rm -r "$home/state/load-relief/paused"
+  printf 'ceiling=10\n' > "$home/config/load-relief"
+  fakebin=$(make_probes "$TMP_ROOT/p-relieflevels-12" 12.00 60 16 20971520)
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "load 12 over a load-relief ceiling of 10 must defer"
+  assert_contains "$out" 'load: 12.00 at or over its ceiling 10 (load-relief ceiling)' "the deferral must name the load-relief ceiling"
+  printf 'bogus=1\n' > "$home/config/load-relief"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 1 "$rc" "a malformed config/load-relief must refuse the spawn gate: $out"
+  rm "$home/config/load-relief"
+  printf '4\nmax-load1 0\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 1 "$rc" "max-load1 0 must be refused"
+  assert_contains "$out" 'line 2: max-load1 needs a positive number' "the refusal must name the zero max-load1"
+  pass "the spawn gate uses the load-relief ceiling, holds at the resume level while a worker is paused, and refuses a malformed or zero level"
+}
+
 test_publish_document() {
   local home fakebin rc doc mode i
   home=$(make_home publish 2 1)
@@ -421,7 +586,7 @@ test_publish_document() {
   assert_equals 'fm-lane-capacity.v1|lanes-a|2|1|ship-0,ship-1|6|ok|alpha,beta|probe|19.2|32|0.06|4|null|null' \
     "$(printf '%s\n' "$doc" | jq -r '[.schema,.home,.lanes.count,.lanes.pr_ready,(.lanes.ids | join(",")),.cap.target,.cap.status,(.projects | join(",")),.pressure.basis,.pressure.avail_gb,.pressure.total_gb,.pressure.runq_per_core,.limits.min_avail_gb,.limits.max_load1,.quota] | map(tostring) | join("|")')" \
     "the published document must carry lanes, cap, projects, and probe pressure"
-  assert_equals 'true|4|not-configured|not-configured|1791484127|[1791484127]|true' \
+  assert_equals 'true|5|not-configured|not-configured|1791484127|[1791484127]|true' \
     "$(printf '%s\n' "$doc" | jq -r '[.verdict.admit,.verdict.free_lanes,.reserve.flag,.captain,.boot_id,(.boots | tojson),(.watcher_beat_age_s < 60)] | map(tostring) | join("|")')" \
     "the published document must carry the verdict, boots, and watcher age"
   mode=$(stat -c %a "$home/state/lane-capacity.json" 2>/dev/null || /usr/bin/stat -f %Lp "$home/state/lane-capacity.json")
@@ -534,6 +699,188 @@ test_watcher_publishes_only_when_opted_in() {
   pass "the watcher publishes lane facts only for an opted-in home"
 }
 
+# make_tmux <fakebin> [pane...]: a tmux that lists exactly those panes; with
+# FAKE_TMUX_HANG set it hangs instead, as a stuck server would.
+make_tmux() {
+  local fakebin=$1
+  shift
+  cat > "$fakebin/tmux" <<SH
+#!/usr/bin/env bash
+[ -z "\${FAKE_TMUX_HANG:-}" ] || sleep 60
+case "\$1" in
+  list-panes) printf '%s\n' $* ;;
+esac
+SH
+  chmod +x "$fakebin/tmux"
+}
+
+# write_lane <home> <id> <meta-age-secs> <status-age-secs> [meta lines...]
+write_lane() {
+  local home=$1 id=$2 meta_age=$3 status_age=$4 now
+  shift 4
+  now=$(date +%s)
+  fm_write_meta "$home/state/$id.meta" "kind=ship" "mode=no-mistakes" "$@"
+  printf 'working [at=%s]: started\n' "$((now - status_age))" > "$home/state/$id.status"
+  fm_touch_epoch "$((now - meta_age))" "$home/state/$id.meta"
+  fm_touch_epoch "$((now - status_age))" "$home/state/$id.status"
+}
+
+# A cap counts live lanes, not task records: only a record idle for two hours
+# whose terminal is gone holds no place, so stale records never freeze
+# spawning while a live worker idle on a decision keeps its place.
+test_idle_and_gone_lanes_hold_no_place() {
+  local home fakebin out rc
+  home=$(make_home livelanes 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-livelanes" 0.50 60 8 20971520)
+  make_tmux "$fakebin" %1
+  write_lane "$home" ship-stale 10800 10800 'window=%2'
+  write_lane "$home" ship-idle-live 10800 10800 'window=%1'
+  write_lane "$home" ship-active-gone 1800 60 'window=%4'
+  printf '2\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a lane idle 2h with a live terminal and a recently active lane must fill a cap of 2: $out"
+  assert_contains "$out" 'full: 2 of 2 lanes hold a place' "the deferral must count the idle live lane and the active lane"
+  printf '3\n' > "$home/config/lane-capacity"
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 0 "$rc" "the stale record with a gone terminal must free its place under a cap of 3: $out"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" 'capacity: free_lanes=1 reason=ok lanes=3 target=3 ' "every record still counts as a lane, but the stale one holds no place"
+  assert_contains "$out" ' not_live=1' "the report line must count the lane that holds no place"
+  assert_contains "$out" 'holding no place: ship-stale gone.' "the summary must name the lane that holds no place and why"
+  assert_equals '1|ship-stale:gone|1' \
+    "$(run_capacity_jq "$home" "$fakebin" --json 2>/dev/null | jq -r '[.lanes.not_live, ([.lanes.not_live_ids[] | "\(.id):\(.why)"] | sort | join(",")), .verdict.free_lanes] | map(tostring) | join("|")')" \
+    "the document must carry the lane that holds no place"
+  make_tmux "$fakebin"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" ' not_live=2' "once its terminal is gone the idle lane frees its place too"
+  fm_touch_epoch "$(($(date +%s) - 60))" "$home/state/.hash-%1"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" ' not_live=1' "terminal output the watcher saw within two hours must keep a lane's place"
+  pass "only a lane idle for two hours with a gone terminal holds no place under the cap"
+}
+
+# A lane is freed only on evidence: a just-written record, a remote endpoint,
+# or a terminal probe that never answers all keep their place.
+test_new_remote_or_unanswered_lanes_keep_their_place() {
+  local home fakebin out rc start elapsed
+  home=$(make_home keeplanes 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-keeplanes" 0.50 60 8 20971520)
+  make_tmux "$fakebin"
+  printf '1\n' > "$home/config/lane-capacity"
+  write_lane "$home" ship-new 60 60 'window=%5'
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a record written minutes ago must hold its place before its terminal is recorded"
+  rm "$home/state/ship-new.meta" "$home/state/ship-new.status"
+  write_lane "$home" ship-remote 10800 10800 'window=%6' 'remote_host=builder'
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a remote lane must keep its place, since its terminal is not probed here"
+  rm "$home/state/ship-remote.meta" "$home/state/ship-remote.status"
+  write_lane "$home" ship-hung 10800 10800 'window=%7'
+  start=$(date +%s)
+  out=$(FAKE_TMUX_HANG=1 run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  elapsed=$(($(date +%s) - start))
+  expect_code 75 "$rc" "a lane whose probe never answers must keep its place"
+  [ "$elapsed" -lt 50 ] || fail "a hung terminal probe was not bounded: ${elapsed}s"
+  pass "a new, remote, or unanswered lane keeps its place"
+}
+
+# A probe that fails is not a death: only proven absence (the tmux server
+# answers and the target is missing from its answer, or the Orca trusted list
+# names the terminal absent) frees a lane. A tmux that cannot answer, or a
+# herdr session that never answers, keeps the lane's place.
+test_probe_failure_is_unknown_never_gone() {
+  local home fakebin out rc
+  home=$(make_home prodefail 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-prodefail" 0.50 60 8 20971520)
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/tmux"
+  chmod +x "$fakebin/tmux"
+  printf '1\n' > "$home/config/lane-capacity"
+  write_lane "$home" ship-unreachable 10800 10800 'window=%2'
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a lane whose tmux server cannot answer must keep its place: $out"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" ' not_live=0' "a failed tmux probe must never read as gone"
+  rm "$home/state/ship-unreachable.meta" "$home/state/ship-unreachable.status"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/herdr"
+  chmod +x "$fakebin/herdr"
+  write_lane "$home" ship-herdr-down 10800 10800 'backend=herdr' 'window=sess:pane1'
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a herdr lane whose server never answers must keep its place: $out"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" ' not_live=0' "a failed herdr probe must never read as gone"
+  pass "a failed endpoint probe is unknown, never gone"
+}
+# Definite absence frees a lane; unreadability and a wrong identity do not.
+# Oracles: the herdr adapter's recovery contract (a positively stopped session
+# server is absence of every pane in it) and tmux's own "no server running on
+# <socket>" answer, trusted only for the exact socket the record names.
+test_definite_absence_frees_but_identity_mismatch_keeps() {
+  local home fakebin out rc sockdir sock
+  home=$(make_home absence 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-absence" 0.50 60 8 20971520)
+  printf '1\n' > "$home/config/lane-capacity"
+
+  cat > "$fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+  *" status "*) printf '{"server":{"running":false}}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/herdr"
+  write_lane "$home" ship-herdr-stopped 10800 10800 'backend=herdr' 'window=sess:pane1'
+  out=$(run_capacity_jq "$home" "$fakebin"); rc=$?
+  assert_contains "$out" ' not_live=1' "a lane whose herdr session server is positively stopped must free its place: $out"
+  rm "$home/state/ship-herdr-stopped.meta" "$home/state/ship-herdr-stopped.status"
+
+  sockdir="$TMP_ROOT/tmux-absence"
+  mkdir -p "$sockdir/tmux-$(id -u)"
+  sock="$(cd "$sockdir/tmux-$(id -u)" && pwd -P)/default"
+  cat > "$fakebin/tmux" <<SH
+#!/usr/bin/env bash
+printf 'no server running on %s\n' "$sock" >&2
+exit 1
+SH
+  chmod +x "$fakebin/tmux"
+  write_lane "$home" ship-tmux-noserver 10800 10800 'window=fm:fm-ship-tmux-noserver' "tmux_socket=$sock"
+  out=$(TMUX='' TMUX_TMPDIR="$sockdir" run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 0 "$rc" "a tmux lane whose recorded socket has no server must free its place: $out"
+  out=$(TMUX='' TMUX_TMPDIR="$TMP_ROOT/elsewhere" run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a no-server answer from a different socket must keep the lane's place: $out"
+  rm "$home/state/ship-tmux-noserver.meta" "$home/state/ship-tmux-noserver.status"
+  write_lane "$home" ship-tmux-nosocket 10800 10800 'window=fm:fm-ship-tmux-nosocket'
+  out=$(TMUX='' TMUX_TMPDIR="$sockdir" run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a no-server answer for a record with no socket identity must keep its place: $out"
+  pass "definite absence frees a lane; an unreadable or mismatched endpoint keeps it"
+}
+
+test_tmux_list_panes_failure_is_unknown_never_gone() {
+  local home fakebin out rc
+  home=$(make_home panefail 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-panefail" 0.50 60 8 20971520)
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list-sessions) printf 'fm: 1 windows\n'; exit 0 ;;
+  list-panes) exit 42 ;;
+  *) exit 42 ;;
+esac
+SH
+  chmod +x "$fakebin/tmux"
+  printf '1\n' > "$home/config/lane-capacity"
+  write_lane "$home" ship-pane-err 10800 10800 'window=%2'
+  out=$(run_capacity_jq "$home" "$fakebin" --spawn-gate); rc=$?
+  expect_code 75 "$rc" "a tmux lane whose list-panes exits 42 must keep its place: $out"
+  out=$(run_capacity_jq "$home" "$fakebin")
+  assert_contains "$out" ' not_live=0' "a non-zero list-panes exit must never mark a lane gone: $out"
+  pass "a failing tmux list-panes after a healthy list-sessions keeps the lane's place"
+}
+
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit 0
+fi
+
 test_no_target_prints_counts_only
 test_no_target_never_prints_constrained_line
 test_target_yields_open_lanes_and_full
@@ -547,6 +894,17 @@ test_several_pressure_files
 test_beat_with_missing_fields
 test_cap_only_memory_rule_unchanged
 test_limits_and_admit
+test_pr_ready_lanes_free_their_place
+test_idle_and_gone_lanes_hold_no_place
+test_new_remote_or_unanswered_lanes_keep_their_place
+test_probe_failure_is_unknown_never_gone
+test_definite_absence_frees_but_identity_mismatch_keeps
+test_tmux_list_panes_failure_is_unknown_never_gone
+test_finished_lanes_release_their_place
+test_spawn_gate_uses_one_load_ceiling
+test_spawn_gate_follows_load_relief_levels
+test_spawn_gate_enforces_memory_terms
+test_priority_spawn_honors_memory_but_bypasses_load
 test_publish_document
 test_captain_and_quota
 test_watcher_publishes_only_when_opted_in

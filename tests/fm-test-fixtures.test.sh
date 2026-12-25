@@ -567,7 +567,7 @@ SH
   [ "$lines" -ge 10 ] || { kill "$rootpid" 2>/dev/null || true; fail "descent chain did not reach ten processes"; }
   depth8=$(sed -n '9p' "$pids")
   depth9=$(sed -n '10p' "$pids")
-  out=$(FM_HARNESS_LIBRARY=1 bash -c '. "$1"; process_descent_path "$2"' _ \
+  out=$(SCRIPT_DIR="$ROOT/bin" FM_HARNESS_LIB_ONLY=1 bash -c '. "$1"; process_descent_path "$2"' _ \
     "$ROOT/bin/fm-harness.sh" "$rootpid")
   alive=0
   while IFS= read -r leaf; do
@@ -604,7 +604,7 @@ SH
   eligible=$(sed -n '3p' "$short_pids")
   [ "$lines" -ge 5 ] && [ -n "$eligible" ] \
     || { kill "$short_root" 2>/dev/null || true; fail "eligible-leaf chain did not start"; }
-  short_out=$(FM_HARNESS_LIBRARY=1 bash -c '. "$1"; process_descent_path "$2" "$3"' _ \
+  short_out=$(SCRIPT_DIR="$ROOT/bin" FM_HARNESS_LIB_ONLY=1 bash -c '. "$1"; process_descent_path "$2" "$3"' _ \
     "$ROOT/bin/fm-harness.sh" "$short_root" "$eligible")
   alive=0
   while IFS= read -r leaf; do

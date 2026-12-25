@@ -75,12 +75,18 @@ case "$FM_TASKS_AXI_CHECK_REASON_MEMO" in
 esac
 
 fm_tasks_axi_version_parts() {
-  local output
+  local output line re='([0-9]+)\.([0-9]+)\.([0-9]+)'
   command -v tasks-axi >/dev/null 2>&1 || return 1
   output=$(tasks-axi --version 2>/dev/null) || return 1
-  printf '%s\n' "$output" |
-    sed -n 's/.*\([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2 \3/p' |
-    head -1
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line =~ $re ]]; then
+      printf '%s %s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+      return 0
+    fi
+  done <<EOF
+$output
+EOF
+  return 0
 }
 
 fm_tasks_axi_compatible() {
@@ -134,14 +140,20 @@ fm_tasks_axi_update_has_archive_body() {
   local output
   command -v tasks-axi >/dev/null 2>&1 || return 1
   output=$(tasks-axi update --help 2>&1) || return 1
-  printf '%s\n' "$output" | grep -F -- '--archive-body' >/dev/null
+  case "$output" in
+    *'--archive-body'*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 fm_tasks_axi_mv_has_multi_id() {
   local output
   command -v tasks-axi >/dev/null 2>&1 || return 1
   output=$(tasks-axi mv --help 2>&1) || return 1
-  printf '%s\n' "$output" | grep -F -- '[<id>...]' >/dev/null
+  case "$output" in
+    *'[<id>...]'*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # The reason the compatibility probe reached its verdict: "compatible", "version"
@@ -217,7 +229,7 @@ fm_tasks_axi_backend_resolve() {  # <tasks-axi-working-directory>
     printf 'tasks-axi backend configuration cannot be read at %s\n' "$config" >&2
     return 2
   fi
-  if backend=$(fm_tasks_axi_backend_from_toml "$config"); then
+  if [ -f "$config" ] && backend=$(fm_tasks_axi_backend_from_toml "$config"); then
     printf '%s\n' "$backend"
     return 0
   fi
@@ -228,7 +240,7 @@ fm_tasks_axi_backend_resolve() {  # <tasks-axi-working-directory>
       printf 'tasks-axi backend configuration cannot be read at %s\n' "$config" >&2
       return 2
     fi
-    if backend=$(fm_tasks_axi_backend_from_toml "$config"); then
+    if [ -f "$config" ] && backend=$(fm_tasks_axi_backend_from_toml "$config"); then
       printf '%s\n' "$backend"
       return 0
     fi
@@ -241,10 +253,13 @@ fm_tasks_axi_backend() {  # <tasks-axi-working-directory>
 }
 
 fm_backlog_backend_value() {
-  local config_dir=$1 backend_file value
+  local config_dir=$1 backend_file value='' line
   backend_file="$config_dir/backlog-backend"
   if [ -f "$backend_file" ]; then
-    value=$(tr -d '[:space:]' < "$backend_file" 2>/dev/null || true)
+    while IFS= read -r line || [ -n "$line" ]; do
+      value="${value}${line}"
+    done < "$backend_file" 2>/dev/null || value=''
+    value=${value//[[:space:]]/}
     [ -n "$value" ] || value=tasks-axi
     printf '%s\n' "$value"
     return 0

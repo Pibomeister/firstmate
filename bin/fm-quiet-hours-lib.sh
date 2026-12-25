@@ -20,10 +20,11 @@
 # format. The file is read from FM_CONFIG_OVERRIDE when set, else from
 # $FM_HOME/config, else from the code root's config/.
 #
-# Prints nothing on stdout when it refuses. It returns 2 when the epoch is not a
-# decimal whole number. It returns 3 when the configured zone is unknown: the
-# name is absolute or contains "..", or ${TZDIR:-/usr/share/zoneinfo}/<zone> is
-# not a zoneinfo (TZif) file. It returns 1 when date cannot convert the moment.
+# Prints nothing on stdout when it refuses. It returns 2 when given more than
+# one argument or when the epoch is not a decimal whole number. It returns 3
+# when the configured zone is unknown: the name is absolute or contains "..",
+# or ${TZDIR:-/usr/share/zoneinfo}/<zone> is not a zoneinfo (TZif) file. It
+# returns 1 when date cannot convert the moment.
 
 FM_QUIET_HOURS_LIB_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; CDPATH='' cd -- "${d:-/}" && pwd)"
 # shellcheck source=bin/fm-clock-lib.sh
@@ -76,6 +77,10 @@ _fm_qh_day() {
 # fm_quiet_hours_at [<epoch>]: see the header.
 fm_quiet_hours_at() {
   local now zone file parts dow hms days at
+  if [ "$#" -gt 1 ]; then
+    printf 'fm-quiet-hours: fm_quiet_hours_at takes at most one epoch (got %d arguments)\n' "$#" >&2
+    return 2
+  fi
   if [ "$#" -gt 0 ]; then now=$1; else now=$(fm_now); fi
   case "$now" in
     ''|*[!0-9]*) printf 'fm-quiet-hours: epoch is not a decimal whole number: %s\n' "$now" >&2; return 2 ;;

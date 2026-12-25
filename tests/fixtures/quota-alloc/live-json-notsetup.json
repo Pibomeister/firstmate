@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 5,
+  "generatedAt": "2030-01-01T00:00:00Z",
+  "providers": [
+    {
+      "provider": "agy",
+      "accountKeys": ["default"],
+      "state": { "status": "fresh", "stale": false },
+      "quotaSemantics": {
+        "status": "known",
+        "effectiveAvailability": [
+          {
+            "scope": "model:gemini",
+            "status": "known",
+            "effectivePercentRemaining": 95,
+            "boundedBy": ["five_hour"],
+            "limitingWindowIds": ["five_hour"],
+            "selection": { "spendPriority": 0.95 },
+            "runway": {
+              "status": "through_reset"
+            }
+          }
+        ]
+      },
+      "windows": [
+        {
+          "id": "five_hour",
+          "kind": "five_hour",
+          "percentRemaining": 95,
+          "resetsAt": "2030-01-01T12:00:00Z"
+        }
+      ]
+    },
+    {
+      "provider": "claude",
+      "accountKeys": ["default"],
+      "state": { "status": "fresh", "stale": false },
+      "quotaSemantics": {
+        "status": "known",
+        "effectiveAvailability": [
+          {
+            "scope": "all_models",
+            "status": "known",
+            "effectivePercentRemaining": 40,
+            "selection": { "spendPriority": 0.4 },
+            "runway": { "status": "through_reset" }
+          }
+        ]
+      },
+      "windows": []
+    },
+    {
+      "provider": "codex",
+      "accountKeys": ["default"],
+      "state": { "status": "fresh", "stale": false },
+      "quotaSemantics": {
+        "status": "known",
+        "effectiveAvailability": [
+          {
+            "scope": "all_models",
+            "status": "known",
+            "effectivePercentRemaining": 49,
+            "selection": { "spendPriority": 0.49 },
+            "runway": { "status": "through_reset" }
+          }
+        ]
+      },
+      "windows": []
+    },
+    {
+      "provider": "cursor",
+      "accountKeys": ["default"],
+      "notSetUp": true,
+      "state": { "status": "auth_required", "stale": false },
+      "quotaSemantics": { "status": "unknown", "effectiveAvailability": [] },
+      "windows": []
+    },
+    {
+      "provider": "kimi",
+      "accountKeys": ["default"],
+      "notSetUp": true,
+      "state": { "status": "auth_required", "stale": false },
+      "quotaSemantics": { "status": "unknown", "effectiveAvailability": [] },
+      "windows": []
+    },
+    {
+      "provider": "zai",
+      "accountKeys": ["default"],
+      "notSetUp": true,
+      "state": { "status": "unavailable", "stale": false },
+      "quotaSemantics": { "status": "unknown", "effectiveAvailability": [] },
+      "windows": []
+    }
+  ]
+}

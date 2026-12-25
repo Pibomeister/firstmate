@@ -179,7 +179,7 @@ test_signal_catchup_without_running_watcher() {
 }
 
 test_stale_enqueue_before_suppressor() {
-  local dir state fakebin out drain_out capture_file window key pane_hash
+  local dir state fakebin out drain_out capture_file window key pane_hash watcher
   dir=$(make_case stale)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -200,7 +200,11 @@ test_stale_enqueue_before_suppressor() {
   printf '%s' "$pane_hash" > "$state/.hash-$key"
   printf '1\n' > "$state/.count-$key"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
-  wait_for_exit "$!" 40 || fail "watcher did not exit for stale pane"
+  watcher=$!
+  # As in signal catch-up, time queue behavior after startup owns its lock.
+  # Keep the same runtime bound; interpreter/import contention is separate.
+  wait_for_watcher_lock "$watcher" "$state" || fail "watcher never started for stale pane"
+  wait_for_exit "$watcher" 40 || fail "watcher did not exit for stale pane"
   grep -Fx "stale: $window" "$out" >/dev/null || fail "watcher did not print stale wake"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" || fail "drain after stale wake failed"
   grep "$(printf '\tstale\t')" "$drain_out" | grep -F "$window" >/dev/null || fail "stale wake was not queued"
@@ -213,7 +217,7 @@ test_stale_enqueue_before_suppressor() {
 # the queue-safety invariant - enqueue the stale wake BEFORE advancing the .stale-*
 # suppressor - so a watcher killed between the two never swallows the surfaced finish.
 test_not_working_stale_enqueue_before_suppressor() {
-  local dir state fakebin out drain_out capture_file window key pane_hash
+  local dir state fakebin out drain_out capture_file window key pane_hash watcher
   dir=$(make_case stale-stopped)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -237,7 +241,9 @@ test_not_working_stale_enqueue_before_suppressor() {
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
-  wait_for_exit "$!" 40 || fail "watcher did not surface a not-provably-working stale"
+  watcher=$!
+  wait_for_watcher_lock "$watcher" "$state" || fail "watcher never started for a not-provably-working stale"
+  wait_for_exit "$watcher" 40 || fail "watcher did not surface a not-provably-working stale"
   grep -Fx "stale: $window" "$out" >/dev/null || fail "watcher did not print the immediate stale wake"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" || fail "drain after the immediate stale wake failed"
   grep "$(printf '\tstale\t')" "$drain_out" | grep -F "$window" >/dev/null || fail "immediate stale wake was not queued"
@@ -247,7 +253,7 @@ test_not_working_stale_enqueue_before_suppressor() {
 }
 
 test_check_output_is_queued() {
-  local dir state fakebin out drain_out check_file
+  local dir state fakebin out drain_out check_file watcher
   dir=$(make_case check)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -262,7 +268,9 @@ SH
   FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-register.sh" task >/dev/null \
     || fail "could not register queue custom check"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=0 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
-  wait_for_exit "$!" 40 || fail "watcher did not exit for check output"
+  watcher=$!
+  wait_for_watcher_lock "$watcher" "$state" || fail "watcher never started for check output"
+  wait_for_exit "$watcher" 40 || fail "watcher did not exit for check output"
   grep -F "check: $check_file: merged: https://example.test/pr/1" "$out" >/dev/null || fail "watcher did not print check wake"
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" || fail "drain after check wake failed"
   grep "$(printf '\tcheck\t')" "$drain_out" | grep -F "$check_file" | grep -F 'merged: https://example.test/pr/1' >/dev/null || fail "check wake was not queued"
@@ -271,7 +279,7 @@ SH
 }
 
 test_multiline_check_output_wakes_as_one_line() {
-  local dir state fakebin out drain_out check_file
+  local dir state fakebin out drain_out check_file watcher
   dir=$(make_case check-multiline)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -286,7 +294,9 @@ SH
   FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-check-register.sh" task >/dev/null \
     || fail "could not register multi-line custom check"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=0 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
-  wait_for_exit "$!" 40 || fail "watcher did not exit for multi-line check output"
+  watcher=$!
+  wait_for_watcher_lock "$watcher" "$state" || fail "watcher never started for multi-line check output"
+  wait_for_exit "$watcher" 40 || fail "watcher did not exit for multi-line check output"
   # Wake consumers keep only lines carrying a wake prefix, so every check line
   # must ride the one prefixed line, matching the queued row's payload.
   [ "$(grep -c '' "$out")" -eq 1 ] || fail "multi-line check wake spanned more than one output line"
@@ -363,6 +373,76 @@ test_drain_presents_every_distinct_check_payload() {
   pass "drain presents every distinct payload from one check and collapses identical repeats"
 }
 
+test_drain_preserves_p0_alarm_before_later_stale() {
+  local dir state out reason win=test:fm-p0
+  dir=$(make_case p0-alarm-dedupe); state="$dir/state"; out="$dir/drain.out"
+  fm_write_meta "$state/p0.meta" "window=$win" "priority=0" "kind=ship"
+  printf 'blocked [at=1000]: need deployment key\n' > "$state/p0.status"
+  reason=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"; FM_WATCH_NOW=1600 p0_blocker_alarm "$2" p0; printf "%s\n" "$P0_BLOCKER_ALARMS"
+  ' _ "$ROOT/bin/fm-watch.sh" "$win") || fail "watcher alarm mint failed"
+  [ -n "$reason" ] || fail "watcher did not mint a P0 alarm"
+  append_wake "$state" stale "$win" "stale: $win (idle 240s, possible wedge, escalation 1)" || fail "later stale append failed"
+  append_wake "$state" stale "$win" "stale: $win (idle 480s, possible wedge, escalation 2)" || fail "latest stale append failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "P0 drain failed"
+  [ "$(grep -cF "$reason" "$out")" = 1 ] || fail "drain hid or repeated the once-only P0 alarm"
+  grep -F 'idle 480s, possible wedge, escalation 2' "$out" >/dev/null || fail "drain hid the latest ordinary stale"
+  grep -F 'idle 240s, possible wedge, escalation 1' "$out" >/dev/null && fail "ordinary stale rows stopped deduplicating"
+  pass "drain preserves P0 alarm text independently of later same-window stale rows"
+}
+
+test_drain_preserves_identical_p0_reopenings() {
+  local dir state out declaration key shape win=test:fm-p0
+  for shape in keyed keyless missing malformed future; do
+    dir=$(make_case "p0-reopen-$shape"); state="$dir/state"; out="$dir/drain.out"
+    key=k
+    case "$shape" in
+      keyed) declaration='blocked [key=k] [at=1000]: need key' ;;
+      keyless) declaration='blocked [at=1000]: need key'; key=default ;;
+      missing) declaration='blocked [key=k]: need key' ;;
+      malformed) declaration='blocked [key=k] [at=bad]: need key' ;;
+      future) declaration='blocked [key=k] [at=2000]: need key' ;;
+    esac
+    fm_write_meta "$state/p0.meta" "window=$win" "priority=0" "kind=ship"
+    PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" bash -c '
+      . "$1"
+      printf "%s\n" "$3" > "$STATE/p0.status"
+      FM_WATCH_NOW=1600 p0_blocker_alarm "$2" p0
+      FM_WATCH_NOW=1600 p0_blocker_alarm "$2" p0
+      printf "resolved [key=%s]: answered\n%s\n" "$4" "$3" >> "$STATE/p0.status"
+      FM_WATCH_NOW=1600 p0_blocker_alarm "$2" p0
+      FM_WATCH_NOW=1600 p0_blocker_alarm "$2" p0
+    ' _ "$WATCH" "$win" "$declaration" "$key" || fail "$shape blocker mint failed"
+    [ "$(awk -F '\t' '$3 == "stale" { n++ } END { print n+0 }' "$state/.wake-queue")" = 2 ] \
+      || fail "$shape openings did not queue exactly one alarm each"
+    [ "$(cut -f5- "$state/.wake-queue" | sort -u | wc -l | tr -d ' ')" = 1 ] \
+      || fail "$shape fixture did not produce identical alarm payloads"
+    FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" || fail "$shape drain failed"
+    [ "$(awk -F '\t' '$3 == "stale" && index($5, " (P0 blocker ") { n++ } END { print n+0 }' "$out")" = 2 ] \
+      || fail "$shape drain hid a separate blocker opening"
+    ack_drain_err "$state" "$dir/drain.err" || fail "$shape acknowledgement failed"
+    [ ! -s "$state/.wake-queue" ] || fail "$shape alarms remained after acknowledgement"
+  done
+  pass "drain presents identical P0 reopenings separately and acknowledges both"
+}
+
+# Stamp <state>/.last-heartbeat at the watcher's own clock so a stall leg's
+# watcher never finds a heartbeat due. The stall fixtures fake only
+# `date +%s`. The watcher's builtin clock (fm_epoch_seconds_to) reads that fake
+# date on a bash without printf %(%s)T, such as macOS /bin/bash 3.2, and the
+# real clock elsewhere. A secondmate meta counts as open work, which caps the
+# heartbeat at 885 seconds, and a heartbeat mtime ahead of the watcher's clock
+# reads as due, so on such a bash the real-time stamp the watcher writes at
+# startup queued a heartbeat on every poll. Call it with the leg's PATH and
+# FM_FAKE_NOW_FILE, so the clock read is the one the watcher will make.
+seed_stall_watch_heartbeat() {  # <state-dir>
+  local now
+  now=$(bash -c '. "$1" >/dev/null 2>&1 || exit 1; fm_epoch_seconds_to t; printf "%s" "$t"' \
+    _ "$ROOT/bin/fm-wake-lib.sh") || fail "could not read the watcher clock for the heartbeat seed"
+  case "$now" in ''|*[!0-9]*) fail "the watcher clock for the heartbeat seed is not an epoch: $now" ;; esac
+  fm_touch_epoch "$now" "$1/.last-heartbeat"
+}
+
 # Run one watcher leg of the foreign-stall case at fake time <now>. Each leg
 # waits on what the watcher observably did, never on a wall-clock budget: a
 # loaded machine can take seconds to reach the first poll, and a leg cut off
@@ -376,6 +456,7 @@ foreign_stall_watch_leg() {  # <dir> <leg> <now> [observation]
   marker="$dir/state/.secondmate-wake-progress-mate"
   stall="$dir/state/.secondmate-wake-stall-mate"
   printf '%s\n' "$now" > "$dir/now"
+  PATH="$dir/fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" seed_stall_watch_heartbeat "$dir/state"
   PATH="$dir/fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$dir/state" FM_FAKE_TMUX_WINDOW='firstmate:fm-mate' \
     FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_LIVENESS_SECS=99999999 \
@@ -487,7 +568,7 @@ SH
 # that leg's assertion depends on. The poll ceiling only bounds a hang.
 #
 #   progress <task> <body>     progress marker body is exactly <body>
-#   tick                        one stall cycle finished
+#   tick                        watcher completed a poll (watcher-cycle advanced)
 #   cleared                     paused queue observation cleared its progress marker
 #   defer <task> <row-key> [hold]
 #                              a cycle at least the stall threshold, or [hold]
@@ -542,9 +623,10 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
   shift 3
   local out="$dir/watch-$leg.out" err="$dir/watch-$leg.err"
   local beat="$dir/state/.last-watcher-beat" sent="$dir/sent"
+  local cycle="$dir/state/.watcher-cycle" cycle_start='' cycle_now=''
   local pid i=0 limit=600 met=0
   local marker='' want='' progress='' progress_start='' row_key='' bound=0
-  local body key observed_at=0 first=0 mark=0 mtime
+  local body key observed_at=0 mark=0 mtime
   case "$mode" in
     alert|reject|tick)
       ;;
@@ -580,11 +662,14 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
       ;;
   esac
   [ -z "$progress" ] || progress_start=$(cat "$progress" 2>/dev/null || true)
+  cycle_start=$(cat "$cycle" 2>/dev/null || true)
   rm -f "$beat"
   # These legs pin wake-loop stall behavior only. A large cadence alone does
   # not suppress the first endpoint tick when its marker is absent; seed it so
   # every watcher launch and restart leaves the fixture endpoints untouched.
+  # The heartbeat stamp is seeded at the watcher's clock for the same reason.
   touch "$dir/state/.secondmate-liveness-tick"
+  seed_stall_watch_heartbeat "$dir/state"
   FM_SECONDMATE_LIVENESS_SECS=99999999 "$WATCH" >"$out" 2>"$err" &
   pid=$!
   case "$mode" in
@@ -617,17 +702,8 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
     met=0
     case "$mode" in
       tick)
-        if [ -e "$beat" ]; then
-          mtime=$(stall_watch_beat_epoch "$beat")
-          if [ "$first" -eq 0 ]; then
-            first=$mtime
-          elif [ "$mtime" -gt "$first" ]; then
-            met=1
-          fi
-        fi
-        if [ "$met" -eq 0 ] && ! is_live_non_zombie "$pid" && stall_watch_has_wake "$out"; then
-          met=1
-        fi
+        cycle_now=$(cat "$cycle" 2>/dev/null || true)
+        [ -n "$cycle_now" ] && [ "$cycle_now" != "$cycle_start" ] && met=1
         ;;
       cleared)
         [ ! -e "$marker" ] && met=1
@@ -671,7 +747,8 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
       wait_for_exit "$pid" 50 || true
       case "$mode" in
         tick)
-          stall_watch_has_wake "$out" && met=1
+          cycle_now=$(cat "$cycle" 2>/dev/null || true)
+          [ -n "$cycle_now" ] && [ "$cycle_now" != "$cycle_start" ] && met=1
           ;;
         cleared)
           [ ! -e "$marker" ] && met=1
@@ -693,7 +770,6 @@ secondmate_stall_watch_leg() { # <dir> <leg> <mode> [arg...]
       rm -f "$beat"
       FM_SECONDMATE_LIVENESS_SECS=99999999 "$WATCH" >>"$out" 2>>"$err" &
       pid=$!
-      first=0
       mark=0
     fi
     sleep 0.1
@@ -1097,6 +1173,7 @@ SH
 
   printf '1002\n' > "$dir/now"
   touch "$state/.secondmate-liveness-tick"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" seed_stall_watch_heartbeat "$state"
   PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
     FM_FAKE_TMUX_CAPTURE="$fifo" FM_FAKE_CAPTURE_COUNT="$dir/captures" \
@@ -2871,6 +2948,107 @@ test_subshell_lock_ownership_without_bashpid() {
   pass "without BASHPID a subshell cannot release or reclaim its parent lock and owns its own hold"
 }
 
+# Five 0.2s naps must take about a second of wall clock on both wait paths: a
+# nap that returns early spins its caller, and one that never returns wedges it.
+test_nap_waits_its_whole_interval() {
+  local dir mode force want pid rc elapsed
+  dir=$(make_case nap-interval)
+  for mode in native forced-sleep; do
+    force=
+    [ "$mode" = native ] || force=1
+    want='sleep'
+    if [ "$mode" = native ] && path_bash_naps_builtin; then
+      want='builtin'
+    fi
+    FM_STATE_OVERRIDE="$dir/state" FM_TEST_SEAM=1 FM_TEST_NAP_SLEEP="$force" FM_TEST_NAP_LOG="$dir/naps.$mode" \
+      bash -c '
+        . "$1"
+        now_ms() { perl -MTime::HiRes=time -e "printf qq(%d\n), time * 1000"; }
+        start=$(now_ms)
+        for _ in 1 2 3 4 5; do fm_nap 0.2 || exit 9; done
+        printf "%s\n" "$(( $(now_ms) - start ))" > "$2"
+      ' _ "$ROOT/bin/fm-wake-lib.sh" "$dir/elapsed.$mode" &
+    pid=$!
+    rc=0
+    wait_for_exit "$pid" 150 || rc=$?
+    [ "$rc" -eq 0 ] || fail "nap ($mode): five 0.2s naps did not all return 0 (rc=$rc)"
+    elapsed=$(cat "$dir/elapsed.$mode")
+    [ "$elapsed" -ge 900 ] || fail "nap ($mode): five 0.2s naps took only ${elapsed}ms"
+    [ "$elapsed" -lt 8000 ] || fail "nap ($mode): five 0.2s naps took ${elapsed}ms"
+    [ "$(cut -d' ' -f2,3 "$dir/naps.$mode" | sort | uniq -c | tr -s ' ')" = " 5 0.2 $want" ] \
+      || fail "nap ($mode): expected five '0.2 $want' naps, got: $(cat "$dir/naps.$mode")"
+  done
+  pass "a nap waits its whole interval and returns, on the builtin path and on child sleep"
+}
+
+# A trapped TERM must end a builtin nap at once, not after its interval.
+test_trapped_term_ends_a_builtin_nap_promptly() {
+  local dir pid rc i
+  if ! path_bash_naps_builtin; then
+    pass "a trapped TERM ends a builtin nap promptly (this bash naps with child sleeps)"
+    return 0
+  fi
+  dir=$(make_case nap-term)
+  FM_STATE_OVERRIDE="$dir/state" FM_TEST_SEAM=1 FM_TEST_NAP_SLEEP='' FM_TEST_NAP_LOG="$dir/naps" \
+    bash -c '. "$1"; trap "exit 7" TERM; fm_nap 60; exit 8' _ "$ROOT/bin/fm-wake-lib.sh" &
+  pid=$!
+  i=0
+  while [ ! -s "$dir/naps" ] && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$(cut -d' ' -f2,3 "$dir/naps")" = '60 builtin' ] || fail "nap TERM: the shell never entered its builtin nap"
+  sleep 0.3
+  kill -TERM "$pid"
+  rc=0
+  wait_for_exit "$pid" 100 || rc=$?
+  expect_code 7 "$rc" "a TERM trap that exits must end a 60s nap at once"
+  pass "a trapped TERM ends a builtin nap promptly"
+}
+
+# Cleanup that a TERM starts inside a nap, and that outlasts the nap's interval,
+# must run to its end with the exit status the signal chose, whether it runs in
+# the signal trap or in the EXIT trap, with the script's own word splitting and
+# stderr.
+test_trap_work_outlives_the_nap_it_interrupted() {
+  local dir kind pid rc i
+  dir=$(make_case nap-trap-work)
+  for kind in signal exit; do
+    FM_STATE_OVERRIDE="$dir/state" FM_TEST_SEAM=1 FM_TEST_NAP_SLEEP='' FM_TEST_NAP_LOG="$dir/naps.$kind" \
+      bash -c '
+        . "$1"
+        work() {
+          local n last=
+          fm_nap_end
+          for n in 1 2 3 4 5 6; do last=$(sleep 0.1; echo "$n"); done
+          set -- "$2" $(echo a b c)
+          echo "finished $last, split $(( $# - 1 ))" > "$1"
+          echo "trap stderr" >&2
+        }
+        out=$2
+        case "$3" in
+          signal) trap "work x \"\$out\"; exit 7" TERM ;;
+          exit) trap "work x \"\$out\"" EXIT; trap "exit 7" TERM ;;
+        esac
+        while :; do fm_nap 0.2; done
+      ' _ "$ROOT/bin/fm-wake-lib.sh" "$dir/work.$kind" "$kind" 2> "$dir/err.$kind" &
+    pid=$!
+    i=0
+    while [ ! -s "$dir/naps.$kind" ] && [ "$i" -lt 100 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    kill -TERM "$pid"
+    rc=0
+    wait_for_exit "$pid" 100 || rc=$?
+    expect_code 7 "$rc" "trap work after a nap ($kind) must keep the trap's exit status"
+    [ "$(cat "$dir/work.$kind" 2>/dev/null)" = 'finished 6, split 3' ] \
+      || fail "trap work after a nap ($kind) did not finish as written: $(cat "$dir/work.$kind" 2>/dev/null)"
+    [ "$(cat "$dir/err.$kind")" = 'trap stderr' ] || fail "trap work after a nap ($kind) lost its stderr: $(cat "$dir/err.$kind")"
+  done
+  pass "trap work that outlasts the nap it interrupted runs to its end"
+}
+
 # A bounded waiter acquires in a helper process, but the caller must own the
 # lock once contention clears so it can safely hold and release the critical
 # section itself.
@@ -3779,10 +3957,18 @@ SH
   pass "watch liveness: an unreachable remote secondmate is probed, preserved, and never failed over"
 }
 
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit
+fi
+
 test_branch_grant_requires_lock_acquisition
 test_self_held_lock_reclaims_instead_of_deadlocking
 test_lock_wait_returns_when_its_directory_is_removed
 test_subshell_lock_ownership_without_bashpid
+test_nap_waits_its_whole_interval
+test_trapped_term_ends_a_builtin_nap_promptly
+test_trap_work_outlives_the_nap_it_interrupted
 test_bounded_lock_handoff_after_contention
 test_live_presentation_holder_is_deadlined_without_weakening_ack
 test_malformed_presentation_lock_reports_acquire_failure
@@ -3813,6 +3999,8 @@ test_multiline_check_output_wakes_as_one_line
 test_atomic_double_drain
 test_drain_dedupes_obvious_duplicates
 test_drain_presents_every_distinct_check_payload
+test_drain_preserves_p0_alarm_before_later_stale
+test_drain_preserves_identical_p0_reopenings
 test_drain_asserts_watcher_liveness
 test_structural_signal_enrichment_preserves_raw_rows
 test_enrichment_preserves_all_unread_lines_and_status_file_failures

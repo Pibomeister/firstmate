@@ -33,6 +33,8 @@
 # with status 0: an Orca handle, a tmux pane, a Herdr session:pane, or
 # another confident supervisor backend. An illegal token fails publication.
 # The legacy tmux fallback is not a terminal and is never recorded.
+# A tmux terminal also records tmux_socket=, its server's socket from $TMUX
+# (bin/fm-supervisor-target-lib.sh), and a copied endpoint keeps it.
 # When that discovery does not return 0, a new publication records
 # backend=unknown and terminal=unknown. unknown is not an address.
 # Explicit launch metadata that is not a concrete endpoint writes no
@@ -98,7 +100,7 @@ if [ "${1:-}" = "status" ]; then
   exit 0
 fi
 
-me=$(fm_session_lock_anchor_pid) || {
+me=$(fm_handoff_anchor_pid) || {
   if fm_win_boundary_applies; then
     # Here the parent link does not reach the harness at all, so "not in the
     # ancestry" would describe the wrong problem and send the reader hunting a
@@ -234,10 +236,17 @@ publish_lock_endpoint() {
       case "$endpoint_target" in ''|*[!A-Za-z0-9_.:%-]*) return 1 ;; esac
       endpoint_backend=$(discover_supervisor_backend 2>/dev/null) || rc=$?
     fi
+    # A tmux pane id is an address only on its own server: inside tmux a pane
+    # whose server socket cannot be recorded is not a confident endpoint.
+    value=''
+    if [ "$rc" -eq 0 ] && [ "$endpoint_backend" = tmux ] && [ -n "${TMUX:-}" ]; then
+      value=$(discover_supervisor_tmux_socket 2>/dev/null) || rc=1
+    fi
     if [ "$rc" -eq 0 ]; then
       case "$endpoint_backend" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
       printf 'backend=%s\nterminal=%s\nworktree=%s\n' \
         "$endpoint_backend" "$endpoint_target" "${FM_HOME%/}"
+      [ -z "$value" ] || printf 'tmux_socket=%s\n' "$value"
       return 0
     fi
   fi
@@ -261,7 +270,7 @@ publish_lock_endpoint() {
     fi
   fi
   if [ -n "$source" ] && [ -f "$source" ] && [ ! -L "$source" ]; then
-    for field in backend terminal worktree spawn_gen; do
+    for field in backend terminal worktree spawn_gen tmux_socket; do
       value=$(sed -n "s/^$field=//p" "$source")
       case "$value" in *$'\n'*|*$'\r'*) return 1 ;; esac
       [ -z "$value" ] || printf '%s=%s\n' "$field" "$value"
@@ -275,10 +284,11 @@ publish_lock_endpoint() {
 }
 
 publish_lock_session() {
-  local anchor=${1:-$me} trusted recorded tmp start daemon daemon_start
+  local anchor=${1:-$me} trusted recorded tmp start daemon daemon_start expected_terminal
   trusted=$(fm_session_lock_trusted_session_id) || trusted=
   recorded=$(fm_session_lock_recorded_session_id "$STATE") || recorded=
-  if [ "$anchor" = "$(cat "$LOCK" 2>/dev/null)" ] && [ "$trusted" = "$recorded" ] \
+  if [ -z "${FM_HANDOFF_NONCE:-}" ] \
+    && [ "$anchor" = "$(cat "$LOCK" 2>/dev/null)" ] && [ "$trusted" = "$recorded" ] \
     && [ -n "$(sed -n 's/^anchor_start=//p' "$LOCK_SESSION" 2>/dev/null)" ] \
     && fm_session_lock_anchor_instance_matches "$STATE"; then
     return 0
@@ -296,7 +306,16 @@ publish_lock_session() {
       printf '%s\nanchor_pid=%s\nanchor_start=%s\n' "$trusted" "$anchor" "$start"
       [ -z "$daemon" ] || printf 'codex_daemon_pid=%s\ncodex_daemon_start=%s\n' "$daemon" "$daemon_start"
       publish_lock_endpoint "$trusted" "$recorded"
-    } > "$tmp" && mv -f "$tmp" "$LOCK_SESSION"
+    } > "$tmp" &&
+      if [ -n "${FM_HANDOFF_NONCE:-}" ]; then
+        case "$(sed -n 's/^backend=//p' "$tmp")" in
+          orca|tmux|herdr|rex|hc|t3code)
+            expected_terminal=$(jq -er '.terminal_handle | select(type == "string" and . != "unknown")' \
+              "$FM_HOME/data/handoff-ack-$FM_HANDOFF_NONCE.json") \
+              && [ "$(sed -n 's/^terminal=//p' "$tmp")" = "$expected_terminal" ] ;;
+          *) false ;;
+        esac
+      fi && mv -f "$tmp" "$LOCK_SESSION"
   } 2>/dev/null; then
     rm -f "$tmp" 2>/dev/null
     return 1

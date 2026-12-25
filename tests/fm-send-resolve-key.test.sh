@@ -39,7 +39,7 @@ set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=/dev/null
-. "$ROOT/bin/fm-marker-lib.sh"
+. "$ROOT/bin/fm-operational-input.sh"
 
 SEND="$ROOT/bin/fm-send.sh"
 DRAIN="$ROOT/bin/fm-wake-drain.sh"
@@ -1156,6 +1156,22 @@ test_refusal_keyed_resend_keeps_the_accepted_keys() {
   pass "fm-send --resolve-key: a refused key's keyed resend keeps every accepted key in order"
 }
 
+test_unread_steer_refuses_operator_resolution() {
+  local home fb
+  home=$(setup_home unread-steer)
+  fb=$(make_stubs "$home")
+  fm_write_meta "$home/state/t1.meta" "window=sess:fm-t1" "kind=ship"
+  printf 'blocked [key=unread-steer-001]: unread steer 001.msg: review release\n' > "$home/state/t1.status"
+  if env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" FM_SEND_LOG="$home/send.log" \
+    "$SEND" t1 --resolve-key unread-steer-001 "answer" > /dev/null 2>"$home/error"; then
+    fail "manual close accepted for unread steer"
+  fi
+  assert_contains "$(cat "$home/error")" "--resolve-key 'unread-steer-001' cannot take effect" "must refuse during reserved-key preflight"
+  [ ! -s "$home/send.log" ] && [ ! -d "$home/state/t1.inbox" ] || fail "refused send reached delivery"
+  pass "fm-send refuses to close an unread steer before delivery"
+}
+
+test_unread_steer_refuses_operator_resolution
 test_answer_send_closes_open_decision
 test_answer_close_is_self_announced
 test_separate_resolve_key_answers_do_not_rewake

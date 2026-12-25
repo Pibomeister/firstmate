@@ -82,33 +82,11 @@
 # own view still proves a landed merge, and every outcome it cannot prove
 # refuses, reporting the failed gh read and naming both failed reads when the
 # gh-axi view could not prove the outcome either.
-# A source-branch update is only a substep of an already-authorized merge
-# request: fm-pr-merge resolves the merge authority, passes the captain-hold
-# check and full live preflight, then re-resolves authority under the merge
-# locks before it updates. This helper has no standalone branch-update path;
-# any refused pre-update guard stops before the update.
-# Updating a green BEHIND GitHub PR requires explicit --update-branch consent on the
-# authorized merge request; without it, refusal leaves the source branch alone.
-# Consent includes retaining the update if checks on the new head later fail.
-# With that opt-in, any merge method may update the branch.
-# A supplied --expected-head remains pinned through the update: the source
-# branch may advance under explicit consent, but merging that new head needs
-# a new authorized request naming it as the expected head.
-# The REST update is bound to the verified old head with expected_head_sha;
-# a concurrent push refuses the update without changing that replacement head,
-# and this request never retries against the newly observed head.
-# An accepted update uses GitHub's merge-commit default. Under the merge and
-# away locks, a shared polling budget (15 seconds by default) covers waiting for
-# the new head to appear, recording it, and waiting for its checks and a transient
-# UNKNOWN mergeable state to settle. Every poll repeats the full preflight,
-# even before the updated head appears. A draft, closed PR, conflict, unreadable
-# required-check source or producer, or any other non-transient refusal stops
-# the wait immediately, even while checks are pending or missing. Any unwaived
-# failed check also refuses immediately. These refusals release both locks and
-# report the actual reason without advice to retry once checks pass. Only an
-# unseen updated head, unsettled checks, or UNKNOWN mergeability are awaited.
-# If that budget expires, the helper stops without merging and says to run
-# the merge again once checks pass.
+# A green BEHIND GitHub PR is never updated here, with or without
+# --update-branch: every merge needs an exact-head non-author review file, and
+# a head GitHub creates by updating the branch has none. The refusal comes
+# before any forge write and says to update the branch, save a review file for
+# the new head, then merge.
 # If the pull request remains open and the base branch has an effective
 # merge_queue rule, an attended refusal names the queue's configured merge
 # method and exact --attended-override -- --auto --<method> retry flags. While
@@ -219,6 +197,42 @@
 # explicit captain instruction and never skips the live green check, the
 # away-record read, or a captain hold.
 #
+# When this home's config/merge-review covers the pull request's repository,
+# the merge also needs --expected-head and an approved two-model merge review
+# at that exact head. bin/fm-merge-review.sh check owns that rule and has no
+# waiver flag here. The check runs before any forge read or write, so a
+# missing, blocked, or other-head review refuses with nothing recorded, and a
+# config that cannot be read refuses rather than merging unreviewed. A home
+# without that file, or a repository it does not list, keeps the behavior above.
+#
+# Every merge also needs an exact-head non-author review of the head it lands,
+# saved before the merge, proven only by its review file; an approved
+# two-model review does not stand in for it. bin/fm-review-file-lib.sh owns
+# that rule, the file's path and format, and how the author is read from the
+# task record. A supplied
+# --expected-head is checked before any forge read or write, and every merge
+# is checked again at the live head the forge merge is bound to. There is no
+# waiver flag.
+# A caller using bin/fm-merge-gate.sh sets FM_PR_MERGE_AUTOMERGE_SWITCH to this
+# home's data/bug-bot/handoff/automerge and FM_PR_MERGE_AUTOMERGE_EXPECTED to
+# the green or green,yellow value it verified. It also passes the SHA-256 of
+# its private config and decision record, the verification receipt path and
+# SHA-256 (FM_PR_MERGE_AUTOMERGE_VERIFY_FILE,
+# FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256), the expected base branch and SHA,
+# the bound no-mistakes run and task branch, and when merge-gate.json enables
+# verification_proof, the proof attestation path/hash, AgentKit run ID, and
+# pinned gate SHA-256 (FM_PR_MERGE_AUTOMERGE_PROOF_FILE,
+# FM_PR_MERGE_AUTOMERGE_PROOF_SHA256, FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID,
+# FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256), plus an optional private attempt
+# marker file (FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE). For that caller only,
+# GH_HOST is pinned to github.com (non-GitHub URLs refuse) and
+# bin/fm-merge-gate-preconditions.sh rechecks the bound evidence (including
+# verification_proof) immediately before forge submission. Writing the private
+# attempt marker file (alongside the stderr attempt line) distinguishes a
+# pre-submission refusal from an uncertain forge outcome without trusting forge
+# stderr. After a confirmed merge it checks the landed head; remote APIs still
+# race.
+#
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
@@ -241,6 +255,8 @@ case "${1:-}" in
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-merge-gate-preconditions.sh
+. "$SCRIPT_DIR/fm-merge-gate-preconditions.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -255,6 +271,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-review-file-lib.sh
+. "$SCRIPT_DIR/fm-review-file-lib.sh"
 
 if [ "$#" -lt 2 ]; then
   echo "error: invalid PR merge request" >&2
@@ -278,8 +296,16 @@ PR_NUMBER=$FM_PR_NUMBER
 # host the parsed identity names, including the gh merge command that carries
 # only owner and repository. A gitlab, gerrit, or forgejo run keeps its own
 # per-call host handling.
+if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" ]; then
+  [ "$PROVIDER" = github ] && [ "$PR_HOST" = github.com ] \
+    || { echo 'error: bug-bot automerge requires github.com' >&2; exit 1; }
+fi
 if [ "$PROVIDER" = github ]; then
   fm_pr_github_host_export "$PR_HOST"
+  if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" ]; then
+    GH_HOST=github.com
+    export GH_HOST
+  fi
 fi
 # glab resolves the instance from the project URL passed to -R, so the host is
 # rebuilt from the parsed identity rather than read from any ambient default.
@@ -416,6 +442,33 @@ if [ "${#ALLOW_MISSING[@]}" -gt 0 ]; then
       ;;
   esac
 fi
+
+# The two-model merge review, when this home requires one for this repository.
+# bin/fm-merge-review.sh owns the rule. Check the head locally first, then
+# bind the receipts to the live forge merge base during preflight.
+# No flag skips either check.
+merge_review_rc=0
+MERGE_REVIEW_REQUIRED=false
+FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-merge-review.sh" covers "$URL" || merge_review_rc=$?
+case "$merge_review_rc" in
+  1) ;;
+  0)
+    MERGE_REVIEW_REQUIRED=true
+    if [ -z "$EXPECTED_HEAD" ]; then
+      echo "error: $URL needs a two-model merge review at an exact head because config/merge-review covers its repository; pass --expected-head <full-sha> naming the reviewed commit" >&2
+      exit 1
+    fi
+    merge_review_line=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-merge-review.sh" check "$URL" --head "$EXPECTED_HEAD") || {
+      echo "error: $URL has no approved two-model merge review at $EXPECTED_HEAD (${merge_review_line:-no verdict line}); a background worker runs bin/fm-merge-review.sh run for that head" >&2
+      exit 1
+    }
+    echo "$merge_review_line" >&2
+    ;;
+  *)
+    echo "error: cannot tell whether $URL needs a merge review (bin/fm-merge-review.sh covers exited $merge_review_rc); correct config/merge-review before merging" >&2
+    exit 1
+    ;;
+esac
 
 caller_has_merge_method() {
   local arg
@@ -572,6 +625,22 @@ if ! fm_backlog_meta_spawn_gen_optional "$META" "$STATE"; then
   exit 1
 fi
 MERGE_EXPECTED_SPAWN_GEN=$FM_BACKLOG_META_SPAWN_GEN
+# The exact-head non-author review (bin/fm-review-file-lib.sh owns the rule),
+# checked at the head the forge merge is bound to, so a merge without
+# --expected-head is held to the same rule at its live head.
+verify_review_file() {  # <head>
+  if ! fm_review_file_check "$URL" "$1" "$META"; then
+    printf 'error: refusing to merge %s: %s\n' "$URL" "$FM_REVIEW_FILE_REFUSAL" >&2
+    return 1
+  fi
+  printf 'verified: exact-head non-author review: %s\n' "$FM_REVIEW_FILE_PROOF" >&2
+}
+
+# A pinned head is checked for its exact-head non-author review before any
+# forge read or write; every merge is checked again at its live head.
+if [ -n "$EXPECTED_HEAD" ]; then
+  verify_review_file "$EXPECTED_HEAD" || exit 1
+fi
 
 MERGE_CONTROL_LOCK=
 MERGE_META_LOCK=
@@ -659,6 +728,16 @@ note_expected_head() {
   else
     FM_PR_EXPECTED_HEAD_REFUSAL=
   fi
+}
+
+verify_merge_review_scope() {  # <live-merge-base> <live-head>
+  [ "$MERGE_REVIEW_REQUIRED" = true ] || return 0
+  fm_pr_head_valid "$1" || { echo "error: could not verify the live merge base for $URL" >&2; return 1; }
+  local verdict
+  verdict=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-merge-review.sh" check "$URL" --head "$2" --base "$1") || {
+    printf 'error: review merge base does not authorize the current diff for %s (%s)\n' "$URL" "$verdict" >&2
+    return 1
+  }
 }
 
 gitlab_verify_mergeable() {
@@ -770,6 +849,12 @@ FIELDS
     printf '%s' "$refusals" >&2
     return 1
   fi
+  if [ "$MERGE_REVIEW_REQUIRED" = true ]; then
+    [ "$(printf '%s' "$json" | jq -r '.diff_refs.head_sha // empty')" = "$live_head" ] \
+      || { echo "error: could not verify the live merge base at the current GitLab head" >&2; return 1; }
+    verify_merge_review_scope "$(printf '%s' "$json" | jq -r '.diff_refs.base_sha // empty')" "$live_head" || return 1
+  fi
+  verify_review_file "$live_head" || return 1
   if [ "$pipeline_waived" = true ]; then
     printf 'verified: %s is open and mergeable at head %s, with no head pipeline, waived by --allow-no-pipeline\n' \
       "$URL" "$live_head" >&2
@@ -911,6 +996,10 @@ FIELDS
     printf '%s' "$refusals" >&2
     return 1
   fi
+  if [ "$MERGE_REVIEW_REQUIRED" = true ]; then
+    verify_merge_review_scope "$(printf '%s' "$pr_json" | jq -r '.merge_base // empty')" "$live_head" || return 1
+  fi
+  verify_review_file "$live_head" || return 1
   printf 'verified: %s is open and mergeable, with a successful combined status at head %s\n' \
     "$URL" "$live_head" >&2
   FM_PR_MERGE_HEAD=$live_head
@@ -1148,17 +1237,12 @@ github_required_checks_missing() {
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
 # caller can retry a still-computing mergeability read instead of refusing.
 github_verify_mergeable() {
-  local json fields line red failed name covered missing unreported producers runs pending
+  local json fields line red name covered missing unreported producers runs
   local total=0 named=0 refusals='' mergeable_refusal=''
-  local state='' draft='' mergeable='' merge_state='' live_head='' base=''
+  local state='' draft='' mergeable='' merge_state='' live_head='' base='' base_head='' merge_base=''
   FM_PR_GITHUB_BEHIND=false
-  FM_PR_GITHUB_CHECKS_PENDING=false
-  FM_PR_GITHUB_CHECKS_FAILED=false
-  FM_PR_GITHUB_OTHER_REFUSAL=false
-  FM_PR_GITHUB_UNREPORTED=false
-  FM_PR_GITHUB_LIVE_HEAD=
 
-  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup 2>/dev/null) \
+  if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,baseRefOid,statusCheckRollup 2>/dev/null) \
     || [ -z "$json" ]; then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
@@ -1200,50 +1284,27 @@ FIELDS
     echo "error: could not read the GitHub pull request head commit before merging" >&2
     return 1
   fi
-  FM_PR_GITHUB_LIVE_HEAD=$live_head
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
   if ! red=$(github_checks_not_green "$json"); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
-  # Reuse current-run supersession when separating settled failures from waits.
-  if ! failed=$(github_checks_not_green "$json" true); then
-    echo "error: could not read the GitHub pull request checks before merging" >&2
-    return 1
-  fi
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    [ "${#ALLOW_RED[@]}" -eq 0 ] || [ "${ALLOW_RED[0]}" != "$name" ] || continue
-    FM_PR_GITHUB_CHECKS_FAILED=true
-  done <<EOF
-$failed
-EOF
-  pending=$(printf '%s' "$json" | jq -r '.statusCheckRollup[] |
-    if .__typename == "CheckRun" and .status != "COMPLETED" then .name // "(unnamed check)"
-    elif .__typename == "StatusContext" and (.state == "PENDING" or .state == "EXPECTED") then .context // "(unnamed check)"
-    else empty end' 2>/dev/null) || pending=''
-  [ -z "$pending" ] || FM_PR_GITHUB_CHECKS_PENDING=true
-
   case "$state" in
     [oO][pP][eE][nN]) ;;
     *)
-      FM_PR_GITHUB_OTHER_REFUSAL=true
       refusals="$refusals  - state is \"${state:-unreadable}\", not open
 "
       ;;
   esac
   if [ "$draft" != false ]; then
-    FM_PR_GITHUB_OTHER_REFUSAL=true
     refusals="$refusals  - the pull request is a draft
 "
   fi
   if [ "$mergeable" != MERGEABLE ]; then
     mergeable_refusal="  - mergeable is \"${mergeable:-unreadable}\", not MERGEABLE
 "
-    [ "$mergeable" = UNKNOWN ] || FM_PR_GITHUB_OTHER_REFUSAL=true
   fi
   if [ "$merge_state" = DIRTY ]; then
-    FM_PR_GITHUB_OTHER_REFUSAL=true
     refusals="$refusals  - mergeStateStatus is DIRTY (conflicts)
 "
   fi
@@ -1268,7 +1329,6 @@ EOF
 
   unreported=''
   if ! github_read_required_contexts "$base"; then
-    FM_PR_GITHUB_OTHER_REFUSAL=true
     while IFS= read -r line; do
       refusals="$refusals  - $line, so a required check that has not reported cannot be ruled out
 "
@@ -1285,13 +1345,11 @@ EOF
           | if (.name | type) == "string" and (.app.id | type) == "number" and .head_sha == $head
             then {name, app: {id: .app.id}} else error("invalid check producer") end ]' 2>/dev/null); then
       producers='[]'
-      FM_PR_GITHUB_OTHER_REFUSAL=true
       refusals="$refusals  - required check producers at head $live_head could not be read
 "
     fi
   fi
   if ! missing=$(github_required_checks_missing "$json" "$FM_PR_GITHUB_REQUIRED" "$producers"); then
-    FM_PR_GITHUB_OTHER_REFUSAL=true
     refusals="$refusals  - the GitHub pull request check rollup could not be read
 "
   else
@@ -1300,7 +1358,6 @@ EOF
       [ "${#ALLOW_MISSING[@]}" -gt 0 ] && [ "${ALLOW_MISSING[0]}" = "$name" ] && continue
       refusals="$refusals  - required check '$name' has not reported at head $live_head
 "
-      FM_PR_GITHUB_UNREPORTED=true
       unreported="${unreported:+$unreported, }$name"
     done <<EOF
 $missing
@@ -1309,7 +1366,6 @@ EOF
 
   note_expected_head "$live_head"
   if [ -n "$FM_PR_EXPECTED_HEAD_REFUSAL" ]; then
-    FM_PR_GITHUB_OTHER_REFUSAL=true
     refusals="$refusals$FM_PR_EXPECTED_HEAD_REFUSAL
 "
   fi
@@ -1330,71 +1386,16 @@ EOF
   fi
   printf 'verified: %s is open and mergeable, with every unwaived required check reported and every unwaived check green at head %s\n' \
     "$URL" "$live_head" >&2
+  if [ "$MERGE_REVIEW_REQUIRED" = true ]; then
+    base_head=$(printf '%s' "$json" | jq -r '.baseRefOid // empty')
+    fm_pr_head_valid "$base_head" || { echo "error: could not verify the GitHub base commit for review scope" >&2; return 1; }
+    merge_base=$(gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_head...$live_head" --jq '.merge_base_commit.sha // empty' 2>/dev/null) \
+      || { echo "error: could not verify the live GitHub merge base" >&2; return 1; }
+    verify_merge_review_scope "$merge_base" "$live_head" || return 1
+  fi
+  verify_review_file "$live_head" || return 1
   FM_PR_MERGE_HEAD=$live_head
   FM_PR_GITHUB_BASE=$base
-}
-
-github_update_behind_branch() {
-  local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status
-  local poll=${mergeable_retry_delay:-3} deadline
-  deadline=$((SECONDS + poll * 5))
-  attempt_error=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-update.XXXXXX") || return 1
-  if ! gh api --method PUT "repos/$PR_OWNER/$PR_REPO/pulls/$PR_NUMBER/update-branch" \
-    -f "expected_head_sha=$old_head"; then
-    rm -f "$attempt_error"
-    return 1
-  fi
-  while :; do
-    status=0
-    github_verify_mergeable 2> "$attempt_error" || status=$?
-    if [ -z "$FM_PR_GITHUB_LIVE_HEAD" ]; then
-      cat "$attempt_error" >&2
-      rm -f "$attempt_error"
-      return 1
-    fi
-    if [ -z "$new_head" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$old_head" ]; then
-      new_head=$FM_PR_GITHUB_LIVE_HEAD
-      if ! record_pr_metadata || ! grep -qxF "pr_head=$new_head" "$META"; then
-        echo "error: could not record the updated GitHub head $new_head" >&2
-        rm -f "$attempt_error"
-        return 1
-      fi
-    fi
-    if [ -n "$new_head" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$new_head" ]; then
-      echo "error: the GitHub pull request head moved again after its branch update" >&2
-      rm -f "$attempt_error"
-      return 1
-    fi
-    if [ "$status" -ne 0 ] && [ "$status" -ne 3 ] && { [ "$FM_PR_GITHUB_CHECKS_FAILED" = true ] \
-      || [ "$FM_PR_GITHUB_OTHER_REFUSAL" = true ] || {
-      [ "$FM_PR_GITHUB_CHECKS_PENDING" != true ] \
-      && [ "$FM_PR_GITHUB_UNREPORTED" != true ]; }; }; then
-      cat "$attempt_error" >&2
-      rm -f "$attempt_error"
-      return 1
-    fi
-    if [ "$status" -eq 0 ] && [ -n "$new_head" ]; then
-      if [ "$FM_PR_GITHUB_BEHIND" = false ]; then
-        cat "$attempt_error" >&2
-        rm -f "$attempt_error"
-        return 0
-      fi
-      echo "error: the GitHub pull request head or base moved again after its branch update" >&2
-      rm -f "$attempt_error"
-      return 1
-    fi
-    if [ "$SECONDS" -ge "$deadline" ]; then
-      cat "$attempt_error" >&2
-      if [ -z "$new_head" ]; then
-        echo "error: $URL was updated but its new head is not visible yet; run the merge again once its checks pass" >&2
-      else
-        echo "error: $URL was updated to $new_head but its checks are not ready; run the merge again once its checks pass" >&2
-      fi
-      rm -f "$attempt_error"
-      return 1
-    fi
-    sleep "$poll"
-  done
 }
 
 # Read one live GitHub pull request view after gh returns. The selected
@@ -1944,13 +1945,95 @@ case "$PROVIDER" in
     [ "$away_status" -eq 0 ] || exit "$away_status"
     refuse_github_queue_while_away || exit 2
     if [ "$FM_PR_GITHUB_BEHIND" = true ]; then
-      if [ "$UPDATE_BRANCH" != true ]; then
-        echo "error: $URL is behind its base; updating its source branch requires explicit --update-branch consent on this authorized merge request (the update remains if new checks prevent merging)" >&2
+      echo "error: $URL is behind its base; this merge never updates its source branch, because the updated head would have no exact-head non-author review file: update the branch, save a review file for the new head, then merge" >&2
+      exit 1
+    fi
+    if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ] || [ -n "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" ]; then
+      if [ "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" != "$FM_HOME/data/bug-bot/handoff/automerge" ] \
+        || [ ! -f "$FM_PR_MERGE_AUTOMERGE_SWITCH" ] \
+        || [ -L "$FM_PR_MERGE_AUTOMERGE_SWITCH" ]; then
+        echo 'error: bug-bot automerge switch is absent or not the home switch' >&2
         exit 1
       fi
-      github_update_behind_branch || exit 1
+      case "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" in
+        green | green,yellow) ;;
+        *) echo 'error: bug-bot automerge expected value is invalid' >&2; exit 1 ;;
+      esac
+      [ "${FM_PR_MERGE_AUTOMERGE_CONFIG:-}" = "$FM_HOME/config/merge-gate.json" ] \
+        || { echo 'error: bug-bot merge config path is invalid' >&2; exit 1; }
+      rec_dir="$FM_HOME/data/bug-bot/handoff/merge"
+      case "${FM_PR_MERGE_AUTOMERGE_RECORD:-}" in
+        "$rec_dir/"*.json)
+          rec_base=${FM_PR_MERGE_AUTOMERGE_RECORD#"$rec_dir/"}
+          case "$rec_base" in */* | ..* | '') echo 'error: bug-bot merge record path is invalid' >&2; exit 1 ;; esac
+          ;;
+        *) echo 'error: bug-bot merge record path is invalid' >&2; exit 1 ;;
+      esac
+      if [ ! -d "$FM_HOME/data" ] || [ -L "$FM_HOME/data" ] \
+        || [ ! -d "$FM_HOME/data/$ID" ] || [ -L "$FM_HOME/data/$ID" ]; then
+        echo 'error: bug-bot task data directory is missing or symlink' >&2
+        exit 1
+      fi
+      fm_merge_gate_path_safe_abs "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" \
+        || { echo 'error: bug-bot verify receipt path is invalid' >&2; exit 1; }
+      case "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" in
+        "$FM_HOME/data/$ID/"*) ;;
+        *) echo 'error: bug-bot verify receipt path is invalid' >&2; exit 1 ;;
+      esac
+      [[ "${FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] \
+        && [[ "${FM_PR_MERGE_AUTOMERGE_RECORD_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] \
+        && [[ "${FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] \
+        || { echo 'error: bug-bot automerge evidence digest is invalid' >&2; exit 1; }
+      [[ "${FM_PR_MERGE_AUTOMERGE_BASE_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+        && [[ "${FM_PR_MERGE_AUTOMERGE_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+        && [[ "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" =~ ^[A-Za-z0-9-]+$ ]] \
+        && [[ "${FM_PR_MERGE_AUTOMERGE_TASK_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+        || { echo 'error: bug-bot automerge base or run binding is invalid' >&2; exit 1; }
+      base_view=$(gh pr view "$URL" --json headRefOid,baseRefName,baseRefOid 2>/dev/null) \
+        || { echo 'error: bug-bot PR base unreadable before forge submission' >&2; exit 1; }
+      printf '%s' "$base_view" | jq -e --arg head "$FM_PR_MERGE_HEAD" \
+        --arg branch "$FM_PR_MERGE_AUTOMERGE_BASE_BRANCH" --arg sha "$FM_PR_MERGE_AUTOMERGE_BASE_SHA" \
+        '.headRefOid == $head and .baseRefName == $branch and .baseRefOid == $sha' >/dev/null 2>&1 \
+        || { echo 'error: bug-bot PR head or base changed before forge submission' >&2; exit 1; }
+      base_path=$(printf '%s' "$FM_PR_MERGE_AUTOMERGE_BASE_BRANCH" | jq -sRr @uri) \
+        || { echo 'error: bug-bot base branch unreadable before forge submission' >&2; exit 1; }
+      base_view=$(gh api "repos/$PR_OWNER/$PR_REPO/branches/$base_path" 2>/dev/null) \
+        || { echo 'error: bug-bot base branch unreadable before forge submission' >&2; exit 1; }
+      base_tip=$(printf '%s' "$base_view" | jq -r '.commit.sha // empty' 2>/dev/null) \
+        || { echo 'error: bug-bot base branch unreadable before forge submission' >&2; exit 1; }
+      [ "$base_tip" = "$FM_PR_MERGE_AUTOMERGE_BASE_SHA" ] \
+        || { echo 'error: bug-bot base tip changed before forge submission' >&2; exit 1; }
+      nm_db="${NM_HOME:-$HOME/.no-mistakes}/state.sqlite"
+      if ! fm_merge_gate_pre_submit "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" "${FM_PR_MERGE_AUTOMERGE_EXPECTED:-}" \
+        "${FM_PR_MERGE_AUTOMERGE_CONFIG:-}" "${FM_PR_MERGE_AUTOMERGE_CONFIG_SHA256:-}" \
+        "${FM_PR_MERGE_AUTOMERGE_RECORD:-}" "${FM_PR_MERGE_AUTOMERGE_RECORD_SHA256:-}" \
+        "${FM_PR_MERGE_AUTOMERGE_VERIFY_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_VERIFY_SHA256:-}" \
+        "$PR_OWNER/$PR_REPO" "$PR_NUMBER" "$FM_PR_MERGE_HEAD" "$nm_db" \
+        "${FM_PR_MERGE_AUTOMERGE_RUN_ID:-}" "${FM_PR_MERGE_AUTOMERGE_TASK_BRANCH:-}" "$URL" \
+        "${FM_PR_MERGE_AUTOMERGE_PROOF_FILE:-}" "${FM_PR_MERGE_AUTOMERGE_PROOF_SHA256:-}" \
+        "${FM_PR_MERGE_AUTOMERGE_PROOF_RUN_ID:-}" "$FM_HOME" \
+        "${FM_PR_MERGE_AUTOMERGE_PROOF_GATE_SHA256:-}"; then
+        case "$(fm_merge_gate_error)" in
+          automerge*) echo 'error: bug-bot automerge switch changed before forge submission' >&2 ;;
+          'merge-gate config changed before merge') echo 'error: bug-bot merge config changed before forge submission' >&2 ;;
+          'merge record changed before merge') echo 'error: bug-bot merge record changed before forge submission' >&2 ;;
+          *) printf 'error: bug-bot merge gate refused %s before forge submission\n' "$(fm_merge_gate_error)" >&2 ;;
+        esac
+        exit 1
+      fi
     fi
     merge_status=0
+    if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ]; then
+      if [ -n "${FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE:-}" ]; then
+        if [ ! -f "$FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE" ] || [ -L "$FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE" ]; then
+          echo 'error: bug-bot automerge attempt marker is invalid' >&2
+          exit 1
+        fi
+        printf 'attempted\n' > "$FM_PR_MERGE_AUTOMERGE_ATTEMPT_FILE" \
+          || { echo 'error: bug-bot automerge attempt marker unwritable' >&2; exit 1; }
+      fi
+      printf 'fm-pr-merge: forge submission attempted\n' >&2
+    fi
     merge_output=$(gh pr merge "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" \
       --match-head-commit "$FM_PR_MERGE_HEAD" \
       "${merge_args[@]+"${merge_args[@]}"}" "$@" 2>&1) || merge_status=$?
@@ -1980,6 +2063,16 @@ case "$PROVIDER" in
       exit 1
     fi
     if [ "$FM_PR_GITHUB_MERGED" = true ]; then
+      if [ -n "${FM_PR_MERGE_AUTOMERGE_SWITCH:-}" ]; then
+        # shellcheck disable=SC2016 # GraphQL variables are literal query syntax.
+        landed_head=$(gh api graphql \
+          -f 'query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state merged headRefOid}}}' \
+          -f "owner=$PR_OWNER" -f "repo=$PR_REPO" -F "number=$PR_NUMBER" \
+          --jq '.data.repository.pullRequest | if .state == "MERGED" and .merged == true then .headRefOid else empty end' 2>/dev/null) \
+          || { echo 'error: bug-bot merged head unreadable' >&2; exit 1; }
+        [ "$landed_head" = "$FM_PR_MERGE_HEAD" ] \
+          || { echo 'error: bug-bot merged head differs from reviewed head' >&2; exit 1; }
+      fi
       printf 'verified: %s is merged (state=%s, merged=%s, isInMergeQueue=%s)\n' \
         "$URL" "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED"
     elif [ "$FM_PR_GITHUB_QUEUED" = true ]; then

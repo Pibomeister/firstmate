@@ -2747,6 +2747,26 @@ test_dead_crew_with_backlog_captain_hold_is_not_auto_relaunched() {
   pass "a dead worker whose decision is held for the captain keeps the ordinary report instead of an automatic relaunch"
 }
 
+test_dead_crew_with_pending_teardown_is_not_auto_relaunched() {
+  local dir state fakebin out capture window
+  local failed='state: failed · source: run-step · run failed'
+  window="test:fm-wedge"
+  dir=$(crew_relaunch_fixture auto-relaunch-skip-teardown 'working: still compiling')
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  : > "$state/wedge.backlog-close"
+  date +%s > "$state/.wedge-permanent-$(watch_window_key "$window")"
+  fake_crew_control "$dir" 0
+  FM_CONTROL_BIN="$dir/fake-control"; export FM_CONTROL_BIN
+  gone_endpoint_env dead; export FM_TEST_PANE_COMMAND FM_TEST_TMUX_WINDOWS
+  wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$failed" exit \
+    || fail "a dead worker with pending teardown was never reported: $(cat "$out")"
+  grep -F "automatic relaunch skipped because teardown is pending" "$out" >/dev/null \
+    || fail "the report does not name pending teardown: $(cat "$out")"
+  [ "$(control_calls "$dir")" -eq 0 ] || fail "a worker pending teardown was auto-relaunched"
+  unset FM_TEST_PANE_COMMAND FM_TEST_TMUX_WINDOWS FM_CONTROL_BIN
+  pass "a dead worker pending teardown is reported without an automatic relaunch"
+}
+
 # The two deaths that are not deliberate still relaunch: an agent the launch
 # wrapper saw end on SIGTERM (status 143) in this incarnation, even when an older
 # incarnation's record says it exited 0, and a gone tmux endpoint whose record
@@ -3529,6 +3549,96 @@ test_busy_pane_below_turn_age_bound_is_absorbed() {
   [ ! -e "$state/.stale-since-$key" ] || fail "a busy pane below the turn-age bound started a wedge timer"
   reap "$pid"
   pass "a busy worker below the turn-age bound remains working with no escalation"
+}
+
+# The hung-worker ladder's observe pass (bin/fm-hung-ladder.sh) runs inside
+# the watcher's own pane pass, before the busy-turn bound can defer a busy
+# pane, and it never changes what the pass decides. Absent config/hung-ladder
+# it costs nothing and writes nothing.
+test_hung_ladder_observes_a_busy_pane_inside_the_pass() {
+  local dir state config fakebin out capture_file window key sig pid
+  dir=$(make_case hung-ladder-observe); state="$dir/state"; config="$dir/config"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"; window="test:fm-hl-busy"
+  mkdir -p "$config"
+  printf 'Working... (12.3s)' > "$capture_file"
+  printf 'window=%s\nkind=ship\nharness=pi\n' "$window" > "$state/hl-busy.meta"
+  record_pi_busy "$state" hl-busy
+  printf 'working: setup complete\n' > "$state/hl-busy.status"
+  sig=$(seen_sig "$state/hl-busy.status"); printf '%s' "$sig" > "$state/.seen-hl-busy_status"
+  key=$(watch_window_key "$window")
+  touch "$state/hl-busy.turn-ended"
+  prime_turnend_seen "$state/hl-busy.turn-ended"
+
+  # No config: one whole pass, and no ladder state appears.
+  env -u FM_TASK_ID PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" FM_BUSY_TURN_MAX_SECS=999 FM_STALE_ESCALATE_SECS=999 \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WATCH_ONCE=1 "$WATCH" > "$out" &
+  pid=$!
+  wait_for_exit "$pid" "$FM_TRIAGE_WAIT_FLOOR" || fail "one watcher pass with no ladder config did not finish cleanly"
+  [ -e "$state/.last-watcher-beat" ] || fail "the pass with no ladder config did not publish its beacon"
+  [ ! -s "$out" ] || fail "a busy pane with no ladder config printed a wake reason"
+  [ ! -e "$state/hung-ladder" ] || fail "an absent config/hung-ladder still wrote ladder state"
+
+  # Observe: the same busy pane, below the busy-turn bound, is sampled.
+  printf 'mode=observe\nactor=test\n' > "$config/hung-ladder"
+  chmod 600 "$config/hung-ladder"
+  env -u FM_TASK_ID PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" FM_BUSY_TURN_MAX_SECS=999 FM_STALE_ESCALATE_SECS=999 \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WATCH_ONCE=1 "$WATCH" > "$out" &
+  pid=$!
+  wait_for_exit "$pid" "$FM_TRIAGE_WAIT_FLOOR" || fail "one watcher pass with the ladder in observe did not finish cleanly"
+  [ ! -s "$out" ] || fail "the observe pass printed a wake reason: $(cat "$out")"
+  [ ! -e "$state/.stale-since-$key" ] || fail "the observe pass started a wedge timer"
+  [ -s "$state/hung-ladder/episodes/hl-busy.sample" ] \
+    || fail "the busy pane below the busy-turn bound was not observed by the ladder: $(cat "$state/.hung-ladder.err" 2>&1)"
+  grep -q 'mode	observe' "$state/hung-ladder/actions.tsv" || fail "the observe pass recorded no mode row"
+  if grep -q 'would-act' "$state/hung-ladder/actions.tsv"; then
+    fail "a single busy observation recorded a would-act row"
+  fi
+  env -u FM_TASK_ID FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" "$ROOT/bin/fm-hung-ladder.sh" verify >/dev/null \
+    || fail "the ledger written from the watcher pass does not verify"
+
+  # Once the last task is cleaned up, the pass itself still prunes its snapshots.
+  mkdir -p "$state/hung-ladder/snapshots/hl-busy"
+  printf 'pane\n' > "$state/hung-ladder/snapshots/hl-busy/r1.pane"
+  rm -f "$state/hl-busy.meta"
+  env -u FM_TASK_ID PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" FM_BUSY_TURN_MAX_SECS=999 FM_STALE_ESCALATE_SECS=999 \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WATCH_ONCE=1 "$WATCH" > "$out" &
+  pid=$!
+  wait_for_exit "$pid" "$FM_TRIAGE_WAIT_FLOOR" || fail "the pass with no task left did not finish cleanly"
+  [ ! -e "$state/hung-ladder/snapshots/hl-busy" ] || fail "a cleaned-up task's snapshots outlived the pass"
+  pass "the hung-worker ladder observes a busy pane inside the watcher pass, changes nothing, and prunes after cleanup"
+}
+
+# Task names that differ only in `-` and `_` keep separate sample throttles.
+test_hung_ladder_samples_tasks_whose_names_differ_only_in_punctuation() {
+  local dir state config fakebin out capture_file t w pid
+  dir=$(make_case hung-ladder-keys); state="$dir/state"; config="$dir/config"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"
+  mkdir -p "$config"
+  printf 'mode=observe\nactor=test\n' > "$config/hung-ladder"
+  chmod 600 "$config/hung-ladder"
+  printf 'Working... (12.3s)' > "$capture_file"
+  for t in hl-x:hlone hl_x:hltwo; do
+    w="test:fm-${t#*:}"; t=${t%%:*}
+    printf 'window=%s\nkind=ship\nharness=pi\n' "$w" > "$state/$t.meta"
+    record_pi_busy "$state" "$t"
+    printf 'working: setup complete\n' > "$state/$t.status"
+    printf '%s' "$(seen_sig "$state/$t.status")" > "$state/.seen-${t}_status"
+    touch "$state/$t.turn-ended"
+    prime_turnend_seen "$state/$t.turn-ended"
+  done
+  env -u FM_TASK_ID PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOWS="$(printf 'fm-hlone\nfm-hltwo')" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$config" FM_BUSY_TURN_MAX_SECS=999 FM_STALE_ESCALATE_SECS=999 \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WATCH_ONCE=1 "$WATCH" > "$out" &
+  pid=$!
+  wait_for_exit "$pid" "$FM_TRIAGE_WAIT_FLOOR" || fail "one watcher pass over two ladder tasks did not finish cleanly"
+  for t in hl-x hl_x; do
+    [ -s "$state/hung-ladder/episodes/$t.sample" ] \
+      || fail "task $t was not sampled in the pass: $(cat "$state/.hung-ladder.err" 2>&1)"
+  done
+  pass "the watcher keeps a separate ladder throttle for task names that differ only in punctuation"
 }
 
 test_busy_pane_stable_hash_escalates_past_turn_age_bound() {
@@ -4897,7 +5007,7 @@ test_heartbeat_no_change_absorbed() {
 
 test_attended_open_work_heartbeat_floor() {
   local dir state fakebin out now mode
-  for mode in received queued task held paused closed secondmate; do
+  for mode in received loaded queued task held paused closed secondmate; do
     dir=$(make_case "attended-heartbeat-$mode")
     state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
     now=$(date +%s)
@@ -4905,7 +5015,7 @@ test_attended_open_work_heartbeat_floor() {
     set_mtime "$((now - 901))" "$state/.last-heartbeat"
     printf '3\n' > "$state/.heartbeat-streak"
     case "$mode" in
-      received|queued)
+      received|loaded|queued)
         printf '2026-10-31T00:00:00Z\t%s\treceived\tgoal\tsummary=work\n' "$now" > "$state/dispatch-log.tsv"
         [ "$mode" != queued ] || printf '2026-10-31T00:00:01Z\t%s\tqueued\tgoal\treason=waiting\n' "$now" >> "$state/dispatch-log.tsv"
         ;;
@@ -4935,8 +5045,9 @@ test_attended_open_work_heartbeat_floor() {
       FM_HOME="$dir" bash -c '. "$1"; fm_supervision_needed "$2"' bash \
         "$ROOT/bin/fm-supervision-lib.sh" "$state" || fail "open $mode did not need supervision"
     fi
+    printf '%s 0.00 0.00\n' "$([ "$mode" = loaded ] && echo 300.00 || echo 1.00)" > "$dir/load"
     PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_WATCH_NOW="$now" FM_WATCH_ONCE=1 \
-      FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=600 "$WATCH" > "$out" \
+      FM_LOAD_FILE="$dir/load" FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=600 "$WATCH" > "$out" \
       || fail "watcher failed for attended heartbeat $mode"
     case "$mode" in closed|secondmate|held|paused)
       [ ! -s "$out" ] || fail "$mode home caused an extra heartbeat: $(cat "$out")"
@@ -4948,7 +5059,7 @@ test_attended_open_work_heartbeat_floor() {
     awk -F '\t' '$3 == "heartbeat" && $4 == "heartbeat" { found=1 } END { exit !found }' \
       "$state/.wake-queue" || fail "open $mode did not queue a durable heartbeat"
   done
-  pass "primary open goals and tasks arm and surface the heartbeat; closed, secondmate, held and paused homes retain cadence"
+  pass "primary open goals and tasks arm and surface the heartbeat, under high load too; closed, secondmate, held and paused homes retain cadence"
 }
 
 test_heartbeat_backstop_surfaces_a_masked_status() {
@@ -5706,6 +5817,140 @@ test_closed_exit_picker_drops_saved_dialog_name() {
   pass "a closed picker drops the saved dialog name, and the stale stays ordinary"
 }
 
+test_p0_blocker_surfaces_exact_text_once_at_ten_minutes() {
+  local dir state fakebin capture_file window status_line before_out due_out repeat_out
+  dir=$(make_case p0-blocker-ten-minutes); state="$dir/state"; fakebin="$dir/fakebin"
+  capture_file="$dir/pane.txt"; window="test:fm-p0-worker"
+  before_out="$dir/before.out"; due_out="$dir/due.out"; repeat_out="$dir/repeat.out"
+  status_line='blocked [at=1000]: deployment key is unavailable'
+  mkdir -p "$dir/config"
+  printf 'window=%s\nkind=ship\nharness=codex\npriority=0\n' "$window" > "$state/p0-worker.meta"
+  printf '%s\n' "$status_line" > "$state/p0-worker.status"
+  prime_status_seen "$state" "$state/p0-worker.status"
+  printf 'rendering before the deadline' > "$capture_file"
+
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" FM_WATCH_NOW=1599 \
+    FM_WATCH_HANDLING_SUCCESSOR=1 FM_WATCH_ONCE=1 FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$before_out" || fail "the P0 pre-deadline cycle failed: $(cat "$before_out")"
+  grep -F 'P0 blocker open' "$before_out" >/dev/null \
+    && fail "the P0 blocker surfaced before ten minutes: $(cat "$before_out")"
+
+  status_line='blocked [at=1500]: deployment key is unavailable'
+  printf '%s\n' "$status_line" 'resolved [key=other] [at=1599]: unrelated answer' >> "$state/p0-worker.status"
+  prime_status_seen "$state" "$state/p0-worker.status"
+  printf 'rendering at the deadline' > "$capture_file"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" FM_WATCH_NOW=1600 \
+    FM_WATCH_HANDLING_SUCCESSOR=1 FM_WATCH_ONCE=1 FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$due_out" || fail "the P0 deadline cycle failed: $(cat "$due_out")"
+  grep -Fx "stale: $window (P0 blocker open for 600s: $status_line)" "$due_out" >/dev/null \
+    || fail "the ten-minute alarm did not preserve the exact blocker text: $(cat "$due_out")"
+  assert_present "$state/.p0-blocker-surfaced-p0-worker" "the P0 alarm left no once-only marker"
+  ack_stopped_cycle "$state" >/dev/null || fail "the first P0 alarm could not be acknowledged"
+
+  printf '%s\n' 'blocked [at=1650]: deployment key is unavailable' >> "$state/p0-worker.status"
+  prime_status_seen "$state" "$state/p0-worker.status"
+  printf 'rendering after the deadline' > "$capture_file"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" FM_WATCH_NOW=1700 \
+    FM_WATCH_HANDLING_SUCCESSOR=1 FM_WATCH_ONCE=1 FM_POLL=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$repeat_out" || fail "the P0 repeat cycle failed: $(cat "$repeat_out")"
+  grep -F 'P0 blocker open' "$repeat_out" >/dev/null \
+    && fail "the same P0 blocker surfaced more than once: $(cat "$repeat_out")"
+  pass "a P0 blocker surfaces its exact status text once at the ten-minute bound"
+}
+
+
+test_p0_alarms_scan_all_workers_before_sibling_signals() {
+  local dir state fakebin out id window status_line
+  dir=$(make_case p0-sibling-signals); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/out"
+  mkdir -p "$dir/config"
+  for id in p0-first p0-second; do
+    window="test:fm-$id"
+    status_line="blocked [at=1000]: $id needs a deployment key"
+    printf 'window=%s\nkind=ship\nharness=codex\npriority=0\n' "$window" > "$state/$id.meta"
+    printf '%s\n' "$status_line" > "$state/$id.status"
+    prime_status_seen "$state" "$state/$id.status"
+  done
+  printf 'window=test:fm-sibling\nkind=ship\nharness=codex\n' > "$state/sibling.meta"
+  printf 'blocked [at=1600]: a fresh sibling signal\n' > "$state/sibling.status"
+
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_WATCH_NOW=1600 FM_WATCH_HANDLING_SUCCESSOR=1 FM_WATCH_ONCE=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" || fail "the P0 scan failed: $(cat "$out")"
+  for id in p0-first p0-second; do
+    grep -Fx "stale: test:fm-$id (P0 blocker open for 600s: blocked [at=1000]: $id needs a deployment key)" "$out" >/dev/null \
+      || fail "the sibling signal or another alarm starved $id: $(cat "$out")"
+    grep -F "$id needs a deployment key" "$state/.wake-queue" >/dev/null \
+      || fail "$id's alarm was not queued"
+  done
+  ack_stopped_cycle "$state" >/dev/null || fail "the P0 alarms could not be acknowledged"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+    FM_WATCH_NOW=1601 FM_WATCH_HANDLING_SUCCESSOR=1 FM_WATCH_ONCE=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" > "$out" || fail "the sibling cycle failed: $(cat "$out")"
+  grep -F 'signal:' "$out" >/dev/null || fail "the sibling signal was lost: $(cat "$out")"
+  pass "all due P0 alarms surface before sibling signals, which remain deliverable"
+}
+
+
+test_p0_blocker_fold_preserves_open_keys_and_ages() {
+  local dir state fakebin out window id now status_line
+  dir=$(make_case p0-blocker-fold); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/out"; window=test:fm-p0-fold; id=p0-fold
+  mkdir -p "$dir/config"
+  printf 'window=%s\nkind=ship\nharness=codex\npriority=0\n' "$window" > "$state/$id.meta"
+  printf '%s\n' \
+    'blocked [key=deploy] [at=1000]: missing credentials' \
+    'blocked [key=network] [at=1000]: missing route' \
+    'needs-decision [key=other] [at=1001]: choose region' \
+    'blocked [key=deploy] [at=1500]: missing credentials' \
+    'resolved [key=other] [at=1599]: region selected' > "$state/$id.status"
+  for now in 1599 1600 1700 1800 2600 2700; do
+    case "$now" in
+      1700)
+        printf '%s\n' 'resolved [key=network] [at=1650]: route ready' >> "$state/$id.status"
+        ;;
+      1800)
+        printf '%s\n' 'resolved [key=deploy] [at=1750]: credentials ready' >> "$state/$id.status"
+        ;;
+      2600)
+        printf '%s\n' 'blocked [key=deploy] [at=2000]: missing credentials' >> "$state/$id.status"
+        ;;
+      2700)
+        printf '%s\n' 'done [at=2650]: deployed' >> "$state/$id.status"
+        ;;
+    esac
+    prime_status_seen "$state" "$state/$id.status"
+    PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" \
+      FM_WATCH_NOW="$now" FM_WATCH_HANDLING_SUCCESSOR=1 FM_WATCH_ONCE=1 \
+      FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+      "$WATCH" > "$out" || fail "the blocker fold cycle at $now failed: $(cat "$out")"
+    case "$now" in
+      1600|2600)
+        status_line='blocked [key=deploy] [at=1500]: missing credentials'
+        [ "$now" != 2600 ] || status_line='blocked [key=deploy] [at=2000]: missing credentials'
+        grep -Fx "stale: $window (P0 blocker open for 600s: $status_line)" "$out" >/dev/null \
+          || fail "the fold lost the deploy opening time at $now: $(cat "$out")"
+        if [ "$now" = 1600 ]; then
+          grep -Fx "stale: $window (P0 blocker open for 600s: blocked [key=network] [at=1000]: missing route)" "$out" >/dev/null \
+            || fail "another open key was hidden: $(cat "$out")"
+        fi
+        ack_stopped_cycle "$state" >/dev/null || fail "the folded alarms could not be acknowledged"
+        ;;
+      *)
+        grep -F 'P0 blocker open' "$out" >/dev/null \
+          && fail "an early, resolved, or previously surfaced blocker alarmed at $now: $(cat "$out")"
+        ;;
+    esac
+  done
+  assert_absent "$state/.p0-blocker-surfaced-$id" "a terminal task retained blocker alarm state"
+  pass "P0 alarms follow open keys, retain opening ages, and retire resolved episodes"
+}
+
 
 # CI's stock macOS Bash lane sets FM_TEST_STOCK_BASH=1 to run just the bash-3.2
 # churn-deferral regression. The rest of this file is not a 3.2 snapshot suite.
@@ -5803,6 +6048,7 @@ fm_test_run \
   test_dead_crew_auto_relaunch_failures_and_exclusions_report_once \
   test_failed_busy_gen_relaunch_is_not_retried \
   test_dead_crew_with_backlog_captain_hold_is_not_auto_relaunched \
+  test_dead_crew_with_pending_teardown_is_not_auto_relaunched \
   test_signal_death_and_reclaimable_missing_endpoint_auto_relaunch \
   test_live_and_unproven_endpoints_still_wedge_escalate \
   test_wedge_guards_absent_config_keeps_the_unchanged_ladder \
@@ -5816,6 +6062,8 @@ fm_test_run \
   test_term_stops_a_watcher_whose_cleanup_marker_lock_is_held \
   test_cleanup_marker_lock_bound_is_decimal_with_zero_default \
   test_busy_pane_below_turn_age_bound_is_absorbed \
+  test_hung_ladder_observes_a_busy_pane_inside_the_pass \
+  test_hung_ladder_samples_tasks_whose_names_differ_only_in_punctuation \
   test_busy_pane_stable_hash_escalates_past_turn_age_bound \
   test_busy_pane_changing_hash_escalates_past_turn_age_bound \
   test_busy_pane_turn_end_touch_resets_age \
@@ -5853,4 +6101,7 @@ fm_test_run \
   test_exit_picker_wedge_keeps_climbing \
   test_quoted_exit_picker_stays_ordinary_stale \
   test_secondmate_exit_picker_stays_quiet \
-  test_closed_exit_picker_drops_saved_dialog_name
+  test_closed_exit_picker_drops_saved_dialog_name \
+  test_p0_blocker_surfaces_exact_text_once_at_ten_minutes \
+  test_p0_alarms_scan_all_workers_before_sibling_signals \
+  test_p0_blocker_fold_preserves_open_keys_and_ages

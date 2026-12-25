@@ -106,18 +106,22 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "$CMD_SET" -eq 0 ]; then
-  PAYLOAD=$(cat 2>/dev/null || true)
-  [ -n "$PAYLOAD" ] || exit 0
   command -v jq >/dev/null 2>&1 || exit 0
-  # shellcheck source=bin/fm-hook-host-lib.sh
-  . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/fm-hook-host-lib.sh"
-  # Cursor's own registration passes --cursor. Without it a Cursor-delivered
-  # payload is the Claude-settings duplicate Cursor also loads, already
-  # evaluated by that registration, so this copy allows without re-classifying.
-  if [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ] && fm_hook_payload_is_foreign_host "$PAYLOAD"; then
-    exit 0
+  # Let jq read agy stdin directly unless another consumer needs a copy.
+  CMD_FILTER='(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)'
+  if [ "$AGY_MODE" -eq 1 ]; then
+    CMD=$(jq -r "$CMD_FILTER" 2>/dev/null) || exit 0
+  else
+    PAYLOAD=$(cat 2>/dev/null || true)
+    [ -n "$PAYLOAD" ] || exit 0
+    if [ "$CURSOR_MODE" -eq 0 ]; then
+      # Ignore duplicate registrations delivered by a foreign host.
+      # shellcheck source=bin/fm-hook-host-lib.sh
+      . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/fm-hook-host-lib.sh"
+      fm_hook_payload_is_foreign_host "$PAYLOAD" && exit 0
+    fi
+    CMD=$(printf '%s' "$PAYLOAD" | jq -r "$CMD_FILTER" 2>/dev/null) || exit 0
   fi
-  CMD=$(printf '%s' "$PAYLOAD" | jq -r '(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)' 2>/dev/null) || exit 0
 fi
 
 [ -n "$CMD" ] || exit 0

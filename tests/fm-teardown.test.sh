@@ -75,6 +75,8 @@
 #   (ah) hung fetch                                               -> bounded, REFUSE
 #   (ai) commits held only by the no-mistakes gate                -> REFUSE, gate not fetched
 #   (aj) file saved during the refresh, work landed                -> REFUSE, file intact
+#   (ak) a live provider failover holds the task's failover lock  -> REFUSE;
+#        a dead holder                                            -> ALLOW, failover state retired
 set -u
 
 # shellcheck source=tests/lib.sh disable=SC1091
@@ -666,8 +668,8 @@ run_teardown() {
     "$TEARDOWN" task-x1 "$@"
 }
 
-configure_orca_teardown_case() {  # <case-dir>
-  local case_dir=$1
+configure_orca_teardown_case() {  # <case-dir> [mode]
+  local case_dir=$1 mode=${2:-local-only}
   fm_write_meta "$case_dir/state/task-x1.meta" \
     'window=fm-task-x1' \
     'endpoint_task_id=task-x1' \
@@ -675,7 +677,7 @@ configure_orca_teardown_case() {  # <case-dir>
     "project=$case_dir/project" \
     'harness=claude' \
     'kind=ship' \
-    'mode=local-only' \
+    "mode=$mode" \
     'yolo=off' \
     'spawn_gen=teardown-test-task-x1' \
     'backend=orca' \
@@ -686,6 +688,10 @@ configure_orca_teardown_case() {  # <case-dir>
 #!/usr/bin/env bash
 case "${1:-} ${2:-}" in
   "worktree show")
+    if [ "${FM_ORCA_SHOW_RESULT:-}" = selector-not-found ]; then
+      printf '{"ok":false,"error":{"code":"selector_not_found","message":"selector not found"}}\n'
+      exit 1
+    fi
     printf '{"ok":true,"result":{"worktree":{"id":"wt-task-x1::/orca/wt-task-x1","path":"%s"}}}\n' "${FM_ORCA_RECORDED_PATH:?}"
     ;;
   "terminal close")
@@ -786,10 +792,12 @@ test_orca_other_remove_error_is_visible_and_retains_records() {
 # lists drop that handle, fails a close for any handle named in
 # FM_ORCA_FAIL_HANDLE, fails every paired-environment list when
 # FM_ORCA_REMOTE_LIST_FAIL=1, and removes the worktree directory on
-# `worktree rm`.
-configure_orca_sweep_case() {  # <case-dir>
+# `worktree rm`. With FM_ORCA_REMOVE_GIT_CHECKS=1 that removal first
+# refuses a dirty or untracked copy when called without --force, as real
+# Orca's Git checks do.
+configure_orca_sweep_case() {  # <case-dir> [mode]
   local case_dir=$1
-  configure_orca_teardown_case "$case_dir"
+  configure_orca_teardown_case "$case_dir" "${2:-local-only}"
   cat > "$case_dir/fakebin/orca" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${FM_ORCA_SWEEP_LOG:?}"
@@ -801,6 +809,10 @@ case "${1:-} ${2:-}" in
   "terminal show")
     printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","ptyId":"","worktreePath":"%s","exitCause":{"kind":"exited"}}}}\n' "$4" "${FM_ORCA_RECORDED_PATH:?}" ;;
   "terminal list")
+    if [ "${FM_ORCA_GONE:-0}" = 1 ]; then
+      printf '{"ok":true,"result":{"terminals":[]}}\n'
+      exit 0
+    fi
     closed_file="$FM_ORCA_SWEEP_LOG.closed"
     touch "$closed_file"
     if [ "${FM_ORCA_RELIST_FAIL:-0}" = 1 ]; then
@@ -823,18 +835,297 @@ case "${1:-} ${2:-}" in
         printf '{"ok":true,"result":{"terminals":[%s]}}\n' "$local_terms" ;;
     esac ;;
   "terminal close")
+    if [ "${FM_ORCA_GONE:-0}" = 1 ]; then
+      printf '{"ok":false,"error":{"code":"%s"}}\n' "${FM_ORCA_GONE_CODE:-selector_not_found}"
+      exit 1
+    fi
+    case "$*" in *--environment*)
+      case "$*" in *"${FM_ORCA_FAIL_REMOTE_HANDLE:-__none__}"*) printf '{"ok":false,"error":{"code":"x","message":"remote close failed"}}\n'; exit 1 ;; esac ;;
+    esac
     case "$*" in *"${FM_ORCA_FAIL_HANDLE:-__none__}"*) printf '{"ok":false,"error":{"code":"x","message":"close failed"}}\n'; exit 1 ;; esac
     env=local
     [ "${5:-}" != --environment ] || env=$6
     printf '%s %s\n' "$env" "$4" >> "$FM_ORCA_SWEEP_LOG.closed"
     printf '{"ok":true,"result":{}}\n' ;;
   "worktree rm")
+    if [ "${FM_ORCA_REMOVE_RESULT:-}" = busy ]; then
+      printf '{"ok":false,"error":{"code":"busy","message":"live terminal prevents removal"}}\n'
+      exit 1
+    fi
+    if [ "${FM_ORCA_REMOVE_GIT_CHECKS:-0}" = 1 ]; then
+      case "$*" in
+        *--force*) ;;
+        *)
+          dirt=$(git -C "$FM_ORCA_RECORDED_PATH" status --porcelain --untracked-files=all 2>/dev/null || true)
+          if [ -n "$dirt" ]; then
+            printf '{"ok":false,"error":{"code":"dirty_worktree","message":"worktree has uncommitted or untracked files"}}\n'
+            exit 1
+          fi
+          ;;
+      esac
+    fi
     rm -rf "$FM_ORCA_RECORDED_PATH"
     printf '{"ok":true,"result":{}}\n' ;;
   *) printf 'unexpected Orca command: %s\n' "$*" >&2; exit 2 ;;
 esac
 SH
   chmod +x "$case_dir/fakebin/orca"
+}
+
+test_orca_guarded_endpoint_cleanup() {
+  local case_dir rc scenario work gone gonecode failed relist
+  for scenario in gone stale failed extra relist; do
+    gone=0 gonecode='' failed='' relist=0
+    case "$scenario" in
+      gone) gone=1 ;;
+      stale) gone=1; gonecode=terminal_handle_stale ;;
+      failed) failed=term-task-x1 ;;
+      extra) failed=term-local-extra ;;
+      relist) relist=1 ;;
+    esac
+    for work in landed dirty untracked unpushed; do
+      case "$scenario:$work" in extra:landed|relist:landed|gone:*|stale:*|failed:*) ;; *) continue ;; esac
+      case_dir=$(make_case "orca-$scenario-$work")
+      add_lsof_no_holder "$case_dir"
+      configure_orca_sweep_case "$case_dir"
+      wt_commit_file "$case_dir" tracked original
+      [ "$work" = unpushed ] || land_shippable_commit "$case_dir"
+      case "$work" in
+        dirty) echo edit >> "$case_dir/wt/tracked" ;;
+        untracked) touch "$case_dir/wt/new" ;;
+      esac
+      rc=0
+      FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+        FM_ORCA_GONE=$gone FM_ORCA_GONE_CODE="${gonecode:-selector_not_found}" \
+        FM_ORCA_FAIL_HANDLE=$failed FM_ORCA_RELIST_FAIL=$relist \
+        run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+      if [ "$work" != landed ]; then
+        [ "$rc" -ne 0 ] && [ -f "$case_dir/state/task-x1.meta" ] && [ -d "$case_dir/wt" ] \
+          || fail "$scenario: teardown did not preserve $work work"
+        ! grep -Eq 'terminal close|worktree rm' "$case_dir/orca.log" || fail "$work reached cleanup"
+        continue
+      fi
+      if [ "$scenario" = failed ]; then
+        [ "$rc" -ne 0 ] && [ -f "$case_dir/state/task-x1.meta" ] && [ -d "$case_dir/wt" ] \
+          || fail "failed: a recorded close failure did not refuse with the copy intact"
+        assert_grep "could not be closed, so it may still be live" "$case_dir/stderr" \
+          "failed: recorded close refusal missing"
+        assert_grep "terminal close" "$case_dir/orca.log" "failed: recorded close not attempted"
+        ! grep -q 'worktree rm' "$case_dir/orca.log" \
+          || fail "failed: removal attempted after the recorded close failed"
+        continue
+      fi
+      expect_code 0 "$rc" "$scenario: $(cat "$case_dir/stderr")"
+      assert_absent "$case_dir/wt" "$scenario: landed copy remains"
+      assert_absent "$case_dir/state/task-x1.meta" "$scenario: task remains"
+      ! grep -q -- '--force' "$case_dir/orca.log" || fail "$scenario: forced removal"
+      if [ "$gone" = 1 ]; then
+        assert_no_grep "closure unconfirmed" "$case_dir/stderr" "gone terminal reported unconfirmed"
+      else
+        assert_grep "local Orca terminal closure unconfirmed" "$case_dir/stderr" \
+          "$scenario: missing close warning"
+      fi
+    done
+  done
+  pass "guarded Orca cleanup completes for gone terminals and unconfirmed local sweeps, and refuses a failed recorded close"
+}
+
+test_orca_guarded_removal_refusal_retains_endpoint() {
+  local case_dir rc=0 refusal meta_before
+  case_dir=$(make_case orca-guarded-busy)
+  add_lsof_no_holder "$case_dir"
+  configure_orca_sweep_case "$case_dir"
+  wt_commit_file "$case_dir" tracked original
+  land_shippable_commit "$case_dir"
+  meta_before=$(cat "$case_dir/state/task-x1.meta")
+
+  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    FM_ORCA_FAIL_HANDLE=term-local-extra FM_ORCA_REMOVE_RESULT=busy \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 1 "$rc" "teardown must honor Orca's live terminal refusal"
+  assert_grep "local Orca terminal closure unconfirmed" "$case_dir/stderr" \
+    "missing unconfirmed sweep warning"
+  assert_grep "worktree rm" "$case_dir/orca.log" "teardown stopped before guarded removal"
+  assert_no_grep "--force" "$case_dir/orca.log" "teardown forced removal"
+  refusal=$(grep -F "REFUSED: Orca worktree removal failed" "$case_dir/stderr" || true)
+  assert_contains "$refusal" "live terminal prevents removal" "missing Orca refusal reason"
+  assert_contains "$refusal" "term-task-x1" "refusal omitted the retained endpoint"
+  [ -d "$case_dir/wt" ] || fail "refused worktree was removed"
+  [ "$(cat "$case_dir/state/task-x1.meta")" = "$meta_before" ] || fail "refusal changed task metadata"
+  pass "guarded teardown retains the endpoint and task record when Orca refuses worktree removal"
+}
+
+test_orca_guarded_scout_scratch_removed_without_force() {
+  local case_dir rc scratch
+  for scratch in tracked untracked; do
+    case_dir=$(make_case "orca-guarded-scout-$scratch")
+    add_lsof_no_holder "$case_dir"
+    configure_orca_sweep_case "$case_dir"
+    sed 's/^kind=ship$/kind=scout/' "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
+    mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
+    prepare_scout_teardown "$case_dir"
+    wt_commit_file "$case_dir" tracked original
+    case "$scratch" in
+      tracked) echo scratch-edit >> "$case_dir/wt/tracked" ;;
+      untracked) touch "$case_dir/wt/scratch-new" ;;
+    esac
+    rc=0
+    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+      FM_ORCA_REMOVE_GIT_CHECKS=1 \
+      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 0 "$rc" "scout $scratch scratch: $(cat "$case_dir/stderr")"
+    assert_absent "$case_dir/wt" "scout $scratch scratch: copy remains"
+    assert_absent "$case_dir/state/task-x1.meta" "scout $scratch scratch: task remains"
+    assert_present "$case_dir/data/task-x1/report.md" "scout $scratch scratch: report removed"
+    assert_grep "worktree rm" "$case_dir/orca.log" "scout $scratch scratch: no Orca removal"
+    assert_no_grep "--force" "$case_dir/orca.log" "scout $scratch scratch: forced removal"
+  done
+
+  # Without its report the same scratch copy still refuses before any
+  # removal: scrubbing never becomes a way around the report gate.
+  case_dir=$(make_case orca-guarded-scout-no-report)
+  add_lsof_no_holder "$case_dir"
+  configure_orca_sweep_case "$case_dir"
+  sed 's/^kind=ship$/kind=scout/' "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
+  mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
+  wt_commit_file "$case_dir" tracked original
+  echo scratch-edit >> "$case_dir/wt/tracked"
+  rc=0
+  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    FM_ORCA_REMOVE_GIT_CHECKS=1 \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  [ "$rc" -ne 0 ] || fail "scout without report: teardown proceeded"
+  assert_grep "REFUSED: scout task task-x1 has no report" "$case_dir/stderr" \
+    "scout without report: report gate missing"
+  assert_present "$case_dir/state/task-x1.meta" "scout without report: task removed"
+  [ -d "$case_dir/wt" ] || fail "scout without report: copy removed"
+  assert_grep "scratch-edit" "$case_dir/wt/tracked" "scout without report: scratch scrubbed"
+  if grep -q "worktree rm" "$case_dir/orca.log" 2>/dev/null; then
+    fail "scout without report: Orca removal attempted"
+  fi
+  pass "guarded Orca teardown scrubs a reported scout's scratch without force and keeps the report gate"
+}
+
+test_orca_guarded_ship_tolerated_untracked_removed_without_force() {
+  local case_dir rc=0
+  case_dir=$(make_case orca-guarded-ship-tolerated)
+  add_lsof_no_holder "$case_dir"
+  configure_orca_sweep_case "$case_dir"
+  mkdir -p "$case_dir/wt/.claude"
+  wt_commit_file "$case_dir" .claude/kept.txt tracked-under-claude
+  land_shippable_commit "$case_dir"
+  touch "$case_dir/wt/.claude/stray.txt" "$case_dir/wt/.fm-grok-turnend"
+
+  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    FM_ORCA_REMOVE_GIT_CHECKS=1 \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "landed ship with tolerated untracked paths: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/wt" "landed ship with tolerated untracked paths: copy remains"
+  assert_absent "$case_dir/state/task-x1.meta" "landed ship with tolerated untracked paths: task remains"
+  assert_grep "worktree rm" "$case_dir/orca.log" "landed ship: no Orca removal"
+  assert_no_grep "--force" "$case_dir/orca.log" "landed ship: forced removal"
+  pass "guarded Orca teardown scrubs a landed ship's tolerated untracked paths without force"
+}
+
+test_orca_guarded_remote_unconfirmed_refuses() {
+  local case_dir rc meta_before kind
+  for kind in ship scout; do
+    case_dir=$(make_case "orca-guarded-remote-unconfirmed-$kind")
+    add_lsof_no_holder "$case_dir"
+    configure_orca_sweep_case "$case_dir"
+    wt_commit_file "$case_dir" tracked original
+    if [ "$kind" = scout ]; then
+      sed 's/^kind=ship$/kind=scout/' "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
+      mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
+      prepare_scout_teardown "$case_dir"
+    else
+      land_shippable_commit "$case_dir"
+    fi
+    meta_before=$(cat "$case_dir/state/task-x1.meta")
+    rc=0
+    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+      FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 \
+      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+    expect_code 1 "$rc" "remote unconfirmed $kind: $(cat "$case_dir/stderr")"
+    assert_grep "could not be closed, so it may still be live" "$case_dir/stderr" \
+      "remote unconfirmed $kind: refusal missing"
+    [ -d "$case_dir/wt" ] || fail "remote unconfirmed $kind: local copy removed"
+    [ "$(cat "$case_dir/state/task-x1.meta")" = "$meta_before" ] \
+      || fail "remote unconfirmed $kind: task metadata changed"
+    assert_no_grep "worktree rm" "$case_dir/orca.log" "remote unconfirmed $kind: removal attempted"
+  done
+  pass "guarded Orca teardown refuses and keeps the copy and record when a remote close stays unconfirmed"
+}
+
+test_orca_guarded_scout_scrub_refuses_inside_another_repository() {
+  local case_dir rc=0 outer copy
+  case_dir=$(make_case orca-guarded-scout-enclosed)
+  add_lsof_no_holder "$case_dir"
+  configure_orca_sweep_case "$case_dir"
+  outer="$case_dir/outer"
+  copy="$outer/copy"
+  mkdir -p "$copy"
+  git init -q "$outer"
+  printf 'outer original\n' > "$outer/tracked"
+  git -C "$outer" add tracked
+  git -C "$outer" -c user.email=t@t -c user.name=t commit -q -m "outer base"
+  printf 'outer unsaved edit\n' >> "$outer/tracked"
+  printf 'scratch\n' > "$copy/scratch.txt"
+  sed "s|^worktree=.*|worktree=$copy|; s/^kind=ship$/kind=scout/" \
+    "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
+  mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
+  prepare_scout_teardown "$case_dir"
+
+  FM_ORCA_RECORDED_PATH="$copy" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  [ "$rc" -ne 0 ] || fail "enclosed scout: teardown scrubbed inside another repository"
+  assert_grep "refusing to scrub" "$case_dir/stderr" "enclosed scout: scrub refusal missing"
+  assert_grep "outer unsaved edit" "$outer/tracked" "enclosed scout: enclosing edit was discarded"
+  assert_present "$case_dir/state/task-x1.meta" "enclosed scout: task removed"
+  [ -d "$copy" ] || fail "enclosed scout: copy removed"
+  if grep -q "worktree rm" "$case_dir/orca.log" 2>/dev/null; then
+    fail "enclosed scout: Orca removal attempted after the scrub refusal"
+  fi
+  pass "guarded Orca teardown refuses to scrub a scout copy inside another repository"
+}
+
+# Before the scrub guard can refuse, the detach step runs git in the copy.
+# In a copy that lost its .git inside another repository, that detach and
+# branch delete would act on the enclosing repository. They must not run
+# unless the copy is its own worktree top level.
+test_orca_guarded_detach_refuses_inside_another_repository() {
+  local case_dir rc=0 outer copy
+  case_dir=$(make_case orca-guarded-detach-enclosed)
+  add_lsof_no_holder "$case_dir"
+  configure_orca_sweep_case "$case_dir"
+  outer="$case_dir/outer"
+  copy="$outer/copy"
+  mkdir -p "$copy"
+  git init -q -b mywork "$outer"
+  printf 'outer original\n' > "$outer/tracked"
+  git -C "$outer" add tracked
+  git -C "$outer" -c user.email=t@t -c user.name=t commit -q -m "outer base"
+  printf 'outer unsaved edit\n' >> "$outer/tracked"
+  printf 'scratch\n' > "$copy/scratch.txt"
+  sed "s|^worktree=.*|worktree=$copy|; s/^kind=ship$/kind=scout/" \
+    "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
+  mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
+  prepare_scout_teardown "$case_dir"
+  FM_ORCA_RECORDED_PATH="$copy" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  [ "$rc" -ne 0 ] || fail "enclosed detach: teardown proceeded inside another repository"
+  assert_grep "outer unsaved edit" "$outer/tracked" "enclosed detach: enclosing edit was discarded"
+  [ "$(git -C "$outer" rev-parse --abbrev-ref HEAD)" = mywork ] \
+    || fail "enclosed detach: teardown detached the enclosing repository's HEAD"
+  git -C "$outer" show-ref --verify -q refs/heads/mywork \
+    || fail "enclosed detach: teardown deleted the enclosing repository's branch"
+  assert_present "$case_dir/state/task-x1.meta" "enclosed detach: task removed"
+  [ -d "$copy" ] || fail "enclosed detach: copy removed"
+  pass "guarded Orca teardown never detaches or deletes a branch in an enclosing repository"
 }
 
 test_orca_teardown_sweeps_task_terminals_on_every_environment() {
@@ -925,6 +1216,171 @@ test_orca_teardown_refuses_when_a_swept_terminal_will_not_close() {
   pass "Orca teardown refuses and keeps the worktree when a swept terminal will not close"
 }
 
+# configure_orca_interrupt_case <case-dir>: an Orca ship whose fake Orca drops
+# the worktree selector once `worktree rm` removed the directory, and whose
+# fake shasum - first called after the removal - KILLs the teardown's process
+# group the first time it runs with the worktree gone. That is an interrupted
+# teardown: the copy is removed, the task record survives.
+configure_orca_interrupt_case() {  # <case-dir>
+  local case_dir=$1
+  write_meta "$case_dir" no-mistakes ship
+  configure_orca_teardown_case "$case_dir" no-mistakes
+  land_shippable_commit "$case_dir"
+  cat > "$case_dir/fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+case "${1:-} ${2:-}" in
+  "worktree show")
+    if [ -e "$FM_ORCA_SWEEP_LOG.removed" ]; then
+      printf '{"ok":false,"error":{"code":"selector_not_found","message":"selector not found"}}\n'
+      exit 1
+    fi
+    printf '{"ok":true,"result":{"worktree":{"id":"wt-task-x1::/orca/wt-task-x1","isMainWorktree":false,"isPinned":false,"isBare":false,"path":"%s"}}}\n' "${FM_ORCA_RECORDED_PATH:?}" ;;
+  "environment list") printf '{"ok":true,"result":{"environments":[]}}\n' ;;
+  "terminal list") printf '{"ok":true,"result":{"terminals":[]}}\n' ;;
+  "diagnostics memory") printf '{"ok":true,"result":{"worktrees":[]}}\n' ;;
+  "terminal show")
+    printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","ptyId":"closed","worktreePath":"%s","exitCause":{"kind":"exited"}}}}\n' "$4" "${FM_ORCA_RECORDED_PATH:?}" ;;
+  "terminal close") printf '{"ok":true,"result":{}}\n' ;;
+  "worktree rm")
+    rm -rf "$FM_ORCA_RECORDED_PATH"
+    : > "$FM_ORCA_SWEEP_LOG.removed"
+    printf '{"ok":true,"result":{}}\n' ;;
+  *) printf 'unexpected Orca command: %s\n' "$*" >&2; exit 2 ;;
+esac
+SH
+  cat > "$case_dir/fakebin/shasum" <<'SH'
+#!/usr/bin/env bash
+if [ -n "${FM_TEST_INTERRUPT_PGID:-}" ] && [ ! -e "$FM_ORCA_RECORDED_PATH" ] \
+   && [ ! -e "$FM_ORCA_SWEEP_LOG.interrupted" ]; then
+  : > "$FM_ORCA_SWEEP_LOG.interrupted"
+  kill -KILL -- "-$FM_TEST_INTERRUPT_PGID"
+fi
+if real=$(PATH=$FM_TEST_REAL_PATH command -v shasum); then exec "$real" "$@"; fi
+shift 2
+exec sha256sum "$@"
+SH
+  chmod +x "$case_dir/fakebin/orca" "$case_dir/fakebin/shasum"
+}
+
+# Run teardown in its own process group, which the fake shasum KILLs once the
+# worktree is gone. Waits for the group to end.
+run_teardown_interrupted() {  # <case-dir> [extra args...]
+  local case_dir=$1 pid i=0 real_path=$PATH
+  shift
+  FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
+    FM_CONFIG_OVERRIDE="$case_dir/config" FM_TEST_REAL_PATH="$real_path" PATH="$case_dir/fakebin:$real_path" \
+    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    perl -e 'use POSIX (); POSIX::setpgid(0, 0); $ENV{FM_TEST_INTERRUPT_PGID} = $$; exec @ARGV or exit 127' \
+    -- "$TEARDOWN" task-x1 "$@" > "$case_dir/stdout.1" 2> "$case_dir/stderr.1" < /dev/null &
+  pid=$!
+  wait "$pid" 2>/dev/null || true
+  while kill -0 -- "-$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  kill -KILL -- "-$pid" 2>/dev/null || true
+}
+
+test_orca_rejects_malformed_progress() {
+  local case_dir progress bad rc
+  case_dir=$(make_case orca-malformed-progress)
+  configure_orca_interrupt_case "$case_dir"
+  run_teardown_interrupted "$case_dir"
+  progress="$case_dir/state/task-x1.teardown-progress"
+  assert_grep 'phase=worktree-removed ' "$progress" "missing removal fixture: $(cat "$case_dir/stderr.1")"
+  cp "$progress" "$case_dir/original"
+  cp "$case_dir/state/task-x1.meta" "$case_dir/meta.before"
+  for bad in 'phase=worktree-removed at=INVALID' 'phase=worktree-removed at=1x' \
+    'phase=worktree-removed at=' 'phase=unknown at=1' 'phase=begun at=1 extra' \
+    truncated nul-header nul-phase nul-tail; do
+    case "$bad" in
+      phase=worktree-removed*) sed "s/^phase=worktree-removed .*/$bad/" "$case_dir/original" > "$progress" ;;
+      truncated) sed '/^phase=worktree-removed /d' "$case_dir/original" > "$progress"
+        printf 'phase=worktree-removed at=1' >> "$progress" ;;
+      nul-header) sed '/^mode=/d' "$case_dir/original" > "$progress"
+        printf 'mode=plain\000\n' >> "$progress" ;;
+      nul-phase) sed '/^phase=worktree-removed /d' "$case_dir/original" > "$progress"
+        printf 'phase=worktree-removed at=1\0002\n' >> "$progress" ;;
+      nul-tail) cp "$case_dir/original" "$progress"; printf '\000' >> "$progress" ;;
+      *) cp "$case_dir/original" "$progress"; printf '%s\n' "$bad" >> "$progress" ;;
+    esac
+    rc=0
+    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" FM_TEST_REAL_PATH="$PATH" \
+      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 1 "$rc" "malformed progress allowed resume ($bad)"
+    assert_grep 'no inspectable git worktree' "$case_dir/stderr" "missing refusal ($bad)"
+    cmp -s "$case_dir/meta.before" "$case_dir/state/task-x1.meta" || fail "metadata changed ($bad)"
+  done
+  pass "malformed phases cannot prove worktree removal"
+}
+
+test_orca_release_preserves_stale_progress() {
+  local case_dir progress
+  case_dir=$(make_case orca-stale-progress)
+  configure_orca_interrupt_case "$case_dir"
+  progress="$case_dir/state/task-x1.teardown-progress"
+  printf 'spawn_gen=teardown-test-task-x1\nworktree=%s\nbackend=orca\norca_worktree_id=wt-task-x1::/orca/wt-task-x1\nmode=plain\nphase=begun at=1\n' \
+    "$case_dir/wt" > "$progress"
+  cp "$progress" "$case_dir/original"
+  cat > "$case_dir/fakebin/mktemp" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  "$FM_STATE_OVERRIDE/task-x1.teardown-progress."*) exit 1 ;;
+esac
+PATH=$FM_TEST_REAL_PATH exec mktemp "$@"
+SH
+  chmod +x "$case_dir/fakebin/mktemp"
+  run_teardown_interrupted "$case_dir" --release
+  assert_grep 'could not start' "$case_dir/stderr.1" "release missed header failure: $(cat "$case_dir/stderr.1")"
+  assert_present "$case_dir/orca.log.interrupted" "release did not reach interruption: $(cat "$case_dir/stderr.1")"
+  cmp -s "$case_dir/original" "$progress" || fail "release appended to stale plain progress: $(cat "$progress")"
+  pass "release leaves stale plain progress untouched when header creation fails"
+}
+
+test_orca_plain_teardown_resumes_its_own_interrupted_removal() {
+  local case_dir rc=0
+  case_dir=$(make_case orca-progress-resume)
+  configure_orca_interrupt_case "$case_dir"
+
+  run_teardown_interrupted "$case_dir"
+  assert_present "$case_dir/orca.log.interrupted" \
+    "orca-progress-resume: the first teardown was not interrupted after the removal"$'\n'"$(cat "$case_dir/stderr.1")"
+  assert_absent "$case_dir/wt" "orca-progress-resume: the first teardown did not remove the worktree"
+  assert_present "$case_dir/state/task-x1.meta" "orca-progress-resume: the interrupted teardown removed the task record"
+
+  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" FM_TEST_REAL_PATH="$PATH" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "orca-progress-resume: a plain rerun should resume the interrupted cleanup"$'\n'"$(cat "$case_dir/stderr")"
+  assert_grep "resuming cleanup for task-x1 after its own interrupted teardown removed the Orca worktree" "$case_dir/stdout" \
+    "orca-progress-resume: the rerun did not report the resume"
+  assert_absent "$case_dir/state/task-x1.meta" "orca-progress-resume: the resumed teardown retained the task record"
+  assert_absent "$case_dir/state/task-x1.teardown-progress" "orca-progress-resume: the resumed teardown retained the progress record"
+  pass "plain teardown resumes an Orca cleanup its own interrupted run left after removing the worktree"
+}
+
+test_orca_plain_teardown_refuses_another_incarnations_progress_record() {
+  local case_dir rc=0 meta_before
+  case_dir=$(make_case orca-progress-other-gen)
+  configure_orca_interrupt_case "$case_dir"
+
+  run_teardown_interrupted "$case_dir"
+  assert_grep "phase=worktree-removed " "$case_dir/state/task-x1.teardown-progress" \
+    "orca-progress-other-gen: the progress record does not show the removal"$'\n'"$(cat "$case_dir/stderr.1")"
+  sed -i.bak 's/^spawn_gen=.*/spawn_gen=s1.1.other/' "$case_dir/state/task-x1.teardown-progress"
+  meta_before=$(cat "$case_dir/state/task-x1.meta")
+
+  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" FM_TEST_REAL_PATH="$PATH" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  [ "$rc" -ne 0 ] || fail "orca-progress-other-gen: teardown resumed on another incarnation's progress record"
+  assert_grep "REFUSED: Orca ship task task-x1 has no inspectable git worktree" "$case_dir/stderr" \
+    "orca-progress-other-gen: teardown did not keep the missing-worktree refusal"
+  [ "$(cat "$case_dir/state/task-x1.meta")" = "$meta_before" ] \
+    || fail "orca-progress-other-gen: refusal changed task metadata"
+  pass "a progress record from another incarnation never lets plain teardown skip the missing-worktree refusal"
+}
+
 # Seed a real backlog carrying task-x1 as In flight, so a teardown in this case
 # has a row to close. Uses the real tasks-axi (the fixture's default fakebin has
 # no tasks-axi stub, so PATH resolves the installed one).
@@ -942,6 +1398,100 @@ backlog_row_state() {
   local case_dir=$1
   tasks-axi show task-x1 --file "$case_dir/data/backlog.md" 2>/dev/null |
     sed -n 's/^  state: *//p' | head -1
+}
+
+test_orca_resume_after_worktree_removal() {
+  local case_dir head outcome rc show_result
+  for outcome in merged open different-head forge-error moved dangling-path; do
+    case_dir=$(make_case "orca-resume-$outcome")
+    configure_orca_teardown_case "$case_dir" no-mistakes
+    seed_backlog_in_flight "$case_dir"
+    wt_commit_file "$case_dir" change.txt 'merged change'
+    head=$(git -C "$case_dir/wt" rev-parse HEAD)
+    printf 'pr=https://github.com/example/repo/pull/7\npr_head=%s\n' "$head" >> "$case_dir/state/task-x1.meta"
+    printf 'remaining runtime state\n' > "$case_dir/state/task-x1.live.json"
+    if [ "$outcome" = merged ]; then
+      # Simulate a surviving local ref with a later commit and a deleted
+      # upstream. Recovery cannot use the missing worktree as proof it landed.
+      wt_commit_file "$case_dir" later.txt 'unlanded change'
+      git -C "$case_dir/project" branch keep-local-tip fm/task-x1
+      git -C "$case_dir/project" update-ref refs/remotes/origin/keep-local-tip "$head"
+      git -C "$case_dir/project" branch --set-upstream-to=origin/keep-local-tip keep-local-tip >/dev/null
+      git -C "$case_dir/project" update-ref -d refs/remotes/origin/keep-local-tip
+    fi
+    rm -rf "$case_dir/wt"
+    [ "$outcome" != dangling-path ] || ln -s "$case_dir/missing" "$case_dir/wt"
+    add_gh_pr_merged_for_head "$case_dir" "$head"
+    case "$outcome" in
+      open) sed 's/MERGED/OPEN/' "$case_dir/fakebin/gh" > "$case_dir/gh.stub" ;;
+      different-head) sed "s/$head/0123456789012345678901234567890123456789/" "$case_dir/fakebin/gh" > "$case_dir/gh.stub" ;;
+      forge-error) printf '#!/usr/bin/env bash\nexit 1\n' > "$case_dir/gh.stub" ;;
+    esac
+    if [ -f "$case_dir/gh.stub" ]; then
+      cat "$case_dir/gh.stub" > "$case_dir/fakebin/gh"
+    fi
+    show_result=selector-not-found
+    [ "$outcome" != moved ] || show_result=present
+
+    rc=0
+    # A recovery may inspect the selector and close the exact terminal, but
+    # this fake backend rejects any attempt to remove a worktree again.
+    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SHOW_RESULT="$show_result" \
+      FM_ORCA_REMOVE_RESULT=backend-error run_teardown "$case_dir" \
+        > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    if [ "$outcome" = merged ]; then
+      expect_code 0 "$rc" "merged Orca resume: $(cat "$case_dir/stderr")"
+      assert_absent "$case_dir/state/task-x1.meta" "resume retained the task record"
+      assert_absent "$case_dir/state/task-x1.live.json" "resume retained runtime state"
+      [ "$(backlog_row_state "$case_dir")" = 'done' ] || fail "resume did not close the backlog"
+      git -C "$case_dir/project" show keep-local-tip:later.txt > "$case_dir/local-tip" \
+        || fail "resume pruned a local branch whose tip was unverified"
+      assert_grep 'unlanded change' "$case_dir/local-tip" "resume changed the unverified local tip"
+    else
+      expect_code 1 "$rc" "unsafe Orca resume ($outcome)"
+      assert_present "$case_dir/state/task-x1.meta" "unsafe resume retired the task ($outcome)"
+      assert_present "$case_dir/state/task-x1.live.json" "unsafe resume retired runtime state ($outcome)"
+      [ "$(backlog_row_state "$case_dir")" = in_flight ] || fail "unsafe resume closed the backlog ($outcome)"
+    fi
+  done
+  pass "Orca teardown resumes a removed worktree whose recorded PR head merged"
+}
+
+test_orca_term_after_removal_releases_locks() {
+  local case_dir head rc=0
+  case_dir=$(make_case orca-term-after-removal)
+  configure_orca_sweep_case "$case_dir" no-mistakes
+  seed_backlog_in_flight "$case_dir"
+  wt_commit_file "$case_dir" change.txt 'merged change'
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  printf 'pr=https://github.com/example/repo/pull/7\npr_head=%s\n' "$head" >> "$case_dir/state/task-x1.meta"
+  add_gh_pr_merged_for_head "$case_dir" "$head"
+  touch "$case_dir/config/status-archive"
+  printf '1\t1\tsignal\ttask-x1.status\tdone\n' > "$case_dir/state/.wake-queue"
+  cat > "$case_dir/fakebin/awk" <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = "${FM_TERM_CASE:?}/state/.wake-queue" ] &&
+     [ -f "$FM_TERM_CASE/data/task-x1/status.log" ]; then
+    kill -TERM "$PPID"
+  fi
+done
+exec /usr/bin/awk "$@"
+SH
+  chmod +x "$case_dir/fakebin/awk"
+  FM_SUPERVISION_ACTOR=main FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    FM_TERM_CASE="$case_dir" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 143 "$rc" "interrupted Orca teardown: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/wt" "fixture did not reach worktree removal"
+  assert_present "$case_dir/data/task-x1/status.log" "fixture did not archive the status"
+  assert_present "$case_dir/state/task-x1.backlog-close" "interrupted close lost its marker"
+  assert_present "$case_dir/state/task-x1.meta" "interrupted close lost its task record"
+  assert_absent "$case_dir/state/.fm-lease-command.lock" "TERM retained the lease-command lock"
+  assert_absent "$case_dir/state/.wake-queue.lock" "TERM retained the wake-queue lock"
+  assert_absent "$case_dir/state/.control-task-x1.lock" "TERM retained the control lock"
+  assert_absent "$case_dir/state/.failover-task-x1.lock" "TERM retained the failover lock"
+  [ "$(backlog_row_state "$case_dir")" = in_flight ] || fail "interrupted cleanup closed the backlog"
+  pass "TERM after Orca worktree removal releases teardown locks and preserves retry records"
 }
 
 # Build the teardown test's executable search path without lsof, regardless of
@@ -1413,6 +1963,47 @@ test_gate_remote_is_not_refreshed_into_landed() {
   expect_code 1 "$rc" "gate-not-refreshed: commits only on the gate must refuse"
   grep -q REFUSED "$case_dir/stderr" || fail "gate-not-refreshed: no REFUSED line"
   pass "commits held only by the no-mistakes gate are not refreshed into landed"
+}
+
+# A landed task's provider-failover state goes with it: the attempt ledger,
+# the watcher's screen markers, the provider-error record, and a dead
+# holder's failover lock. A live failover holding the lock refuses teardown.
+test_teardown_retires_provider_failover_state() {
+  local case_dir rc holder i
+  case_dir=$(make_case failover-state)
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit "$case_dir" "shippable work"
+  git -C "$case_dir/wt" push -q origin fm/task-x1
+  git -C "$case_dir/project" fetch -q origin
+  printf '1\tattempt\tclaude\tcodex\trate_limit\n' > "$case_dir/state/.failover-task-x1"
+  printf 'h1' > "$case_dir/state/task-x1.failover-seen"
+  printf 'h1' > "$case_dir/state/task-x1.failover-judged"
+  printf 'class=rate_limit\n' > "$case_dir/state/task-x1.provider-error"
+
+  bash -c '. "$1/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$2" && touch "$3"; sleep 30' _ \
+    "$ROOT" "$case_dir/state/.failover-task-x1.lock" "$case_dir/held" &
+  holder=$!
+  i=0
+  while [ ! -e "$case_dir/held" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ -e "$case_dir/held" ] || fail 'failover-state: fixture lock holder never took the lock'
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  expect_code 1 "$rc" "failover-state: teardown must refuse while a failover holds the lock"
+  assert_grep 'a provider failover is already running for task task-x1' "$case_dir/stderr" \
+    "failover-state: the refusal did not name the running failover"
+  [ -e "$case_dir/state/task-x1.meta" ] || fail 'failover-state: the refusal removed the task record'
+  [ -e "$case_dir/state/.failover-task-x1" ] || fail 'failover-state: the refusal removed the failover ledger'
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "failover-state: teardown should succeed once the holder is dead"$'\n'"$(cat "$case_dir/stderr")"
+  local f
+  for f in .failover-task-x1 .failover-task-x1.lock task-x1.failover-seen task-x1.failover-judged task-x1.provider-error; do
+    [ ! -e "$case_dir/state/$f" ] && [ ! -L "$case_dir/state/$f" ] || fail "failover-state: teardown left state/$f behind"
+  done
+  pass "teardown refuses during a live provider failover and retires the task's failover state after it"
 }
 
 test_no_mistakes_origin_remote_allows() {
@@ -2457,6 +3048,70 @@ SH
   assert_grep "left-behind-clone" "$case_dir/stderr" \
     "dirty-return-later-refusal: a later refusal dropped the remaining paths"
   pass "a dirty return is reported even when a later teardown step refuses"
+}
+
+test_treehouse_secondmate_retirement_with_local_project_history() {
+  local mode case_dir home project external orphan rc
+  local -a options
+  for mode in ordinary forced; do
+    case_dir=$(make_case "treehouse-secondmate-local-history-$mode")
+    write_meta "$case_dir" local-only secondmate
+    home="$case_dir/secondmate-home"
+    mkdir -p "$home"/{state,data,config,projects} "$case_dir/firstmate"
+    printf 'task-x1\n' > "$home/.fm-secondmate-home"
+    printf 'treehouse\n' > "$home/config/worktree-allocator"
+    orphan="$case_dir/.firstmate-worktrunk/interrupted-seed.fixture"
+    mkdir -p "$orphan"
+    external="$case_dir/external-child"
+    mkdir -p "$external"
+    printf 'external-child\n' > "$external/.fm-secondmate-home"
+    printf -- '- external-child - fixture (home: %s; scope: fixture; projects: ; added 2026-07-14)\n' \
+      "$external" > "$home/data/secondmates.md"
+    printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
+    project="$home/projects/local"
+    git clone -q "$case_dir/project" "$project"
+    git -C "$project" -c user.name=Fixture -c user.email=fixture@example.invalid \
+      commit --allow-empty -qm 'Landed on local main'
+    options=()
+    [ "$mode" != forced ] || options+=(--force)
+    rc=0
+    FM_HOME="$case_dir/firstmate" run_teardown "$case_dir" ${options[@]+"${options[@]}"} \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 0 "$rc" "Treehouse-only $mode retirement should succeed"$'\n'"$(cat "$case_dir/stderr")"
+    assert_present "$external/.fm-secondmate-home" "external Treehouse child was changed"
+    assert_present "$orphan" "unattributed Worktrunk reservation was removed"
+    assert_absent "$home" "retired Treehouse-only secondmate home survived"
+    assert_absent "$case_dir/state/task-x1.meta" "retired Treehouse-only secondmate record survived"
+  done
+  pass "Treehouse-only retirement allows commits landed on local main"
+}
+
+test_secondmate_retirement_refuses_unsafe_shared_worktrunk_root() {
+  local mode case_dir home root target rc
+  local -a options
+  for mode in ordinary forced; do
+    case_dir=$(make_case "unsafe-shared-worktrunk-root-$mode")
+    write_meta "$case_dir" local-only secondmate
+    home="$case_dir/secondmate-home"
+    mkdir -p "$home"/{state,data,config,projects} "$case_dir/firstmate"
+    printf 'task-x1\n' > "$home/.fm-secondmate-home"
+    printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
+    root="$case_dir/.firstmate-worktrunk"
+    target="$case_dir/relocated-allocations"
+    mkdir -p "$target/reservation/checkout"
+    ln -s "$target" "$root"
+    options=()
+    [ "$mode" != forced ] || options+=(--force)
+    rc=0
+    FM_HOME="$case_dir/firstmate" run_teardown "$case_dir" ${options[@]+"${options[@]}"} \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 1 "$rc" "secondmate retirement must refuse a symlinked shared Worktrunk root ($mode)"
+    assert_grep 'unsafe Worktrunk allocation root' "$case_dir/stderr" "retirement did not report the unsafe root"
+    assert_present "$target/reservation/checkout" "relocated checkout was removed"
+    assert_present "$home/.fm-secondmate-home" "retiring home was removed"
+    assert_present "$case_dir/state/task-x1.meta" "retiring home record was removed"
+  done
+  pass "secondmate retirement refuses symlinked shared Worktrunk roots"
 }
 
 test_forced_secondmate_child_scout_nested_clone_returns_clean() {
@@ -5653,6 +6308,72 @@ test_leaked_worktree_process_is_reaped() {
   pass "a leaked descendant process rooted under the task's worktree is reaped by teardown, not left surviving"
 }
 
+test_tmux_server_under_worktree_is_spared() {
+  local case_dir rc real_tmux sockroot sock spid
+  real_tmux=$(command -v tmux) || { pass "tmux-server-spared: skip, tmux is not installed"; return 0; }
+  case_dir=$(make_case tmux-server-spared)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  # A short root keeps the socket path under the Unix socket length limit.
+  sockroot=$(mktemp -d /tmp/fmtd.XXXXXX) || fail "tmux-server-spared: cannot create a socket directory"
+  printf '%s\n' "$sockroot" >> "$FM_TEST_CLEANUP_REGISTRY"
+  sock="$sockroot/s"
+
+  # A tmux server inherits the working directory of the client that started
+  # it, so a server first started from inside a task copy keeps that copy as
+  # its cwd for life while every other lane's panes hang off it. Its own pane
+  # runs from / so only the server itself sits under the worktree.
+  ( cd "$case_dir/wt" && env -u TMUX -u TMUX_PANE "$real_tmux" -f /dev/null -S "$sock" new-session -d -c / sleep 300 )
+  spid=$(env -u TMUX -u TMUX_PANE "$real_tmux" -S "$sock" display-message -p '#{pid}' 2>/dev/null)
+  case "$spid" in ''|*[!0-9]*) fail "tmux-server-spared: setup server did not start" ;; esac
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  if ! kill -0 "$spid" 2>/dev/null; then
+    fail "tmux-server-spared: teardown killed the tmux server whose cwd was the task worktree"
+  fi
+  env -u TMUX -u TMUX_PANE "$real_tmux" -S "$sock" kill-server >/dev/null 2>&1 || true
+  rm -rf "$sockroot"
+  expect_code 0 "$rc" "tmux-server-spared: teardown should still succeed"
+  assert_grep "sparing terminal server process $spid" "$case_dir/stderr" \
+    "tmux-server-spared: teardown did not report sparing the tmux server"
+  pass "a tmux server whose cwd is the task worktree is spared by teardown's working-directory reap"
+}
+
+test_tmux_socket_holder_under_worktree_is_spared() {
+  local case_dir rc pid tmuxtmp sockdir
+  command -v python3 >/dev/null 2>&1 || { pass "tmux-socket-holder-spared: skip, python3 is not installed"; return 0; }
+  case_dir=$(make_case tmux-socket-holder-spared)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  tmuxtmp=$(mktemp -d /tmp/fmtd.XXXXXX) || fail "tmux-socket-holder-spared: cannot create a socket directory"
+  printf '%s\n' "$tmuxtmp" >> "$FM_TEST_CLEANUP_REGISTRY"
+  sockdir="$tmuxtmp/tmux-$(id -u)"
+  mkdir -p "$sockdir"
+
+  # Not named tmux, but listening in this user's tmux socket directory: the
+  # reap must treat it as a terminal server too.
+  ( cd "$case_dir/wt" && exec python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(300)' "$sockdir/default" ) &
+  pid=$!
+  disown
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S "$sockdir/default" ] && break; sleep 0.2; done
+  [ -S "$sockdir/default" ] || fail "tmux-socket-holder-spared: setup socket holder did not start"
+
+  rc=0
+  TMUX_TMPDIR="$tmuxtmp" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "tmux-socket-holder-spared: teardown killed a process holding a socket in the tmux socket directory"
+  fi
+  kill -KILL "$pid" 2>/dev/null || true
+  rm -rf "$tmuxtmp"
+  expect_code 0 "$rc" "tmux-socket-holder-spared: teardown should still succeed"
+  assert_grep "sparing terminal server process $pid" "$case_dir/stderr" \
+    "tmux-socket-holder-spared: teardown did not report sparing the socket holder"
+  pass "a process holding a socket in the tmux socket directory is spared by teardown's working-directory reap"
+}
+
 test_leaked_tasktmp_process_is_reaped() {
   local case_dir rc pid
   case_dir=$(make_case leaked-tasktmp-reap)
@@ -5680,20 +6401,22 @@ test_leaked_tasktmp_process_is_reaped() {
   pass "a leaked descendant process rooted under the task's per-task tasktmp is reaped by teardown too"
 }
 
-test_lsof_absent_reaps_tmux_process_group() {
+test_lsof_absent_skips_reap_without_signalling() {
   local case_dir rc pid path_without_lsof
-  case_dir=$(make_case lsof-absent-process-group-reap)
+  case_dir=$(make_case lsof-absent-no-signal)
   write_meta "$case_dir" no-mistakes ship
   land_shippable_commit "$case_dir"
   path_without_lsof=$(make_path_without_lsof "$case_dir")
   PATH="$path_without_lsof" command -v lsof >/dev/null 2>&1 \
-    && fail "lsof-absent-process-group-reap: fixture path unexpectedly exposes lsof"
+    && fail "lsof-absent-no-signal: fixture path unexpectedly exposes lsof"
 
+  # A process group led from the worktree, reported as the pane's process: the
+  # earlier fallback signalled exactly this group.
   perl -e 'setpgrp(0, 0); chdir shift or die; exec "sleep", "300"' "$case_dir/wt" &
   pid=$!
   disown
   sleep 0.3
-  kill -0 "$pid" 2>/dev/null || fail "lsof-absent-process-group-reap: setup sleeper did not start"
+  kill -0 "$pid" 2>/dev/null || fail "lsof-absent-no-signal: setup sleeper did not start"
   cat > "$case_dir/fakebin/tmux" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" = display-message ] && [ "\${*: -1}" = '#{pane_pid}' ]; then
@@ -5707,14 +6430,129 @@ EOF
   FM_TEARDOWN_TEST_PATH="$path_without_lsof" \
     run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
-  expect_code 0 "$rc" "lsof-absent-process-group-reap: teardown should succeed"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "lsof-absent-no-signal: teardown signalled a process it could not identify"
+  fi
+  kill -KILL "$pid" 2>/dev/null || true
+  expect_code 0 "$rc" "lsof-absent-no-signal: teardown should succeed"
+  assert_grep "lsof is unavailable; skipping the leaked worktree process reap for task-x1" "$case_dir/stderr" \
+    "lsof-absent-no-signal: teardown did not warn that it skipped the reap"
+  pass "missing lsof skips the leaked-process reap and signals nothing"
+}
+
+# These cases exercise Firstmate's worktree/tasktmp reap with a passive
+# Treehouse stub. A real pool return can terminate lingering processes.
+test_no_kill_flag_leaves_leaked_process_unsignalled() {
+  local case_dir rc pid
+  case_dir=$(make_case no-kill-flag)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  pid=$!
+  disown
+  sleep 0.3
+  kill -0 "$pid" 2>/dev/null || fail "no-kill-flag: setup sleeper did not start"
+
+  rc=0
+  FM_TEARDOWN_NO_KILL='' run_teardown "$case_dir" --no-kill > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "no-kill-flag: teardown should still succeed"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "no-kill-flag: teardown signalled the leaked process despite --no-kill"
+  fi
+  kill -KILL "$pid" 2>/dev/null || true
+  grep -Eq "no-kill mode: leaving leaked .* unsignalled:( [0-9]+)* $pid( |$)" "$case_dir/stderr" \
+    || fail "no-kill-flag: leak report omitted worktree sleeper $pid"
+  assert_no_grep "reaping leaked" "$case_dir/stderr" \
+    "no-kill-flag: teardown still reported reaping under --no-kill"
+  assert_no_grep "force-killing" "$case_dir/stderr" \
+    "no-kill-flag: teardown still reported force-killing under --no-kill"
+  assert_absent "$case_dir/state/task-x1.meta" \
+    "no-kill-flag: teardown did not complete"
+  pass "--no-kill makes Firstmate report the worktree sleeper without signalling it"
+}
+
+test_no_kill_env_leaves_leaked_process_unsignalled() {
+  local case_dir rc pid
+  case_dir=$(make_case no-kill-env)
+  write_meta "$case_dir" no-mistakes ship
+  printf '%s\n' "tasktmp=$case_dir/tasktmp" >> "$case_dir/state/task-x1.meta"
+  mkdir -p "$case_dir/tasktmp"
+  land_shippable_commit "$case_dir"
+
+  ( cd "$case_dir/tasktmp" && exec sleep 300 ) &
+  pid=$!
+  disown
+  sleep 0.3
+  kill -0 "$pid" 2>/dev/null || fail "no-kill-env: setup sleeper did not start"
+
+  rc=0
+  FM_TEARDOWN_NO_KILL=1 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "no-kill-env: teardown should still succeed"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "no-kill-env: teardown signalled the leaked process despite FM_TEARDOWN_NO_KILL=1"
+  fi
+  kill -KILL "$pid" 2>/dev/null || true
+  grep -Eq "no-kill mode: leaving leaked .* unsignalled:( [0-9]+)* $pid( |$)" "$case_dir/stderr" \
+    || fail "no-kill-env: leak report omitted tasktmp sleeper $pid"
+  assert_no_grep "reaping leaked" "$case_dir/stderr" \
+    "no-kill-env: teardown still reported reaping under FM_TEARDOWN_NO_KILL=1"
+  assert_absent "$case_dir/state/task-x1.meta" \
+    "no-kill-env: teardown did not complete"
+  pass "FM_TEARDOWN_NO_KILL=1 makes Firstmate report the tasktmp sleeper without signalling it"
+}
+
+test_no_kill_env_zero_still_reaps() {
+  local case_dir rc pid
+  case_dir=$(make_case no-kill-env-zero)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  pid=$!
+  disown
+  sleep 0.3
+  kill -0 "$pid" 2>/dev/null || fail "no-kill-env-zero: setup sleeper did not start"
+
+  rc=0
+  FM_TEARDOWN_NO_KILL=0 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "no-kill-env-zero: teardown should still succeed"
   if kill -0 "$pid" 2>/dev/null; then
     kill -KILL "$pid" 2>/dev/null || true
-    fail "lsof-absent-process-group-reap: tmux process group survived teardown"
+    fail "no-kill-env-zero: leaked process survived with FM_TEARDOWN_NO_KILL=0"
   fi
-  assert_grep "reaping leaked worktree process group" "$case_dir/stderr" \
-    "lsof-absent-process-group-reap: teardown did not use the process-group fallback"
-  pass "missing lsof falls back to reaping the tmux pane process group"
+  assert_grep "reaping leaked worktree process" "$case_dir/stderr" \
+    "no-kill-env-zero: teardown did not reap with FM_TEARDOWN_NO_KILL=0"
+  pass "FM_TEARDOWN_NO_KILL=0 keeps the default leaked-process reap unchanged"
+}
+
+test_no_kill_invalid_env_refuses() {
+  local case_dir rc pid value
+  case_dir=$(make_case no-kill-env-invalid)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  pid=$!
+  disown
+  sleep 0.3
+  kill -0 "$pid" 2>/dev/null || fail "no-kill-env-invalid: setup sleeper did not start"
+
+  for value in yes ''; do
+    rc=0
+    FM_TEARDOWN_NO_KILL="$value" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 2 "$rc" "no-kill-env-invalid: teardown should refuse FM_TEARDOWN_NO_KILL='$value'"
+    kill -0 "$pid" 2>/dev/null || fail "no-kill-env-invalid: teardown signalled the leaked process after refusing"
+    assert_grep "FM_TEARDOWN_NO_KILL" "$case_dir/stderr" \
+      "no-kill-env-invalid: refusal did not name FM_TEARDOWN_NO_KILL"
+    assert_present "$case_dir/state/task-x1.meta" \
+      "no-kill-env-invalid: refusal removed the task record"
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  pass "a malformed FM_TEARDOWN_NO_KILL refuses as an invalid request and signals nothing"
 }
 
 test_lsof_error_refuses_before_removal() {
@@ -6216,6 +7054,45 @@ test_status_archive_opt_in() {
   pass "status archival is opt-in and preserves the complete log"
 }
 
+test_teardown_keeps_task_records_outside_supervision() {
+  local case_dir rc entry state_line
+  case_dir=$(make_case task-records-kept)
+  write_meta "$case_dir" local-only ship
+  printf 'done [at=1795502000]: committed on the branch\n' > "$case_dir/state/task-x1.status"
+  mkdir -p "$case_dir/state/task-x1.inbox/handled"
+  printf 'schema=fm-task-inbox.v1\nat=2026-11-24T06:25:00Z\n--\nsteer\n' > "$case_dir/state/task-x1.inbox/handled/001.msg"
+  cp "$case_dir/state/task-x1.meta" "$case_dir/expected-meta"
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "teardown with kept records: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "live meta survived teardown"
+  assert_absent "$case_dir/state/task-x1.status" "live status survived teardown"
+  assert_absent "$case_dir/state/task-x1.inbox" "live inbox survived teardown"
+  entry=$(find "$case_dir/state/task-records" -mindepth 1 -maxdepth 1 -type d -name 'task-x1.*')
+  [ -n "$entry" ] || fail "teardown kept no task records"
+  cmp -s "$case_dir/expected-meta" "$entry/task-x1.meta" || fail "kept meta differs from the live one"
+  assert_grep 'committed on the branch' "$entry/task-x1.status" "kept status lost its history"
+  assert_present "$entry/task-x1.inbox/handled/001.msg" "kept inbox lost a steer"
+  state_line=$(FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_CREW_STATE_NO_FORGE=1 \
+    "$ROOT/bin/fm-crew-state.sh" task-x1 2>&1 || true)
+  assert_contains "$state_line" "no metadata for task-x1" "current-state read treated kept records as a live task"
+  pass "teardown keeps a copy of the task records that current-state reads ignore"
+}
+
+test_teardown_continues_when_task_records_cannot_be_kept() {
+  local case_dir rc
+  case_dir=$(make_case task-records-unsafe)
+  write_meta "$case_dir" local-only ship
+  printf 'done: complete\n' > "$case_dir/state/task-x1.status"
+  printf 'not a directory\n' > "$case_dir/state/task-records"
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "teardown with an unusable record archive"
+  assert_grep "could not keep task-x1's task records" "$case_dir/stderr" "the lost copy was not reported"
+  assert_absent "$case_dir/state/task-x1.meta" "live meta survived teardown"
+  pass "a failed record copy warns and cleanup still completes"
+}
+
 test_record_export_config_absent_never_reads_the_exporter() {
   local case_dir rc=0
   case_dir=$(make_case record-export-off)
@@ -6597,12 +7474,13 @@ test_status_archive_missing_status_noop() {
   printf '%s\n' "$$" > "$case_dir/state/.status-presentation-lock/pid"
   printf 'neighbor\tidentity\t0\t0\n' > "$case_dir/state/.status-presentation-cursor"
   cp "$case_dir/state/.status-presentation-cursor" "$case_dir/cursor.before"
-  # A regression must fail within a bound, not wait forever on our live lock.
+  # Bound a presentation-lock regression while allowing the full teardown's
+  # process and worktree checks to finish on a loaded host.
   . "$ROOT/bin/fm-timeout-lib.sh"
   rc=0
   FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
     FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH" \
-    fm_run_timed 20 "$TEARDOWN" task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    fm_run_timed 180 "$TEARDOWN" task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "local missing-status retirement"
   cmp -s "$case_dir/cursor.before" "$case_dir/state/.status-presentation-cursor" || fail "missing-status no-op rewrote neighboring cursor"
   assert_present "$case_dir/state/.status-presentation-lock" "missing-status no-op contended with presentation lock"
@@ -6786,6 +7664,8 @@ test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary
 test_work_written_at_reap_boundary_is_preserved
 test_status_archive_opt_in
+test_teardown_keeps_task_records_outside_supervision
+test_teardown_continues_when_task_records_cannot_be_kept
 test_record_export_config_absent_never_reads_the_exporter
 test_record_export_unopted_symlinked_config_does_not_block_teardown
 test_record_export_archives_before_teardown_or_preserves_sources_on_failure
@@ -6806,10 +7686,23 @@ test_forced_child_missing_adapter_sibling_refuses_before_cleanup
 test_forced_secondmate_own_missing_adapter_sibling_refuses_before_child_cleanup
 test_retained_sources_still_reach_the_ordinary_refusal
 test_orca_selector_not_found_with_absent_path_completes_cleanup
+test_orca_resume_after_worktree_removal
+test_orca_term_after_removal_releases_locks
 test_orca_selector_not_found_with_present_path_refuses_and_retains_records
 test_orca_other_remove_error_is_visible_and_retains_records
 test_orca_teardown_sweeps_task_terminals_on_every_environment
+test_orca_guarded_endpoint_cleanup
+test_orca_guarded_removal_refusal_retains_endpoint
+test_orca_guarded_scout_scratch_removed_without_force
+test_orca_guarded_ship_tolerated_untracked_removed_without_force
+test_orca_guarded_remote_unconfirmed_refuses
+test_orca_guarded_scout_scrub_refuses_inside_another_repository
+test_orca_guarded_detach_refuses_inside_another_repository
 test_orca_teardown_refuses_when_a_swept_terminal_will_not_close
+test_orca_rejects_malformed_progress
+test_orca_release_preserves_stale_progress
+test_orca_plain_teardown_resumes_its_own_interrupted_removal
+test_orca_plain_teardown_refuses_another_incarnations_progress_record
 test_orca_teardown_refuses_when_the_post_close_list_fails
 test_orca_teardown_refuses_when_the_post_close_list_and_a_remote_list_fail
 test_local_only_fork_remote_allows
@@ -6830,6 +7723,7 @@ test_reachable_work_needs_no_fetch
 test_hung_fetch_is_bounded_and_refuses
 test_gate_remote_is_not_refreshed_into_landed
 test_no_mistakes_origin_remote_allows
+test_teardown_retires_provider_failover_state
 test_no_mistakes_truly_unpushed_refuses
 test_no_mistakes_mirror_only_branch_refuses
 test_local_only_force_overrides_unpushed
@@ -6887,6 +7781,8 @@ test_ship_nested_clone_is_refused_and_bytes_stay
 test_dirty_return_warns_which_slot_was_lost
 test_dirty_return_warns_even_when_a_later_step_refuses
 test_forced_secondmate_child_scout_nested_clone_returns_clean
+test_treehouse_secondmate_retirement_with_local_project_history
+test_secondmate_retirement_refuses_unsafe_shared_worktrunk_root
 test_forced_secondmate_dirty_child_return_warns_and_completes
 test_return_that_removes_copy_warns_cannot_verify
 test_scout_ignored_files_survive_scratch_clean
@@ -6940,8 +7836,14 @@ test_not_found_status_after_abort_confirms_completion
 test_another_branchs_parked_run_is_never_touched
 test_own_autonomous_run_is_left_alone
 test_leaked_worktree_process_is_reaped
+test_tmux_server_under_worktree_is_spared
+test_tmux_socket_holder_under_worktree_is_spared
 test_leaked_tasktmp_process_is_reaped
-test_lsof_absent_reaps_tmux_process_group
+test_lsof_absent_skips_reap_without_signalling
+test_no_kill_flag_leaves_leaked_process_unsignalled
+test_no_kill_env_leaves_leaked_process_unsignalled
+test_no_kill_env_zero_still_reaps
+test_no_kill_invalid_env_refuses
 test_lsof_error_refuses_before_removal
 test_reused_pid_identity_is_not_force_killed
 test_exec_changed_process_is_still_reaped

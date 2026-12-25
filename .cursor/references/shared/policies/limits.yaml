@@ -34,22 +34,25 @@ enforced:
     applies_to:
       skills: [super-review, ultraqa, autopilot]
       protocols: [review-delta, apply-findings]
-      operations: [review.delta]
+      # `review.merge-gate` names a project's merge gate that reads this cap through
+      # `ak review decide` (ADR-0018). It is not a phase operation of policies/invocation.yaml.
+      operations: [review.delta, review.merge-gate]
     meaning: >-
       At most two fix-and-verify cycles follow a review's first pass. The third stops with an
       explicit blocked-or-replan decision; anything still open is reported, not looped. A
       cycle a human authorizes after that decision is recorded in the review's
       `fix_cycles.extensions` with `authorized_by: human` and when, and is reviewed as a delta over
-      the new commits that may approve, never as a new full scope. A cycle past the cap with no
-      extension entry, or one authorized by anyone but a human, is refused. The operator attests
-      the human authorization; the record does not prove it.
+      the new commits, never as a new full scope. At the cap, including after that extension
+      round, `ak review decide` parks with `captain-hold` for a human. It never approves on its
+      own. A cycle past the cap with no extension entry, or one authorized by anyone but a human,
+      is refused. The operator attests the human authorization; the record does not prove it.
     on_reach:
       status: cap-reached
       cap: {limit: fix-cycles, value: 2}
       next: blocked-or-replan decision, with the open findings attached
       only_p3_open: >-
-        recommend merge, with the open P3 findings filed as follow-ups; the review may approve when
-        every open finding is a P3 listed in follow_ups
+        recommend merge, with the open P3 findings filed as follow-ups; parks with `captain-hold`
+        for a human to merge when every open finding is a P3 listed in follow_ups
       same_theme_reopened: a design decision naming the theme, not another fix cycle
     ruling: two-fix-cycles-then-stop
     scenario: 18
@@ -62,9 +65,10 @@ enforced:
     derivation: one pass-1 panel plus at most `fix_cycles` delta passes
     applies_to:
       skills: [super-review]
-      operations: [review.full, review.delta]
+      # `review.merge-gate`: see `fix_cycles.applies_to`.
+      operations: [review.full, review.delta, review.merge-gate]
     meaning: >-
-      A review run reviews at most three heads: the first snapshot and the head produced by each
+      A review reviews at most three heads per scope: the first snapshot and the head produced by each
       permitted fix cycle. A materially changed comparison base, requirement set or affected
       surface is a new review scope with its own baseline, not a fourth round. Each cycle a human
       authorizes after the fix-cycles decision, recorded in `fix_cycles.extensions`, adds one delta

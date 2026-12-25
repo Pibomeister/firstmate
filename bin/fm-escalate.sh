@@ -51,7 +51,8 @@
 # key (then wake=none). A producer passes --wake the same way on every report
 # of one signal.
 #
-# Nothing calls this gate yet, and no consumer handles an incident wake yet:
+# The watchdog reports health-verdict transitions without --wake when
+# config/watchdog health-verdict=on. No consumer handles an incident wake yet:
 # the away-mode daemon loop skips a row of that kind and its acknowledgement
 # consumes it, and the supervisor contract names no handling for it. No
 # producer may call the gate with --wake until that handling lands, so it comes

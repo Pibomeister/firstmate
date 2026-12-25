@@ -268,8 +268,9 @@ fm_backend_paseo_scoped_name() { # <fm-task-label>
 fm_backend_paseo_terminal_id_for_name() { # <name>
   local name=$1 list
   list=$(fm_backend_paseo_cli terminal ls --all --json 2>/dev/null) || return 1
-  printf '%s' "$list" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
-  printf '%s' "$list" | jq -r --arg want "$name" '.[] | select(.name == $want) | .id' | head -1
+  jq -er --arg want "$name" '
+    if type != "array" or any(.[]; (.id|type) != "string" or (.name|type) != "string") then empty
+    else [.[] | select(.name == $want)] | .[0].id // "" end' <<< "$list" 2>/dev/null || return 1
 }
 
 # fm_backend_paseo_workspace_label: the shared per-project workspace's title,
@@ -423,8 +424,11 @@ fm_backend_paseo_parse_target() { # <target>
 # (one jq object) whose id equals <terminal_id>, or empty. The structural
 # existence check every readiness path routes through; never a content read.
 fm_backend_paseo_terminal_entry() { # <terminal_id>
-  fm_backend_paseo_cli terminal ls --all --json 2>/dev/null |
-    jq -c --arg id "$1" '[.[]? | select(.id == $id)] | .[0] // empty' 2>/dev/null
+  local list
+  list=$(fm_backend_paseo_cli terminal ls --all --json 2>/dev/null) || return 2
+  jq -ecr --arg id "$1" '
+    if type != "array" or any(.[]; (.id|type) != "string" or (.name|type) != "string") then empty
+    else [.[] | select(.id == $id)] | .[0] // "" end' <<< "$list" 2>/dev/null || return 2
 }
 
 # fm_backend_paseo_target_ready: parse the target and verify the recorded
@@ -436,8 +440,8 @@ fm_backend_paseo_terminal_entry() { # <terminal_id>
 # target is refreshed from the same entry; titles are never consulted.
 fm_backend_paseo_target_ready() { # <target> [expected-label]
   local expected_label=${2:-} expected_name entry wsid tid
-  fm_backend_paseo_parse_target "$1" || return 1
-  entry=$(fm_backend_paseo_terminal_entry "$FM_BACKEND_PASEO_TERMINAL")
+  fm_backend_paseo_parse_target "$1" || return 2
+  entry=$(fm_backend_paseo_terminal_entry "$FM_BACKEND_PASEO_TERMINAL") || return 2
   if [ -n "$entry" ]; then
     if [ -n "$expected_label" ]; then
       expected_name=$(fm_backend_paseo_scoped_name "$expected_label")
@@ -449,12 +453,13 @@ fm_backend_paseo_target_ready() { # <target> [expected-label]
   fi
   [ -n "$expected_label" ] || return 1
   expected_name=$(fm_backend_paseo_scoped_name "$expected_label")
-  tid=$(fm_backend_paseo_terminal_id_for_name "$expected_name")
+  tid=$(fm_backend_paseo_terminal_id_for_name "$expected_name") || return 2
   [ -n "$tid" ] || return 1
-  entry=$(fm_backend_paseo_terminal_entry "$tid")
-  [ -n "$entry" ] || return 1
+  entry=$(fm_backend_paseo_terminal_entry "$tid") || return 2
+  [ -n "$entry" ] || return 2
+  [ "$(jq -r '.name' <<< "$entry")" = "$expected_name" ] || return 1
   wsid=$(printf '%s' "$entry" | jq -r '.workspaceId // empty' 2>/dev/null)
-  [ -n "$wsid" ] || return 1
+  [ -n "$wsid" ] || return 2
   FM_BACKEND_PASEO_TERMINAL=$tid
   FM_BACKEND_PASEO_WORKSPACE=$wsid
   return 0

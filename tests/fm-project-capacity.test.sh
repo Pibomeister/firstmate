@@ -99,6 +99,9 @@ case "${1:-}" in
   display-message) printf 'firstmate\n' ;;
   list-windows) [ ! -s "$window_file" ] || cat "$window_file" ;;
   new-window)
+    # A spawn's endpoint starts here, after its preflight checks and before
+    # its backlog commit, so a test can change the backlog mid-launch.
+    [ -z "${FM_FAKE_ON_NEW_WINDOW:-}" ] || bash -c "$FM_FAKE_ON_NEW_WINDOW"
     name=
     previous=
     for arg in "$@"; do
@@ -268,6 +271,41 @@ test_exhausted_capacity_defers_without_leaving_anything_behind() {
     "the deferral did not say the task stays queued"
   assert_nothing_created "$case_dir" "$home" task-c "$before" "$worktrees"
   pass "a spawn beyond capacity is deferred before any record, brief, endpoint, worktree, or backlog move exists"
+}
+
+test_finished_occupants_release_their_place() {
+  local case_dir home out rc=0
+  case_dir=$(make_case finished task-c)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 1"
+  write_live "$home" finished-a "$case_dir/project"
+  printf 'done [at=1]: PR https://github.com/o/r/pull/1 checks green\n' > "$home/state/finished-a.status"
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "a finished occupant must not defer a spawn: $out"
+  assert_contains "$out" "spawned task-c" "a spawn behind only a finished occupant did not launch"
+  pass "a finished occupant releases its project-capacity place"
+}
+
+test_prioritized_spawn_preempts_capacity_without_stopping_other_lanes() {
+  local case_dir home pane out rc=0
+  case_dir=$(make_case priority-preemption task-p0)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 2"
+  write_live "$home" live-a "$case_dir/project"
+  write_live "$home" live-b "$case_dir/project"
+  if [ "$HAVE_TASKS_AXI" = 1 ]; then
+    tasks-axi update task-p0 --priority 0 --file "$home/data/backlog.md" >/dev/null
+  fi
+  pane=$(new_worktree "$case_dir" task-p0)
+  out=$(run_spawn "$case_dir" "$home" "$pane" task-p0 "$case_dir/project" \
+    --mode no-mistakes --yolo off --priority 0) || rc=$?
+  expect_code 0 "$rc" "a P0 spawn waited behind full ordinary lanes: $out"
+  assert_contains "$out" "spawned task-p0" "the P0 did not receive its dedicated worker"
+  assert_equals 0 "$(sed -n 's/^priority=//p' "$home/state/task-p0.meta")" \
+    "the dedicated worker did not retain its P0 identity for supervision"
+  assert_present "$home/state/live-a.meta" "priority preemption stopped the first existing lane"
+  assert_present "$home/state/live-b.meta" "priority preemption stopped the second existing lane"
+  pass "a prioritized order gets a dedicated worker immediately while full ordinary lanes keep running"
 }
 
 # The capacity is the last field, so a project whose clone directory name holds
@@ -575,8 +613,9 @@ test_batch_reports_a_deferred_pair() {
   write_live "$home" live-a "$case_dir/project"
   out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" "task-c=$case_dir/project" --mode no-mistakes --yolo off) || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "a batch whose only pair was deferred did not exit with the deferral status: $out"
-  assert_contains "$out" "batch: DEFERRED task-c ($case_dir/project) - its project is at capacity, so it stays queued" \
+  assert_contains "$out" "batch: DEFERRED task-c ($case_dir/project) - a capacity gate" \
     "the batch did not report the deferral"
+  assert_contains "$out" "deferred: project" "the child's own deferred line did not name the project cause"
   assert_not_contains "$out" "batch: FAILED" "the batch reported a deferral as a failure"
   pass "a batch reports a capacity deferral as deferred, not failed"
 }
@@ -649,9 +688,322 @@ SH
   pass "an Orca spawn takes the shared project lock whenever a same-origin clone is capped and defers before creating anything"
 }
 
+test_lane_capacity_defers_spawn_past_home_cap() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case lane-cap task-c)
+  home="$case_dir/home"
+  printf '1\n' > "$home/config/lane-capacity"
+  write_live "$home" live-a "$case_dir/project"
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a spawn past the lane cap was not deferred: $out"
+  assert_contains "$out" "deferred: lane capacity" "the lane deferral did not name lane capacity"
+  assert_nothing_created "$case_dir" "$home" task-c "$before" "$worktrees"
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" "task-c=$case_dir/project" --mode no-mistakes --yolo off) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a batch past the lane cap was not deferred: $out"
+  assert_contains "$out" "batch: DEFERRED task-c ($case_dir/project) - a capacity gate" "the batch did not report the lane deferral"
+  assert_contains "$out" "deferred: lane capacity" "the batch hid the child's lane-capacity cause"
+  assert_not_contains "$out" "its project is at capacity" "the batch summary blamed project capacity for a lane deferral"
+  pass "a spawn past the home lane cap is deferred with exit 75 and creates nothing"
+}
+
+# stub_load <case-dir> <load1>: Darwin probes reporting <load1> on 16 cores.
+# uname answers Darwin only inside bin/fm-capacity.sh, so the rest of a spawn
+# keeps the real platform on a Linux runner.
+stub_load() {
+  cat > "$1/fakebin/sysctl" <<SH
+#!/usr/bin/env bash
+case "\${2:-}" in
+  vm.loadavg) echo "{ $2 1.00 1.00 }" ;;
+  hw.logicalcpu) echo 16 ;;
+  *) exec /usr/bin/sysctl "\$@" ;;
+esac
+SH
+  cat > "$1/fakebin/uname" <<'SH'
+#!/usr/bin/env bash
+case "$(ps -o args= -p "$PPID" 2>/dev/null)" in
+  *fm-capacity.sh*) echo Darwin ;;
+  *) PATH=/usr/bin:/bin exec uname "$@" ;;
+esac
+SH
+  chmod +x "$1/fakebin/sysctl" "$1/fakebin/uname"
+}
+
+test_lane_load_ceiling_defers_spawn_with_stubbed_load() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case lane-load task-c)
+  home="$case_dir/home"
+  printf '9\nmax-load1 20\n' > "$home/config/lane-capacity"
+  stub_load "$case_dir" 200.00
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a spawn under a stubbed load of 200 was not deferred: $out"
+  assert_contains "$out" "deferred: lane capacity" "the load deferral did not name lane capacity"
+  assert_contains "$out" "load: 200.00 at or over its ceiling 20 (max-load1)" "the load deferral did not name the load cause"
+  assert_nothing_created "$case_dir" "$home" task-c "$before" "$worktrees"
+  pass "a spawn under a stubbed load over max-load1 is deferred with exit 75 and creates nothing"
+}
+
+test_max_load1_raises_spawn_ceiling_over_cores() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case lane-load-raised task-c)
+  home="$case_dir/home"
+  printf '9\nmax-load1 40\n' > "$home/config/lane-capacity"
+  stub_load "$case_dir" 41.00
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a spawn at load 41 over max-load1 40 was not deferred: $out"
+  assert_nothing_created "$case_dir" "$home" task-c "$before" "$worktrees"
+  stub_load "$case_dir" 24.00
+  rc=0
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "a spawn at load 24 on 16 cores under max-load1 40 was refused: $out"
+  assert_contains "$out" "spawned task-c" "a spawn under max-load1 did not launch"
+  assert_not_contains "$out" "deferred:" "a spawn under max-load1 was deferred by the core count"
+  pass "max-load1 40 on 16 cores admits a spawn at load 24 and defers one at load 41"
+}
+
+# An explicit priority is admitted past the lane-cap and host-load deferral
+# that holds ordinary work in the same home, without stopping the live lane.
+test_prioritized_spawn_passes_lane_and_load_deferral() {
+  local case_dir home pane out rc=0 before worktrees
+  case_dir=$(make_case priority-lane task-c task-p0)
+  home="$case_dir/home"
+  printf '1\nmax-load1 20\n' > "$home/config/lane-capacity"
+  stub_load "$case_dir" 200.00
+  write_live "$home" live-a "$case_dir/project"
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "an ordinary spawn past the lane cap under load 200 was not deferred: $out"
+  assert_contains "$out" "deferred: lane capacity" "the ordinary deferral did not name lane capacity"
+  assert_nothing_created "$case_dir" "$home" task-c "$before" "$worktrees"
+  if [ "$HAVE_TASKS_AXI" = 1 ]; then
+    tasks-axi update task-p0 --priority 0 --file "$home/data/backlog.md" >/dev/null
+  fi
+  pane=$(new_worktree "$case_dir" task-p0)
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$pane" task-p0 "$case_dir/project" \
+    --mode no-mistakes --yolo off --priority 0) || rc=$?
+  expect_code 0 "$rc" "a P0 spawn waited behind the lane cap and host load: $out"
+  assert_contains "$out" "spawned task-p0" "the P0 did not receive its dedicated worker"
+  case "$out" in
+    *deferred:*) fail "the admitted P0 spawn still printed a deferral line: $out" ;;
+  esac
+  assert_equals 0 "$(sed -n 's/^priority=//p' "$home/state/task-p0.meta")" \
+    "the dedicated worker did not retain its P0 identity"
+  assert_present "$home/state/live-a.meta" "priority admission stopped the existing lane"
+  pass "an explicit priority is admitted past the lane cap and load ceiling that defer ordinary work"
+}
+
+# An unreadable lane-capacity file is an unknown limit, not permission: a
+# prioritized spawn still refuses with exit 1 and creates nothing.
+test_prioritized_spawn_still_refuses_unreadable_lane_config() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case priority-lane-bad task-p0)
+  home="$case_dir/home"
+  printf '1\nbogus 1\n' > "$home/config/lane-capacity"
+  if [ "$HAVE_TASKS_AXI" = 1 ]; then
+    tasks-axi update task-p0 --priority 0 --file "$home/data/backlog.md" >/dev/null
+  fi
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-p0 "$case_dir/project" \
+    --mode no-mistakes --yolo off --priority 0) || rc=$?
+  expect_code 1 "$rc" "a P0 spawn under an unreadable lane-capacity file was not refused: $out"
+  assert_contains "$out" "lane capacity admission failed" "the refusal did not name the lane admission failure"
+  assert_nothing_created "$case_dir" "$home" task-p0 "$before" "$worktrees"
+  pass "a prioritized spawn still refuses when the lane-capacity file cannot be read"
+}
+
+# A backlog priority that changes while the endpoint starts is adopted at the
+# dispatch commit: the already-launched worker keeps its record, so supervision
+# never loses it, and that record carries the row's current priority.
+assert_race_kept_worker() {  # <case-dir> <home> <id> <out> <rc> <want-priority>
+  local case_dir=$1 home=$2 id=$3 out=$4 rc=$5 want=$6
+  expect_code 0 "$rc" "a spawn whose row priority changed mid-launch was not committed: $out"
+  assert_contains "$out" "warning: backlog item $id priority changed" "the commit did not warn about the priority change"
+  assert_present "$home/state/$id.meta" "the launched worker for $id lost its task record"
+  assert_equals "$want" "$(sed -n 's/^priority=//p' "$home/state/$id.meta")" \
+    "the record for $id did not take the row's current priority"
+  [ "$(row_state "$home" "$id")" = in_flight ] ||
+    fail "the committed spawn did not move $id's backlog item In flight: $(row_state "$home" "$id")"
+  grep -Fqx -- "fm-$id" "$case_dir/calls.log.window" ||
+    fail "the launched endpoint for $id was not left running"
+}
+test_priority_change_during_startup_keeps_worker_with_current_priority() {
+  local case_dir home pane out rc=0
+  case_dir=$(make_case priority-race task-r task-q)
+  home="$case_dir/home"
+  if [ "$HAVE_TASKS_AXI" != 1 ]; then
+    pass "skipped: tasks-axi is not installed, so no backlog priority can change mid-launch"
+    return 0
+  fi
+  pane=$(new_worktree "$case_dir" task-r)
+  out=$(FM_FAKE_ON_NEW_WINDOW="tasks-axi update task-r --priority 0 --file '$home/data/backlog.md' >/dev/null" \
+    run_spawn "$case_dir" "$home" "$pane" task-r "$case_dir/project" --mode no-mistakes --yolo off) || rc=$?
+  assert_race_kept_worker "$case_dir" "$home" task-r "$out" "$rc" 0
+
+  tasks-axi update task-q --priority 1 --file "$home/data/backlog.md" >/dev/null
+  pane=$(new_worktree "$case_dir" task-q)
+  rc=0
+  out=$(FM_FAKE_ON_NEW_WINDOW="tasks-axi update task-q --priority 3 --file '$home/data/backlog.md' >/dev/null" \
+    run_spawn "$case_dir" "$home" "$pane" task-q "$case_dir/project" \
+      --mode no-mistakes --yolo off --priority 1) || rc=$?
+  assert_race_kept_worker "$case_dir" "$home" task-q "$out" "$rc" 3
+  pass "a backlog priority that changes during endpoint startup keeps the worker and records the row's priority"
+}
+
+# A priority rewrite that fails at the dispatch commit is best effort: the
+# already-launched worker keeps its record and its In-flight item, and the
+# warning names the row priority, the recorded one, and the manual fix.
+test_failed_priority_rewrite_keeps_the_launched_worker() {
+  local case_dir home pane out rc=0 real
+  case_dir=$(make_case priority-rewrite-fails task-w)
+  home="$case_dir/home"
+  if [ "$HAVE_TASKS_AXI" != 1 ]; then
+    pass "skipped: tasks-axi is not installed, so no backlog priority can change mid-launch"
+    return 0
+  fi
+  real=$(command -v mktemp)
+  cat > "$case_dir/fakebin/mktemp" <<SH
+#!/usr/bin/env bash
+case "\$*" in *.priority.*) exit 1 ;; esac
+exec "$real" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/mktemp"
+  pane=$(new_worktree "$case_dir" task-w)
+  out=$(FM_FAKE_ON_NEW_WINDOW="tasks-axi update task-w --priority 0 --file '$home/data/backlog.md' >/dev/null" \
+    run_spawn "$case_dir" "$home" "$pane" task-w "$case_dir/project" --mode no-mistakes --yolo off) || rc=$?
+  expect_code 0 "$rc" "a failed priority rewrite rolled back the launched worker: $out"
+  assert_contains "$out" "warning: backlog item task-w priority changed while its worker started" \
+    "the kept worker's warning did not name the priority change"
+  assert_contains "$out" "set priority=0" "the warning did not give the manual fix"
+  assert_present "$home/state/task-w.meta" "the launched worker lost its task record"
+  assert_equals "" "$(sed -n 's/^priority=//p' "$home/state/task-w.meta")" \
+    "the task record changed although its priority rewrite failed"
+  [ "$(row_state "$home" task-w)" = in_flight ] ||
+    fail "the kept worker's backlog item was not moved In flight: $(row_state "$home" task-w)"
+  grep -Fqx -- "fm-task-w" "$case_dir/calls.log.window" ||
+    fail "the launched endpoint for task-w was not left running"
+  pass "a failed priority rewrite at the dispatch commit keeps the launched worker and warns with the manual fix"
+}
+
+# Every explicit priority 1-4, not only P0, gets its worker past a full
+# project and records that priority for supervision.
+test_priorities_one_to_four_are_admitted_past_full_capacity() {
+  local case_dir home pane out rc p
+  case_dir=$(make_case priority-levels task-p1 task-p2 task-p3 task-p4)
+  home="$case_dir/home"
+  if [ "$HAVE_TASKS_AXI" != 1 ]; then
+    pass "skipped: tasks-axi is not installed, so no backlog row carries a priority"
+    return 0
+  fi
+  declare_capacity "$home" "project 1"
+  write_live "$home" live-a "$case_dir/project"
+  for p in 1 2 3 4; do
+    tasks-axi update "task-p$p" --priority "$p" --file "$home/data/backlog.md" >/dev/null
+    pane=$(new_worktree "$case_dir" "task-p$p")
+    rc=0
+    out=$(run_spawn "$case_dir" "$home" "$pane" "task-p$p" "$case_dir/project" \
+      --mode no-mistakes --yolo off --priority "$p") || rc=$?
+    expect_code 0 "$rc" "a priority $p spawn waited behind a full project: $out"
+    assert_contains "$out" "spawned task-p$p" "the priority $p item did not receive its worker"
+    assert_equals "$p" "$(sed -n 's/^priority=//p' "$home/state/task-p$p.meta")" \
+      "the priority $p worker did not record its priority"
+    [ "$(row_state "$home" "task-p$p")" = in_flight ] ||
+      fail "the priority $p spawn did not move its item In flight"
+  done
+  assert_present "$home/state/live-a.meta" "priority admission stopped the existing lane"
+  pass "explicit priorities 1-4 are admitted past a full project and recorded"
+}
+
+# A priority refusal comes before the launch brief is rendered and before any
+# record, endpoint, worktree, or backlog move exists.
+assert_priority_refusal_launched_nothing() {  # <case-dir> <home> <id> <calls-before> <worktrees-before>
+  local case_dir=$1 home=$2 id=$3 before=$4 worktrees=$5 after
+  assert_absent "$home/state/$id.meta" "a refused spawn published a task record for $id"
+  after=$(call_count "$case_dir")
+  [ "$after" -eq "$before" ] ||
+    fail "a refused spawn touched the terminal or worktree pool for $id: $(tail -n +"$((before + 1))" "$case_dir/calls.log")"
+  assert_equals "$worktrees" "$(worktree_list "$case_dir")" "a refused spawn left a git worktree for $id"
+  [ "$(row_state "$home" "$id")" = queued ] ||
+    fail "a refused spawn moved $id's backlog item: $(row_state "$home" "$id")"
+}
+# A prioritized row spawned without --priority, or with a different one, is
+# refused before any record, endpoint, worktree, or backlog move.
+test_missing_or_mismatched_priority_refuses_before_anything_exists() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case priority-match task-m task-x)
+  home="$case_dir/home"
+  if [ "$HAVE_TASKS_AXI" != 1 ]; then
+    pass "skipped: tasks-axi is not installed, so no backlog row carries a priority"
+    return 0
+  fi
+  tasks-axi update task-m --priority 2 --file "$home/data/backlog.md" >/dev/null
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-m "$case_dir/project" \
+    --mode no-mistakes --yolo off) || rc=$?
+  expect_code 1 "$rc" "a priority 2 row spawned without --priority was not refused: $out"
+  assert_contains "$out" "pass --priority 2" "the refusal did not name the missing priority"
+  assert_priority_refusal_launched_nothing "$case_dir" "$home" task-m "$before" "$worktrees"
+
+  tasks-axi update task-x --priority 1 --file "$home/data/backlog.md" >/dev/null
+  before=$(call_count "$case_dir")
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-x "$case_dir/project" \
+    --mode no-mistakes --yolo off --priority 0) || rc=$?
+  expect_code 1 "$rc" "a priority 1 row spawned with --priority 0 was not refused: $out"
+  assert_contains "$out" "priority mismatch" "the refusal did not name the mismatch"
+  assert_priority_refusal_launched_nothing "$case_dir" "$home" task-x "$before" "$worktrees"
+  pass "a missing or mismatched --priority is refused before any record, endpoint, worktree, or backlog move"
+}
+# Priority is validated before capacity admission, so a prioritized row spawned
+# without --priority on a full project names the missing argument instead of
+# deferring as if it were ordinary queued work.
+test_missing_priority_is_reported_before_capacity_deferral() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case priority-before-capacity task-m)
+  home="$case_dir/home"
+  if [ "$HAVE_TASKS_AXI" != 1 ]; then
+    pass "skipped: tasks-axi is not installed, so no backlog row carries a priority"
+    return 0
+  fi
+  declare_capacity "$home" "project 1"
+  write_live "$home" live-a "$case_dir/project"
+  tasks-axi update task-m --priority 2 --file "$home/data/backlog.md" >/dev/null
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-m "$case_dir/project" \
+    --mode no-mistakes --yolo off) || rc=$?
+  expect_code 1 "$rc" "a priority 2 row without --priority on a full project was deferred instead of refused: $out"
+  assert_contains "$out" "pass --priority 2" "the refusal did not name the missing priority"
+  case "$out" in
+    *deferred:*) fail "the missing-priority refusal was masked by a capacity deferral: $out" ;;
+  esac
+  assert_priority_refusal_launched_nothing "$case_dir" "$home" task-m "$before" "$worktrees"
+  pass "a missing --priority is reported before a full project's capacity deferral"
+}
 test_undeclared_capacity_keeps_dispatch_uncapped
 test_available_capacity_admits_the_worker
+test_lane_capacity_defers_spawn_past_home_cap
+test_lane_load_ceiling_defers_spawn_with_stubbed_load
+test_max_load1_raises_spawn_ceiling_over_cores
 test_exhausted_capacity_defers_without_leaving_anything_behind
+test_finished_occupants_release_their_place
+test_prioritized_spawn_preempts_capacity_without_stopping_other_lanes
+test_prioritized_spawn_passes_lane_and_load_deferral
+test_prioritized_spawn_still_refuses_unreadable_lane_config
+test_priority_change_during_startup_keeps_worker_with_current_priority
+test_failed_priority_rewrite_keeps_the_launched_worker
+test_priorities_one_to_four_are_admitted_past_full_capacity
+test_missing_or_mismatched_priority_refuses_before_anything_exists
+test_missing_priority_is_reported_before_capacity_deferral
 test_spaced_project_name_is_declared
 test_hash_prefixed_project_name_is_declared
 test_symlinked_home_counts_each_worker_once

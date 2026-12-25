@@ -39,6 +39,28 @@ last_probe_bytes() {  # <probe-file> <status-file>
   grep -F "$(printf '%s\t' "$2")" "$1" 2>/dev/null | tail -1 | cut -f2
 }
 
+# Direct classify-library reads in a fresh shell, so a per-call classifier
+# override (an env prefix on the helper call) scopes to exactly one fold.
+classify_inc() {  # <status-file> [timed|timed-all]
+  /bin/bash -c '. "$1"; status_open_decisions_incremental "$2" "" "$3"' \
+    _ "$ROOT/bin/fm-classify-lib.sh" "$1" "${2:-}"
+}
+
+classify_full() {  # <status-file>
+  /bin/bash -c '. "$1"; status_open_decisions "$2"' \
+    _ "$ROOT/bin/fm-classify-lib.sh" "$1"
+}
+
+classify_offset() {  # <status-file>
+  /bin/bash -c '. "$1"; status_open_decisions_cursor_offset "$2"' \
+    _ "$ROOT/bin/fm-classify-lib.sh" "$1"
+}
+
+classify_snapshot_scan() {  # <state>
+  /bin/bash -c '. "$1"; snapshot=$(status_presentation_snapshot "$2") || exit 1; scan_open_decisions_snapshot "$2" "$snapshot"' \
+    _ "$ROOT/bin/fm-classify-lib.sh" "$1"
+}
+
 test_buried_decision_survives_many_growing_drains_and_resolution_clears_it() {
   local dir state out probe status bootstrap_bytes total_size round increment_bytes probe_bytes
   dir=$(make_case cursor-lifecycle)
@@ -219,6 +241,37 @@ test_read_failure_preserves_state_for_retry() {
     || fail "the open decision disappeared when presentation reads recovered: $(command cat "$out")"
 
   pass "a failed presentation read preserves status state for retry"
+}
+
+test_strict_read_failure_is_not_an_empty_open_set() {
+  local dir state reader statusfile rc
+  dir=$(make_case cursor-strict-read-failure)
+  state="$dir/state"
+  reader="$dir/fail-reader"
+  statusfile="$state/task5.status"
+  printf 'needs-decision [key=x]: something important\n' > "$statusfile"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$reader"
+  chmod +x "$reader"
+  strict_fold_check() {  # <expected-rc> <expected-output> <env-assignment> <args...>
+    bash -c '. "$1"; want_rc=$2; want_out=$3; shift 3; env_set=$1; shift
+      [ -z "$env_set" ] || export "${env_set?}"
+      out=$(status_open_decisions_incremental "$@"); rc=$?
+      [ "$rc" = "$want_rc" ] && [ "$out" = "$want_out" ]' \
+      _ "$ROOT/bin/fm-classify-lib.sh" "$@"
+  }
+  strict_fold_check 0 '' "FM_STATUS_IDENTITY_READER=$reader" "$statusfile" '' timed \
+    || fail "a default fold no longer steps around a failed identity read with the trusted set"
+  strict_fold_check 3 '' "FM_STATUS_IDENTITY_READER=$reader" "$statusfile" '' timed strict \
+    || fail "a strict fold with no trusted cursor reported a failed identity read as an empty open set"
+  strict_fold_check 3 '' "FM_STATUS_SPAN_READER=$reader" "$statusfile" '' timed strict \
+    || fail "a strict fold with no trusted cursor reported a failed span read as an empty open set"
+  strict_fold_check 2 '' '' "$statusfile" '' timed loose \
+    || fail "an unknown fold mode was accepted"
+  rc=0
+  bash -c '. "$1"; status_open_decisions_incremental "$2" "" timed strict' _ "$ROOT/bin/fm-classify-lib.sh" "$statusfile" \
+    | grep -F $'x\tneeds-decision\t' >/dev/null || rc=1
+  [ "$rc" = 0 ] || fail "a strict fold with working reads did not report the open decision"
+  pass "a strict fold reports a failed read instead of an empty open set"
 }
 
 test_cursor_cache_read_failure_refolds_without_replaying_unread_status() {
@@ -408,11 +461,197 @@ test_kind_changes_invalidate_folded_decisions() {
   pass "folded decisions are rebuilt when task-kind evidence changes"
 }
 
+test_classifier_settings_never_reuse_fold_cursor() {
+  local dir state status expected
+
+  # A close spelled with a custom resolve verb empties the set only under
+  # that verb. A later default read must refold instead of reusing the
+  # custom-settings cursor and dropping the still-open decision, on the
+  # direct fold, the offset reader, and the snapshot reuse path alike.
+  dir=$(make_case cursor-settings-resolve-drop); state="$dir/state"; status="$state/task.status"
+  printf 'kind=ship\n' > "$state/task.meta"
+  printf 'needs-decision [key=route]: choose\ncustom [key=route]: answered\n' > "$status"
+  assert_equals '' "$(FM_CLASSIFY_RESOLVE_VERB=custom classify_inc "$status")" \
+    "the custom resolve verb did not close the decision under its own settings"
+  assert_equals 0 "$(classify_offset "$status")" \
+    "the offset reader trusted a cursor folded under a custom resolve verb"
+  expected=$'route\tneeds-decision\tchoose'
+  assert_equals "$expected" "$(classify_full "$status")" \
+    "the default whole-file fold lost the decision"
+  assert_equals "$expected" "$(classify_inc "$status")" \
+    "a default fold reused the custom-settings cursor and dropped the decision"
+
+  dir=$(make_case cursor-settings-resolve-drop-scan); state="$dir/state"; status="$state/task.status"
+  printf 'kind=ship\n' > "$state/task.meta"
+  printf 'needs-decision [key=route]: choose\ncustom [key=route]: answered\n' > "$status"
+  FM_CLASSIFY_RESOLVE_VERB=custom classify_inc "$status" >/dev/null \
+    || fail "priming the custom-settings cursor for the snapshot scan failed"
+  assert_equals $'task\troute\tneeds-decision\tchoose' "$(classify_snapshot_scan "$state")" \
+    "the snapshot scan reused the custom-settings cursor and dropped the decision"
+  assert_equals '' "$(FM_CLASSIFY_RESOLVE_VERB=custom classify_inc "$status" timed)" \
+    "the timed custom fold did not close the decision under its own settings"
+  assert_contains "$(classify_inc "$status" timed)" $'route\tneeds-decision\t' \
+    "a default timed fold reused the custom-settings cursor"
+
+  # The mirror image: primed under a custom verb, a default-spelled close is
+  # still open. A default read must refold and close it.
+  dir=$(make_case cursor-settings-resolve-open); state="$dir/state"; status="$state/task.status"
+  printf 'kind=ship\n' > "$state/task.meta"
+  printf 'needs-decision [key=route]: choose\nresolved [key=route]: answered\n' > "$status"
+  assert_equals "$expected" "$(FM_CLASSIFY_RESOLVE_VERB=custom classify_inc "$status")" \
+    "the custom-settings prime did not keep the decision open"
+  assert_equals '' "$(classify_inc "$status")" \
+    "a default fold kept a phantom decision from the custom-settings cursor"
+
+  # The held-transfer verb is part of the fold too.
+  dir=$(make_case cursor-settings-held); state="$dir/state"; status="$state/task.status"
+  printf 'kind=ship\n' > "$state/task.meta"
+  printf 'needs-decision [key=route]: choose\nheldcustom [key=route]: handed over\n' > "$status"
+  assert_equals '' "$(FM_CLASSIFY_CAPTAIN_HELD_VERB=heldcustom classify_inc "$status")" \
+    "the custom held verb did not close the decision under its own settings"
+  assert_equals "$expected" "$(classify_inc "$status")" \
+    "a default fold reused the custom held-verb cursor and dropped the decision"
+
+  # So is the reserved-prefix set: a key reserved by default is an ordinary
+  # key under a set that does not reserve it, and the reverse read must not
+  # inherit the other set's verdict.
+  dir=$(make_case cursor-settings-reserved); state="$dir/state"; status="$state/task.status"
+  printf 'kind=ship\n' > "$state/task.meta"
+  printf 'blocked [key=pending-reply-abc123]: forged decision\n' > "$status"
+  assert_equals $'pending-reply-abc123\tblocked\tforged decision' \
+    "$(FM_CLASSIFY_RESERVED_KEY_PREFIXES='zzz-' classify_inc "$status")" \
+    "the unreserved prime did not open the decision"
+  assert_equals '' "$(classify_inc "$status")" \
+    "a default fold kept a reserved-key decision from a foreign-settings cursor"
+
+  pass "a cursor folded under one classifier vocabulary is never reused under another"
+}
+
+test_partial_line_never_loses_decision() {
+  local dir state status cursor out ver ident size answer
+
+  # A torn append read mid-line must leave the cursor on the last complete
+  # line boundary, so completing the line folds it whole.
+  dir=$(make_case cursor-partial-line); state="$dir/state"; status="$state/task.status"; out="$dir/drain.out"
+  cursor="$state/.task.open-decisions-cursor"
+  printf 'kind=ship\n' > "$state/task.meta"
+  printf 'needs-dec' > "$status"
+  answer=$(classify_inc "$status") || fail "folding a partial opening failed"
+  assert_equals '' "$answer" "a partial line folded as a decision before it was complete"
+  if [ -e "$cursor" ]; then
+    assert_equals 0 "$(sed -n '2s/^offset=//p' "$cursor")" \
+      "the fold persisted a mid-line cursor offset"
+  fi
+  assert_equals 0 "$(classify_offset "$status")" \
+    "the offset reader advanced past a partial opening"
+  printf 'ision [key=demo]: choose\n' >> "$status"
+  assert_equals $'demo\tneeds-decision\tchoose' "$(classify_inc "$status")" \
+    "completing a torn line lost its decision"
+  assert_equals $'demo\tneeds-decision\tchoose' "$(classify_full "$status")" \
+    "the whole-file fold lost the completed decision"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain after a torn append failed"
+  grep -F 'task [key=demo] needs-decision: choose' "$out" >/dev/null \
+    || fail "the drain lost a decision whose line completed after a torn read: $(cat "$out")"
+
+  dir=$(make_case cursor-partial-resolution); state="$dir/state"; status="$state/task.status"
+  cursor="$state/.task.open-decisions-cursor"
+  printf 'kind=ship\n' > "$state/task.meta"
+  printf 'needs-decision [key=demo]: choose\n' > "$status"
+  size=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  printf 'resolved [key=demo]: answered' >> "$status"
+  answer=$(classify_inc "$status") || fail "folding an unterminated resolution failed"
+  assert_equals '' "$answer" "the current fold ignored the unterminated resolution"
+  assert_equals "$size" "$(sed -n '2s/^offset=//p' "$cursor")" \
+    "the cursor did not stop after the complete opening"
+  assert_equals $'demo\tneeds-decision\tchoose' "$(tail -n +4 "$cursor")" \
+    "the persisted set closed the decision before the resolution newline"
+  printf '\n' >> "$status"
+  answer=$(classify_inc "$status") || fail "folding the completed resolution failed"
+  assert_equals '' "$answer" "the completed resolution left the decision open"
+  size=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  assert_equals "$size" "$(sed -n '2s/^offset=//p' "$cursor")" \
+    "the cursor did not advance through the completed resolution"
+  assert_equals '' "$(tail -n +4 "$cursor")" "the persisted set retained the resolved decision"
+
+  # A cursor already saved mid-line is not trusted either: reuse verifies the
+  # byte before the offset and refolds the whole captured span.
+  dir=$(make_case cursor-midline-reuse); state="$dir/state"; status="$state/task.status"
+  cursor="$state/.task.open-decisions-cursor"
+  printf 'kind=ship\n' > "$state/task.meta"
+  printf 'needs-decision [key=demo]: choose\n' > "$status"
+  classify_inc "$status" >/dev/null || fail "priming the mid-line reuse case failed"
+  ver=$(sed -n 's/^version=//p' "$cursor")
+  ident=$(sed -n 's/^ident=//p' "$cursor")
+  [ -n "$ver" ] && [ -n "$ident" ] || fail "the prime persisted no version or identity"
+  printf 'version=%s\noffset=9\nident=%s\n' "$ver" "$ident" > "$cursor"
+  assert_equals 0 "$(classify_offset "$status")" \
+    "the offset reader trusted a mid-line cursor"
+  assert_equals $'demo\tneeds-decision\tchoose' "$(classify_inc "$status")" \
+    "an incremental read started mid-line and dropped the decision"
+  printf 'version=%s\noffset=9\nident=%s\n' "$ver" "$ident" > "$cursor"
+  assert_equals $'task\tdemo\tneeds-decision\tchoose' "$(classify_snapshot_scan "$state")" \
+    "the snapshot scan started mid-line and dropped the decision"
+
+  # The snapshot batch hit itself: a cursor at a mid-line endpoint (the file
+  # currently ends without a newline) must miss to a whole-capture fold.
+  dir=$(make_case cursor-midline-endpoint); state="$dir/state"; status="$state/task.status"
+  cursor="$state/.task.open-decisions-cursor"
+  printf 'kind=ship\n' > "$state/task.meta"
+  printf 'needs-decision [key=demo]: choose\n' > "$status"
+  classify_inc "$status" >/dev/null || fail "priming the mid-line endpoint case failed"
+  ver=$(sed -n 's/^version=//p' "$cursor")
+  ident=$(sed -n 's/^ident=//p' "$cursor")
+  printf 'needs-decision [key=demo]: choose' > "$status"
+  size=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  printf 'version=%s\noffset=%s\nident=%s\n' "$ver" "$size" "$ident" > "$cursor"
+  assert_equals $'task\tdemo\tneeds-decision\tchoose' "$(classify_snapshot_scan "$state")" \
+    "the snapshot batch reused a cursor at a mid-line endpoint"
+
+  pass "a torn or mid-line cursor never loses the decision it splits"
+}
+
+test_older_capture_preserves_newer_cursor() {
+  local dir state status cursor snapshot endpoint size saved answer
+  dir=$(make_case cursor-older-capture)
+  state="$dir/state"
+  status="$state/task.status"
+  cursor="$state/.task.open-decisions-cursor"
+  printf 'kind=ship\n' > "$state/task.meta"
+  : > "$status"
+  append_filler "$status" 64 >/dev/null
+  printf 'needs-decision [key=x]: choose' >> "$status"
+  endpoint=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  snapshot=$(/bin/bash -c '. "$1"; status_presentation_snapshot "$2"' \
+    _ "$ROOT/bin/fm-classify-lib.sh" "$state") || fail "snapshot capture failed"
+
+  printf '\nresolved [key=x]: answered\n' >> "$status"
+  size=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  answer=$(classify_inc "$status") || fail "folding the resolution failed"
+  assert_equals '' "$answer" "the later resolution should close x"
+  assert_equals "$size" "$(classify_offset "$status")" "cursor missed the resolution"
+  saved=$(cat "$cursor") || fail "missing resolved cursor"
+
+  answer=$(/bin/bash -c '. "$1"; status_open_decisions_incremental "$2" "$3"' \
+    _ "$ROOT/bin/fm-classify-lib.sh" "$status" "$endpoint") || fail "captured fold failed"
+  assert_equals $'x\tneeds-decision\tchoose' "$answer" "captured fold included a later resolution"
+  assert_equals "$saved" "$(cat "$cursor")" "captured fold replaced the resolved cursor"
+
+  answer=$(/bin/bash -c '. "$1"; scan_open_decisions_snapshot "$2" "$3"' \
+    _ "$ROOT/bin/fm-classify-lib.sh" "$state" "$snapshot") || fail "snapshot scan failed"
+  assert_equals $'task\tx\tneeds-decision\tchoose' "$answer" "snapshot included a later resolution"
+  assert_equals "$saved" "$(cat "$cursor")" "snapshot replaced the resolved cursor"
+  pass "an older capture reports its partial opening and preserves the resolved cursor"
+}
+
 test_terminal_supersession_reaches_cached_drains
+test_older_capture_preserves_newer_cursor
 test_kind_changes_invalidate_folded_decisions
+test_classifier_settings_never_reuse_fold_cursor
+test_partial_line_never_loses_decision
 test_truncated_log_falls_back_to_a_full_refold_not_a_dropped_decision
 test_same_size_rewrite_is_detected_via_inode_identity
 test_read_failure_preserves_state_for_retry
+test_strict_read_failure_is_not_an_empty_open_set
 test_cursor_cache_read_failure_refolds_without_replaying_unread_status
 test_pre_fix_cursor_refolds_corr_tagged_decision
 test_previous_fold_cache_is_refolded_under_current_semantics

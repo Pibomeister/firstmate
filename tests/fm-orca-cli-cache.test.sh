@@ -717,6 +717,101 @@ test_truncated_list_is_not_absence() {
   pass "fm_orca_terminal_exists: a truncated list is not absence"
 }
 
+run_ids_fresh() {
+  PATH="$CASE/fakebin:$PATH" \
+    FM_ORCA_CLI_CACHE="$CACHE_SWITCH" \
+    FM_ORCA_CLI_CACHE_TTL="$CACHE_TTL" \
+    FM_ORCA_CLI_CACHE_DIR="$FM_ORCA_CLI_CACHE_DIR" \
+    FM_ORCA_LOG="$LOG" \
+    FM_ORCA_COUNT="$COUNT" \
+    FM_ORCA_LIST="$LIST" \
+    FM_ORCA_LIST_EXIT="$FM_ORCA_LIST_EXIT" \
+    bash -c '. "$1"; fm_orca_terminal_ids_fresh' _ "$ROOT/bin/fm-orca-cli-cache.sh"
+}
+
+test_inconsistent_total_count_is_not_absence() {
+  local rc payload out
+  for payload in \
+    '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[],"truncated":false,"total_count":1}}' \
+    '{"ok":true,"result":{"terminals":[],"truncated":false,"count":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":"term-a"}],"truncated":false,"totalCount":2}}' \
+    '{"ok":false,"result":{"terminals":[],"truncated":false,"totalCount":0}}'; do
+    setup_case inconsistent-count
+    CACHE_SWITCH=1
+    printf '%s\n' "$payload" > "$LIST"
+    rc=0
+    run_exists term-missing || rc=$?
+    assert_equals 2 "$rc" "inconsistent list treated as absence: $payload"
+    rc=0
+    run_ids_fresh >/dev/null || rc=$?
+    assert_equals 2 "$rc" "fresh list accepted inconsistent payload: $payload"
+    rc=0
+    out=$(run_listed term-a term-missing) || rc=$?
+    assert_equals 2 "$rc" "batch list trusted inconsistent payload: $payload"
+    assert_equals '' "$out" "batch list printed verdicts for inconsistent payload: $payload"
+  done
+  pass "fm_orca_terminal_exists/listed: inconsistent count or ok:false is not absence"
+}
+
+test_malformed_or_duplicate_terminal_identity_is_not_absence() {
+  local rc payload out
+  for payload in \
+    '{"ok":true,"result":{"terminals":[{"title":"no-id"}],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":""}],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":"bad\nid"}],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":" "}],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":"term a"}],"truncated":false,"totalCount":1}}' \
+    '{"ok":true,"result":{"terminals":[{"handle":"term-a"},{"handle":"term-a"}],"truncated":false,"totalCount":2}}' \
+    '{"ok":true,"result":{"terminals":[null],"truncated":false,"totalCount":1}}'; do
+    setup_case bad-identity
+    CACHE_SWITCH=1
+    printf '%s\n' "$payload" > "$LIST"
+    rc=0
+    run_exists term-missing || rc=$?
+    assert_equals 2 "$rc" "malformed/duplicate terminal identity treated as absence: $payload"
+    rc=0
+    run_ids_fresh >/dev/null || rc=$?
+    assert_equals 2 "$rc" "fresh list accepted malformed/duplicate identity: $payload"
+    rc=0
+    out=$(run_listed term-a term-missing) || rc=$?
+    assert_equals 2 "$rc" "batch list trusted malformed/duplicate identity: $payload"
+    assert_equals '' "$out" "batch list printed verdicts for malformed/duplicate identity: $payload"
+  done
+  setup_case same-handle-id
+  CACHE_SWITCH=1
+  printf '%s\n' '{"ok":true,"result":{"terminals":[{"handle":"term-a","id":"term-a"}],"truncated":false,"totalCount":1}}' > "$LIST"
+  rc=0
+  run_exists term-a || rc=$?
+  assert_equals 0 "$rc" "entry with matching handle and id was rejected"
+  rc=0
+  run_exists term-missing || rc=$?
+  assert_equals 1 "$rc" "consistent list with matching handle and id did not report absence"
+  rc=0
+  out=$(run_listed term-a term-missing) || rc=$?
+  assert_equals 0 "$rc" "batch list rejected valid entry with matching handle and id"
+  assert_equals "term-a present
+term-missing absent" "$out" "batch list verdicts differed for matching handle and id"
+  pass "fm_orca_terminal_exists/listed: malformed or duplicate identities are not absence"
+}
+
+test_terminal_ids_fresh_bypasses_stale_cache() {
+  local rc out
+  setup_case fresh-list
+  CACHE_SWITCH=1
+  CACHE_TTL=60
+  printf '%s\n' '{"ok":true,"result":{"terminals":[],"truncated":false,"totalCount":0}}' > "$LIST"
+  rc=0
+  run_exists term-new || rc=$?
+  assert_equals 1 "$rc" "initial empty list did not report absence"
+  printf '%s\n' '{"ok":true,"result":{"terminals":[{"handle":"term-new","id":"id-new"}],"truncated":false,"totalCount":1}}' > "$LIST"
+  out=$(run_ids_fresh) || fail "fresh terminal list failed on valid updated payload"
+  assert_contains "$out" "term-new" "fresh terminal list replayed stale cached empty list"
+  assert_contains "$out" "id-new" "fresh terminal list omitted terminal id"
+  assert_equals 2 "$(calls)" "fresh terminal list did not bypass the cache"
+  pass "fm_orca_terminal_ids_fresh: bypasses stale cached terminal list"
+}
+
 test_disabled_cache_skips_list_and_invalidate() {
   local rc
   setup_case disabled
@@ -731,6 +826,42 @@ test_disabled_cache_skips_list_and_invalidate() {
   assert_equals 4 "$(tr -cd '0-9' < "$FM_ORCA_CLI_CACHE_DIR/gen")" \
     "a disabled cache dropped cached results"
   pass "fm_orca_cli: a disabled cache does not call, store, or invalidate"
+}
+
+test_timed_call_keeps_the_rest_of_its_function() {
+  local switch body after problems
+  # A timed call runs its function as a background job. macOS /bin/bash 3.2
+  # can replace that job with the CLI, which drops every step after the call.
+  # The call stays in the current shell so that replacement is visible.
+  # Both cache switches are recorded before any failure, so cache off and the
+  # steps after the call are visible in the same red run.
+  problems=
+  for switch in 1 0; do
+    setup_case "timed-$switch"
+    FM_ORCA_READ_BODY='{"ok":true,"result":{"terminal":{"tail":["drawn"]}}}'
+    PATH="$CASE/fakebin:$PATH" FM_ORCA_CLI_CACHE="$switch" FM_ORCA_CLI_CACHE_DIR="$FM_ORCA_CLI_CACHE_DIR" \
+      FM_ORCA_LOG="$LOG" FM_ORCA_COUNT="$COUNT" FM_ORCA_LIST="$LIST" FM_ORCA_READ_BODY="$FM_ORCA_READ_BODY" \
+      /bin/bash -c '. "$1"; . "$2"
+        marker_dir=$3
+        read_then_mark() {
+          fm_orca_cli terminal read --terminal term-a --json > "$marker_dir/body.out"
+          printf "after\n" > "$marker_dir/after.out"
+        }
+        fm_run_timed_fn 10 read_then_mark' _ \
+        "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-orca-cli-cache.sh" "$CASE"
+    body=$(cat "$CASE/body.out" 2>/dev/null || true)
+    after=$(cat "$CASE/after.out" 2>/dev/null || true)
+    case "$body" in
+      *'"drawn"'*) : ;;
+      *) problems="${problems}cache=$switch body missing;" ;;
+    esac
+    case "$after" in
+      *after*) : ;;
+      *) problems="${problems}cache=$switch after missing;" ;;
+    esac
+  done
+  [ -z "$problems" ] || fail "a timed read lost the CLI body or the steps after it: $problems"
+  pass "fm_orca_cli: a timed call keeps the CLI body and the rest of its function, cache on or off"
 }
 
 test_test_seam_keeps_cache_off_until_forced() {
@@ -802,6 +933,52 @@ test_target_exists_reads_one_line_when_cache_is_off() {
   pass "fm_backend_target_exists: a disabled cache keeps the one-line terminal read"
 }
 
+run_listed() {
+  PATH="$CASE/fakebin:$PATH" \
+    FM_ORCA_CLI_CACHE="${CACHE_SWITCH:-1}" \
+    FM_ORCA_CLI_CACHE_TTL="${CACHE_TTL:-3}" \
+    FM_ORCA_CLI_CACHE_DIR="$FM_ORCA_CLI_CACHE_DIR" \
+    FM_ORCA_LOG="$LOG" \
+    FM_ORCA_COUNT="$COUNT" \
+    FM_ORCA_LIST="$LIST" \
+    FM_ORCA_LIST_EXIT="${FM_ORCA_LIST_EXIT:-0}" \
+    bash -c '. "$1"; shift; fm_orca_terminals_listed "$@"' _ "$ROOT/bin/fm-orca-cli-cache.sh" "$@"
+}
+
+test_terminals_listed_answers_many_ids_from_one_list() {
+  local out rc
+  setup_case listed
+  rc=0
+  out=$(run_listed term-a id-a term-missing term-b) || rc=$?
+  assert_equals 0 "$rc" "a complete list did not answer"
+  assert_equals "term-a present
+id-a present
+term-missing absent
+term-b present" "$out" "each id was not answered by handle or id"
+  assert_equals 1 "$(calls)" "several ids booted the CLI more than once"
+  setup_case listed-truncated
+  printf '%s\n' '{"ok":true,"result":{"truncated":true,"terminals":[{"handle":"term-a"}]}}' > "$LIST"
+  rc=0
+  out=$(run_listed term-a term-missing) || rc=$?
+  assert_equals 2 "$rc" "a truncated list was trusted"
+  assert_equals '' "$out" "a truncated list still answered an id"
+  pass "fm_orca_terminals_listed: one complete list answers many ids, and an untrusted one answers none"
+}
+
+test_ids_write_failure_is_unknown() {
+  local rc
+  setup_case write-failure
+  CACHE_SWITCH=1
+  python3 -B -c '
+import json, sys
+terms = [{"handle": "term-%05d" % i} for i in range(20000)]
+json.dump({"ok": True, "result": {"terminals": terms, "truncated": False}}, open(sys.argv[1], "w"))
+' "$LIST" || fail "could not build the oversized terminal list fixture"
+  run_ids_fresh 2>/dev/null | false
+  rc=${PIPESTATUS[0]}
+  assert_equals 2 "$rc" "a fresh list whose output could not be written reported success"
+  pass "fm_orca_terminal_ids_fresh: an unwritable output is unknown, not a silent empty inventory"
+}
 # Optional arguments select existing case functions for focused regressions.
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
@@ -839,7 +1016,13 @@ fm_test_run \
   test_terminal_exists_shares_one_list \
   test_terminal_exists_absent_on_a_complete_list \
   test_truncated_list_is_not_absence \
+  test_inconsistent_total_count_is_not_absence \
+  test_malformed_or_duplicate_terminal_identity_is_not_absence \
+  test_terminal_ids_fresh_bypasses_stale_cache \
+  test_terminals_listed_answers_many_ids_from_one_list \
+  test_ids_write_failure_is_unknown \
   test_disabled_cache_skips_list_and_invalidate \
+  test_timed_call_keeps_the_rest_of_its_function \
   test_test_seam_keeps_cache_off_until_forced \
   test_single_flight_shares_one_inflight_read \
   test_target_exists_shares_one_list_when_cache_is_on \

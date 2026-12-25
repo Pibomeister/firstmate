@@ -393,21 +393,34 @@ fm_backend_herdr_cli() {  # <session> <herdr-subcommand-and-args...>
   # refusal can be recognized and retried once on a compatible client; see
   # "client selection" below. A failed command's stderr is replayed verbatim.
   # The long-lived `server` launch is exec'd straight through: buffering its
-  # stderr would hold this call open for the server's whole lifetime.
+  # stderr would hold this call open for the server's whole lifetime. It
+  # never adopts the memo, so another process's choice cannot pick the
+  # version a stopped session starts with.
   if [ "${1:-}" = server ]; then
     HERDR_SESSION="$session" "$client_bin" "$@" --session "$session"
     return $?
+  fi
+  if [ "${FM_BACKEND_HERDR_CLIENT_SESSION:-}" != "$session" ]; then
+    fm_backend_herdr_client_memo_adopt "$session"
+    [ "${FM_BACKEND_HERDR_CLIENT_SESSION:-}" != "$session" ] || client_bin=$(fm_backend_herdr_bin)
   fi
   failed_bin=$client_bin
   { err=$(HERDR_SESSION="$session" "$failed_bin" "$@" --session "$session" 2>&1 1>&3 3>&-) || rc=$?; } 3>&1
   if [ "$rc" -ne 0 ]; then
     case "$err" in
       *protocol_mismatch*)
-        fm_backend_herdr_client_select "$session" force
-        selected_bin=$(fm_backend_herdr_bin)
-        if [ "$selected_bin" != "$failed_bin" ]; then
-          HERDR_SESSION="$session" "$selected_bin" "$@" --session "$session"
-          return $?
+        if [ -z "${fm_backend_herdr_cli_retrying:-}" ]; then
+          fm_backend_herdr_client_select "$session" force
+          selected_bin=$(fm_backend_herdr_bin)
+          if [ "$selected_bin" != "$failed_bin" ]; then
+            # The retry re-enters by name, so a caller's wrapper around this
+            # function re-runs its checks after the selection reads. The
+            # selection is scoped to this session, so the re-entry runs the
+            # selected client; the dynamic local caps it at one retry.
+            local fm_backend_herdr_cli_retrying=1
+            fm_backend_herdr_cli "$session" "$@"
+            return $?
+          fi
         fi
         ;;
     esac
@@ -436,12 +449,27 @@ fm_backend_herdr_cli() {  # <session> <herdr-subcommand-and-args...>
 # running server reports it incompatible (.server.compatible when the client
 # emits it, equal .client/.server protocol otherwise), from each other
 # distinct herdr on PATH in order, adopting the first one that positively
-# proves compatible and retrying the command on it once. The choice is scoped
+# proves compatible and retrying the command on it once, through
+# fm_backend_herdr_cli itself so a wrapper around it (bin/fm-resume-doorbell.sh
+# guards every keystroke) sees the retry as a call of its own. The choice is scoped
 # to that session and exported as FM_BACKEND_HERDR_BIN so children inherit it.
 # A later mismatch forces reselection, while another session starts from the
 # PATH-first client. An unknown verdict (status supplies neither
 # .server.compatible nor both client and server protocols) always keeps the
 # PATH-first client.
+#
+# An exported choice dies with the subshell that made it, and nearly every
+# adapter read runs inside `$(...)`, so on a stale-first PATH each later call
+# would pay the refusal and the status reads again, about tripling the herdr
+# calls of one doorbell ring. Every selection therefore also records its outcome
+# in a per-home memo, state/.herdr-client.<session>: the adopted client's path,
+# or no file when the PATH-first client stands. A call with no selection for its
+# session adopts the memo only while it names an executable `<dir>/herdr` for a
+# directory on the current PATH, so the memo can never name a program outside
+# the candidates this contract already allows. The memo is reactive like the
+# rest: only a selection writes it, a missing state directory is never
+# created, and reading an absent memo makes no herdr call. A memo that has gone
+# stale (the server changed again) is corrected by the same refusal path.
 fm_backend_herdr_bin() {
   printf '%s' "${FM_BACKEND_HERDR_BIN:-herdr}"
 }
@@ -462,6 +490,62 @@ fm_backend_herdr_client_candidates() {
   IFS=$old_ifs
 }
 
+# fm_backend_herdr_client_on_path: 0 when <bin> is the executable `<dir>/herdr`
+# for some directory on the current PATH (builtins only - no fork).
+fm_backend_herdr_client_on_path() {  # <bin>
+  local want=$1 dir old_ifs=$IFS found=1
+  case "$want" in /*/herdr) ;; *) return 1 ;; esac
+  IFS=:
+  for dir in $PATH; do
+    if [ "$dir/herdr" = "$want" ]; then
+      found=0
+      break
+    fi
+  done
+  IFS=$old_ifs
+  [ "$found" -eq 0 ] && [ -f "$want" ] && [ -x "$want" ]
+}
+
+# fm_backend_herdr_client_memo_path: set <out-var> to this home's client memo
+# for <session>; 1 when no memo applies (an unusual session name, or no
+# existing state directory).
+fm_backend_herdr_client_memo_path() {  # <session> <out-var>
+  local session=$1 state
+  case "$session" in '' | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  state=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state}
+  [ "$state" != /state ] && [ -d "$state" ] || return 1
+  printf -v "$2" '%s/.herdr-client.%s' "$state" "$session"
+}
+
+# fm_backend_herdr_client_memo_adopt: adopt the memo's client for <session>
+# when it is still a candidate on this PATH; otherwise change nothing. Callers
+# such as fm-spawn run under `set -e`, so an absent or unreadable memo must
+# return 0 rather than end the caller.
+fm_backend_herdr_client_memo_adopt() {  # <session>
+  local session=$1 memo bin=''
+  fm_backend_herdr_client_memo_path "$session" memo || return 0
+  { IFS= read -r bin < "$memo"; } 2>/dev/null || true
+  [ -n "$bin" ] && fm_backend_herdr_client_on_path "$bin" || return 0
+  FM_BACKEND_HERDR_BIN=$bin
+  FM_BACKEND_HERDR_CLIENT_SESSION=$session
+  export FM_BACKEND_HERDR_BIN FM_BACKEND_HERDR_CLIENT_SESSION
+}
+
+# fm_backend_herdr_client_memo_store: record a finished selection for
+# <session>: write <bin> atomically, or remove the memo when <bin> is empty
+# (the PATH-first client stands). Best effort.
+fm_backend_herdr_client_memo_store() {  # <session> <bin-or-empty>
+  local memo tmp
+  fm_backend_herdr_client_memo_path "$1" memo || return 0
+  if [ -z "$2" ]; then
+    [ ! -e "$memo" ] || rm -f "$memo" 2>/dev/null || true
+    return 0
+  fi
+  tmp="$memo.tmp.$$.$RANDOM"
+  { printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$memo"; } 2>/dev/null \
+    || rm -f "$tmp" 2>/dev/null || true
+}
+
 # fm_backend_herdr_client_status: one session-scoped status read of <bin>,
 # printed as "<running>|<compatible>" with empty fields for anything the
 # client did not report. Never fails.
@@ -479,15 +563,23 @@ fm_backend_herdr_client_status() {  # <bin> <session>
 }
 
 # fm_backend_herdr_client_select: resolve the client for <session> once per
-# process (pass `force` to redo it), per the contract above.
+# process (pass `force` to redo it), per the contract above, and record the
+# outcome in the session's memo.
 fm_backend_herdr_client_select() {  # <session> [force]
-  local session=$1 candidates first candidate running compatible
+  local session=$1
   if [ "${2:-}" != force ]; then
     [ "${FM_BACKEND_HERDR_CLIENT_SESSION:-}" != "$session" ] || return 0
   fi
   FM_BACKEND_HERDR_BIN=
   FM_BACKEND_HERDR_CLIENT_SESSION=$session
   export FM_BACKEND_HERDR_BIN FM_BACKEND_HERDR_CLIENT_SESSION
+  _fm_backend_herdr_client_choose "$session"
+  fm_backend_herdr_client_memo_store "$session" "$FM_BACKEND_HERDR_BIN"
+  return 0
+}
+
+_fm_backend_herdr_client_choose() {  # <session>
+  local session=$1 candidates first candidate running compatible
   candidates=$(fm_backend_herdr_client_candidates)
   case "$candidates" in *$'\n'*) ;; *) return 0 ;; esac
   first=${candidates%%$'\n'*}
@@ -503,6 +595,42 @@ fm_backend_herdr_client_select() {  # <session> [force]
       return 0
     fi
   done <<< "$candidates"
+  return 0
+}
+
+# fm_backend_herdr_client_mismatch: after a forced selection for <session>,
+# print one actionable line and return 0 when a running server is reported
+# incompatible with the selected client, which means no herdr on PATH can drive
+# that session; return 1, printing nothing, otherwise (compatible, stopped, or
+# unknown). Read-only: it never starts, stops, or restarts a server. A server
+# whose protocol is older than the client's is a stale server, such as one an
+# older herdr binary started at boot; a newer one means the client is behind.
+fm_backend_herdr_client_mismatch() {  # <session>
+  local session=$1 bin running compatible fields cver cproto sver sproto advice
+  fm_backend_herdr_client_select "$session" force
+  bin=$(fm_backend_herdr_bin)
+  [ "$bin" != herdr ] || bin=$(command -v herdr 2>/dev/null) || return 1
+  IFS='|' read -r running compatible \
+    <<< "$(fm_backend_herdr_client_status "$bin" "$session")"
+  [ "$running" = true ] && [ "$compatible" = false ] || return 1
+  fields=$(HERDR_SESSION="$session" "$bin" status --json --session "$session" 2>/dev/null \
+    | jq -r '[(.client.version // "" | tostring), (.client.protocol // "" | tostring),
+              (if (.server | type) == "object" then (.server.version // "" | tostring) else "" end),
+              (if (.server | type) == "object" then (.server.protocol // "" | tostring) else "" end)] | join("|")' 2>/dev/null) || fields='|||'
+  IFS='|' read -r cver cproto sver sproto <<< "$fields"
+  advice="make the herdr client and server versions match"
+  case "$cproto|$sproto" in
+    '|'*|*'|'|*[!0-9]*'|'*|*'|'*[!0-9]*) ;;
+    *)
+      if [ "$sproto" -lt "$cproto" ]; then
+        advice="the server is older than the client, so a stale server holds the session (for example one an older herdr binary started at boot); an operator must restart that session's server with $bin, which interrupts every pane on it"
+      elif [ "$sproto" -gt "$cproto" ]; then
+        advice="the client is older than the server; update herdr (herdr update) or put the newer herdr first on PATH"
+      fi
+      ;;
+  esac
+  printf "herdr protocol mismatch on session '%s': client %s %s (protocol %s) cannot drive the running server %s (protocol %s), and no other herdr on PATH matches it, so every pane read on that session fails; %s\n" \
+    "$session" "$bin" "${cver:-unknown}" "${cproto:-unknown}" "${sver:-unknown}" "${sproto:-unknown}" "$advice"
   return 0
 }
 
@@ -1715,7 +1843,7 @@ fm_backend_herdr_server_owner_name() {  # <owner-marker>
 # NOT auto-start the server, so this must run before any workspace/tab/pane
 # call. The server outlives its launcher and passes its startup environment to
 # every later pane, so remove home, harness identity, supervision selection,
-# and the agent-kit lifecycle pair inherited from whichever agent happened to
+# and the agent-kit lifecycle variables inherited from whichever agent happened to
 # start it. Bounded poll for the
 # server to report running.
 #
@@ -3476,6 +3604,41 @@ fm_backend_herdr_rendered_busy_state() {  # <target> [harness] -> busy|idle|unkn
 # submit vocabulary. Empty means confirmed submitted for every backend; how
 # each backend confirms it is an internal decision.
 #
+fm_backend_herdr_muse_admission_recover() {
+  local target=$1 text=$2 cap plain body unproven=2 retry=0
+  if ! cap=$(fm_backend_herdr_visible_capture_ansi "$target" 2>/dev/null) || [ -z "$cap" ]; then
+    cap=$(fm_backend_herdr_visible_capture "$target" 2>/dev/null) || return 3
+  fi
+  plain=$(printf '%s\n' "$cap" | fm_composer_strip_ansi) || return 3
+  [ -n "${plain//[[:space:]]/}" ] || return 3
+  case "${3:-}:${4:-}" in doorbell:pending|doorbell:pending-unproven) retry=1 ;; esac
+  if ! fm_composer_muse_admission_withheld "$plain"; then
+    [ "$retry" = 1 ] || return 1
+    unproven=3
+  fi
+  if ! _fm_composer_muse_prompt_row "$plain"; then
+    # A successful exit can leave an earlier warning above the shell prompt.
+    # After Enter, let the caller verify absence instead of declaring refusal.
+    if [ -n "${4:-}" ] && fm_backend_herdr_parse_target "$target" &&
+        [ "$(fm_backend_herdr_pane_process_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" = shell ]; then
+      return 3
+    fi
+    return "$unproven"
+  fi
+  body=$(_fm_composer_muse_body "$cap" "$FM_COMPOSER_MUSE_PROMPT_ROW") || return "$unproven"
+  if [ -z "$body" ] || _fm_composer_muse_suggestion_matches "$body"; then
+    [ "$retry" = 0 ] || return 3
+    return 1
+  fi
+  if [ "${3:-}" = doorbell ]; then
+    fm_composer_is_doorbell_copies "$body" "$text" || return "$unproven"
+  else
+    _fm_composer_muse_match_rows "$body" "$text" || return 2
+  fi
+  [ "$unproven" = 2 ] || return 1
+  fm_backend_herdr_composer_clear "$target" "$text" 1 || return 2
+}
+
 # fm_backend_herdr_queued_enter_busy: delivery-busy for the shared queued-Enter
 # conversion. Native agent_status=working is generating; blocked is not (a
 # permission prompt, or Cursor's always-blocked native state, is not a queued
@@ -3568,17 +3731,55 @@ fm_backend_herdr_composer_payload_shown() {  # <text> <after>
   [ -z "$literal" ]
 }
 
+# fm_backend_herdr_composer_await_payload: re-read the composer every
+# <interval> seconds until it shows <text> (fm_backend_herdr_composer_payload_shown)
+# or the pauses between reads add up to FM_BACKEND_HERDR_PROOF_WAIT seconds;
+# 0 when shown. The wait counts only those pauses, never the reads: on a
+# loaded host one read can take longer than the whole wait, and a wall-clock
+# deadline then expired before a draw only seconds late could be seen.
+# A wait of 0 keeps a single read.
+# Prints the last composer read that succeeded, or nothing when none did.
+# A loaded host or a busy Claude can draw typed input seconds after the pty
+# accepted it, and a single read taken before that draw saw an empty composer
+# that was not empty at all.
+fm_backend_herdr_composer_await_payload() {  # <target> <text> <interval>
+  local target=$1 text=$2 interval=$3 wait=${FM_BACKEND_HERDR_PROOF_WAIT:-3} rereads content='' read_now
+  case "$wait" in '' | *[!0-9]*) wait=3 ;; esac
+  rereads=$(awk -v w="$wait" -v i="$interval" 'BEGIN { if (i + 0 <= 0) i = 0.01; n = w / i; c = int(n); if (c < n) c++; print c }')
+  while :; do
+    if read_now=$(fm_backend_herdr_composer_content "$target"); then
+      content=$read_now
+      if fm_backend_herdr_composer_payload_shown "$text" "$content"; then
+        printf '%s' "$content"
+        return 0
+      fi
+    fi
+    [ "$rereads" -gt 0 ] || break
+    rereads=$((rereads - 1))
+    sleep "$interval"
+  done
+  printf '%s' "$content"
+  return 1
+}
+
 # fm_backend_herdr_composer_clear: after a refused proof, press Ctrl+U until
 # the shared classifier reads the composer as empty. Claude documents Ctrl+U
 # as delete-to-line-start, repeated across lines of a multiline draft; Ctrl+C
 # is not used because it interrupts a running turn. Live Claude deletes one
 # wrapped screen row per press, so a single-line leftover can need several
-# presses. The press count comes from fm_backend_herdr_proof_lines, which
-# sizes it from the payload length, not from the viewport read.
+# presses. By default fm_backend_herdr_proof_lines sizes the press budget
+# from the payload length. Muse limits it to one because the original
+# ownership check cannot authorize clearing a changed draft.
 # 0 only when the composer is verified empty again.
-fm_backend_herdr_composer_clear() {  # <target> <text>
-  local target=$1 text=$2 presses i=0
-  presses=$(fm_backend_herdr_proof_lines "$text")
+# Call it only for text the composer has already shown. Pressing into a
+# composer that has not drawn the payload yet stops at the first stale empty
+# read, and the presses then land after the payload and delete only its last
+# row; the head left behind is foreign pending text to every later doorbell
+# ring (measured with Claude 2.1.332 in a tmux lab, docs/verification/
+# runtime-backends.md "Claude payload proof under a stalled render").
+fm_backend_herdr_composer_clear() {  # <target> <text> [press-budget]
+  local target=$1 text=$2 presses=${3:-} i=0
+  [ -n "$presses" ] || presses=$(fm_backend_herdr_proof_lines "$text")
   while [ "$i" -lt "$presses" ]; do
     fm_backend_herdr_send_key "$target" C-u || return 1
     i=$((i + 1))
@@ -3587,17 +3788,28 @@ fm_backend_herdr_composer_clear() {  # <target> <text>
   return 1
 }
 
-fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle>
+fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label] [doorbell]
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 i=0 verdict baseline confirm_sleep
   local raw_status footer_baseline='' allow_rendered=0 enter_sent=0 identity proof=0 content busy_harness=''
+  local muse=0 agent admission_rc ownership=${7:-}
   fm_backend_herdr_parse_target "$target" || { printf 'unknown'; return 0; }
   # Claude on Herdr is the live-verified truncation shape: Enter is withheld
   # unless the composer, empty before the send, shows this payload. A suffix
   # that then starts a turn must not report empty. Other harnesses keep the
   # unproven type-then-Enter path.
   identity=$(fm_backend_herdr_agent_identity_raw "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE") || identity=
-  [ "${identity%%$'\t'*}" != polytoken ] || busy_harness=polytoken
-  if [ "${identity%%$'\t'*}" = claude ]; then
+  agent=${identity%%$'\t'*}
+  [ "$agent" != polytoken ] || busy_harness=polytoken
+  if [ "${agent:-${FM_COMPOSER_HARNESS:-}}" = muse ]; then
+    muse=1
+    admission_rc=0
+    fm_backend_herdr_muse_admission_recover "$target" "$text" "$ownership" || admission_rc=$?
+    if [ "$admission_rc" -gt 1 ]; then
+      printf 'send-failed'
+      return 0
+    fi
+  fi
+  if [ "$agent" = claude ]; then
     proof=1
     content=$(fm_backend_herdr_composer_content "$target") \
       || { printf 'send-failed'; return 0; }
@@ -3606,9 +3818,16 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
   fm_backend_herdr_send_literal "$target" "$text" || { printf 'send-failed'; return 0; }
   sleep "$settle"
   if [ "$proof" = 1 ]; then
-    if ! content=$(fm_backend_herdr_composer_content "$target") \
-      || ! fm_backend_herdr_composer_payload_shown "$text" "$content"; then
-      if fm_backend_herdr_composer_clear "$target" "$text"; then
+    if ! content=$(fm_backend_herdr_composer_await_payload "$target" "$text" "$settle"); then
+      # A composer that never showed the payload has nothing proven to
+      # clear: the text may still be drawn later, whole, where the next
+      # doorbell ring submits it as an owned copy. Pressing Ctrl+U into it
+      # would leave only the head (fm_backend_herdr_composer_clear).
+      content=${content//[$' \t\r\n\v\f']/}
+      content=${content//$'\xE2\x81\xA3'/}
+      if [ -z "$content" ]; then
+        printf 'unknown'
+      elif fm_backend_herdr_composer_clear "$target" "$text"; then
         printf 'send-failed'
       else
         printf 'unknown'
@@ -3631,7 +3850,7 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
       enter_sent=1
     elif [ "$enter_sent" -eq 0 ]; then
       i=$((i + 1))
-      if [ "$i" -ge "$retries" ]; then
+      if [ "$i" -ge "$retries" ] || { [ "$muse" = 1 ] && [ "$ownership" = doorbell ]; }; then
         printf 'send-failed'
         return 0
       fi
@@ -3641,41 +3860,35 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
     if [ "$baseline" = idle ]; then
       verdict=$(fm_backend_herdr_wait_for_working "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE" \
         "$confirm_sleep" "$FM_BACKEND_HERDR_SUBMIT_POLLS")
-      case "$verdict" in
-        busy) printf 'empty'; return 0 ;;
-        unknown) printf 'unknown'; return 0 ;;
-      esac
-      # Native stayed idle. Composer empty is positive delivery (a landed
-      # Claude turn that never flipped agent_status). Proven pending retries.
-      # A picker that classifies pending must not receive that retry.
-      verdict=$(fm_backend_herdr_composer_state "$target")
-      if fm_composer_blocking_dialog_noted >/dev/null; then
-        printf 'unknown'
-        return 0
-      fi
-      case "$verdict" in
-        empty) printf 'empty'; return 0 ;;
-        pending|pending-unproven) ;;
-        *) printf '%s' "$verdict"; return 0 ;;
-      esac
     else
       sleep "$sleep_s"
+    fi
+    if [ "$baseline" != idle ] || [ "$verdict" = idle ]; then
       verdict=$(fm_backend_herdr_composer_state "$target")
       if fm_composer_blocking_dialog_noted >/dev/null; then
         printf 'unknown'
         return 0
       fi
-      if [ "$verdict" = pending ] && [ "$raw_status" != working ] \
-        && [ "$footer_baseline" = idle ] \
-        && [ "$(fm_backend_herdr_rendered_busy_state "$target" "$busy_harness")" = busy ]; then
-        verdict=busy
-      fi
-      case "$verdict" in
-        busy) printf 'empty'; return 0 ;;
-        empty) printf 'empty'; return 0 ;;
-        unknown) printf 'unknown'; return 0 ;;
+    fi
+    if [ "$muse" = 1 ]; then
+      admission_rc=0
+      fm_backend_herdr_muse_admission_recover "$target" "$text" "$ownership" "$verdict" || admission_rc=$?
+      case "$admission_rc" in
+        1) ;;
+        3) printf 'unknown'; return 0 ;;
+        *) printf 'send-failed'; return 0 ;;
       esac
     fi
+    if [ "$baseline" != idle ] && [ "$verdict" = pending ] && [ "$raw_status" != working ] \
+        && [ "$footer_baseline" = idle ] \
+        && [ "$(fm_backend_herdr_rendered_busy_state "$target" "$busy_harness")" = busy ]; then
+      verdict=busy
+    fi
+    case "$verdict" in
+      busy|empty) printf 'empty'; return 0 ;;
+      pending|pending-unproven) ;;
+      *) printf '%s' "$verdict"; return 0 ;;
+    esac
     i=$((i + 1))
     if [ "$i" -ge "$retries" ]; then
       if [ "$enter_sent" -eq 0 ]; then
@@ -3988,7 +4201,7 @@ fm_backend_herdr_list_live() {  # <session>
 # herdr homes: instead of a blind sleep, it blocks on herdr's native event
 # stream and returns the instant a subscribed pane transitions to `blocked`, so
 # a crew waiting on the human wakes its supervisor sub-second instead of after
-# the ~240s stale-pane wedge timer. Everything not `blocked` is streamed too
+# the ~300s stale-pane wedge timer. Everything not `blocked` is streamed too
 # (the policy, not the subscription, makes `blocked` the sole immediate action)
 # so `working` edges clear the per-pane dedupe marker. Polling stays the
 # permanent fail-closed backstop: below-capability, a connect/subscribe failure,

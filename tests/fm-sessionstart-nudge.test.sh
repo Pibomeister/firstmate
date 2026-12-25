@@ -274,6 +274,143 @@ test_run_clear_and_compact_reemit() {
   pass "run wrapper: clear and compact re-emit the digest without repeating startup sweeps"
 }
 
+# A Claude SessionStart payload on stdin, as the hook delivers it. The resume
+# doorbell is replaced by a recorder stub through the FM_TEST_SEAM hook, and
+# every terminal variable is scrubbed so nothing can reach a real pane.
+run_hook_claude_payload() {  # <root> <payload> [env...]
+  local root=$1 payload=$2
+  shift 2
+  printf '%s\n' "$payload" | env -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    -u TMUX -u TMUX_PANE -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_ENV -u HERDR_SOCKET_PATH \
+    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID -u ORCA_TERMINAL_HANDLE \
+    CLAUDECODE=1 FM_TEST_SEAM=1 FM_RESUME_DOORBELL_BIN="$root/doorbell-stub" \
+    FM_RESUME_DOORBELL_TEST_HARNESS=claude "$@" \
+    FM_GATE_REFUSE_BYPASS=0 FM_ROOT_OVERRIDE="$root" FM_HOME="$root" PATH="$RUN_PATH" "$RUN"
+}
+
+make_doorbell_primary() {  # <root> <trigger>
+  local root=$1 trigger=$2
+  make_run_primary "$root"
+  run_hook "$root" --source startup </dev/null >/dev/null
+  assert_present "$root/state/.session-start-complete" "startup did not publish the completion proof"
+  # shellcheck disable=SC2016 # the stub expands $* and FM_STATE_OVERRIDE when it runs
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$FM_STATE_OVERRIDE/doorbell-ran"\n' > "$root/doorbell-stub"
+  chmod +x "$root/doorbell-stub"
+  printf '{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"%s","preTokens":1}}\n' \
+    "$trigger" > "$root/transcript.jsonl"
+  FM_STATE_OVERRIDE="$root/state" bash -c '. "$1"; fm_wake_append check doorbell-fixture "check: doorbell fixture"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" || fail "could not queue the open-work fixture wake"
+}
+
+doorbell_runs() {  # <root> [expected]: count of stub launches, polling up to 10s for <expected>
+  local i=0 n
+  while :; do
+    n=$({ cat "$1/state/doorbell-ran" 2>/dev/null || true; } | grep -c -- '--source compact')
+    [ "$n" -lt "${2:-1}" ] || break
+    [ "$i" -lt 100 ] || break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  printf '%s\n' "$n"
+}
+
+test_run_compact_records_context_epoch_and_starts_one_doorbell() {
+  local root status=0
+  root="$TMP_ROOT/run-doorbell-auto"
+  make_doorbell_primary "$root" auto
+  run_hook_claude_payload "$root" \
+    "{\"source\":\"compact\",\"transcript_path\":\"$root/transcript.jsonl\"}" >/dev/null || status=$?
+  expect_code 0 "$status" "run wrapper compact with a payload"
+  assert_present "$root/state/.context-epoch" "a completed owner's compact did not record the context epoch"
+  grep -qx 'source=compact' "$root/state/.context-epoch" || fail "context epoch did not record its source"
+  grep -qx "lock_pid=$(sed -n 1p "$root/state/.lock")" "$root/state/.context-epoch" \
+    || fail "context epoch did not record the session-lock pid"
+  [ "$(doorbell_runs "$root")" = 1 ] || fail "an auto compaction with open work must start exactly one doorbell: $(cat "$root/state/doorbell-ran" 2>/dev/null)"
+  # Only the newest boundary decides: a manual one before it does not matter.
+  root="$TMP_ROOT/run-doorbell-manual-then-auto"
+  make_doorbell_primary "$root" manual
+  printf '{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":1}}\n' \
+    >> "$root/transcript.jsonl"
+  run_hook_claude_payload "$root" \
+    "{\"source\":\"compact\",\"transcript_path\":\"$root/transcript.jsonl\"}" >/dev/null
+  [ "$(doorbell_runs "$root")" = 1 ] || fail "an auto boundary after a manual one must start one doorbell"
+  grep -qF -- "--transcript $root/transcript.jsonl" "$root/state/doorbell-ran" \
+    || fail "the doorbell must receive the payload's transcript path"
+  grep -qF -- "--epoch-sum $(cksum < "$root/state/.context-epoch")" "$root/state/doorbell-ran" \
+    || fail "the doorbell must receive the context epoch this hook recorded: $(cat "$root/state/doorbell-ran")"
+  # Real work beyond the automatic away check still counts as open work.
+  root="$TMP_ROOT/run-doorbell-task-meta"
+  make_doorbell_primary "$root" auto
+  assert_present "$root/state/auto-away.check.sh" "the fixture startup must arm the automatic away check"
+  : > "$root/state/.wake-queue"
+  printf 'window=fixture\n' > "$root/state/fixture-task.meta"
+  run_hook_claude_payload "$root" \
+    "{\"source\":\"compact\",\"transcript_path\":\"$root/transcript.jsonl\"}" >/dev/null
+  [ "$(doorbell_runs "$root")" = 1 ] || fail "an in-flight task beside the automatic away check must start one doorbell"
+  # A foreign check that happens to share the reset-audit name is still open work.
+  root="$TMP_ROOT/run-doorbell-foreign-reset-check"
+  make_doorbell_primary "$root" auto
+  : > "$root/state/.wake-queue"
+  printf '#!/usr/bin/env bash\n# foreign task check\nexit 0\n' > "$root/state/reset-audit.check.sh"
+  chmod 700 "$root/state/reset-audit.check.sh"
+  FM_HOME="$root" "$ROOT/bin/fm-check-register.sh" reset-audit >/dev/null
+  run_hook_claude_payload "$root" \
+    "{\"source\":\"compact\",\"transcript_path\":\"$root/transcript.jsonl\"}" >/dev/null
+  [ "$(doorbell_runs "$root")" = 1 ] || fail "a foreign check named reset-audit must still start one doorbell"
+  pass "run wrapper: an idle Claude auto compaction records the context epoch and starts one resume doorbell"
+}
+
+test_run_doorbell_skips_manual_clear_idle_and_disabled() {
+  local root case_name payload other_pid
+  for case_name in manual auto-then-manual clear no-work no-work-reset-audit disabled codex non-owner away; do
+    root="$TMP_ROOT/run-doorbell-$case_name"
+    if [ "$case_name" = manual ]; then
+      make_doorbell_primary "$root" manual
+    elif [ "$case_name" = auto-then-manual ]; then
+      make_doorbell_primary "$root" auto
+      printf '{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual","preTokens":1}}\n' \
+        >> "$root/transcript.jsonl"
+    else
+      make_doorbell_primary "$root" auto
+    fi
+    payload="{\"source\":\"compact\",\"transcript_path\":\"$root/transcript.jsonl\"}"
+    [ "$case_name" != clear ] || payload="{\"source\":\"clear\",\"transcript_path\":\"$root/transcript.jsonl\"}"
+    [ "$case_name" != no-work ] || : > "$root/state/.wake-queue"
+    if [ "$case_name" = no-work-reset-audit ]; then
+      : > "$root/state/.wake-queue"
+      FM_HOME="$root" "$ROOT/bin/fm-reset-audit.sh" arm >/dev/null
+      assert_present "$root/state/reset-audit.check.sh" "reset-audit arm did not install its check"
+      assert_present "$root/state/reset-audit.check-trust" "reset-audit arm did not register its check"
+    fi
+    [ "$case_name" != away ] || : > "$root/state/.afk"
+    if [ "$case_name" = non-owner ]; then
+      # Another live session holds the lock: this open is not the completed owner.
+      sleep 120 >/dev/null 2>&1 &
+      other_pid=$!
+      printf '%s\n' "$other_pid" > "$root/state/.lock"
+      rm -f "$root/state/.context-epoch"
+    fi
+    if [ "$case_name" = disabled ]; then
+      run_hook_claude_payload "$root" "$payload" FM_RESUME_DOORBELL=0 >/dev/null
+    elif [ "$case_name" = codex ]; then
+      run_hook_claude_payload "$root" "$payload" FM_RESUME_DOORBELL_TEST_HARNESS=codex >/dev/null
+    else
+      run_hook_claude_payload "$root" "$payload" >/dev/null
+    fi
+    [ "$(doorbell_runs "$root")" = 0 ] || fail "$case_name: no doorbell may start: $(cat "$root/state/doorbell-ran")"
+    if [ "$case_name" = clear ]; then
+      grep -qx 'source=clear' "$root/state/.context-epoch" 2>/dev/null \
+        || fail "a completed owner's clear must still record the context epoch"
+    fi
+    if [ "$case_name" = non-owner ]; then
+      kill "$other_pid" 2>/dev/null || true
+      wait "$other_pid" 2>/dev/null || true
+      assert_absent "$root/state/.context-epoch" "a compact by a session that does not own the lock must not record a context epoch"
+    fi
+  done
+  pass "run wrapper: a manual compact, a clear, a home with no open work, FM_RESUME_DOORBELL=0, a non-Claude harness, a non-owner, or an away record starts no doorbell"
+}
+
 test_run_rebuild_forwards_source_to_drifted_instruction_refresh() {
   local root="$TMP_ROOT/run-instruction-refresh" baseline compact_out clear_out resume_out
   make_run_primary "$root"
@@ -328,6 +465,212 @@ test_run_new_context_clears_the_order_handoff_record() {
   wait "$holder" 2>/dev/null || true
   assert_present "$root/state/.order-handoff" "a session that does not own the lock must keep the owner's record"
   pass "run wrapper: a lock owner's clear, compact, or resume clears the earlier order handoff record"
+}
+
+# A compaction of the session that holds the helm is a reset the audit must
+# settle; a clear, and a compaction of a session that does not hold the helm,
+# are not recorded.
+test_run_compact_records_the_reset_for_the_lock_owner() {
+  local root="$TMP_ROOT/run-reset-audit" hostbin tool real holder saved_lock
+  for tool in tasks-axi node; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      echo "skip: $tool not found; the compaction reset record was not exercised"
+      return 0
+    }
+  done
+  make_run_primary "$root"
+  fm_test_tasks_toml "$root/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' >"$root/data/backlog.md"
+  # The wrapper runs on the deliberately bare PATH; expose only what the audit
+  # needs, on the host PATH those tools need to run.
+  hostbin="$root/hostbin"
+  mkdir -p "$hostbin"
+  for tool in tasks-axi node; do
+    real=$(command -v "$tool")
+    printf '#!/bin/sh\nPATH=%s exec %s "$@"\n' "'$PATH'" "'$real'" >"$hostbin/$tool"
+    chmod +x "$hostbin/$tool"
+  done
+  compactions() { find "$root/state/reset-audit-pending" -maxdepth 1 -name '*-compaction-*.json' 2>/dev/null | wc -l | tr -d ' '; }
+
+  RUN_PATH="$hostbin:$RUN_PATH" run_hook_pi "$root" --source startup </dev/null >/dev/null
+  [ "$(compactions)" = 0 ] || fail "a session start recorded a compaction"
+  RUN_PATH="$hostbin:$RUN_PATH" run_hook_pi "$root" --source clear </dev/null >/dev/null
+  [ "$(compactions)" = 0 ] || fail "a clear recorded a compaction"
+  RUN_PATH="$hostbin:$RUN_PATH" run_hook_pi "$root" --source compact </dev/null >/dev/null
+  [ "$(compactions)" = 1 ] || fail "the lock owner's compact recorded $(compactions) compaction reset(s), expected 1"
+  FM_HOME="$root" PATH="$hostbin:$PATH" "$ROOT/bin/fm-reset-audit.sh" settle --now >/dev/null \
+    || fail "the recorded compaction could not be settled"
+  assert_contains "$(cat "$root/state/reset-audit.tsv")" $'\tcompaction\tPASS\t-' \
+    "the recorded compaction did not settle as one PASS row"
+
+  sleep 60 &
+  holder=$!
+  saved_lock=$(cat "$root/state/.lock")
+  printf '%s\n' "$holder" >"$root/state/.lock"
+  RUN_PATH="$hostbin:$RUN_PATH" run_hook_pi "$root" --source compact </dev/null >/dev/null
+  printf '%s\n' "$saved_lock" >"$root/state/.lock"
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  [ "$(compactions)" = 0 ] || fail "a session that does not hold the helm recorded a compaction"
+  pass "run wrapper: a lock owner's compact is recorded for the reset audit; a clear or a foreign compact is not"
+}
+
+# run_claude_sequence <root> <outdir> <step>...: run every step inside ONE fake
+# Claude harness process, as a real Claude primary's startup and later hooks
+# share one harness pid. A step is a session-open source, whose output lands in
+# <outdir>/<source>.out, `@handoff`, which records an order handoff document, or
+# `@crowd`, which records 40 workers with long status lines after startup, so the
+# startup digest itself does not have to walk them.
+run_claude_sequence() {
+  local root=$1 outdir=$2 fixture
+  shift 2
+  fixture=$(mktemp -d "$TMP_ROOT/claude-fixture.XXXXXX") || fail "could not create the Claude fixture"
+  ln -s /bin/bash "$fixture/claude" || fail "could not create the Claude fixture"
+  # shellcheck disable=SC2016 # Expand in the fixture shell, not this parent.
+  "$fixture/claude" -c '
+    root=$1 run=$2 path=$3 outdir=$4 order=$5
+    shift 5
+    for step in "$@"; do
+      case "$step" in
+        @handoff) FM_HOME="$root" "$order" handoff --doc "$root/handoff.md" >/dev/null 2>&1 ;;
+        @unarm) rm -f "$root/state/auto-away.check-trust" "$root/state/auto-away.check.sh" ;;
+        @crowd)
+          i=0
+          while [ "$i" -lt 40 ]; do
+            printf "project=/srv/projects/p%s\n" "$i" >"$root/state/task$i.meta"
+            printf "working [at=1]: a long running status line that keeps going for task %s so the card budget is exercised\n" "$i" \
+              >"$root/state/task$i.status"
+            i=$((i + 1))
+          done
+          ;;
+        *)
+          env -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT CLAUDECODE=1 \
+            FM_GATE_REFUSE_BYPASS=0 FM_ROOT_OVERRIDE="$root" FM_HOME="$root" PATH="$path" \
+            "$run" --source "$step" </dev/null >"$outdir/$step.out" 2>&1
+          ;;
+      esac
+    done
+    :' _ "$root" "$RUN" "$RUN_PATH" "$outdir" "$ROOT/bin/fm-order.sh" "$@"
+}
+
+byte_count() { printf '%s' "$1" | LC_ALL=C wc -c | tr -d ' '; }
+
+# A compact re-arms the automatic away check as the full re-emit does, so a
+# config/auto-away change made after startup takes effect at the next compact.
+test_run_claude_compact_card_rearms_auto_away() {
+  local root="$TMP_ROOT/run-claude-card-away" outdir="$TMP_ROOT/run-claude-card-away-out"
+  make_run_primary "$root"
+  mkdir -p "$outdir"
+  run_claude_sequence "$root" "$outdir" startup @unarm compact
+  assert_contains "$(cat "$outdir/compact.out")" "$CARD_BANNER$root" "a Claude compact did not print the re-entry card"
+  assert_present "$root/state/auto-away.check-trust" "a Claude compact card did not re-arm the automatic away check"
+  pass "run wrapper: a Claude compact card re-arms the automatic away check"
+}
+
+CARD_BANNER="FIRSTMATE COMPACT RE-ENTRY CARD - "
+
+test_run_claude_compact_prints_the_reentry_card() {
+  local root="$TMP_ROOT/run-claude-card" outdir="$TMP_ROOT/run-claude-card-out" out clear_out bytes
+  make_run_primary "$root"
+  mkdir -p "$outdir"
+  printf 'project=/srv/projects/alpha\nspawn_gen=s%s\n' "$(date +%s)" >"$root/state/w1.meta"
+  printf 'working [at=1]: building\nneeds-decision [at=2] [key=db]: pick the database engine\n' \
+    >"$root/state/w1.status"
+  FM_HOME="$root" "$ROOT/bin/fm-order.sh" send --from test "ship the re-entry card" >/dev/null 2>&1 \
+    || fail "could not record a captain order"
+  FM_HOME="$root" FM_DISPATCH_NOW=$(($(date +%s) - 3600)) \
+    "$ROOT/bin/fm-dispatch-log.sh" received alpha-202611091200 --summary "build the card" >/dev/null \
+    || fail "could not record a dispatch goal"
+
+  run_claude_sequence "$root" "$outdir" startup @handoff compact clear
+  assert_contains "$(cat "$outdir/startup.out")" "lock acquired: harness pid" \
+    "the Claude fixture did not take the lock at startup"
+
+  out=$(cat "$outdir/compact.out")
+  assert_contains "$out" "$CARD_BANNER$root" "a Claude compact did not print the re-entry card"
+  assert_not_contains "$out" "$REEMIT_BANNER" "a Claude compact still printed the full re-emit"
+  assert_not_contains "$out" "READ-ONCE CONTRACT" "the card carried the full digest"
+  bytes=$(byte_count "$out")
+  [ "$bytes" -le 6000 ] || fail "the re-entry card is $bytes bytes, above the 6000-byte whole-delivery bound"
+  assert_contains "$out" "ship the re-entry card" "the card did not carry the open captain order"
+  assert_contains "$out" "w1 [key=db] needs-decision: pick the database engine" \
+    "the card did not carry the open decision"
+  assert_contains "$out" "alpha-202611091200" "the card did not carry the overdue goal"
+  assert_contains "$out" "w1 project=alpha state=needs-decision" "the card did not list the worker"
+  assert_contains "$out" "monitor:" "the card did not report the monitor"
+  assert_contains "$out" "bin/fm-wake-drain.sh" "the card did not ask for a wake drain before acting"
+  assert_contains "$out" "bin/fm-crew-state.sh" "the card did not ask for a current-state re-check"
+  assert_contains "$out" "bin/fm-session-start.sh --reemit" "the card did not point to the full re-emit"
+  assert_contains "$out" "bin/fm-supervision-instructions.sh --harness claude" \
+    "the card did not point to the supervision protocol"
+  assert_absent "$root/state/.order-handoff" "a compact card left the earlier handoff record in place"
+
+  clear_out=$(cat "$outdir/clear.out")
+  assert_contains "$clear_out" "$REEMIT_BANNER$root" "a Claude clear no longer re-emits the full digest"
+  assert_not_contains "$clear_out" "$CARD_BANNER" "a Claude clear printed the compact card"
+  pass "run wrapper: a Claude compact prints a short re-entry card, while clear keeps the full re-emit"
+}
+
+test_run_claude_compact_card_stays_within_its_bound() {
+  local root="$TMP_ROOT/run-claude-card-cap" outdir="$TMP_ROOT/run-claude-card-cap-out" out bytes
+  make_run_primary "$root"
+  mkdir -p "$outdir"
+  run_claude_sequence "$root" "$outdir" startup @crowd compact
+  out=$(cat "$outdir/compact.out")
+  assert_contains "$out" "$CARD_BANNER$root" "a crowded Claude compact did not print the card"
+  bytes=$(byte_count "$out")
+  [ "$bytes" -le 6000 ] || fail "a crowded re-entry card is $bytes bytes, above its 6000-byte bound"
+  assert_contains "$out" "omitted" "a cut card did not say what it left out"
+  assert_contains "$out" "bin/fm-session-start.sh --reemit" "a cut card lost its full re-emit pointer"
+  pass "run wrapper: a crowded re-entry card stays within its bound and names what it omitted"
+}
+
+# A captain call is a backlog task held through bin/fm-captain-hold.sh, so the
+# card must carry it as an open decision even when no status log names it.
+test_run_claude_compact_card_lists_captain_holds() {
+  local root="$TMP_ROOT/run-claude-card-held" outdir="$TMP_ROOT/run-claude-card-held-out"
+  local real hostbin out bytes i n
+  real=$(command -v tasks-axi) || {
+    echo "skip: tasks-axi not found; the re-entry card's held listing was not exercised"
+    return 0
+  }
+  make_run_primary "$root"
+  mkdir -p "$outdir"
+  fm_test_tasks_toml "$root/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' >"$root/data/backlog.md"
+  i=1
+  while [ "$i" -le 11 ]; do
+    n=$(printf '%02d' "$i")
+    FM_HOME="$root" FM_STATE_OVERRIDE="$root/state" FM_DATA_OVERRIDE="$root/data" \
+      FM_CONFIG_OVERRIDE="$root/config" "$ROOT/bin/fm-captain-hold.sh" hold "call-$n" \
+      --title "captain call $n" --reason "pick option $n" --repo sample >/dev/null \
+      || fail "could not hold captain call $n"
+    i=$((i + 1))
+  done
+  # The card runs on the deliberately bare PATH; expose only tasks-axi, on the
+  # host PATH it needs to run.
+  hostbin="$root/hostbin"
+  mkdir -p "$hostbin"
+  printf '#!/bin/sh\nPATH=%s exec %s "$@"\n' "'$PATH'" "'$real'" >"$hostbin/tasks-axi"
+  chmod +x "$hostbin/tasks-axi"
+
+  RUN_PATH="$hostbin:$RUN_PATH" run_claude_sequence "$root" "$outdir" startup compact
+  out=$(cat "$outdir/compact.out")
+  assert_contains "$out" "$CARD_BANNER$root" "a Claude compact with held captain calls did not print the card"
+  bytes=$(byte_count "$out")
+  [ "$bytes" -le 6000 ] || fail "the held re-entry card is $bytes bytes, above its 6000-byte bound"
+  assert_contains "$out" "HELD FOR THE CAPTAIN" "the card did not list the captain holds"
+  assert_contains "$out" "held: 11 in total" "the card did not give the total held count"
+  for n in 01 02 03 04 05 06 07 08; do
+    assert_contains "$out" "captain call $n" "the card dropped held captain call $n"
+  done
+  for n in 09 10 11; do
+    assert_not_contains "$out" "captain call $n" "the card listed more than 8 held rows (call $n)"
+  done
+  assert_contains "$out" "pick option 01" "a held row lost its hold reason"
+  assert_contains "$out" "[3 more held item(s) not shown; run the full re-emit named under MORE to list them]" \
+    "the card did not name the held items it left out"
+  pass "run wrapper: the re-entry card lists captain holds, at most 8 rows, and names the rest"
 }
 
 test_run_compact_without_completion_refreshes_before_finishing_startup() {
@@ -1137,8 +1480,15 @@ test_namespace_pid1_lock_holder_is_silent
 test_opencode_plugin_delivers_exact_nudge_once
 test_run_startup_runs_the_full_digest
 test_run_clear_and_compact_reemit
+test_run_compact_records_context_epoch_and_starts_one_doorbell
+test_run_doorbell_skips_manual_clear_idle_and_disabled
 test_run_rebuild_forwards_source_to_drifted_instruction_refresh
 test_run_new_context_clears_the_order_handoff_record
+test_run_compact_records_the_reset_for_the_lock_owner
+test_run_claude_compact_prints_the_reentry_card
+test_run_claude_compact_card_rearms_auto_away
+test_run_claude_compact_card_stays_within_its_bound
+test_run_claude_compact_card_lists_captain_holds
 test_run_compact_without_completion_refreshes_before_finishing_startup
 test_run_clear_without_completion_finishes_startup
 test_run_clear_rejects_previous_owner_completion

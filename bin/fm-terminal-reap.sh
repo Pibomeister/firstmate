@@ -17,10 +17,13 @@
 #                    each one just before acting on it; browsers are only
 #                    listed unless --browsers is also given
 #   --browsers       with --apply, also stop every browser whose verdict is
-#                    reap; agent-browser daemons and chrome-devtools-axi
-#                    bridges are shared by every client of their socket, so a
-#                    browser judged owner-gone may still serve another live
-#                    worker (no socket probe is made)
+#                    reap, after re-proving that no outside peer is connected
+#                    to its Unix or listening TCP sockets (and keeping the root
+#                    if the socket read fails). Because the probe inspects
+#                    in-flight connections only (not CLI clients that connect
+#                    per command and disconnect between commands, nor stdio or
+#                    pipe clients), --apply stops browsers only when --browsers
+#                    is explicitly given.
 #   --min-age <s>    never reap a terminal session younger than this many
 #                    seconds (default 1800), so a session that is still
 #                    launching its agent is never mistaken for an idle one
@@ -38,13 +41,21 @@
 # the browser's command. A final `summary:` line counts each action.
 #
 # Exit status: 0 when the inventory was read (and, with --apply, every reap
-# succeeded or was safely skipped); 1 when an inventory read failed, including
-# an unreadable home, task record, or secondmate registry, in which case
+# succeeded or was safely skipped, a truncated title recheck skipping that
+# terminal as now-unreadable); 1 when an inventory read failed, including an
+# unreadable home, task record, or secondmate registry, or an initial Orca
+# terminal inventory that is truncated or lists fewer terminals than its
+# totalCount, in which case
 # nothing is closed; 2 on a usage error; 3 when --apply hit a failure.
 #
 # Owners. The script reads this home's state/*.meta records and, through each
 # home's data/secondmates.md, every local secondmate home's records, read-only.
-# A record's terminal= handle and worktree= path mark a recorded task. Remote
+# A record's terminal= handle and worktree= path mark a recorded task. This
+# home's own state/external-lanes/*.lane records (bin/fm-lane-register.sh)
+# name lanes an external launcher started; a terminal is a registered lane
+# only when its handle is a record's terminal= and Orca roots it in that
+# record's repo= or worktree= path. Other homes' lane records are not read,
+# so a lane is reaped only by the home whose cleanup also forgets it. Remote
 # secondmate homes are not read; their terminals run on another host.
 #
 # Terminal verdicts, first match wins (every keep is final):
@@ -53,6 +64,16 @@
 #   keep task          its handle is a recorded task or secondmate endpoint
 #   keep task-worktree it runs in a recorded task's worktree; that task's own
 #                      cleanup owns it, whether or not its work has landed
+#   (registered lane)  its handle is a registered external lane's and it is
+#                      rooted in that lane's repository or worktree: the
+#                      unowned-task and foreign rules below do not apply, and
+#                      the registration replaces the title proof. With a
+#                      session it is judged by the rules from no-session
+#                      through busy and unreadable, and an idle shell is
+#                      reap external-lane. With no session in Orca's sweep it
+#                      is reap external-lane-exited only when Orca's own
+#                      record shows the pane exited (fm_backend_orca_agent_state
+#                      reads missing), and keep no-session otherwise
 #   keep unowned-task  it runs in a firstmate task worktree (a directory whose
 #                      name starts with fm-, the spawn's own naming), present or
 #                      gone, that no task record of this home or its local
@@ -85,8 +106,8 @@
 #                      not balance is always the captain's
 # "Idle" means the session's process tree holds shells and nothing else
 # (fm_backend_orca_tree_state's dead verdict). This home reaps only idle
-# firstmate sessions in its own roots; every terminal in a task worktree,
-# recorded or not, is kept.
+# firstmate sessions in its own roots and idle or exited registered lanes;
+# every other terminal in a task worktree, recorded or not, is kept.
 #
 # Browser roots are agent-browser daemons and chrome-devtools-axi bridges, each
 # named by the script node runs (the command line's first word, or the second
@@ -107,28 +128,40 @@
 #   keep unknown       its working directory could not be read or looked up
 #   keep owner-live    some other process still works in that directory,
 #                      including a browser whose own parent is still alive
+#   keep client-live   a process outside its own process tree is connected
+#                      to one of its Unix sockets or local TCP sockets
+#   keep socket-unknown  its sockets or their peers could not be read or
+#                      proven internal to its process tree
 #   reap owner-gone    its directory is gone, or nothing but browsers
 #                      reparented to pid 1 (and terminals this run reaps)
-#                      still works there
-# Agent-browser daemons and chrome-devtools-axi bridges serve every client of
-# their socket, so owner-gone judges only the directory, not other clients; for
-# that reason only --apply --browsers stops browsers.
-# --apply --browsers stops a browser with SIGTERM to its root and descendants, only after
-# re-reading that every process still has the start time and command recorded
-# when it was classified. A process is recorded only when it provably started
-# before the process-table snapshot it was classified from, so a pid reused
-# after that snapshot is never signalled. It never sends SIGKILL.
+#                      still works there, and lsof proved no outside peer is
+#                      connected to its Unix sockets or local TCP sockets
+# Note: the lsof socket proof checks in-flight Unix and TCP connections at
+# classification and again immediately before SIGTERM (there is an inherent
+# residual window between the last read and SIGTERM, and CLI clients that
+# connect per command or communicate over stdio/pipes may hold no socket
+# between commands); for that reason --apply stops browsers only with
+# --browsers.
+# --apply --browsers stops a browser with SIGTERM to its root and descendants,
+# only after re-verifying recorded process identities, re-proving its sockets
+# have no outside peer against only the verified processes, and re-reading that
+# every signalled process still has the start time and command recorded when it
+# was classified. A process is recorded only when it provably started before
+# the process-table snapshot it was classified from, so a pid reused after that
+# snapshot is never signalled. It never sends SIGKILL.
 #
 # --apply re-proves each terminal immediately before closing it. The records
 # are re-read (an unreadable record skips the close),
 # fm_backend_orca_agent_state must still report dead or missing, and the fresh
 # title must still name a firstmate session and must not match the helper
-# seed. A terminal Orca still reports
+# seed; a registered lane needs no such title, but must still be registered.
+# A terminal Orca still reports
 # connected must still be rooted at the session pid it was classified with,
 # whichever of those two states was read (a replaced session is skipped), and
 # the last read before the close requires
-# that session, if it still runs, to hold shells and nothing else. Any change or
-# unreadable fact skips the close.
+# that session, if it still runs, to hold shells and nothing else. A lane
+# classified with no session must still be disconnected and still read missing
+# at that last read. Any change or unreadable fact skips the close.
 # Environment: FM_HOME selects the home; FM_ROOT_OVERRIDE as elsewhere.
 # Home roots visible in Orca's local terminal inventory are also read for task
 # records. A concrete lock-sidecar terminal is always kept, including a stale record.
@@ -286,6 +319,17 @@ JS
       [ -z "$worktree" ] || worktree=$(phys "$worktree")
       printf 'rec\t%s\t%s\t%s\t%s\n' "$home" "$id" "$terminal" "$worktree"
     done
+    if [ "$home" = "$(phys "$FM_HOME")" ] && ! absent "$home/state/external-lanes"; then
+      [ -d "$home/state/external-lanes" ] && [ -r "$home/state/external-lanes" ] && [ -x "$home/state/external-lanes" ] || return 1
+      for meta in "$home"/state/external-lanes/*.lane; do
+        [ -f "$meta" ] || continue
+        [ -r "$meta" ] || return 1
+        id=${meta##*/}; id=${id%.lane}
+        terminal=$(fm_meta_get "$meta" terminal)
+        [ -z "$terminal" ] || printf 'lane\t%s\t%s\t%s\t%s\t%s\n' "$home" "$id" "$terminal" \
+          "$(fm_meta_get "$meta" repo)" "$(fm_meta_get "$meta" worktree)"
+      done
+    fi
     reg="$home/data/secondmates.md"
     if absent "$home/data" || absent "$reg"; then continue; fi
     [ -f "$reg" ] && [ -r "$reg" ] || return 1
@@ -301,6 +345,53 @@ JS
       printf 'reap-home\t%s\n' "$(phys "$SECONDMATE_REGISTRY_HOME")"
     done < "$reg"
   done
+}
+
+# scan_unix_sockets <out-file>: one `lsof -U -F pfdtiTn` read of every Unix
+# domain socket owned by this user (with -E on Linux so peer inodes and peer
+# pids are printed). Returns 0 only when lsof succeeded cleanly with no error
+# output; any missing lsof, non-zero exit, or stderr error returns 1 so the
+# caller fails closed and keeps browser roots.
+scan_unix_sockets() {  # <out-file>
+  local out=$1 err="$WORK/unix-sock.err" rc=0
+  : > "$out"; : > "$err"
+  command -v lsof >/dev/null 2>&1 || return 1
+  if [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
+    LC_ALL=C lsof -w -nP -U -E -a -u "$(id -u)" -F pfdtiTn > "$out" 2> "$err" || rc=$?
+  else
+    LC_ALL=C lsof -w -nP -U -a -u "$(id -u)" -F pfdtiTn > "$out" 2> "$err" || rc=$?
+  fi
+  [ "$rc" -eq 0 ] && [ ! -s "$err" ]
+}
+
+# scan_tcp_sockets <out-file>: one `lsof -iTCP -F pftnT` read of every TCP
+# socket owned by this user so loopback CDP/bridge listeners with outside
+# clients are caught too. On hosts with zero TCP sockets lsof exits 1 with
+# empty stdout and stderr; any other non-zero exit, partial stdout on exit 1,
+# or non-empty stderr returns 1 (fail closed).
+scan_tcp_sockets() {  # <out-file>
+  local out=$1 err="$WORK/tcp-sock.err" rc=0
+  : > "$out"; : > "$err"
+  command -v lsof >/dev/null 2>&1 || return 1
+  LC_ALL=C lsof -w -nP -iTCP -a -u "$(id -u)" -F pftnT > "$out" 2> "$err" || rc=$?
+  case "$rc" in
+    0) [ ! -s "$err" ] ;;
+    1) [ ! -s "$out" ] && [ ! -s "$err" ] ;;
+    *) return 1 ;;
+  esac
+}
+
+scan_browser_sockets() {
+  SOCK_SCAN_OK=0
+  : > "$WORK/unix-sock.txt"
+  : > "$WORK/tcp-sock.txt"
+  [ "$BROWSERS" = 1 ] || return 0
+  if scan_unix_sockets "$WORK/unix-sock.txt" && scan_tcp_sockets "$WORK/tcp-sock.txt"; then
+    SOCK_SCAN_OK=1
+  else
+    : > "$WORK/unix-sock.txt"
+    : > "$WORK/tcp-sock.txt"
+  fi
 }
 
 read_inventory() {
@@ -319,15 +410,20 @@ read_inventory() {
     CWD_SCAN_OK=0
     : > "$WORK/cwd.txt"
   fi
+  scan_browser_sockets
 }
 
-# classify_node <mode>: the JSON and table joins, in one place. Mode terminals
-# prints `handle prelim pid path title`; prelim is a final keep class or
-# `candidate`, and every candidate is in a home root. Mode browsers prints `pid verdict class cwd descendants detail`.
+# classify_node <mode> [extra...]: the JSON and table joins, in one place. Mode
+# terminals prints `handle prelim pid path title`; prelim is a final keep class,
+# `candidate` for a terminal in a home root, or `external` for a registered
+# external lane, whose pid is empty when Orca's sweep names no session for it.
+# Mode browsers prints `pid verdict class cwd descendants detail`.
+# Mode browser-sockets <pid-list-csv> prints `idle`, `client-live`, or
+# `socket-unknown` for that process tree against the latest socket tables.
 classify_node() {
-  node - "$1" "$WORK" "$MIN_AGE" "$CWD_SCAN_OK" "$BROWSER_MIN_AGE" <<'JS'
+  node - "$1" "$WORK" "$MIN_AGE" "$CWD_SCAN_OK" "$BROWSER_MIN_AGE" "$SOCK_SCAN_OK" "${2:-}" <<'JS'
 const fs = require("fs");
-const [mode, work, minAgeRaw, scanOk, browserMinAgeRaw] = process.argv.slice(2);
+const [mode, work, minAgeRaw, scanOk, browserMinAgeRaw, sockScanOk, extraArg] = process.argv.slice(2);
 const minAge = Number(minAgeRaw);
 const browserMinAge = Number(browserMinAgeRaw);
 const read = (f) => fs.readFileSync(`${work}/${f}`, "utf8");
@@ -342,12 +438,319 @@ const under = (p, root) => p === root || p.startsWith(root + "/");
 // Bash `read` merges adjacent tabs, so an empty field is written as "-".
 const row = (fields) => fields.map((f) => (String(f) === "" ? "-" : String(f))).join("\t") + "\n";
 
-const homes = [], reapHomes = [], recs = [];
+function addToMapSet(map, key, val) {
+  let set = map.get(key);
+  if (!set) { set = new Set(); map.set(key, set); }
+  set.add(val);
+}
+
+function normHexAddr(raw) {
+  const m = /^0x([0-9a-fA-F]+)$/.exec((raw || "").trim());
+  if (!m) return null;
+  const stripped = m[1].toLowerCase().replace(/^0+/, "");
+  return stripped === "" ? "0x0" : "0x" + stripped;
+}
+
+function parseUnixName(name) {
+  const out = { boundPath: "", hasLinuxType: false, peerAddrs: [], peerInoClauses: [], peerPids: [], ambiguous: false };
+  if (!name) return out;
+  const arrowIdx = name.indexOf("->");
+  const head = (arrowIdx >= 0 ? name.slice(0, arrowIdx) : name).trim();
+  if (head) {
+    const typeRe = /(?:^|\s)type=(?:STREAM|DGRAM|SEQPACKET|RAW|RDM|UNKNOWN)\b.*$/i;
+    if (typeRe.test(head)) out.hasLinuxType = true;
+    const cleanedHead = head.replace(typeRe, "").trim();
+    if (cleanedHead) {
+      if (cleanedHead.startsWith("/") || cleanedHead.startsWith("@")) out.boundPath = cleanedHead;
+      else out.ambiguous = true;
+    }
+  }
+  if (arrowIdx < 0) return out;
+  const tail = name.slice(arrowIdx).trim();
+  const segs = tail.split(/\s*(?=->)/).filter(Boolean);
+  if (segs.length === 0) { out.ambiguous = true; return out; }
+  for (const seg of segs) {
+    const mAddr = /^->0x([0-9a-fA-F]+)$/.exec(seg);
+    if (mAddr) {
+      const a = normHexAddr("0x" + mAddr[1]);
+      if (!a || a === "0x0") out.ambiguous = true;
+      else out.peerAddrs.push(a);
+      continue;
+    }
+    const mIno = /^->INO=(\d+)(?:\s+(.*))?$/.exec(seg);
+    if (mIno) {
+      const ino = mIno[1];
+      const pids = [];
+      const rest = (mIno[2] || "").trim();
+      if (rest) {
+        const parts = rest.split(/(?<=,[0-9]+[A-Za-z-]*)\s+(?=\d+,)/);
+        for (const part of parts) {
+          const mp = /^(\d+),.+,[0-9]+[A-Za-z-]*$/.exec(part);
+          if (!mp) { out.ambiguous = true; continue; }
+          const pid = Number(mp[1]);
+          pids.push(pid);
+          out.peerPids.push(pid);
+        }
+      }
+      out.peerInoClauses.push({ ino, pids });
+      continue;
+    }
+    out.ambiguous = true;
+  }
+  return out;
+}
+
+function parseUnixSockets(text) {
+  const sockets = [];
+  let curPid = null, cur = null;
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.replace(/\r$/, "");
+    if (!line) continue;
+    const tag = line[0], val = line.slice(1);
+    if (tag === "p") {
+      if (!/^\d+$/.test(val)) return { ok: false, sockets: [] };
+      curPid = Number(val);
+      cur = null;
+    } else if (tag === "f") {
+      if (curPid === null || !val) return { ok: false, sockets: [] };
+      cur = { pid: curPid, fd: val, type: "", addr: null, ino: "", name: "", states: [] };
+      sockets.push(cur);
+    } else if (tag === "d") {
+      if (!cur) return { ok: false, sockets: [] };
+      const trimmed = val.trim();
+      if (/^0x/i.test(trimmed)) {
+        const a = normHexAddr(trimmed);
+        if (!a) return { ok: false, sockets: [] };
+        if (a !== "0x0") cur.addr = a;
+      }
+    } else if (tag === "t") {
+      if (!cur) return { ok: false, sockets: [] };
+      cur.type = val;
+    } else if (tag === "i") {
+      if (!cur) return { ok: false, sockets: [] };
+      if (val && !/^\d+$/.test(val)) return { ok: false, sockets: [] };
+      if (val && val !== "0") cur.ino = val;
+    } else if (tag === "T") {
+      if (!cur) return { ok: false, sockets: [] };
+      if (val.startsWith("ST=")) cur.states.push(val.slice(3));
+    } else if (tag === "n") {
+      if (!cur) return { ok: false, sockets: [] };
+      cur.name = val;
+    } else {
+      return { ok: false, sockets: [] };
+    }
+  }
+  for (const s of sockets) s.parsed = parseUnixName(s.name);
+  return { ok: true, sockets };
+}
+
+function parseHostPort(ep) {
+  const m = /^(\[[^\]]+\]|[^:\s]+):(\d+)$/.exec((ep || "").trim());
+  if (!m) return null;
+  return { host: m[1].toLowerCase(), port: m[2] };
+}
+
+function normTcpHost(h) {
+  const m = /^\[::ffff:(\d+\.\d+\.\d+\.\d+)\]$/.exec(h);
+  return m ? m[1] : h;
+}
+
+function normTcpEp(ep) {
+  const p = parseHostPort(ep);
+  return p ? `${normTcpHost(p.host)}:${p.port}` : null;
+}
+
+function matchesListener(ep, listener) {
+  if (ep.port !== listener.port) return false;
+  if (listener.host === "*" || listener.host === "0.0.0.0" || listener.host === "[::]") return true;
+  return normTcpHost(listener.host) === normTcpHost(ep.host);
+}
+
+function parseTcpSockets(text) {
+  const sockets = [];
+  let curPid = null, cur = null;
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.replace(/\r$/, "");
+    if (!line) continue;
+    const tag = line[0], val = line.slice(1);
+    if (tag === "p") {
+      if (!/^\d+$/.test(val)) return { ok: false, sockets: [] };
+      curPid = Number(val);
+      cur = null;
+    } else if (tag === "f") {
+      if (curPid === null || !val) return { ok: false, sockets: [] };
+      cur = { pid: curPid, fd: val, type: "", name: "", states: [] };
+      sockets.push(cur);
+    } else if (tag === "t") {
+      if (!cur) return { ok: false, sockets: [] };
+      cur.type = val;
+    } else if (tag === "T") {
+      if (!cur) return { ok: false, sockets: [] };
+      if (val.startsWith("ST=")) cur.states.push(val.slice(3));
+    } else if (tag === "n") {
+      if (!cur) return { ok: false, sockets: [] };
+      cur.name = val;
+    } else {
+      return { ok: false, sockets: [] };
+    }
+  }
+  return { ok: true, sockets };
+}
+
+function buildSocketChecker() {
+  if (sockScanOk !== "1") return () => "socket-unknown";
+  let unixParsed, tcpParsed;
+  try {
+    unixParsed = parseUnixSockets(read("unix-sock.txt"));
+    tcpParsed = parseTcpSockets(read("tcp-sock.txt"));
+  } catch (_) {
+    return () => "socket-unknown";
+  }
+  if (!unixParsed.ok || !tcpParsed.ok) return () => "socket-unknown";
+
+  const unixSockets = unixParsed.sockets;
+  const tcpSockets = tcpParsed.sockets;
+
+  const addrToPids = new Map();
+  const inoToPids = new Map();
+  const pathToPids = new Map();
+  const incomingByAddr = new Map();
+  const incomingByIno = new Map();
+  const incomingByPeerPid = new Map();
+
+  for (const s of unixSockets) {
+    if (s.addr) addToMapSet(addrToPids, s.addr, s.pid);
+    if (s.ino) addToMapSet(inoToPids, s.ino, s.pid);
+    if (s.parsed.boundPath) addToMapSet(pathToPids, s.parsed.boundPath, s.pid);
+    for (const pa of s.parsed.peerAddrs) addToMapSet(incomingByAddr, pa, s.pid);
+    for (const cl of s.parsed.peerInoClauses) addToMapSet(incomingByIno, cl.ino, s.pid);
+    for (const pp of s.parsed.peerPids) addToMapSet(incomingByPeerPid, pp, s.pid);
+  }
+
+  const tcpByPair = new Map();
+  const tcpConns = [];
+  const tcpListenersByName = new Map();
+  for (const s of tcpSockets) {
+    if (s.states.includes("LISTEN")) {
+      const ep = parseHostPort(s.name);
+      if (ep) addToMapSet(tcpListenersByName, `${normTcpHost(ep.host)}:${ep.port}`, s.pid);
+    }
+    const idx = s.name.indexOf("->");
+    if (idx >= 0) {
+      const localRaw = s.name.slice(0, idx), remoteRaw = s.name.slice(idx + 2);
+      const local = parseHostPort(localRaw), remote = parseHostPort(remoteRaw);
+      const nl = normTcpEp(localRaw), nr = normTcpEp(remoteRaw);
+      if (nl && nr) addToMapSet(tcpByPair, `${nl}->${nr}`, s.pid);
+      tcpConns.push({ pid: s.pid, local, remote, nl, nr, raw: s.name });
+    }
+  }
+
+  return (treePids) => {
+    const ownTree = new Set(treePids);
+    let sawLiveClient = false, sawUnknown = false;
+
+    for (const s of unixSockets) {
+      if (!ownTree.has(s.pid)) continue;
+      if (s.fd === "NOFD") { sawUnknown = true; continue; }
+      if (s.type && s.type.toLowerCase() !== "unix") { sawUnknown = true; continue; }
+      if (s.addr) {
+        for (const q of addrToPids.get(s.addr) || []) if (!ownTree.has(q)) sawLiveClient = true;
+        for (const q of incomingByAddr.get(s.addr) || []) if (!ownTree.has(q)) sawLiveClient = true;
+      }
+      if (s.ino) {
+        for (const q of inoToPids.get(s.ino) || []) if (!ownTree.has(q)) sawLiveClient = true;
+        for (const q of incomingByIno.get(s.ino) || []) if (!ownTree.has(q)) sawLiveClient = true;
+      }
+      if (s.parsed.boundPath) {
+        for (const q of pathToPids.get(s.parsed.boundPath) || []) if (!ownTree.has(q)) sawLiveClient = true;
+      }
+      if (s.parsed.ambiguous) sawUnknown = true;
+      for (const pa of s.parsed.peerAddrs) {
+        const holders = addrToPids.get(pa);
+        if (!holders || holders.size === 0) sawUnknown = true;
+        else for (const q of holders) if (!ownTree.has(q)) sawLiveClient = true;
+      }
+      for (const cl of s.parsed.peerInoClauses) {
+        const holders = new Set([...(inoToPids.get(cl.ino) || []), ...cl.pids]);
+        if (holders.size === 0) sawUnknown = true;
+        else for (const q of holders) if (!ownTree.has(q)) sawLiveClient = true;
+      }
+      const noPeerLinks = s.parsed.peerAddrs.length === 0 && s.parsed.peerInoClauses.length === 0;
+      if (noPeerLinks) {
+        if (s.states.some((st) => st !== "LISTEN" && st !== "UNCONNECTED")) sawUnknown = true;
+        else if ((s.ino || s.parsed.hasLinuxType) && s.states.length === 0) sawUnknown = true;
+      }
+    }
+    for (const p of ownTree) {
+      for (const q of incomingByPeerPid.get(p) || []) if (!ownTree.has(q)) sawLiveClient = true;
+    }
+
+    const ownListeners = [];
+    const outsideListeners = [];
+    for (const s of tcpSockets) {
+      if (ownTree.has(s.pid)) {
+        if (s.fd === "NOFD") { sawUnknown = true; continue; }
+        if (s.type && s.type !== "IPv4" && s.type !== "IPv6") { sawUnknown = true; continue; }
+        if (s.states.includes("LISTEN")) {
+          const ep = parseHostPort(s.name);
+          if (!ep) { sawUnknown = true; continue; }
+          ownListeners.push(ep);
+          const key = `${normTcpHost(ep.host)}:${ep.port}`;
+          for (const q of tcpListenersByName.get(key) || []) if (!ownTree.has(q)) sawLiveClient = true;
+        } else if (!s.name.includes("->") && s.states.some((st) => st !== "CLOSED" && st !== "BOUND")) {
+          sawUnknown = true;
+        }
+      } else if (s.states.includes("LISTEN")) {
+        const ep = parseHostPort(s.name);
+        if (ep) outsideListeners.push(ep);
+      }
+    }
+    for (const c of tcpConns) {
+      if (ownTree.has(c.pid)) {
+        if (!c.local || !c.remote) { sawUnknown = true; continue; }
+        if (ownListeners.some((l) => matchesListener(c.local, l))) {
+          const rev = tcpByPair.get(`${c.nr}->${c.nl}`);
+          if (!rev || rev.size === 0) sawUnknown = true;
+          else for (const q of rev) if (!ownTree.has(q)) sawLiveClient = true;
+        } else {
+          // Catch accepted local TCP clients whose LISTEN socket was already
+          // closed, while still ignoring outgoing connections to remote hosts
+          // (no local peer) or to an outside local server (outside LISTEN).
+          const rev = tcpByPair.get(`${c.nr}->${c.nl}`);
+          if (rev && rev.size > 0 && !outsideListeners.some((l) => matchesListener(c.remote, l))) {
+            for (const q of rev) if (!ownTree.has(q)) sawLiveClient = true;
+          }
+        }
+      } else if (ownListeners.length > 0) {
+        if (!c.remote) {
+          sawUnknown = true;
+        } else if (ownListeners.some((l) => matchesListener(c.remote, l))) {
+          sawLiveClient = true;
+        }
+      }
+    }
+
+    if (sawLiveClient) return "client-live";
+    if (sawUnknown) return "socket-unknown";
+    return "idle";
+  };
+}
+
+if (mode === "browser-sockets") {
+  const pids = (extraArg || "").split(",").filter(Boolean).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  if (pids.length === 0) { process.stdout.write("socket-unknown\n"); process.exit(0); }
+  const checkSockets = buildSocketChecker();
+  process.stdout.write(checkSockets(pids) + "\n");
+  process.exit(0);
+}
+
+const homes = [], reapHomes = [], recs = [], lanes = [];
 for (const line of read("owners.tsv").split("\n")) {
   const f = line.split("\t");
   if (f[0] === "home") homes.push(f[1]);
   else if (f[0] === "reap-home") reapHomes.push(f[1]);
   else if (f[0] === "rec") recs.push({ home: f[1], id: f[2], terminal: f[3], worktree: f[4] });
+  else if (f[0] === "lane") lanes.push({ home: f[1], id: f[2], terminal: f[3], repo: f[4] || "", worktree: f[5] || "" });
 }
 const recFor = (pred) => recs.find(pred);
 
@@ -386,7 +789,8 @@ if (mode === "terminals") {
   if (!mem || mem.ok === false || !mem.result || !Array.isArray(mem.result.worktrees)) {
     console.error("error: orca diagnostics memory returned no process sweep"); process.exit(1);
   }
-  if (data.result.truncated) console.error("warning: Orca truncated the terminal list; unlisted terminals are not judged");
+  const total = Number(data.result.totalCount ?? data.result.total_count ?? 0);
+  if (data.result.truncated || total > data.result.terminals.length) { console.error("error: Orca terminal list is truncated or short of its totalCount; enumeration incomplete, nothing was closed"); process.exit(1); }
   const pidOf = new Map(), dup = new Set();
   for (const wt of mem.result.worktrees) for (const s of (wt && wt.sessions) || []) {
     if (!s || typeof s.sessionId !== "string") continue;
@@ -408,9 +812,17 @@ if (mode === "terminals") {
     if (wt && (r = recFor((x) => x.worktree && x.worktree === wt))) {
       prelim = "task-worktree"; detail = `${r.id} (${r.home}); ${title}`; emit(); continue;
     }
-    if (wt && /^fm-/.test(wt.split("/").pop())) { prelim = "unowned-task"; emit(); continue; }
-    if (!(wt && reapHomes.includes(wt))) { prelim = "foreign"; emit(); continue; }
+    // A registration is trusted only for a pane rooted in the lane's own
+    // repository or worktree, so a wrong handle cannot claim another pane.
+    const lane = wt ? lanes.find((x) => x.terminal === handle
+      && ((x.repo && under(wt, x.repo)) || (x.worktree && under(wt, x.worktree)))) : undefined;
+    if (lane) { prelim = "external"; detail = `${lane.id} (${lane.home}); ${title}`; }
+    else if (wt && /^fm-/.test(wt.split("/").pop())) { prelim = "unowned-task"; emit(); continue; }
+    else if (!(wt && reapHomes.includes(wt))) { prelim = "foreign"; emit(); continue; }
     const sp = pidOf.get(clean(t.ptyId));
+    // A registered lane with no session is judged later from Orca's own
+    // record of the terminal: an exited pane is reapable, anything else kept.
+    if (lane && !(Number.isInteger(sp) && sp > 1) && !dup.has(clean(t.ptyId))) { emit(); continue; }
     if (!Number.isInteger(sp) || sp <= 1 || dup.has(clean(t.ptyId))) { prelim = "no-session"; emit(); continue; }
     pid = String(sp);
     const p = procs.get(sp);
@@ -469,6 +881,7 @@ if (mode === "terminals") {
     if (line[0] === "p") cur = Number(line.slice(1));
     else if (line[0] === "n" && cur !== null) cwd.set(cur, line.slice(1));
   }
+  const checkSockets = buildSocketChecker();
   for (const r of roots.sort((a, b) => a - b)) {
     const p = procs.get(r), dir = cwd.get(r) || "";
     let verdict = "keep", cls;
@@ -478,19 +891,28 @@ if (mode === "terminals") {
     else if (homes.some((h) => under(dir, h))) cls = "home";
     else if (!(p.age >= browserMinAge)) cls = "young";
     else if (presence(dir) === "unknown") cls = "unknown";
-    else if (presence(dir) === "gone") { verdict = "reap"; cls = "owner-gone"; }
     else {
-      let live = false;
-      for (const [pid, d] of cwd) {
-        // A browser reparented to pid 1, such as a crash handler, is part
-        // of a browser, not an owner. A browser whose parent is still
-        // alive is still using this directory.
-        if (family.has(pid) || exclude.has(pid)) continue;
-        const owner = procs.get(pid);
-        if (owner && isBrowserProc(owner) && owner.ppid === 1) continue;
-        if (under(d, dir)) { live = true; break; }
+      let ownerGone = false;
+      if (presence(dir) === "gone") {
+        ownerGone = true;
+      } else {
+        let live = false;
+        for (const [pid, d] of cwd) {
+          // A browser reparented to pid 1, such as a crash handler, is part
+          // of a browser, not an owner. A browser whose parent is still
+          // alive is still using this directory.
+          if (family.has(pid) || exclude.has(pid)) continue;
+          const owner = procs.get(pid);
+          if (owner && isBrowserProc(owner) && owner.ppid === 1) continue;
+          if (under(d, dir)) { live = true; break; }
+        }
+        if (live) cls = "owner-live"; else ownerGone = true;
       }
-      if (live) cls = "owner-live"; else { verdict = "reap"; cls = "owner-gone"; }
+      if (ownerGone) {
+        const sockState = checkSockets(trees.get(r));
+        if (sockState === "idle") { verdict = "reap"; cls = "owner-gone"; }
+        else cls = sockState;
+      }
     }
     const detail = (rec ? `${rec.id}: ` : "") + clean(p.args).slice(0, 160);
     process.stdout.write(row([r, verdict, cls, dir, trees.get(r).join(","), detail]));
@@ -525,10 +947,21 @@ keep_listed() {
   return 1
 }
 
-# judge_terminal <pid> <title> -> `<action> <class>` for a home-root candidate
-# and, for a reap, the session's pids on fd 3 so browsers can discount them.
+# judge_terminal <pid> <title> [<handle>] -> `<action> <class>` for a
+# home-root candidate, or for a registered external lane when <handle> is
+# given, and, for a reap, the session's pids on fd 3 so browsers can discount
+# them. A lane's registration replaces the firstmate-title proof; a lane with
+# no session is reapable only when Orca reports its pane exited.
 judge_terminal() {
-  local pid=$1 title=$2 state tree
+  local pid=$1 title=$2 lane=${3:-} state tree
+  if [ -n "$lane" ] && { [ -z "$pid" ] || [ "$pid" = - ]; }; then
+    state=$(fm_backend_orca_agent_state "$lane")
+    case "$state" in
+      missing) printf 'reap\texternal-lane-exited' ;;
+      *) printf 'keep\tno-session' ;;
+    esac
+    return 0
+  fi
   tree=$(fm_backend_orca_process_tree "$pid") || { printf 'keep\tunreadable'; return 0; }
   if lock_in_tree "$tree"; then printf 'keep\tmain-lock'; return 0; fi
   if printf '%s\n' "$tree" | cut -f1 | grep -qx "$$"; then printf 'keep\tself'; return 0; fi
@@ -539,6 +972,11 @@ judge_terminal() {
     dead) ;;
     *) printf 'keep\tunreadable'; return 0 ;;
   esac
+  if [ -n "$lane" ]; then
+    printf 'reap\texternal-lane'
+    printf '%s\n' "$tree" | cut -f1 >&3
+    return 0
+  fi
   firstmate_title "$title" || { printf 'keep\tcaptain'; return 0; }
   printf 'reap\tidle-session'
   printf '%s\n' "$tree" | cut -f1 >&3
@@ -563,11 +1001,22 @@ recorded_now() {
     END { exit found ? 0 : 1 }'
 }
 
+# lane_now <handle> <path>: 0 when the owner read recorded_now just refreshed
+# still registers <handle> as an external lane rooted where <path> is.
+lane_now() {
+  LANE_HANDLE=$1 LANE_PATH=$(phys "$2") awk -F'\t' '
+    function under(p, r) { return r != "" && (p == r || index(p, r "/") == 1) }
+    $1 == "lane" && $4 == ENVIRON["LANE_HANDLE"] \
+      && (under(ENVIRON["LANE_PATH"], $5) || under(ENVIRON["LANE_PATH"], $6)) { found = 1 }
+    END { exit found ? 0 : 1 }' "$WORK/owners.tsv"
+}
+
 # current_title <handle>: the terminal's title from a fresh Orca listing; exit 1
 # when the listing is unreadable or no longer holds the terminal.
 current_title() {  # <handle>
   orca terminal list --json 2>/dev/null | node -e '
 let d; try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
+if (d && d.result && d.result.truncated) process.exit(1);
 const ts = d && d.ok !== false && d.result && Array.isArray(d.result.terminals) ? d.result.terminals : null;
 if (!ts) process.exit(1);
 const t = ts.find((x) => x && x.handle === process.argv[1]);
@@ -575,9 +1024,10 @@ if (!t) process.exit(1);
 process.stdout.write(typeof t.title === "string" ? t.title.replace(/[\t\r\n]+/g, " ") : "");' "$1"
 }
 
-close_terminal() {  # <handle> <path> <pid> -> closed|skipped:<why>|failed:<why>
-  local handle=$1 path=$2 pid=$3 state out facts pty now title
+close_terminal() {  # <handle> <path> <pid> [external] -> closed|skipped:<why>|failed:<why>
+  local handle=$1 path=$2 pid=$3 external=${4:-} state out facts pty now title
   local rec=0
+  [ "$pid" != - ] || pid=
   case "$handle" in term_f25f1bc6|term_f25f1bc6-*) printf 'skipped\tprotected'; return 0 ;; esac
   recorded_now "$handle" "$path" || rec=$?
   case "$rec" in
@@ -585,6 +1035,7 @@ close_terminal() {  # <handle> <path> <pid> -> closed|skipped:<why>|failed:<why>
     1) ;;
     *) printf 'skipped\tnow-unreadable-records'; return 0 ;;
   esac
+  if [ -n "$external" ] && ! lane_now "$handle" "$path"; then printf 'skipped\tnow-unregistered'; return 0; fi
   state=$(fm_backend_orca_agent_state "$handle")
   case "$state" in
     dead|missing) ;;
@@ -593,7 +1044,9 @@ close_terminal() {  # <handle> <path> <pid> -> closed|skipped:<why>|failed:<why>
   # A home-root tab is the captain's unless its title still names a firstmate
   # session; it may have been renamed since the listing.
   title=$(current_title "$handle") || { printf 'skipped\tnow-unreadable'; return 0; }
-  firstmate_title "$title" || { printf 'skipped\tnow-retitled'; return 0; }
+  if [ -z "$external" ]; then
+    firstmate_title "$title" || { printf 'skipped\tnow-retitled'; return 0; }
+  fi
   if keep_listed "$title"; then printf 'skipped\thelper'; return 0; fi
   # A connected terminal must still be rooted at the classified session pid,
   # whether the liveness read said dead or missing: a session that exited may
@@ -607,6 +1060,8 @@ FACTS
   case "$connected" in
     false) ;;
     true)
+      # A lane classified with no session must still have none.
+      [ -n "$pid" ] || { printf 'skipped\tnow-connected'; return 0; }
       now=$(fm_backend_orca_session_pid "$pty") || { printf 'skipped\tnow-unreadable'; return 0; }
       [ "$now" = "$pid" ] || { printf 'skipped\tnow-replaced'; return 0; }
       ;;
@@ -623,7 +1078,12 @@ FACTS
     1) ;;
     *) printf 'skipped\tnow-unreadable-records'; return 0 ;;
   esac
-  fm_backend_orca_pid_absent "$pid" || absent=$?
+  if [ -n "$external" ] && ! lane_now "$handle" "$path"; then printf 'skipped\tnow-unregistered'; return 0; fi
+  if [ -z "$pid" ]; then
+    [ "$(fm_backend_orca_agent_state "$handle")" = missing ] || { printf 'skipped\tnow-not-exited'; return 0; }
+  else
+    fm_backend_orca_pid_absent "$pid" || absent=$?
+  fi
   case "$absent" in
     0) ;;
     1)
@@ -679,9 +1139,29 @@ snapshot_identity() {  # <pid>
 }
 
 stop_browser() {  # <root-pid> <identity-file> -> stopped|skipped:<why>|failed:<why>
-  local root=$1 file=$2 pid want have sent=0 first
+  local root=$1 file=$2 pid want have sent=0 first pids="" sock_state
   IFS=$'\t' read -r first _ < "$file" 2>/dev/null || first=
   [ "$first" = "$root" ] || { printf 'skipped\tgone'; return 0; }
+  # Verify process identities before the socket re-proof so an exited
+  # descendant whose pid was reused by an outside client is never treated as
+  # part of this browser's own process tree.
+  while IFS=$'\t' read -r pid want; do
+    [ -n "$pid" ] || continue
+    have=$(proc_identity "$pid")
+    if [ "$have" != "$want" ]; then
+      [ "$pid" = "$root" ] && { printf 'skipped\tchanged'; return 0; }
+      continue
+    fi
+    pids="${pids:+$pids,}$pid"
+  done < "$file"
+  [ -n "$pids" ] || { printf 'skipped\tchanged'; return 0; }
+  scan_browser_sockets
+  sock_state=$(classify_node browser-sockets "$pids" 2>/dev/null) || sock_state=socket-unknown
+  case "$sock_state" in
+    idle) ;;
+    client-live) printf 'skipped\tnow-client-live'; return 0 ;;
+    *) printf 'skipped\tnow-socket-unknown'; return 0 ;;
+  esac
   while IFS=$'\t' read -r pid want; do
     have=$(proc_identity "$pid")
     if [ "$have" != "$want" ]; then
@@ -694,6 +1174,7 @@ stop_browser() {  # <root-pid> <identity-file> -> stopped|skipped:<why>|failed:<
 }
 
 CWD_SCAN_OK=0
+SOCK_SCAN_OK=0
 read_inventory || exit 1
 
 : > "$WORK/exclude.txt"
@@ -703,11 +1184,13 @@ declare -i N_REAP=0 N_KEEP=0 N_DONE=0 N_SKIP=0 N_FAIL=0 B_REAP=0 B_KEEP=0 B_DONE
 : > "$WORK/terminal-verdicts.tsv"
 while IFS=$'\t' read -r handle prelim pid path detail; do
   [ -n "$handle" ] || continue
-  if [ "$prelim" = candidate ]; then
-    if keep_listed "$detail"; then
+  if [ "$prelim" = candidate ] || [ "$prelim" = external ]; then
+    lane='' title=$detail
+    if [ "$prelim" = external ]; then lane=$handle; title=${detail#*; }; fi
+    if keep_listed "$title"; then
       verdict=$'keep\thelper'
     else
-      verdict=$(judge_terminal "$pid" "$detail" 3>>"$WORK/exclude.txt")
+      verdict=$(judge_terminal "$pid" "$detail" "$lane" 3>>"$WORK/exclude.txt")
     fi
   else
     verdict=$'keep\t'"$prelim"
@@ -729,9 +1212,12 @@ classify_browsers() {
     : > "$WORK/browser-$bpid.id"
     for p in ${bdesc//,/ }; do
       id=$(snapshot_identity "$p")
-      [ -n "$id" ] && printf '%s\t%s\n' "$p" "$id" >> "$WORK/browser-$bpid.id"
+      if [ -n "$id" ]; then
+        printf '%s\t%s\n' "$p" "$id" >> "$WORK/browser-$bpid.id"
+      fi
     done
   done < "$WORK/browsers.tsv"
+  return 0
 }
 
 # A dry run judges browsers now, discounting the sessions it would reap. An
@@ -744,7 +1230,8 @@ fi
 while IFS=$'\t' read -r action class handle pid path detail; do
   N_TOTAL+=1
   if [ "$action" = reap ] && [ "$APPLY" = 1 ]; then
-    result=$(close_terminal "$handle" "$path" "$pid")
+    case "$class" in external-lane*) external=1 ;; *) external= ;; esac
+    result=$(close_terminal "$handle" "$path" "$pid" "$external")
     case "$result" in closed*) N_DONE+=1 ;; skipped*) N_SKIP+=1 ;; *) N_FAIL+=1 ;; esac
     action=${result%%$'\t'*}
     why=${result#*$'\t'}
@@ -766,6 +1253,7 @@ if [ "$APPLY" = 1 ]; then
     INV_FAIL+=1
   else
     if fm_backend_orca_cwd_scan > "$WORK/cwd.txt"; then CWD_SCAN_OK=1; else CWD_SCAN_OK=0; : > "$WORK/cwd.txt"; fi
+    scan_browser_sockets
     classify_browsers || { echo "error: browsers could not be classified; no browser was stopped" >&2; : > "$WORK/browsers.tsv"; INV_FAIL+=1; }
   fi
 fi

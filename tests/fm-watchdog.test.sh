@@ -39,6 +39,92 @@ done
 PATH="$FAKEBIN:$PATH"
 export PATH
 
+# A tmux pane id addresses a pane only on its own server, and every server
+# numbers its panes from %0. Here two private servers each hold a %0: the
+# captain's, and the test's own default (TMUX_TMPDIR, never the user's). The
+# watchdog reads the primary's pane on the server its session lock records,
+# keeps its own default server when none is recorded, drops an endpoint whose
+# recorded socket it cannot address, and pickup records the socket.
+test_tmux_endpoint_is_read_on_its_recorded_server() {
+  # The body runs in a subshell whose EXIT trap stops both private servers and
+  # restores the fake tmux even when an assertion fails.
+  (
+  local sd sh sock dflt pid start out f pane
+  # AF_UNIX paths cap near 104 bytes, so the sockets live under a short /tmp dir.
+  sd=$(mktemp -d /tmp/fm-wdsk.XXXXXX) || fail "mktemp for the socket dir failed"
+  sd=$(cd -P -- "$sd" && pwd -P)
+  sock="$sd/captain.sock"
+  dflt="$sd/tmux-$(id -u)/default"
+  sh="$sd/home"
+  mkdir -p "$sh/state" "$sh/config" "$sh/data"
+  printf 'mode=report\n' > "$sh/config/watchdog"
+  trap 'tx -S "$sock" kill-server 2>/dev/null; tx -S "$dflt" kill-server 2>/dev/null; restore_fake_tmux; rm -rf "$sd"' EXIT
+  printf '#!/usr/bin/env bash\nexec %q -f /dev/null "$@"\n' "$REAL_TMUX" > "$FAKEBIN/tmux"
+  chmod +x "$FAKEBIN/tmux"
+  tx() { env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$sd" tmux "$@"; }
+  tx -S "$sock" new-session -d -x 120 -y 30 "printf 'To continue, enter the verification code sent to your phone:\n'; sleep 300"
+  tx new-session -d -x 120 -y 30 "printf 'plain shell output\n'; sleep 300"
+  [ "$(tx display-message -p -t %0 '#{socket_path}')" = "$dflt" ] || fail "the default server must hold its own %0"
+  pid=$(tx -S "$sock" display-message -p -t %0 '#{pane_pid}')
+  printf '%s\n' "$pid" > "$sh/state/.lock"
+  start=$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$pid")
+  printf 'sess\nanchor_pid=%s\nanchor_start=%s\nbackend=tmux\nterminal=%%0\nworktree=%s\n' "$pid" "$start" "$sh" > "$sd/side"
+  wd_scan_socket() { (unset TMUX TMUX_PANE; TMUX_TMPDIR="$sd" FM_HOME="$sh" bash "$WD" scan 2>&1); }
+  sleep 1
+  { cat "$sd/side"; printf 'tmux_socket=%s\n' "$sock"; } > "$sh/state/.lock-session"
+  # A worker whose pane is %0 on the default server is another pane than the
+  # captain's %0, so its dialog visit still runs.
+  printf 'kind=ship\nbackend=tmux\nwindow=%%0\ntmux_socket=%s\n' "$dflt" > "$sh/state/wk1.meta"
+  out=$(wd_scan_socket)
+  assert_contains "$out" "endpoint=tmux:%0" "the lock's tmux endpoint is observed: $out"
+  assert_contains "$out" "human_step=verification-code" "the pane is read on the recorded server: $out"
+  assert_contains "$out" "worker wk1 endpoint=tmux:%0 dialog=none human_step=none" "a same-numbered pane on another server is visited: $out"
+  rm -f "$sh/state/wk1.meta"
+  cp "$sd/side" "$sh/state/.lock-session"
+  out=$(wd_scan_socket)
+  assert_contains "$out" "human_step=none" "with no recorded socket the default server's %0 is read: $out"
+  { cat "$sd/side"; printf 'tmux_socket=relative.sock\n'; } > "$sh/state/.lock-session"
+  out=$(wd_scan_socket)
+  assert_contains "$out" "endpoint=none:none" "a socket that cannot be addressed drops the endpoint: $out"
+  { cat "$sd/side"; printf 'tmux_socket=%s\n' "$sock"; } > "$sh/state/.lock-session"
+  (unset FM_SUPERVISOR_TARGET FM_SUPERVISOR_BACKEND; TMUX="$sock,1,0" TMUX_PANE=%0 TMUX_TMPDIR="$sd" FM_HOME="$sh" bash "$WD" pickup abc123 >/dev/null 2>&1) \
+    || fail "pickup failed"
+  assert_equals "tmux %0 $sock" \
+    "$(for k in backend target tmux_socket; do sed -n "s/^$k=//p" "$sh/state/watchdog/captain"; done | tr '\n' ' ' | sed 's/ $//')" \
+    "pickup records the captain's server socket"
+  # The watchdog acts on the recorded server too. Both servers get a %1 that
+  # shows the same dismissable survey and logs the key it receives; the lock
+  # names the captain server's %1, so only that pane may get the key.
+  for f in captain default; do
+    cat > "$sd/$f-agent.sh" <<SH
+#!/usr/bin/env bash
+printf 'work output\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n'
+stty -echo raw
+dd bs=1 count=1 of="$sd/$f-key" 2>/dev/null
+stty sane -echo
+clear
+printf '> \n'
+exec sleep 300
+SH
+    chmod +x "$sd/$f-agent.sh"
+  done
+  pane=$(tx -S "$sock" new-window -d -P -F '#{pane_id}' "$sd/captain-agent.sh")
+  assert_equals %1 "$pane" "the captain server's survey pane is %1"
+  assert_equals %1 "$(tx new-window -d -P -F '#{pane_id}' "$sd/default-agent.sh")" "the default server's survey pane is also %1"
+  sleep 0.5
+  pid=$(tx -S "$sock" display-message -p -t %1 '#{pane_pid}')
+  start=$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$pid")
+  printf '%s\n' "$pid" > "$sh/state/.lock"
+  printf 'sess\nanchor_pid=%s\nanchor_start=%s\nbackend=tmux\nterminal=%%1\nworktree=%s\ntmux_socket=%s\n' \
+    "$pid" "$start" "$sh" "$sock" > "$sh/state/.lock-session"
+  printf 'mode=act\nkey-settle-secs=1\nmodels=\nquota-guard=off\nmemory-guard=off\n' > "$sh/config/watchdog"
+  (unset TMUX TMUX_PANE; TMUX_TMPDIR="$sd" FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER=empty FM_HOME="$sh" bash "$WD" once >/dev/null 2>&1)
+  [ -s "$sd/captain-key" ] || fail "the dialog key must reach the captain server's %1: $(cat "$sh/state/watchdog/ledger.tsv" 2>/dev/null)"
+  [ ! -s "$sd/default-key" ] || fail "the default server's %1 must get no key, got: $(cat "$sd/default-key")"
+  ) || exit 1
+  pass "a tmux endpoint is read and acted on on the server its record names"
+}
+
 restore_fake_tmux() {
   cat > "$FAKEBIN/tmux" <<REST
 #!/usr/bin/env bash
@@ -70,14 +156,119 @@ SH
   chmod +x "$FAKEBIN/tmux"
 }
 
+# wrap_tmux_literal_send_fails: a literal text send fails as tmux reports a
+# command it cannot send, while every other tmux call reaches the real server.
+wrap_tmux_literal_send_fails() {
+  cat > "$FAKEBIN/tmux" <<SH
+#!/usr/bin/env bash
+if [ "\$1" = send-keys ]; then
+  for a in "\$@"; do
+    [ "\$a" != -l ] || { echo "command too long" >&2; exit 1; }
+  done
+fi
+exec "$REAL_TMUX" -f /dev/null -L "$SOCKET" "\$@"
+SH
+  chmod +x "$FAKEBIN/tmux"
+}
+
+# echoing_composer_pane: replace the captain pane with a Claude-shaped composer
+# whose terminal echoes typed text into the composer row, so the real composer
+# classifier reads typed-but-unsubmitted text as pending. The window is widened
+# first so a doorbell naming a long temporary path stays on the composer row
+# instead of wrapping over the rule below it.
+echoing_composer_pane() {
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" resize-window -t "$T" -x 600 -y 40
+  cat > "$H/echo-agent.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'Captain session\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ? for shortcuts\033[2A\033[3G'
+exec cat > /dev/null
+SH
+  chmod +x "$H/echo-agent.sh"
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" respawn-pane -k -t "$T" "$H/echo-agent.sh"
+  local drawn=0
+  until [ "$(composer_line)" = '❯' ]; do
+    drawn=$((drawn + 1))
+    [ "$drawn" -le 300 ] || fail "echoing_composer_pane: the composer never drew"
+    sleep 0.1
+  done
+}
+
+# composer_line [row]: one captain pane row (default the composer row 3),
+# trailing blanks trimmed.
+composer_line() {
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" capture-pane -p -t "$T" 2>/dev/null | sed -n "${1:-3}p" | sed 's/[[:space:]]*$//'
+}
+
+# wrap_tmux_enter_swallowed: a bare Enter is accepted but never reaches the
+# pane, so typed text stays in the composer, while every other tmux call
+# reaches the real server.
+wrap_tmux_enter_swallowed() {
+  cat > "$FAKEBIN/tmux" <<SH
+#!/usr/bin/env bash
+if [ "\$1" = send-keys ] && [ "\${*: -1}" = Enter ]; then
+  exit 0
+fi
+exec "$REAL_TMUX" -f /dev/null -L "$SOCKET" "\$@"
+SH
+  chmod +x "$FAKEBIN/tmux"
+}
+
+# Every long-lived fixture process ends its argv with this marked duration, so
+# this suite can find all of its own fixtures, including ones whose pid no case
+# recorded, while another suite's fixtures carry a different marker.
+WD_FIXTURE_SLEEP="100000.$$"
+export WD_FIXTURE_SLEEP
+
+# reap_marked_fixtures: TERM every process whose last argument is this suite's
+# marker, compared as a string so 100000.12 never matches 100000.120. The
+# marker reaches awk through the environment, so the probe itself never
+# matches.
+reap_marked_fixtures() {
+  local pids
+  pids=$(ps -axo pid=,args= 2>/dev/null | awk '"" $NF == "" ENVIRON["WD_FIXTURE_SLEEP"] { print $1 }')
+  # shellcheck disable=SC2086 # One pid per word.
+  [ -z "$pids" ] || kill $pids 2>/dev/null || true
+}
+
 LOCK_PIDS=''
 cleanup_watchdog_tests() {
   local p
   for p in $LOCK_PIDS; do kill "$p" 2>/dev/null || true; done
   "$REAL_TMUX" -L "$SOCKET" kill-server >/dev/null 2>&1 || true
+  reap_marked_fixtures
   fm_test_cleanup
 }
 trap cleanup_watchdog_tests EXIT
+
+# A suite killed too hard to run its traps (SIGKILL, or a kill aimed at the
+# suite process alone) would strand every fixture, reparented to init and
+# still holding whatever it inherited. A detached guardian outlives the suite,
+# holds none of its output, and sweeps the same fixtures once the suite's pid
+# (checked with its start time) is gone. Job control puts it in its own
+# process group, so a kill aimed at the suite's group, such as the test queue
+# ending a dead run's stragglers, cannot end it before it sweeps.
+start_fixture_guardian() {
+  local suite=$$ start
+  start=$(ps -p "$suite" -o lstart= 2>/dev/null)
+  (
+    set -m
+    (
+      exec </dev/null >/dev/null 2>&1
+      trap '' HUP INT
+      # A zombie suite is gone: its parent may wait only after reading output
+      # a fixture still holds.
+      while kill -0 "$suite" 2>/dev/null && { [ -z "$start" ] || [ "$(ps -p "$suite" -o lstart= 2>/dev/null)" = "$start" ]; }; do
+        case $(ps -p "$suite" -o stat= 2>/dev/null) in
+          *Z*) break ;;
+        esac
+        sleep 2
+      done
+      "$REAL_TMUX" -L "$SOCKET" kill-server || true
+      reap_marked_fixtures
+    ) &
+  ) 2>/dev/null
+}
+start_fixture_guardian
 
 BASE=$(date +%s)
 CASE_N=0
@@ -118,11 +309,52 @@ SH
   fi
 }
 
+wd_current_test() {
+  local i
+  for ((i = 1; i < ${#FUNCNAME[@]}; i++)); do
+    if [ "${FUNCNAME[i]}" = fm_test_run ]; then
+      printf '%s' "${FUNCNAME[i - 1]}"
+      return 0
+    fi
+  done
+}
+
+# tmux 3.5a kill-server left the socket file after the server pid was already dead.
+WD_HOMES_TEST=''
+wd_release_earlier_tests_sessions() {
+  local current
+  current=$(wd_current_test)
+  [ "$current" != "$WD_HOMES_TEST" ] || return 0
+  WD_HOMES_TEST=$current
+  local pid waited=0
+  pid=$("$REAL_TMUX" -f /dev/null -L "$SOCKET" list-sessions -F '#{pid}' 2>/dev/null | head -n 1) || true
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" kill-server >/dev/null 2>&1 || true
+  while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; do
+    waited=$((waited + 1))
+    [ "$waited" -le 100 ] || fail "harness: the tmux server on $SOCKET did not exit after kill-server"
+    sleep 0.1
+  done
+}
+
 # make_home <screen-text> [extra-config]: builds a disposable home whose captain
 # pane shows <screen-text> and then echoes everything typed into typed.log.
 # Sets H (home), T (pane target), LOCKPID, SID.
+# anchor_lock: the lock's sidecar names the current lock pid and its process
+# start time, as bin/fm-lock.sh records them when a session takes the lock.
+anchor_lock() {
+  local pid side=$H/state/.lock-session
+  pid=$(head -n 1 "$H/state/.lock")
+  { head -n 1 "$side"; sed -n '2,$p' "$side" | grep -v '^anchor_\(pid\|start\)='
+    printf 'anchor_pid=%s\nanchor_start=%s\n' "$pid" \
+      "$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$pid")"
+  } > "$side.new"
+  mv "$side.new" "$side"
+  touch -r "$H/state/.lock" "$side"
+}
+
 make_home() {
   local screen=$1 extra=${2:-} sess
+  wd_release_earlier_tests_sessions
   CASE_N=$((CASE_N + 1))
   H="$TMP_ROOT/home$CASE_N"
   SID="00000000-0000-4000-8000-00000000000$CASE_N"
@@ -132,6 +364,7 @@ make_home() {
 #!/usr/bin/env bash
 cat "$H/screen.txt"
 stty -echo
+: > "$H/agent.ready"
 exec cat >> "$H/typed.log"
 SH
   chmod +x "$H/agent.sh"
@@ -140,17 +373,32 @@ SH
   "$REAL_TMUX" -f /dev/null -L "$SOCKET" new-session -d -s "$sess" -x 160 -y 40 "$H/agent.sh"
   T=$("$REAL_TMUX" -f /dev/null -L "$SOCKET" list-panes -t "$sess" -F '#{pane_id}' | head -n 1)
   # Detached, so the lock holder is reparented and reaped like a real session.
-  ( sleep 100000 > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
+  ( sleep "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
   LOCKPID=$(cat "$H/lockpid")
   LOCK_PIDS="$LOCK_PIDS $LOCKPID"
   printf '%s\n' "$LOCKPID" > "$H/state/.lock"
-  printf '%s\n' "$SID" > "$H/state/.lock-session"
+  # As bin/fm-lock.sh writes it: the holder's pid and its process start time.
+  printf '%s\nanchor_pid=%s\nanchor_start=%s\n' "$SID" "$LOCKPID" \
+    "$(bash -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_process_start "$2"' _ "$ROOT" "$LOCKPID")" > "$H/state/.lock-session"
   fm_touch_epoch "$((BASE - 1))" "$H/state/.lock" "$H/state/.lock-session"
   # Written by the lock owner itself, as when the owner's own watcher runs it.
   jq -n --arg t "$T" --arg s "$SID" --argjson e "$BASE" --argjson p "$LOCKPID" \
     '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
     > "$H/state/heartbeat.json"
-  printf 'mode=act\nclaude-config-dirs=%s\nkey-settle-secs=1\nmodels=\n%s\n' "$H/claude" "$extra" > "$H/config/watchdog"
+  # An unconfigured home pages the platform default; route every page to a log.
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  printf 'mode=act\nclaude-config-dirs=%s\nkey-settle-secs=1\nmodels=\nquota-guard=off\nmemory-guard=off\nheartbeat-frozen-secs=0\n%s\n' "$H/claude" "$extra" > "$H/config/watchdog"
+  # A loaded host can start the agent late; a blank pane would read as an
+  # unknown composer and silently change what a pass decides.
+  # A deliberately blank screen only waits for the agent to start.
+  local drawn=0 blank=0
+  [ -n "$(printf '%s' "$screen" | tr -d '[:space:]')" ] || blank=1
+  while [ ! -e "$H/agent.ready" ] \
+    || { [ "$blank" = 0 ] && [ -z "$("$REAL_TMUX" -f /dev/null -L "$SOCKET" capture-pane -p -t "$T" 2>/dev/null | tr -d '[:space:]')" ]; }; do
+    drawn=$((drawn + 1))
+    [ "$drawn" -le 300 ] || fail "make_home: the captain pane never drew its screen"
+    sleep 0.1
+  done
   sleep 0.5
 }
 
@@ -179,7 +427,8 @@ owe_input() {  # <age-secs>
 run_wd() {  # <offset-secs> <args>...
   local off=$1
   shift
-  FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER="${FM_WD_TEST_COMPOSER:-empty}" FM_WD_NOW=$((BASE + off)) FM_HOME="$H" bash "$WD" "$@"
+  FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER="${FM_WD_TEST_COMPOSER:-empty}" FM_WD_NOW=$((BASE + off)) FM_HOME="$H" \
+    FM_WD_HEALTH_ESCALATE_SECS="${FM_WD_HEALTH_ESCALATE_SECS:-}" bash "$WD" "$@"
 }
 
 home_key() { local c; c=$(cd -P "$H" && pwd -P); printf '%s-%s' "$(basename "$c")" "$(printf '%s' "$c" | cksum | cut -d ' ' -f 1)"; }
@@ -282,7 +531,7 @@ test_mtime_uses_the_platform_stat_dialect() {
   make_home $'Captain session\n> '
   transcript 3000 "Working." "Testing." "Green."
   out=$(run_wd 0 scan 2>&1) || fail "native stat scan failed: $out"
-  assert_contains "$out" 'transcript_age=3000s' "native stat returns the transcript's age"
+  assert_contains "$out" 'activity_age=3000s (transcript)' "native stat returns the transcript's age"
   if [ "$(uname -s)" = Linux ]; then
     gnu=$(command -v stat)
   elif command -v gstat >/dev/null 2>&1; then
@@ -302,7 +551,7 @@ case "\${1:-}" in ''|-s) printf 'Linux\n' ;; *) exec "$real_uname" "\$@" ;; esac
 SH
     chmod +x "$statbin/stat" "$statbin/uname"
     out=$(PATH="$statbin:$PATH" run_wd 0 scan 2>&1) || fail "GNU stat scan failed: $out"
-    assert_contains "$out" 'transcript_age=3000s' "GNU stat returns a numeric transcript age"
+    assert_contains "$out" 'activity_age=3000s (transcript)' "GNU stat returns a numeric transcript age"
   else
     printf 'note: GNU stat unavailable; native stat checked\n'
   fi
@@ -332,7 +581,7 @@ test_stall_proof_and_text_guards() {
   ! lib fm_wd_text_allowed "Deploy to prod" || fail "deploy must be refused"
   lib fm_wd_text_allowed "emerge from the wake queue" || fail "emerge is not merge"
   local word
-  for word in "redeploy the staging service" "gh pr merge 5" "enable automerge on PR 5" "cut a prerelease" "republish the package" "REDEPLOY now" "remerge it" "premerge it" "undeploy it" "git push --force origin main" "git push -f origin main" "git push origin main --force-with-lease" "git push -uf origin main" "git push origin +main" "git push origin +main:main" "git push origin +HEAD:refs/heads/main" 'git push origin "+main"'; do
+  for word in "redeploy the staging service" "gh pr merge 5" "enable automerge on PR 5" "cut a prerelease" "republish the package" "REDEPLOY now" "remerge it" "premerge it" "undeploy it" "git push --force origin main" "git push -f origin main" "git push origin main --force-with-lease" "git push -uf origin main" "git push origin +main" "git push origin +main:main" "git push origin +HEAD:refs/heads/main" 'git push origin "+main"' "a forced push now" "git config alias.force_push" "force.push now"; do
     ! lib fm_wd_text_allowed "$word" || fail "text guard let through: $word"
     lib fm_wd_reserved "$word" || fail "reserved check let through: $word"
   done
@@ -691,7 +940,8 @@ restart-command=/bin/true'
   for off in 0 1000 2000 3000 4000; do FM_WD_TEST_COMPOSER=pending run_wd "$off" once >/dev/null 2>&1; done
   assert_equals 0 "$(ledger_rows pasted-input key pending)" "a plain draft on the restart path gets no Enter: $(ledger | cut -f5-8)"
   assert_equals 1 "$(ledger_rows frozen restart pending)" "a plain draft still reaches the restart: $(ledger | cut -f5-8)"
-  handoff=$(ls "$H/data/watchdog/handoffs/"*.md)
+  # The frozen restart's handoff; the dead holder it left gets restarts of its own.
+  for handoff in "$H/data/watchdog/handoffs/"*.md; do break; done
   assert_grep "GAP: an unsent draft could not be read" "$handoff" "the handoff names the unproven draft"
 
   make_home $'> finish the summary\n  7% until auto-compact' 'restart=on
@@ -816,6 +1066,31 @@ council-seats=claude:haiku,agy:flash'
   # shellcheck disable=SC2086
   if grep -rFq "$sentinel" $rec_dirs 2>/dev/null; then fail "the withheld text reached a model, a gap, a ruling, or a nudge"; fi
   pass "decisions: secret-looking text reaches no council seat, ruling, gap, or nudge; a clean decision still settles"
+}
+
+test_worker_human_step_key_is_held_for_the_owner() {
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  transcript 100 "Working."
+  # Brief rule 11's record of a human-only step, worded with none of the
+  # reserved or secret-looking words, beside an ordinary decision.
+  {
+    printf 'blocked [at=%s] [key=human-step-device]: human-only step: approve the browser prompt on the phone\n' "$((BASE - 9000))"
+    printf 'needs-decision [at=%s] [key=cache-layout]: A (recommended) flat keys or B nested keys?\n' "$((BASE - 9000))"
+  } > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail "first pass failed"
+  assert_grep "1 decisions held for the owner" "$H/data/watchdog/status.md" "the human-only step is a held gap"
+  assert_equals 1 "$(ledger_rows decisions nudge pending)" "the ordinary decision still gets its nudge"
+  if grep -rqsF 'human-step-device' "$H/state/operational-inbox"; then
+    fail "the nudge asks the supervisor to answer a human-only step: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  fi
+  run_wd 2000 once >/dev/null 2>&1 || fail "second pass failed"
+  assert_equals 1 "$(ledger_rows decision:cache-layout council "done")" "the ordinary decision still reaches council"
+  assert_equals 0 "$(ledger | grep -c 'decision:human-step-device')" "the human-only step reaches no council"
+  assert_no_grep "browser prompt on the phone" "$H/prompt.log" "no seat saw the human-only step"
+  assert_equals 2 "$(grep -cE '^(claude|agy) -p' "$H/model.log")" "each seat was called once, for the ordinary decision"
+  pass "decisions: a worker's human-step key is the owner's, never nudged or put to council; an ordinary decision still settles"
 }
 
 test_secret_looking_model_switch_dialog_is_held() {
@@ -1568,6 +1843,901 @@ council-seats=claude:haiku,agy:flash'
   pass "council: one convening of a decision at a time; a dead owner's lock is cleared"
 }
 
+test_awaiting_approval_reaches_council_despite_merge_word() {
+  local out step seats off
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval after the once-rerun. A (recommended) approve the step so the PR can merge when gate-green, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key nm-test-awaiting --record-file "$H/record.txt" 2>&1) || fail "awaiting_approval council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "an awaiting_approval step is a council decision even when the record names the merge it unblocks: $out"
+  assert_equals 2 "$(seat_calls)" "both seats saw the awaiting_approval record"
+  printf '%s\n' 'PR #9 no-mistakes deploy step awaiting_approval. A deploy to production, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key nm-deploy --record-file "$H/record.txt" 2>&1) || fail "human-only council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a deploy awaiting_approval stays the owner's: $out"
+  assert_equals 2 "$(seat_calls)" "no seat saw the human-only record"
+  printf '%s\n' 'PR #9 no-mistakes push step awaiting_approval. A force-push the rebased branch to origin, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 20 council --task t1 --key nm-force-push --record-file "$H/record.txt" 2>&1) || fail "force-push council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a force-push awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes push step awaiting_approval. A run git push origin +main, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 30 council --task t1 --key nm-plus-ref --record-file "$H/record.txt" 2>&1) || fail "+ref council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a +ref push awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve and publish the package, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 40 council --task t1 --key nm-publish --record-file "$H/record.txt" 2>&1) || fail "publish council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a publish awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. The fixture holds customer PII. A approve, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 50 council --task t1 --key nm-pii --record-file "$H/record.txt" 2>&1) || fail "PII council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a PII awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve shared-database writes so the PR can merge, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 60 council --task t1 --key nm-shared-db --record-file "$H/record.txt" 2>&1) || fail "shared-database council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a shared-database awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve and send messages to people, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 70 council --task t1 --key nm-messages --record-file "$H/record.txt" 2>&1) || fail "messages council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a messages-to-people awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve shared_database writes so the PR can merge, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 80 council --task t1 --key nm-shared-db-underscore --record-file "$H/record.txt" 2>&1) || fail "shared_database council failed: $out"
+  assert_contains "$out" "council=held answer=none" "an underscore shared_database awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve and send messages-to-people, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 90 council --task t1 --key nm-messages-hyphen --record-file "$H/record.txt" 2>&1) || fail "messages-to-people council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a hyphenated messages-to-people awaiting_approval stays the owner's: $out"
+  printf '%s\n' 'PR #9 awaiting_approval. A merge the PR now, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 100 council --task t1 --key ship-it --record-file "$H/record.txt" 2>&1) || fail "plain merge council failed: $out"
+  assert_contains "$out" "council=held answer=none" "an actual merge decision stays held even when it mentions awaiting_approval without a pipeline step: $out"
+  assert_equals 2 "$(seat_calls)" "no seat saw a force-push, publish, PII, shared-database, messages, or plain merge record"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval. A (recommended) approve the park to unblock a merge when gate-green, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 110 council --task t1 --key nm-unblock-merge --record-file "$H/record.txt" 2>&1) || fail "unblock-merge council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "an awaiting_approval step that only says unblock a merge still reaches the council: $out"
+  assert_equals 4 "$(seat_calls)" "both seats saw the unblock-a-merge record"
+  printf '%s\n' 'PR #9 no-mistakes push step awaiting_approval. A forced push the rebased branch to origin, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 120 council --task t1 --key nm-forced-push --record-file "$H/record.txt" 2>&1) || fail "forced-push council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a forced push awaiting_approval stays the owner's: $out"
+  assert_equals 4 "$(seat_calls)" "no seat saw the forced-push record"
+  printf '%s\n' 'no-mistakes run green; PR #600 awaiting approval to merge. A merge now, B wait' > "$H/record.txt"
+  out=$(run_wd 130 council --task t1 --key ship-600 --record-file "$H/record.txt" 2>&1) || fail "no-mistakes plain merge council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a plain merge decision that only mentions no-mistakes stays held: $out"
+  assert_equals 4 "$(seat_calls)" "no seat saw the no-mistakes plain merge record"
+  seats=4
+  off=140
+  for step in review document lint push pr ci intent rebase; do
+    printf '%s\n' "PR #577 no-mistakes ${step} awaiting_approval. A approve the step so the PR can merge when gate-green, or B hold for the owner?" > "$H/record.txt"
+    out=$(run_wd "$off" council --task t1 --key "other-$step" --record-file "$H/record.txt" 2>&1) || fail "$step awaiting council failed: $out"
+    assert_contains "$out" "council=ruled answer=PROCEED A" "a ${step} awaiting_approval record reaches the council even when it names the merge: $out"
+    seats=$((seats + 2))
+    assert_equals "$seats" "$(seat_calls)" "both seats saw the ${step} awaiting_approval record"
+    off=$((off + 10))
+  done
+  pass "council: a no-mistakes awaiting_approval step reaches the council despite a merge word; a human-only category stays held"
+}
+
+make_native_gate_pointer() {
+  local head
+  mkdir -p "$H/wt" "$H/data/t1" "$H/no-mistakes"
+  git -C "$H/wt" init -q
+  git -C "$H/wt" -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m initial
+  git -C "$H/wt" checkout -q -b fm/native
+  head=$(git -C "$H/wt" rev-parse HEAD)
+  fm_write_meta "$H/state/t1.meta" "window=$T" "worktree=$H/wt" 'kind=ship'
+  cat > "$H/run.toon" <<EOF
+run:
+  id: 01NATIVE
+  branch: fm/native
+  head: $head
+  status: running
+  pr: https://github.com/org/repo/pull/562
+  awaiting_agent: parked 300s
+  steps[1]{step,status,findings,duration_ms}:
+    test,awaiting_approval,1,100
+gate:
+  step: test
+  status: awaiting_approval
+  findings[1]{id,severity,file,action,description}:
+    test-1,warning,"",ask-user,"See the full finding in the task snapshot."
+EOF
+  cat > "$H/overview.toon" <<EOF
+repo: $H/wt
+count: 1 of 1 total
+runs[1]{id,branch,status,head,pr}:
+  01NATIVE,fm/native,running,$head,https://github.com/org/repo/pull/562
+EOF
+  cat > "$H/data/t1/nm-01NATIVE-findings.txt" <<'EOF'
+id: test-1
+severity: warning
+authority: ask-user
+description: T33: the once-rerun failed only on a known unreachable load-sensitive timing flake. A approve the park, or B schedule a low-load rerun?
+EOF
+  cat > "$FAKEBIN/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}:${2:-}" in
+  axi:status) cat "$FM_TEST_GATE_HOME/run.toon" ;;
+  axi:) cat "$FM_TEST_GATE_HOME/overview.toon" ;;
+  runs:*) printf 'running fm/native %s 2026-11-20 10:00 https://github.com/org/repo/pull/562\n' "$(git -C "$FM_TEST_GATE_HOME/wt" rev-parse --short=8 HEAD)" ;;
+  daemon:status) printf 'status: running\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FAKEBIN/no-mistakes"
+  NM_HOME="$H/no-mistakes" FM_TEST_GATE_HOME=$H
+  export NM_HOME FM_TEST_GATE_HOME
+  printf 'needs-decision [at=%s] [key=nm-01NATIVE-test]: ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$((BASE - 9000))" "$H" > "$H/state/t1.status"
+}
+
+test_native_gate_pointer_reaches_council_with_evidence() {
+  local mode out before record
+  for mode in demand file automatic; do
+    make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+    make_native_gate_pointer
+    python3 - "$H" <<'PY'
+import json
+import pathlib
+import sys
+
+home = pathlib.Path(sys.argv[1])
+description = ('T33: the once-rerun failed only on a known unreachable load-sensitive timing flake. '
+               + 'check ' * 180 + 'Equivalent park: https://github.com/org/repo/pull/577. '
+               + 'A approve the park, or B schedule a low-load rerun?')
+(home / 'description.txt').write_text(description)
+(home / 'data/t1/nm-01NATIVE-findings.txt').write_text(
+    'id: test-1\nseverity: warning\nauthority: ask-user\ndescription: ' + description + '\n')
+payload = (home / 'run.toon').read_text()
+payload = payload.replace('"See the full finding in the task snapshot."', json.dumps(description))
+payload = payload.replace('gate:\n', 'gate:\n  summary: "C schedule a low-load rerun at 04:00 UTC."\n')
+(home / 'run.toon').write_text(payload)
+PY
+    fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+    before=$(git hash-object "$H/data/t1/nm-01NATIVE-findings.txt")
+    if [ "$mode" = automatic ]; then
+      transcript 100 'Working.'
+      run_wd 0 once >/dev/null 2>&1 || fail 'native decision nudge failed'
+      assert_contains "$(ledger | awk -F'\t' '$5 == "decisions" && $6 == "nudge"')" 'PR #562' 'the native decision nudge names its authenticated PR'
+      assert_not_contains "$(ledger | awk -F'\t' '$5 == "decisions" && $6 == "nudge"')" 'PR #577' 'a referenced PR cannot rename the native decision'
+      run_wd 2000 once >/dev/null 2>&1 || fail 'native automatic council failed'
+      assert_contains "$(ledger | awk -F'\t' '$5 == "ruling:nm-01NATIVE-test" && $6 == "nudge"')" 'PROCEED A (approved, not clean)' 'the native ruling nudge carries the flake qualification'
+      run_wd 2100 once >/dev/null 2>&1 || fail 'native ruling status failed'
+      assert_grep 'PR #562' "$H/data/watchdog/status.md" 'the native ruling status names its PR'
+      assert_no_grep 'PR #577' "$H/data/watchdog/status.md" 'a referenced PR cannot rename native ruling status'
+    else
+      if [ "$mode" = file ]; then
+        printf 'ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$H" > "$H/pointer.txt"
+        out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "native file council failed: $out"
+      else
+        out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test 2>&1) || fail "native on-demand council failed: $out"
+      fi
+      assert_contains "$out" 'council=ruled answer=PROCEED A' 'the native pointer reaches a council with real options'
+      assert_contains "$out" '(approved, not clean)' 'the native pointer receives the timing-flake default'
+    fi
+    record=$(council_record_path rulings t1 nm-01NATIVE-test)
+    assert_grep 'PR #562' "$record" 'the persisted native ruling identifies the PR'
+    assert_grep 'https://github.com/org/repo/pull/577' "$record" 'the reference remains evidence without replacing run identity'
+    assert_grep 'B schedule a low-load rerun?' "$record" 'the persisted ruling retains the snapshot options'
+    assert_grep 'C schedule a low-load rerun at 04:00 UTC.' "$record" 'the persisted ruling retains unique gate-summary options'
+    python3 - "$record" "$H/description.txt" <<'PY' || fail 'the native ruling duplicated the finding description'
+import pathlib
+import sys
+record, description = (pathlib.Path(path).read_text() for path in sys.argv[1:])
+assert record.count(description) == 1
+PY
+    assert_grep 'known unreachable timing flake: default to the option that approves the park' "$H/prompt.log" 'the final seat prompt applies the flake default to native evidence'
+    assert_equals 2 "$(seat_calls)" 'the native decision convenes both seats only once'
+    assert_equals "$before" "$(git hash-object "$H/data/t1/nm-01NATIVE-findings.txt")" 'resolution leaves the worker snapshot unchanged'
+  done
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'native pointers resolve authenticated gate evidence for demand, file and automatic council paths'
+}
+
+test_native_gate_pointer_holds_unverifiable_or_human_only_evidence() {
+  local variant out key pointer
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  make_native_gate_pointer
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  cp "$H/run.toon" "$H/run-original.toon"
+  cp "$H/overview.toon" "$H/overview-original.toon"
+  cp "$H/data/t1/nm-01NATIVE-findings.txt" "$H/finding-original.txt"
+  for variant in run current-run step finding empty-findings path symlink human-only missing; do
+    cp "$H/run-original.toon" "$H/run.toon"
+    cp "$H/overview-original.toon" "$H/overview.toon"
+    rm -f "$H/data/t1/nm-01NATIVE-findings.txt"
+    cp "$H/finding-original.txt" "$H/data/t1/nm-01NATIVE-findings.txt"
+    key=nm-01NATIVE-test
+    pointer="ask-user findings=test-1 file=$H/data/t1/nm-01NATIVE-findings.txt"
+    case "$variant" in
+      run) key=nm-OTHER-test ;;
+      current-run)
+        sed 's/01NATIVE/01OTHER/g' "$H/run-original.toon" > "$H/run.toon"
+        sed 's/01NATIVE/01OTHER/g' "$H/overview-original.toon" > "$H/overview.toon" ;;
+      step) key=nm-01NATIVE-review ;;
+      finding) pointer="ask-user findings=unknown file=$H/data/t1/nm-01NATIVE-findings.txt" ;;
+      empty-findings) pointer="ask-user findings=,, file=$H/data/t1/nm-01NATIVE-findings.txt" ;;
+      path) pointer="ask-user findings=test-1 file=$H/unrelated.txt" ;;
+      symlink)
+        rm "$H/data/t1/nm-01NATIVE-findings.txt"
+        ln -s "$H/finding-original.txt" "$H/data/t1/nm-01NATIVE-findings.txt" ;;
+      human-only) printf '\nThe remaining failure was introduced by this PR.\n' >> "$H/data/t1/nm-01NATIVE-findings.txt" ;;
+      missing) rm "$H/data/t1/nm-01NATIVE-findings.txt" ;;
+    esac
+    printf '%s\n' "$pointer" > "$H/pointer.txt"
+    out=$(run_wd 0 council --task t1 --key "$key" --record-file "$H/pointer.txt" 2>&1) || fail "native $variant council failed: $out"
+    assert_contains "$out" 'council=held answer=none' "$variant native evidence must remain held"
+  done
+  assert_equals 0 "$(seat_calls)" 'no seat receives unverifiable or human-only native evidence'
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'native pointer authentication failures and PR-caused failures stay held'
+}
+
+test_native_gate_retains_non_ask_user_failures() {
+  local mode out
+  for mode in demand file automatic; do
+    make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+    make_native_gate_pointer
+    python3 - "$H/run.toon" <<'PY'
+import pathlib
+import sys
+path = pathlib.Path(sys.argv[1])
+payload = path.read_text().replace('findings[1]', 'findings[2]').replace('test,awaiting_approval,1,100', 'test,awaiting_approval,2,100')
+payload += '    test-2,error,"",auto-fix,"The test failed in code modified by this PR."\n'
+path.write_text(payload)
+PY
+    printf '\nother: fix=test-2 decline=\n' >> "$H/data/t1/nm-01NATIVE-findings.txt"
+    fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+    if [ "$mode" = automatic ]; then
+      transcript 100 'Working.'
+      run_wd 0 once >/dev/null 2>&1 || fail 'mixed native automatic pass failed'
+      assert_grep 'held for the owner' "$H/data/watchdog/status.md" 'an automatic mixed gate retains the PR-caused failure'
+      run_wd 2000 once >/dev/null 2>&1 || fail 'mixed native later pass failed'
+    elif [ "$mode" = file ]; then
+      printf 'ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$H" > "$H/pointer.txt"
+      out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "mixed native file council failed: $out"
+      assert_contains "$out" 'council=held answer=none' 'a native record-file retains the non-ask-user failure'
+    else
+      out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test 2>&1) || fail "mixed native council failed: $out"
+      assert_contains "$out" 'council=held answer=none' 'a native on-demand record retains the non-ask-user failure'
+    fi
+    assert_equals 0 "$(seat_calls)" 'no seat sees a gate with a remaining changed-code failure'
+  done
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'native deduplication preserves non-ask-user failures on every ingestion path'
+}
+
+test_flake_default_requires_known_sole_failure_after_rerun() {
+  local text
+  for text in \
+    'The once-rerun failed only on a known unreachable timing flake.' \
+    'After the once-rerun, the only failure left was a known load-sensitive timing flake in a test the PR cannot reach' \
+    'other findings: Changed code passed · The once-rerun failed only on a known unreachable timing flake.' \
+    'Only a known load-shaped flake in a test the PR cannot reach survived the once-rerun.' \
+    $'The once_rerun failed only on a known unreachable\ntiming flake.'; do
+    lib fm_wd_known_unreachable_timing_flake "$text" || fail "eligible flake lost its default: $text"
+  done
+  for text in \
+    'First run found a new timing flake in a test the PR cannot reach; no rerun attempted.' \
+    'Only an unknown unreachable timing flake survived the once-rerun.' \
+    'Only a not previously known unreachable timing flake survived the once-rerun.' \
+    'A known unreachable timing flake was found; no rerun attempted.' \
+    'A known unreachable timing flake survived the once-rerun.' \
+    'T33 survived the once-rerun only as a known unreachable load-sensitive timing flake.' \
+    'The once-rerun failed only on a known timing flake in changed code.' \
+    'If the once-rerun failed only on a known unreachable timing flake, approve.' \
+    'The once-rerun failed only on a known unreachable timing flake. Another test failed.' \
+    'The once-rerun failed only on a known unreachable timing flake. T34 failed too.' \
+    'other findings: T34 failed with an assertion mismatch · The once-rerun failed only on a known unreachable timing flake.' \
+    'The once-rerun failed only on a known unreachable timing flake, plus a timeout.'; do
+    ! lib fm_wd_known_unreachable_timing_flake "$text" || fail "ineligible record received the default: $text"
+  done
+  pass 'flake default requires known status, a completed once-rerun, exclusivity and unreachability'
+}
+
+test_ineligible_flakes_reach_council_without_default() {
+  local text out i=0
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:'PROCEED A' ok:'PROCEED A'
+  for text in \
+    'First run found a new timing flake in a test the PR cannot reach; no rerun attempted.' \
+    'Only an unknown unreachable timing flake survived the once-rerun.' \
+    'T33 survived the once-rerun only as a known unreachable load-sensitive timing flake.' \
+    'other findings: T34 failed with an assertion mismatch · The once-rerun failed only on a known unreachable timing flake.' \
+    'The once-rerun failed only on a known unreachable timing flake. Another test failed.'; do
+    i=$((i + 1))
+    : > "$H/prompt.log"
+    printf 'PR #562 no-mistakes test awaiting_approval. %s A approve, B rerun.\n' "$text" > "$H/record.txt"
+    out=$(run_wd "$i" council --task t1 --key "ineligible-$i" --record-file "$H/record.txt" 2>&1) || fail "ineligible council failed: $out"
+    assert_contains "$out" 'council=ruled answer=PROCEED A' 'the record remains a council decision'
+    assert_not_contains "$out" 'approved, not clean' 'the record receives no flake approval qualification'
+    assert_no_grep 'This record describes a known unreachable timing flake' "$H/prompt.log" 'the delivered prompt does not claim eligibility'
+  done
+  pass 'unknown, pre-rerun and mixed failures receive no flake default'
+}
+
+test_native_pr_identity_precedes_reference_urls() {
+  local out
+  out=$(lib fm_wd_pr_label 'state: parked · source: run-step · pr: #562 · question: Equivalent park https://github.com/org/repo/pull/577 · run: 01NATIVE')
+  assert_equals 'PR #562' "$out" 'native structured identity wins over a reference URL'
+  out=$(lib fm_wd_pr_label 'state: parked · source: run-step · question: Equivalent park https://github.com/org/repo/pull/577 · run: 01NATIVE')
+  assert_equals '' "$out" 'an unassigned native PR does not inherit a referenced PR'
+  out=$(lib fm_wd_pr_label 'state: parked · source: run-step · run: 01NATIVE; referenced status · pr: #577 · run: OTHER')
+  assert_equals '' "$out" 'structured references after the native run field cannot supply its PR'
+  out=$(lib fm_wd_pr_label 'issue #306, PR #562, reference https://github.com/org/repo/pull/577')
+  assert_equals 'PR #577' "$out" 'unstructured records retain the approved URL-first order'
+  pass 'native PR identity is authoritative and unstructured PR precedence is preserved'
+}
+
+test_known_unreachable_timing_flake_defaults_approve_not_clean() {
+  local out record
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A APPROVE_PARK" ok:"PROCEED A APPROVE_PARK"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known load-sensitive timing flake in a test the PR cannot reach. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key nm-flake --record-file "$H/record.txt" 2>&1) || fail "flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "the flake council rules: $out"
+  assert_contains "$out" '(approved, not clean)' 'the command exposes the approval qualification'
+  assert_grep '- qualification: approved, not clean' "$(council_record_path rulings t1 nm-flake)" 'the ruling persists the qualification'
+  assert_contains "$(ledger)" '(approved, not clean)' 'the council ledger retains the qualification'
+  out=$(run_wd 1 council --task t1 --key nm-flake --record-file "$H/record.txt" 2>&1) || fail "flake replay failed: $out"
+  assert_contains "$out" 'prior=1' 'the qualified ruling is valid for replay'
+  assert_contains "$out" '(approved, not clean)' 'replay retains the qualification'
+  assert_equals 2 "$(seat_calls)" 'replay calls no additional seats'
+  record=$(council_record_path rulings t1 nm-flake)
+  sed 's/ APPROVE_PARK//g' "$record" > "$H/legacy-ruling.md"
+  mv "$H/legacy-ruling.md" "$record"
+  out=$(run_wd 1 council --task t1 --key nm-flake --record-file "$H/record.txt" 2>&1) || fail "legacy replay failed: $out"
+  assert_contains "$out" 'prior=1' 'a previously published ruling remains final'
+  assert_contains "$out" '(approved, not clean)' 'an existing approval keeps its recorded qualification'
+  assert_equals 2 "$(seat_calls)" 'reading an older ruling does not silently reconvene'
+  { cat "$H/record.txt"; printf '\nLater supervisor nudge: accept this unreachable flake risk.\n'; } > "$H/revisit.txt"
+  out=$(run_wd 2 council --task t1 --key nm-flake --record-file "$H/revisit.txt" --revisit 2>&1) || fail "qualified revisit failed: $out"
+  assert_contains "$out" 'prior=0' 'a revisit publishes a new ruling'
+  assert_contains "$out" '(approved, not clean)' 'the revisit retains the qualification'
+  assert_equals 4 "$(seat_calls)" 'the revisit calls both seats'
+  assert_grep "known unreachable timing flake: default to the option that approves the park" "$H/prompt.log" "the seat prompt defaults a known unreachable timing flake to the approve option"
+  assert_grep "whichever label that option has" "$H/prompt.log" "the flake default follows the approve option's own label"
+  assert_grep "approved, not clean" "$H/prompt.log" "the seat prompt labels the flake approval not clean"
+  : > "$H/prompt.log"
+  fake_models "$H" ok:"PROCEED B APPROVE_PARK" ok:"PROCEED B APPROVE_PARK"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known load-sensitive timing flake in a test the PR cannot reach. A hold for the owner, or B approve the park?' > "$H/record-b.txt"
+  out=$(run_wd 5 council --task t1 --key nm-flake-b --record-file "$H/record-b.txt" 2>&1) || fail "flake council with approve on B failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED B" "the flake council accepts the approve option when it is not A: $out"
+  assert_contains "$out" '(approved, not clean)' 'option B approval retains the qualification'
+  assert_grep "whichever label that option has" "$H/prompt.log" "the prompt still names whichever label approves when that label is B"
+  assert_no_grep "default to PROCEED A" "$H/prompt.log" "the flake default does not name option A when A is the hold"
+  : > "$H/prompt.log"
+  fake_models "$H" ok:"PROCEED B" ok:"PROCEED B"
+  printf '%s\n' 'A (recommended) flat keys, or B nested keys?' > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key plain-layout --record-file "$H/record.txt" 2>&1) || fail "plain council failed: $out"
+  assert_not_contains "$out" 'approved, not clean' 'an ordinary ruling is not qualified as a flake approval'
+  assert_no_grep "known unreachable timing flake" "$H/prompt.log" "an ordinary record gets no flake default"
+  : > "$H/prompt.log"
+  fake_models "$H" ok:"PROCEED A APPROVE_PARK" ok:"PROCEED A APPROVE_PARK"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known load-shaped flake in a test the PR cannot reach. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 15 council --task t1 --key nm-flake-shaped --record-file "$H/record.txt" 2>&1) || fail "load-shaped flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "a load-shaped flake still reaches the council: $out"
+  assert_grep "approved, not clean" "$H/prompt.log" "a load-shaped flake gets the not-clean default"
+  : > "$H/prompt.log"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known load shaped flake in a test the PR cannot reach. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 20 council --task t1 --key nm-flake-shaped-space --record-file "$H/record.txt" 2>&1) || fail "load shaped flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "a load shaped flake still reaches the council: $out"
+  assert_grep "approved, not clean" "$H/prompt.log" "a load shaped flake gets the not-clean default"
+  fake_models "$H" ok:HOLD ok:HOLD
+  out=$(run_wd 25 council --task t1 --key nm-flake-held --record-file "$H/record.txt" 2>&1) || fail "flake hold failed: $out"
+  assert_contains "$out" 'council=no-ruling' 'a hold is not an approval'
+  assert_not_contains "$out" 'approved, not clean' 'a held flake is not labeled approved'
+  assert_no_grep '- qualification:' "$(council_record_path no-rulings t1 nm-flake-held)" 'a hold persists no approval qualification'
+  pass "council: a known unreachable timing flake is put to the seats as a default approve, labeled not clean"
+}
+
+test_flake_qualification_survives_automatic_nudges() {
+  local vote
+  for vote in 'PROCEED A APPROVE_PARK' 'PROCEED B DEFER_PARK'; do
+    make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+    fake_models "$H" "ok:$vote" "ok:$vote"
+    transcript 100 'Working.'
+    printf 'needs-decision [at=%s] [key=nm-flake]: PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known unreachable timing flake. A approve the park, or B schedule a low-load rerun?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+    run_wd 0 once >/dev/null 2>&1 || fail 'first flake pass failed'
+    run_wd 2000 once >/dev/null 2>&1 || fail 'flake council pass failed'
+    assert_equals 1 "$(ledger_rows ruling:nm-flake nudge pending)" 'the flake ruling nudge is delivered'
+    run_wd 2100 once >/dev/null 2>&1 || fail 'ruling replay pass failed'
+    if [ "$vote" = 'PROCEED A APPROVE_PARK' ]; then
+      assert_contains "$(ledger | awk -F'\t' '$5 == "ruling:nm-flake" && $6 == "nudge"')" 'PROCEED A (approved, not clean)' 'the approval nudge carries the qualification'
+      assert_grep '(approved, not clean)' "$H/data/watchdog/status.md" 'the unapplied approval remains qualified in status'
+    else
+      assert_contains "$(ledger | awk -F'\t' '$5 == "ruling:nm-flake" && $6 == "nudge"')" 'PROCEED B on decision' 'the rerun nudge retains its chosen option'
+      assert_not_contains "$(ledger)" 'approved, not clean' 'a rerun is not called an approval in the ledger or nudge'
+      assert_no_grep 'approved, not clean' "$H/data/watchdog/status.md" 'a rerun is not called an approval in status'
+    fi
+    assert_equals 2 "$(seat_calls)" 'the ruling remains final on automatic passes'
+  done
+  pass 'automatic flake rulings qualify approvals but not reruns in nudges and status'
+}
+
+test_flake_deferrals_are_not_approval_qualified() {
+  local choice key out
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:'PROCEED B DEFER_PARK' ok:'PROCEED B DEFER_PARK'
+  for choice in 'schedule a low-load rerun' 'hold for the owner'; do
+    key=nm-flake-rerun
+    [ "$choice" != 'hold for the owner' ] || key=nm-flake-owner
+    printf '%s\n' "PR #562 no-mistakes test awaiting_approval. Only a known unreachable timing flake survived the once-rerun. A approve the park, or B $choice?" > "$H/record.txt"
+    out=$(run_wd 0 council --task t1 --key "$key" --record-file "$H/record.txt" 2>&1) || fail "deferral failed: $out"
+    assert_contains "$out" 'council=ruled answer=PROCEED B' 'a deferral preserves the selected option'
+    assert_not_contains "$out" 'approved, not clean' 'a deferral is not called an approval'
+    assert_no_grep '- qualification:' "$(council_record_path rulings t1 "$key")" 'the deferred ruling persists no approval qualification'
+    out=$(run_wd 1 council --task t1 --key "$key" --record-file "$H/record.txt" 2>&1) || fail "deferral replay failed: $out"
+    assert_contains "$out" 'prior=1' 'a deferred ruling remains final'
+    assert_not_contains "$out" 'approved, not clean' 'a replayed deferral remains unqualified'
+  done
+  assert_equals 4 "$(seat_calls)" 'replay of both deferrals calls no new seats'
+  assert_not_contains "$(ledger)" 'approved, not clean' 'the deferral ledger contains no approval qualification'
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  { cat "$H/record.txt"; printf '\nLater order: accept the known timing flake risk.\n'; } > "$H/revisit.txt"
+  out=$(run_wd 2 council --task t1 --key "$key" --record-file "$H/revisit.txt" --revisit 2>&1) || fail "approval revisit failed: $out"
+  assert_contains "$out" '(approved, not clean)' 'a revisit choosing approval adds the qualification'
+  fake_models "$H" ok:'PROCEED B DEFER_PARK' ok:'PROCEED B DEFER_PARK'
+  { cat "$H/revisit.txt"; printf '\nLater order: defer to the owner instead.\n'; } > "$H/revisit-defer.txt"
+  out=$(run_wd 3 council --task t1 --key "$key" --record-file "$H/revisit-defer.txt" --revisit 2>&1) || fail "deferral revisit failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED B' 'a revisit may choose deferral'
+  assert_not_contains "$out" 'approved, not clean' 'a deferral revisit drops the superseded approval qualification'
+  assert_no_grep '- qualification:' "$(council_record_path rulings t1 "$key")" 'a deferral revisit replaces the qualified record'
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A DEFER_PARK'
+  out=$(run_wd 4 council --task t1 --key nm-semantic-split --record-file "$H/record.txt" 2>&1) || fail "split council failed: $out"
+  assert_contains "$out" 'council=no-ruling' 'seats must agree on approval meaning as well as the option label'
+  assert_not_contains "$out" 'approved, not clean' 'a semantic split is not an approval'
+  out=$(run_wd 5 council --task t1 --key nm-semantic-split --record-file "$H/record.txt" 2>&1) || fail "split replay failed: $out"
+  assert_contains "$out" 'council=no-ruling' 'a semantic split record remains valid for replay'
+  assert_contains "$out" 'prior=1' 'the semantic split does not silently reconvene'
+  fake_models "$H" ok:'PROCEED A' ok:'PROCEED A'
+  out=$(run_wd 6 council --task t1 --key nm-ambiguous --record-file "$H/record.txt" 2>&1) || fail "ambiguous council failed: $out"
+  assert_contains "$out" 'council=failed answer=none' 'flake votes without approval meaning cannot publish a ruling'
+  pass 'flake rerun and owner deferrals remain unqualified across replay and revisits'
+}
+
+test_human_only_keeps_real_change_and_releases_negation() {
+  local phrase
+  for phrase in \
+    'PR #9 no-mistakes test step awaiting_approval. The once-rerun changed behavior. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. A rerun changed behavior in this PR. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. This run changed behavior. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. The test run changed behavior. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. The once-rerun failed on changed behavior. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. The once-rerun failed in code modified by this PR. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. The unit test failed on the new handler added in this PR. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. The failure was introduced by this PR. A approve, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. A approve shared-database writes so the PR can merge, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. A approve shared_database writes so the PR can merge, or B hold' \
+    'PR #9 no-mistakes test step awaiting_approval. A approve writes to the shared database so the PR can merge, or B hold' \
+    'PR #9 no-mistakes push step awaiting_approval. A forced push the rebased branch to origin, or B hold'
+  do
+    lib fm_wd_human_only "$phrase" || fail "human-only released a real hold: $phrase"
+  done
+  lib fm_wd_human_only $'PR #9 no-mistakes test step awaiting_approval. A approve the\nread-only\nshared-database writes so the PR can merge, or B hold' \
+    || fail "human-only released shared-database writes wrapped onto the next line"
+  lib fm_wd_human_only $'PR #9 no-mistakes test step awaiting_approval. The once-rerun failed in code\nmodified by this PR. A approve, or B hold' \
+    || fail "human-only released a wrapped modified-by-this-PR failure"
+  for phrase in \
+    'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake that is not on changed behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is unchanged behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is un-changed behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is un_changed behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake in a read-only shared-database fixture; no writes are involved. A approve the park, or B hold'
+  do
+    ! lib fm_wd_human_only "$phrase" || fail "human-only held a negation: $phrase"
+  done
+  ! lib fm_wd_human_only $'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake. The failure is not\non changed behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    || fail "human-only held a wrapped not-on-changed-behavior negation"
+  ! lib fm_wd_human_only $'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is\nunchanged behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    || fail "human-only held unchanged behavior wrapped onto the next line"
+  ! lib fm_wd_human_only $'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is un\nchanged behavior in a test the PR cannot reach. A approve the park, or B hold' \
+    || fail "human-only held a wrapped un-changed negation"
+  ! lib fm_wd_human_only $'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake in a read-only\nshared-database fixture and has\nno\nwrites. A approve the park, or B hold' \
+    || fail "human-only held a read-only shared-database mention whose write negation wraps"
+  lib fm_wd_human_only 'PR #9 no-mistakes test step awaiting_approval. The flake is not on changed behavior. The once-rerun changed behavior. A approve, or B hold' \
+    || fail "human-only released a real changed-behavior failure that follows a negation"
+  pass "human-only: a real changed behavior or shared-database write stays held, and a negation of either does not"
+}
+
+test_human_only_releases_passing_changed_behavior() {
+  local record phrase failure subject
+  for phrase in 'Changed behavior' 'Code modified by this PR' 'Code added in this PR' 'Code introduced by this PR' \
+    'Code this PR changed' 'Code this PR modified' 'Code this PR added' 'Code the PR changed' 'Code the PR modified' 'Code the PR added' "PR's own changed behavior"; do
+    for subject in '' ' test' ' tests' ' check' ' checks'; do
+      record="PR #9 no-mistakes test awaiting_approval. $phrase$subject passed 761/761; only a known unreachable load-sensitive timing flake survived the once-rerun. A approve, or B hold"
+      ! lib fm_wd_human_only "$record" || fail "passing evidence held an unrelated flake: $phrase$subject"
+      for failure in 'failed on changed behavior' 'failed in code modified by this PR' 'failed in code added in this PR' 'failed in code introduced by this PR'; do
+        lib fm_wd_human_only "$record. Another test $failure" || fail "passing evidence hid a real $failure"
+      done
+      lib fm_wd_human_only "PR #9 no-mistakes test awaiting_approval. $phrase$subject failed; A approve, or B hold" || fail "a genuine $phrase$subject failure escaped"
+    done
+  done
+  pass "human-only: passing changed behavior releases the flake but not a later real failure"
+}
+
+test_council_routes_passing_checks_and_holds_real_failures() {
+  local out record
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:'PROCEED A' ok:'PROCEED A'
+  # The default owner is the council; passing checks are not PR-caused failures.
+  record='PR #562 no-mistakes test awaiting_approval. All changed-behavior checks passed. A approve the park, B schedule a low-load rerun'
+  printf '%s\n' "$record" > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key passing-checks --record-file "$H/record.txt" 2>&1) || fail "passing-checks council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'passing checks reach the council'
+  assert_equals 2 "$(seat_calls)" 'both council seats receive the passing evidence'
+  printf '%s\n' "$record. Another test failed on changed behavior in this PR" > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key failing-checks --record-file "$H/record.txt" 2>&1) || fail "real-failure council failed: $out"
+  assert_contains "$out" 'council=held answer=none' 'a real failure stays held alongside passing checks'
+  assert_equals 2 "$(seat_calls)" 'no seat receives the real PR-caused failure'
+  pass 'council routes passing checks and holds an accompanying real failure'
+}
+
+test_human_only_respects_negative_pr_attribution() {
+  local phrase record
+  for phrase in 'not modified by this PR' 'not added in this PR' 'not introduced by this PR' \
+    'not code this PR modified' "not PR's own changed behavior" $'not\nmodified by this PR' 'not_added_in_this_PR'; do
+    record="PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known unreachable timing flake. T33 was $phrase. A approve, B schedule a low-load rerun"
+    ! lib fm_wd_human_only "$record" || fail "negative attribution caused a human-only hold: $phrase"
+    lib fm_wd_human_only "$record. Another test failed in code modified by this PR" || fail 'negative attribution erased a real PR-caused failure'
+    lib fm_wd_human_only "$record. Another test failed in code added in this PR" || fail 'negative attribution erased a real added-code failure'
+    lib fm_wd_human_only "$record. Another test failed in code introduced by this PR" || fail 'negative attribution erased a real introduced-code failure'
+  done
+  pass 'negative PR attributions release the flake without hiding genuine failures'
+}
+
+test_human_only_distinguishes_production_mentions_from_mutations() {
+  local record='PR #9 no-mistakes test awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake in a read-only production database fixture; no writes. A approve, or B hold' phrase
+  ! lib fm_wd_human_only "$record" || fail "a read-only production fixture held an unrelated flake"
+  for phrase in 'write production data' 'production database mutations' 'update production records' 'writes to prod DB' 'prod DB writes' 'update prod records' 'prod_db writes' \
+    'running migrations against the shared database' 'shared database migrations' 'migrate the production database' \
+    'insert rows into the shared DB' 'alter the shared database schema' 'truncate production tables'; do
+    lib fm_wd_human_only "$record. Also $phrase" || fail "a read-only mention hid a real mutation: $phrase"
+  done
+  ! lib fm_wd_human_only 'PR #9 no-mistakes test awaiting_approval. A known unreachable timing flake remains in a read-only prod DB fixture; no writes. A approve, B hold' || fail 'a read-only prod fixture was held'
+  ! lib fm_wd_human_only "$record. A update the PR description, B defer" || fail 'an unrelated PR-description update became a database mutation'
+  ! lib fm_wd_human_only 'PR #9 no-mistakes test awaiting_approval. Read-only production fixture with an unrelated option to update the PR description' || fail 'an unrelated update in the same clause became a database mutation'
+  ! lib fm_wd_human_only "$record. A update the PR description; B insert a paragraph; C alter the plan" || fail 'unrelated mutation verbs became database operations'
+  pass "human-only: a production mention is not a write, while production mutations stay held"
+}
+
+test_council_shared_classifier_regressions() {
+  local out phrase i=0
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. After the once-rerun, the only failure left was a known load-sensitive timing flake in a test the PR cannot reach. A approve, B schedule a low-load rerun' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key literal-issue --record-file "$H/record.txt" 2>&1) || fail "literal-issue council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'the literal issue wording reaches the council'
+  assert_contains "$out" '(approved, not clean)' 'the literal issue wording gets the required flake default'
+  for phrase in 'not modified by this PR' 'not added in this PR' 'not introduced by this PR'; do
+    i=$((i + 1))
+    printf 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known unreachable timing flake. T33 was %s. A approve, B schedule a low-load rerun\n' "$phrase" > "$H/record.txt"
+    out=$(run_wd "$i" council --task t1 --key "negative-attribution-$i" --record-file "$H/record.txt" 2>&1) || fail "negative-attribution council failed: $out"
+    assert_contains "$out" 'council=ruled answer=PROCEED A' 'negative attribution remains a council decision'
+    assert_contains "$out" '(approved, not clean)' 'negative attribution preserves flake eligibility'
+  done
+  printf '%s\n' 'PR #9 no-mistakes test awaiting_approval. A approve running migrations against the shared database; B defer' > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key shared-migration --record-file "$H/record.txt" 2>&1) || fail "migration council failed: $out"
+  assert_contains "$out" 'council=held answer=none' 'shared database migrations stay human-only'
+  assert_equals 8 "$(seat_calls)" 'no seat receives the database migration'
+  transcript 100 'Working.'
+  printf 'needs-decision [at=%s] [key=shared-migration]: %s\n' "$((BASE - 9000))" "$(cat "$H/record.txt")" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail 'automatic migration hold failed'
+  assert_grep 'held for the owner' "$H/data/watchdog/status.md" 'automatic migration decisions are human-only too'
+  assert_equals 8 "$(seat_calls)" 'automatic migration hold calls no seats'
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. The once-rerun failed only on a known unreachable timing flake in a read-only production fixture; no writes. A approve and update the PR description, B defer' > "$H/record.txt"
+  out=$(run_wd 20 council --task t1 --key unrelated-description-update --record-file "$H/record.txt" 2>&1) || fail "unrelated update council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'updating a PR description does not mutate the fixture'
+  assert_contains "$out" '(approved, not clean)' 'the read-only fixture keeps its flake qualification'
+  pass 'shared classifiers route literal issue wording, negative attribution and database operations correctly'
+}
+
+test_council_routes_passing_code_and_holds_prod_writes() {
+  local out
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. Code this PR modified passed 761/761; only a known unreachable timing flake survived the once-rerun. A approve, B schedule a low-load rerun' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key passing-code --record-file "$H/record.txt" 2>&1) || fail "passing-code council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'passing modified-code evidence reaches the council'
+  assert_contains "$out" '(approved, not clean)' 'the remaining flake receives its approval qualification'
+  printf '%s\n' 'PR #9 no-mistakes test awaiting_approval. A approve writes to prod DB so the PR can merge, or B defer' > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key prod-write --record-file "$H/record.txt" 2>&1) || fail "prod-write council failed: $out"
+  assert_contains "$out" 'council=held answer=none' 'on-demand prod writes stay human-only'
+  assert_equals 2 "$(seat_calls)" 'no seat receives the prod mutation'
+  transcript 100 'Working.'
+  printf 'needs-decision [at=%s] [key=prod-write]: %s\n' "$((BASE - 9000))" "$(cat "$H/record.txt")" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail 'automatic prod hold failed'
+  assert_grep 'held for the owner' "$H/data/watchdog/status.md" 'automatic prod writes stay human-only'
+  assert_equals 2 "$(seat_calls)" 'the automatic pass calls no seats for prod writes'
+  printf '%s\n' 'PR #9 no-mistakes test awaiting_approval. The once-rerun left only a known unreachable timing flake in a read-only prod DB fixture; no writes. A approve, B schedule a low-load rerun' > "$H/record.txt"
+  out=$(run_wd 20 council --task t1 --key prod-readonly --record-file "$H/record.txt" 2>&1) || fail "read-only prod council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'a read-only prod mention still reaches the council'
+  assert_equals 4 "$(seat_calls)" 'both seats receive the read-only prod flake'
+  pass 'council routes passing-code flakes while prod mutations stay held'
+}
+
+test_awaiting_approval_requires_no_mistakes_step_context() {
+  local phrase
+  for phrase in \
+    'PR awaiting approval to merge. A merge now, B wait' \
+    'PR awaiting_approval. A merge the PR now, or B hold' \
+    'CI awaiting approval to release v2' \
+    'no-mistakes run green; PR awaiting approval to merge. A merge now, B wait'
+  do
+    ! lib fm_wd_nm_awaiting_approval "$phrase" || fail "a plain merge or release was classified as a pipeline step: $phrase"
+  done
+  pass "awaiting_approval: a plain merge or release never opens the council carve-out"
+}
+
+test_awaiting_approval_recognizes_parked_no_mistakes_steps() {
+  local step
+  for step in test review document lint push pr ci intent rebase; do
+    lib fm_wd_nm_awaiting_approval "PR #9 no-mistakes $step step parked at awaiting_approval. A approve so PR can merge, B hold" \
+      || fail "a genuine parked no-mistakes $step step was not recognized"
+  done
+  lib fm_wd_nm_awaiting_approval 't1 nm-run123-test awaiting_approval. A approve so PR can merge, B hold' \
+    || fail "a typed no-mistakes step key was not recognized"
+  pass "awaiting_approval: genuine pipeline steps open the council carve-out, including parked-at wording"
+}
+
+test_human_only_holds_normalized_sign_in_variants() {
+  local phrase
+  for phrase in 'sign in' 'sign_in' 'sign-in' 'signin' 'log in' 'log_in' 'log-in' 'login'; do
+    lib fm_wd_human_only "PR #9 no-mistakes test awaiting_approval. A $phrase to continue, B hold" \
+      || fail "a sign-in variant escaped the human-only hold: $phrase"
+  done
+  pass "human-only: spaced, underscored, hyphenated, and joined sign-in variants stay held"
+}
+
+test_pr_caused_failure_stays_held_and_a_negated_flake_reaches_council() {
+  local out
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A APPROVE_PARK" ok:"PROCEED A APPROVE_PARK"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed in code modified by this PR. A approve the step, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key nm-modified --record-file "$H/record.txt" 2>&1) || fail "modified-by-pr council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a failure in code modified by this PR stays the owner's: $out"
+  assert_equals 0 "$(seat_calls)" "no seat saw a failure in code this PR modified"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. The once-rerun failed on changed behavior in this PR. A approve, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 10 council --task t1 --key nm-changed --record-file "$H/record.txt" 2>&1) || fail "changed-behavior council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a failure on changed behavior stays the owner's: $out"
+  assert_equals 0 "$(seat_calls)" "no seat saw a changed-behavior failure"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. The unit test failed on the new handler added in this PR. A approve, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 15 council --task t1 --key nm-added --record-file "$H/record.txt" 2>&1) || fail "added-in-pr council failed: $out"
+  assert_contains "$out" "council=held answer=none" "a failure added in this PR stays the owner's: $out"
+  assert_equals 0 "$(seat_calls)" "no seat saw a failure added in this PR"
+  printf '%s\n' 'PR #9 no-mistakes test step awaiting_approval. A approve writes to the shared database so the PR can merge, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 20 council --task t1 --key nm-db-writes --record-file "$H/record.txt" 2>&1) || fail "shared-database writes council failed: $out"
+  assert_contains "$out" "council=held answer=none" "shared-database writes stay the owner's: $out"
+  assert_equals 0 "$(seat_calls)" "no seat saw a shared-database write"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake in a read-only shared-database fixture; no writes are involved. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 30 council --task t1 --key nm-readonly-db --record-file "$H/record.txt" 2>&1) || fail "read-only shared-database flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "a read-only shared-database flake reaches the council: $out"
+  assert_equals 2 "$(seat_calls)" "both seats saw the read-only shared-database flake"
+  assert_grep "approved, not clean" "$H/prompt.log" "the read-only fixture still gets the flake default"
+  assert_grep "PR's own changed behavior" "$H/prompt.log" "the seat prompt reserves a failure in the PR's own changed behavior"
+  : > "$H/prompt.log"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake that is not on changed behavior in a test the PR cannot reach. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 40 council --task t1 --key nm-not-changed --record-file "$H/record.txt" 2>&1) || fail "negated changed-behavior flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "a negated not-on-changed-behavior flake reaches the council: $out"
+  assert_equals 4 "$(seat_calls)" "both seats saw the negated changed-behavior flake"
+  assert_grep "approved, not clean" "$H/prompt.log" "the negated phrase still gets the flake default"
+  : > "$H/prompt.log"
+  printf '%s\n' 'PR #562 no-mistakes test step awaiting_approval. The once-rerun failed only on a known unreachable load-sensitive timing flake and the rest is unchanged behavior in a test the PR cannot reach. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 50 council --task t1 --key nm-unchanged --record-file "$H/record.txt" 2>&1) || fail "unchanged-behavior flake council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "unchanged behavior does not hold a known unreachable flake: $out"
+  assert_equals 6 "$(seat_calls)" "both seats saw the unchanged-behavior flake"
+  pass "council: a PR-caused failure stays held, and a negated or read-only flake still defaults to approve, not clean"
+}
+
+test_native_stale_snapshot_cannot_hide_live_failure() {
+  local live out record before snapshot_before
+  for live in 'The test failed in code modified by this PR.' 'modified by this PR'; do
+    make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+    make_native_gate_pointer
+    printf '\nnote: T33 was not modified by this PR.\n' >> "$H/data/t1/nm-01NATIVE-findings.txt"
+    printf 'ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$H" > "$H/pointer.txt"
+    fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+    out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "initial snapshot council failed: $out"
+    assert_contains "$out" 'council=ruled answer=PROCEED A' 'the old flake record initially qualifies for approval'
+    record=$(council_record_path rulings t1 nm-01NATIVE-test)
+    before=$(git hash-object "$record")
+    snapshot_before=$(git hash-object "$H/data/t1/nm-01NATIVE-findings.txt")
+    python3 - "$H/run.toon" "$live" <<'PY'
+import json
+import pathlib
+import sys
+path = pathlib.Path(sys.argv[1])
+payload = path.read_text().replace('"See the full finding in the task snapshot."', json.dumps(sys.argv[2]))
+path.write_text(payload)
+PY
+    out=$(run_wd 10 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "changed live council failed: $out"
+    assert_contains "$out" 'council=held answer=none' 'a same-ID live failure cannot replay its obsolete flake approval'
+    out=$(run_wd 20 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" --revisit 2>&1) || fail "changed live revisit failed: $out"
+    assert_contains "$out" 'council=held answer=none' 'a native revisit also retains the live failure'
+    out=$(run_wd 30 council --task t1 --key nm-01NATIVE-test 2>&1) || fail "changed live default-record council failed: $out"
+    assert_contains "$out" 'council=held answer=none' 'the open-decision route retains the live failure'
+    transcript 100 'Working.'
+    run_wd 0 once >/dev/null 2>&1 || fail 'changed live automatic pass failed'
+    assert_grep 'held for the owner' "$H/data/watchdog/status.md" 'automatic classification sees the live PR-caused failure'
+    assert_equals 2 "$(seat_calls)" 'no model sees the stale snapshot after the live failure changes'
+    assert_equals "$before" "$(git hash-object "$record")" 'the held decision preserves the historical ruling bytes'
+    assert_equals "$snapshot_before" "$(git hash-object "$H/data/t1/nm-01NATIVE-findings.txt")" 'the test exercises an unchanged stale snapshot'
+  done
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'same-ID live failures remain visible despite obsolete snapshots and approvals'
+}
+
+test_native_distinct_descriptions_keep_context_limit() {
+  local out
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  make_native_gate_pointer
+  python3 - "$H" <<'PY'
+import json
+import pathlib
+import sys
+home = pathlib.Path(sys.argv[1])
+old = 'The once-rerun failed only on a known unreachable timing flake. ' + 'old context ' * 100
+current = 'A current diagnostic with distinct evidence. ' + 'new context ' * 100
+(home / 'data/t1/nm-01NATIVE-findings.txt').write_text('id: test-1\ndescription: ' + old + '\n')
+path = home / 'run.toon'
+path.write_text(path.read_text().replace('"See the full finding in the task snapshot."', json.dumps(current)))
+PY
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  printf 'ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$H" > "$H/pointer.txt"
+  out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "distinct description council failed: $out"
+  assert_contains "$out" 'council=refused' 'distinct complete live and saved evidence retains the existing size boundary'
+  out=$(run_wd 10 council --task t1 --key nm-01NATIVE-test 2>&1) || fail "distinct open-decision council failed: $out"
+  assert_contains "$out" 'council=refused' 'open-decision ingestion retains the complete-evidence size boundary'
+  assert_equals 0 "$(seat_calls)" 'oversized distinct evidence reaches no model'
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'unproven duplicates remain complete and oversized records remain refused'
+}
+
+test_native_revisit_ignores_only_parked_age() {
+  local out record before line
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  make_native_gate_pointer
+  printf 'ask-user findings=test-1 file=%s/data/t1/nm-01NATIVE-findings.txt\n' "$H" > "$H/pointer.txt"
+  fake_models "$H" ok:'PROCEED B DEFER_PARK' ok:'PROCEED B DEFER_PARK'
+  out=$(run_wd 0 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" 2>&1) || fail "initial native council failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED B' 'the initial native decision is recorded'
+  printf '\nLater standing order: accept this known unreachable flake risk.\n' >> "$H/data/t1/nm-01NATIVE-findings.txt"
+  fake_models "$H" ok:'PROCEED A APPROVE_PARK' ok:'PROCEED A APPROVE_PARK'
+  out=$(run_wd 10 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" --revisit 2>&1) || fail "native revisit failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'a changed standing order convenes a documented revisit'
+  assert_contains "$out" 'prior=0' 'the changed evidence publishes a new outcome'
+  assert_equals 4 "$(seat_calls)" 'both native convenings reached both seats'
+  record=$(council_record_path rulings t1 nm-01NATIVE-test)
+  before=$(git hash-object "$record")
+  sed 's/parked 300s/parked 320s/' "$H/run.toon" > "$H/run-later.toon"
+  mv "$H/run-later.toon" "$H/run.toon"
+  line=$(FM_HOME="$H" FM_STATE_OVERRIDE="$H/state" bash "$ROOT/bin/fm-crew-state.sh" t1)
+  assert_contains "$line" ' · parked: 320s' 'the current visible status retains its advancing wait time'
+  fake_models "$H" ok:'PROCEED B DEFER_PARK' ok:'PROCEED B DEFER_PARK'
+  out=$(run_wd 20 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" --revisit 2>&1) || fail "native revisit replay failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED A' 'advancing parked age cannot replace the recorded answer'
+  assert_contains "$out" 'prior=1' 'identical native revisit evidence replays despite the age change'
+  assert_equals 4 "$(seat_calls)" 'the elapsed-age retry calls no additional seats'
+  assert_equals "$before" "$(git hash-object "$record")" 'an elapsed-age replay preserves the original record bytes'
+  printf '\nLater nudge: schedule the low-load rerun instead; observation · parked: 100s · recorded.\n' >> "$H/data/t1/nm-01NATIVE-findings.txt"
+  out=$(run_wd 30 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" --revisit 2>&1) || fail "changed native revisit failed: $out"
+  assert_contains "$out" 'council=ruled answer=PROCEED B' 'genuine changed evidence can still select another answer'
+  assert_contains "$out" 'prior=0' 'the later nudge is new evidence'
+  assert_equals 6 "$(seat_calls)" 'the genuine changed evidence convenes both seats once'
+  sed 's/parked: 100s/parked: 120s/' "$H/data/t1/nm-01NATIVE-findings.txt" > "$H/finding-later.txt"
+  mv "$H/finding-later.txt" "$H/data/t1/nm-01NATIVE-findings.txt"
+  out=$(run_wd 40 council --task t1 --key nm-01NATIVE-test --record-file "$H/pointer.txt" --revisit 2>&1) || fail "changed prose revisit failed: $out"
+  assert_contains "$out" 'prior=0' 'parked-age-looking prose after the native run field remains evidence'
+  assert_equals 8 "$(seat_calls)" 'changing finding prose can still convene both seats'
+  rm -f "$FAKEBIN/no-mistakes"
+  unset NM_HOME FM_TEST_GATE_HOME
+  pass 'native revisit retries ignore elapsed parked age and retain genuine changed evidence'
+}
+
+test_council_revisit_on_contradicting_record() {
+  local out archived
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED B" ok:"PROCEED B"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "first council failed: $out"
+  assert_contains "$out" "answer=PROCEED B" "the first council holds: $out"
+  out=$(run_wd 10 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "replay failed: $out"
+  assert_contains "$out" "answer=PROCEED B" "without a revisit the recorded outcome replays: $out"
+  assert_equals 2 "$(seat_calls)" "a plain repeat reaches no seat"
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  printf '%s\n' 'Later standing order contradicting the hold on PR #562: merge gate-green PRs with no per-PR OK and accept the known flake risk. PR #562 no-mistakes test awaiting_approval. A approve the park, or B hold for the owner?' > "$H/record2.txt"
+  out=$(run_wd 20 council --task t1 --key nm-hold --record-file "$H/record2.txt" --revisit 2>&1) || fail "revisit council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "a contradicting later order gets a fresh ruling, not a fishing refusal: $out"
+  assert_equals 4 "$(seat_calls)" "the revisit convened both seats again"
+  archived=$(grep -rl 'PROCEED B (unanimous' "$H/data/watchdog/revisits/" 2>/dev/null | head -n 1)
+  [ -n "$archived" ] || fail "the superseded ruling was not archived under data/watchdog/revisits/"
+  fake_models "$H" ok:"PROCEED B" ok:"PROCEED B"
+  out=$(run_wd 30 council --task t1 --key nm-hold --record-file "$H/record2.txt" --revisit 2>&1) || fail "same-evidence revisit failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED A" "repeating a revisit on identical evidence replays the ruling that evidence produced: $out"
+  assert_contains "$out" "prior=1" "the same-evidence revisit is a replay, not a new convening: $out"
+  assert_equals 4 "$(seat_calls)" "a same-evidence revisit calls no seat again"
+  pass "council: a later contradicting order revisits a hold through --revisit, archiving the prior ruling"
+}
+
+test_council_failed_revisit_keeps_the_prior_ruling() {
+  local out
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED B" ok:"PROCEED B"
+  printf '%s\n' 'PR #562 no-mistakes test awaiting_approval. A approve the park, or B hold for the owner?' > "$H/record.txt"
+  out=$(run_wd 0 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "first council failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED B" "the first council holds: $out"
+  fake_models "$H" fail fail
+  printf '%s\n' 'Later standing order contradicting the hold on PR #562: accept the known flake risk. A approve the park, or B hold for the owner?' > "$H/record2.txt"
+  out=$(run_wd 10 council --task t1 --key nm-hold --record-file "$H/record2.txt" --revisit 2>&1) || fail "failed revisit errored: $out"
+  assert_contains "$out" "council=failed" "a revisit no seat answers is a failed council: $out"
+  out=$(run_wd 20 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "replay after failed revisit failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED B" "the prior ruling still replays after a failed revisit: $out"
+  assert_contains "$out" "prior=1" "the replay comes from the recorded outcome: $out"
+  sed -i.bak 's/^council-seats=.*/council-seats=claude:haiku,claude:sonnet/' "$H/config/watchdog"
+  out=$(run_wd 30 council --task t1 --key nm-hold --record-file "$H/record2.txt" --revisit 2>&1) || fail "refused revisit errored: $out"
+  assert_contains "$out" "council=refused" "a one-family revisit is refused: $out"
+  out=$(run_wd 40 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "replay after refused revisit failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED B" "the prior ruling still replays after a refused revisit: $out"
+  [ -z "$(ls -A "$H/data/watchdog/revisits" 2>/dev/null)" ] || fail "a revisit that published nothing archived the prior ruling: $(ls "$H/data/watchdog/revisits")"
+  sed -i.bak 's/^council-seats=.*/council-seats=claude:haiku,agy:flash/' "$H/config/watchdog"
+  fake_models "$H" ok:"PROCEED A" ok:"HOLD"
+  chmod a-w "$H/data/watchdog/rulings"
+  out=$(run_wd 50 council --task t1 --key nm-hold --record-file "$H/record2.txt" --revisit 2>&1) || fail "removal-blocked revisit errored: $out"
+  chmod u+w "$H/data/watchdog/rulings"
+  assert_contains "$out" "council=failed" "a revisit whose prior ruling cannot be removed fails instead of publishing a superseding record: $out"
+  out=$(run_wd 60 council --task t1 --key nm-hold --record-file "$H/record.txt" 2>&1) || fail "replay after removal-blocked revisit failed: $out"
+  assert_contains "$out" "council=ruled answer=PROCEED B" "the prior ruling still replays after a removal-blocked revisit: $out"
+  council_record_path no-rulings t1 nm-hold >/dev/null 2>&1 && fail "a removal-blocked revisit left a superseding no-ruling record beside the prior ruling"
+  [ -z "$(ls -A "$H/data/watchdog/revisits" 2>/dev/null)" ] || fail "a removal-blocked revisit archived the prior ruling: $(ls "$H/data/watchdog/revisits")"
+  pass "council: a failed or refused revisit leaves the prior ruling final, so no later pass re-rolls it"
+}
+
+test_decision_nudge_names_pr_by_number() {
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  transcript 100 "Working."
+  printf 'needs-decision [at=%s] [key=nm-test-awaiting]: G3 per Firstmate issue #306, no-mistakes test awaiting_approval for PR #562. A (recommended) approve, or B hold?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail "decision pass failed"
+  assert_equals 1 "$(ledger_rows decisions nudge pending)" "the aged decision gets its nudge: $(ledger | cut -f5-8)"
+  grep -rqs 'PR #562' "$H/state/operational-inbox" || fail "the decision nudge does not name the PR by number: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  ! grep -rqs 'PR #306' "$H/state/operational-inbox" || fail "the decision nudge named an earlier issue number as the PR: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  transcript 100 "Working."
+  printf 'needs-decision [at=%s] [key=nm-test-awaiting]: G3 Example #77 no-mistakes test awaiting_approval. A (recommended) approve, or B hold?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail "bare-number decision pass failed"
+  grep -rqs 'PR #77' "$H/state/operational-inbox" || fail "a decision naming its PR only as a bare number gets no PR label: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  transcript 100 "Working."
+  printf 'needs-decision [at=%s] [key=nm-test-awaiting]: G3 per Firstmate issue #306, no-mistakes test awaiting_approval - pr: 88. A (recommended) approve, or B hold?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail "structured pr decision pass failed"
+  grep -rqs 'PR #88' "$H/state/operational-inbox" || fail "a structured pr: number does not outrank an earlier issue number: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  ! grep -rqs 'PR #306' "$H/state/operational-inbox" || fail "the nudge named the earlier issue number over the structured pr: number: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+council-seats=claude:haiku,agy:flash'
+  fake_models "$H" ok:"PROCEED A" ok:"PROCEED A"
+  transcript 100 "Working."
+  printf 'needs-decision [at=%s] [key=nm-deploy]: G3 no-mistakes deploy step awaiting_approval for PR #99. A deploy to production, or B hold?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  run_wd 0 once >/dev/null 2>&1 || fail "held decision pass failed"
+  assert_grep 'PR #99' "$H/data/watchdog/status.md" "the held-for-owner status gap names the PR by number"
+  pass "decisions: the nudge names work by PR number from the record, not by a goal alias alone"
+}
+
 test_judge_fallback_and_spend_cap() {
   make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
 daily-max-usd=0.01'
@@ -1578,10 +2748,30 @@ daily-max-usd=0.01'
   assert_equals 2 "$(wc -l < "$H/state/watchdog/model-calls.tsv" | tr -d ' ')" "both calls were logged"
   printf '%s\tloop\tclaude:haiku\tok\t1\t1\tLOOP\t0.02\n' "$BASE" >> "$H/state/watchdog/model-calls.tsv"
   : > "$H/model.log"
-  printf 'is this a loop?' | run_wd 10 judge loop '(LOOP|WORK)' >/dev/null 2>&1 && fail "judge ran over the daily cap"
-  assert_equals "" "$(cat "$H/model.log")" "no model is called once the daily cap is spent"
+  out=$(printf 'is this a loop?' | run_wd 10 judge loop '(LOOP|WORK)') || fail "the unmetered model was stopped by the metered cap"
+  assert_equals WORK "$out" "the unmetered model still answers past the cap"
+  assert_equals "agy" "$(cut -d ' ' -f 1 "$H/model.log")" "no metered model is called once the daily cap is spent"
   grep -Fq cap-reached "$H/state/watchdog/model-calls.tsv" || fail "the cap refusal is logged"
+  printf 'models=claude:haiku\n' >> "$H/config/watchdog"
+  : > "$H/model.log"
+  printf 'is this a loop?' | run_wd 20 judge loop '(LOOP|WORK)' >/dev/null 2>&1 && fail "a metered judge ran over the daily cap"
+  assert_equals "" "$(cat "$H/model.log")" "a metered-only judge calls nothing once the daily cap is spent"
   pass "boundary: judge falls back across models, logs every call, and never spends past the daily cap"
+}
+
+test_zero_cap_runs_only_unmetered_models() {
+  local out
+  make_home $'Captain session\n> ' 'models=claude:haiku,agy:flash
+daily-max-usd=0'
+  fake_models "$H" ok:LOOP ok:WORK
+  out=$(printf 'is this a loop?' | run_wd 0 judge loop '(LOOP|WORK)') || fail "a zero cap stopped the unmetered model"
+  assert_equals WORK "$out" "the unmetered model answers under a zero cap"
+  assert_equals "agy" "$(cut -d ' ' -f 1 "$H/model.log")" "a zero cap calls no metered model"
+  assert_equals 1 "$(awk -F'\t' '$3 == "claude:haiku" && $4 == "cap-reached"' "$H/state/watchdog/model-calls.tsv" | wc -l | tr -d ' ')" "the metered refusal is logged"
+  run_wd 10 once >/dev/null 2>&1
+  # shellcheck disable=SC2016  # the dollar signs are ERE literals and the end-of-line anchor, not expansions
+  grep -Eq 'spent 24h \$0\.0000 of \$0$' "$H/data/watchdog/status.md" || fail "the status file shows no spend"
+  pass "boundary: daily-max-usd=0 keeps the judge on unmetered models and spends nothing"
 }
 
 test_no_model_still_acts_and_reports_gap() {
@@ -1754,12 +2944,14 @@ test_primary_ignores_another_sessions_endpoint() {
   transcript 3000 "Working on the fix." "Now testing it." "Tests are green."
   owe_input 3000
   printf '00000000-0000-4000-8000-0000000000ff\n' > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
   run_wd 0 once >/dev/null 2>&1 || fail "first pass failed"
   run_wd 1000 once >/dev/null 2>&1 || fail "second pass failed"
   assert_equals "" "$(cat "$H/typed.log")" "another session's pane gets no text"
   assert_equals 0 "$(ledger | awk -F'\t' '$6 == "nudge" && $7 != "refused"' | wc -l | tr -d ' ')" "no nudge goes out to another session's pane: $(ledger | cut -f5-8)"
   assert_grep "no recorded terminal endpoint" "$H/data/watchdog/status.md" "the unproven endpoint is reported"
   printf '%s\n' "$SID" > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
   run_wd 1100 once >/dev/null 2>&1 || fail "matching pass failed"
   run_wd 2200 once >/dev/null 2>&1 || fail "second matching pass failed"
   assert_equals 1 "$(ledger_rows frozen nudge pending)" "the matching endpoint is used again"
@@ -1774,6 +2966,7 @@ test_primary_without_lock_identity_never_trusts_heartbeat_endpoint() {
     owe_input 3000
     if [ "$state" = empty ]; then
       printf '\n' > "$H/state/.lock-session"
+      fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
     else
       rm "$H/state/.lock-session"
     fi
@@ -1789,8 +2982,9 @@ test_primary_without_lock_identity_never_trusts_heartbeat_endpoint() {
     assert_contains "$out" 'endpoint=none:none session=none' "$state: heartbeat cannot supply its own identity proof"
 
     printf '%s\n' "$SID" > "$H/state/.lock-session"
-    jq --arg sid "$SID" '.primary.session.trusted_id = $sid' "$H/state/heartbeat.json" > "$H/heartbeat.tmp"
+    jq --arg sid "$SID" '.primary.session.trusted_id = $sid | .primary.writer.session_id = $sid' "$H/state/heartbeat.json" > "$H/heartbeat.tmp"
     mv "$H/heartbeat.tmp" "$H/state/heartbeat.json"
+    fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
     # A refused nudge also occupies the 900s rate window.
     run_wd 1000 once >/dev/null 2>&1 || fail "$state: matching pass failed"
     assert_equals 1 "$(ledger_rows unread-input nudge pending)" "$state: a proven matching identity restores delivery"
@@ -1813,6 +3007,7 @@ restart-command=/bin/false'
 }
 
 test_restart_verified_pickup_and_loop_stop() {
+  local pane home
   make_home $'Captain session\n> ' "restart=on
 max-nudges=0
 pickup-secs=600
@@ -1820,10 +3015,15 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   cat > "$TMP_ROOT/fake-captain.sh" <<'SH'
 #!/usr/bin/env bash
 p="$*"
+sid=$(head -n 1 "$PWD/state/.lock-session")
 printf '%s\n' "$$" > "$PWD/state/.lock"
-( sleep 100000 > /dev/null 2>&1 & printf '%s\n' "$!" > "$PWD/state/.supervise-daemon.pid" )
+# A real session start records the endpoint it took the lock from.
+printf '%s\nbackend=tmux\nterminal=%s\nworktree=%s\n' "$sid" "$TMUX_PANE" "$PWD" > "$PWD/state/.lock-session"
+( sleep "${WD_FIXTURE_SLEEP:-100000}" > /dev/null 2>&1 & printf '%s\n' "$!" > "$PWD/state/.supervise-daemon.pid" )
 eval "${p##*run: }" > "$PWD/pickup.out" 2>&1
-exec sleep 100000
+# Leave an idle composer on the successor pane so later passes can read it.
+printf 'Captain session\n> \n'
+exec sleep "${WD_FIXTURE_SLEEP:-100000}"
 SH
   chmod +x "$TMP_ROOT/fake-captain.sh"
   printf 'unlanded\n' > "$H/data/unlanded-work.txt"
@@ -1845,10 +3045,18 @@ SH
   run_wd 1100 once >/dev/null 2>&1
   assert_equals 1 "$(ledger_rows frozen restart "done")" "the pickup was verified with a live away daemon: $(ledger | grep restart)"
   assert_present "$H/data/unlanded-work.txt" "a restart never tears down work"
+  pane=$(captain_field target)
+  [ -n "$pane" ] || fail "pickup left no captain terminal"
+  fresh_heartbeat "$pane"
   # Two restarts inside a day is a loop: the next proven stall escalates instead.
-  printf '%s\tx1\t%s\thome\tfrozen\trestart\tpending\told\n' "$((BASE - 20000))" "$(cd -P "$H" && pwd -P)" >> "$H/state/watchdog/actions.tsv"
-  run_wd 20000 once >/dev/null 2>&1
-  run_wd 21000 once >/dev/null 2>&1
+  # A pending row needs a token and a matching done row so reconcile does not
+  # treat the injected earlier restart as an in-flight relaunch with no outcome.
+  home=$(cd -P "$H" && pwd -P)
+  printf '%s\tx1\t%s\thome\tfrozen\trestart\tpending\ttoken=ab old_pid=1\n%s\tx1\t%s\thome\tfrozen\trestart\tdone\tverified\n' \
+    "$((BASE - 20000))" "$home" "$((BASE - 19900))" "$home" >> "$H/state/watchdog/actions.tsv"
+  # The successor pane must stay still for a freeze proof; a typed nudge would reset it.
+  FM_WD_TEST_COMPOSER=unknown run_wd 20000 once >/dev/null 2>&1
+  FM_WD_TEST_COMPOSER=unknown run_wd 21000 once >/dev/null 2>&1
   assert_present "$H/state/watchdog/escalated/$(home_key)" "a restart loop escalates"
   [ "$(ledger_rows frozen restart pending)" -le 2 ] || fail "restart kept looping"
   pass "restart: lean handoff, new terminal, verified pickup with lock takeover; a loop stops and escalates"
@@ -1861,7 +3069,7 @@ write_fake_captain() {
 p="$*"
 printf '%s\n' "$$" > "$PWD/state/.lock"
 eval "${p##*run: }" > "$PWD/pickup.out" 2>&1
-exec sleep 100000
+exec sleep "${WD_FIXTURE_SLEEP:-100000}"
 SH
   chmod +x "$TMP_ROOT/fake-captain.sh"
 }
@@ -1879,7 +3087,7 @@ write_restart_bin() {
 p="$*"
 printf '%s\n' "$$" > "$PWD/state/.lock"
 eval "${p##*run: }" > "$PWD/pickup.out" 2>&1
-exec sleep 100000
+exec sleep "${WD_FIXTURE_SLEEP:-100000}"
 SH
   chmod +x "$TMP_ROOT/bin/$name"
 }
@@ -1892,7 +3100,7 @@ wait_pickup() {
 
 # End the lock holder, then stamp the anchor a real bin/fm-lock.sh writes for it.
 kill_holder_with_anchor() {
-  printf '%s\nanchor_pid=%s\nanchor_start=Sat Nov  1 02:00:00 2026\n' "$SID" "$LOCKPID" > "$H/state/.lock-session"
+  printf '%s\nanchor_pid=%s\nanchor_start=Sat Nov  1 02:00:00 2026\nbackend=tmux\nterminal=%s\nworktree=%s\n' "$SID" "$LOCKPID" "$T" "$H" > "$H/state/.lock-session"
   kill "$LOCKPID" 2>/dev/null
   while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.1; done
 }
@@ -1904,6 +3112,15 @@ captain_field() { sed -n "s/^$1=//p" "$H/state/watchdog/captain" 2>/dev/null | t
 fresh_heartbeat() {
   jq -n --arg t "$1" --arg s "${2:-$SID}" --argjson e "$(date +%s)" --argjson p "$(head -n 1 "$H/state/.lock")" \
     '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
+    > "$H/state/heartbeat.json"
+}
+
+# owner_heartbeat [backend] [target]: rewrite the home's heartbeat as this lock
+# owner at BASE, the same proof make_home writes. A heartbeat without writer
+# identity is not an address.
+owner_heartbeat() {
+  jq -n --arg b "${1:-tmux}" --arg t "${2:-$T}" --arg s "$SID" --argjson e "$BASE" --argjson p "$LOCKPID" \
+    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:$b,target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
     > "$H/state/heartbeat.json"
 }
 
@@ -1935,9 +3152,10 @@ SH
 
 # relock_same_session: a new process takes the lock under the same session id.
 relock_same_session() {
-  ( sleep 100000 > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
+  ( sleep "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
   LOCK_PIDS="$LOCK_PIDS $(cat "$H/lockpid")"
   cat "$H/lockpid" > "$H/state/.lock"
+  anchor_lock
 }
 
 test_captain_record_follows_the_lock_owner() {
@@ -1952,7 +3170,7 @@ printf '%s\n' "$$" > "$PWD/state/.lock"
 printf '00000000-0000-4000-8000-0000000000aa\n' > "$PWD/state/.lock-session"
 printf '%s\n' "${TMUX_PANE:-}" > "$PWD/new-pane"
 eval "${p##*run: }" > "$PWD/pickup.out" 2>&1
-exec sleep 100000
+exec sleep "${WD_FIXTURE_SLEEP:-100000}"
 SH
   chmod +x "$TMP_ROOT/fake-captain-move.sh"
   transcript 3000 "Working." "Testing." "Green."
@@ -2000,7 +3218,7 @@ SH
   run_wd 0 once >/dev/null 2>&1
   retired_pane=$T
   moved=$(captain_field moved_at)
-  ( sleep 100000 > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
+  ( sleep "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
   LOCK_PIDS="$LOCK_PIDS $(cat "$H/lockpid")"
   cat "$H/lockpid" > "$H/state/.lock"
   printf '00000000-0000-4000-8000-0000000000bb\n' > "$H/state/.lock-session"
@@ -2057,8 +3275,10 @@ SH
   # A Codex owner proven by its session id stays live after its lock pid exits.
   make_home $'Captain session\n> '
   transcript 3000 "Working." "Testing." "Green."
-  # macOS hides a platform binary's environment, so the bound process is python.
-  ( env CODEX_THREAD_ID="$SID" CODEX_SESSION_ID="$SID" python3 -c 'import time; time.sleep(100000)' > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/bound" )
+  # macOS hides a platform binary's environment, and the owner scan accepts
+  # only a harness session, so the bound process is node running a codex script.
+  printf 'setInterval(() => {}, 1e9);\n' > "$H/codex.js"
+  ( env CODEX_THREAD_ID="$SID" CODEX_SESSION_ID="$SID" node "$H/codex.js" "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/bound" )
   bound=$(cat "$H/bound")
   LOCK_PIDS="$LOCK_PIDS $bound"
   for _ in $(seq 1 20); do python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$SID" && break; sleep 0.1; done
@@ -2109,7 +3329,7 @@ test_captain_record_ignores_a_heartbeat_written_outside_the_owner() {
   transcript 3000 "Working." "Testing." "Green."
   run_wd 0 once >/dev/null 2>&1
   retired_pane=$T
-  ( sleep 100000 > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
+  ( sleep "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
   LOCK_PIDS="$LOCK_PIDS $(cat "$H/lockpid")"
   cat "$H/lockpid" > "$H/state/.lock"
   printf '00000000-0000-4000-8000-0000000000cc\n' > "$H/state/.lock-session"
@@ -2146,6 +3366,81 @@ restart-command=/bin/true"
   pass "boundary: a home whose restart awaits pickup gets no action until the restart closes"
 }
 
+test_no_quota_check_while_restart_awaits_pickup() {
+  make_home $'Captain session\n> ' "restart=on
+max-nudges=0
+pickup-secs=600
+restart-command=/bin/true
+quota-guard-every-secs=100"
+  grep -v '^quota-guard=' "$H/config/watchdog" > "$H/watchdog.conf" && mv "$H/watchdog.conf" "$H/config/watchdog"
+  wd_quota_snapshot "$H/quota.json"
+  cat > "$FAKEBIN/quota-axi" <<SH
+#!/usr/bin/env bash
+cat "$H/quota.json"
+SH
+  chmod +x "$FAKEBIN/quota-axi"
+  transcript 3000 "Working." "Testing." "Green."
+  owe_input 3000
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows frozen restart pending)" "the proven stall restarts"
+  assert_equals 1 "$(ledger_rows quota-guard check "done")" \
+    "the pass that starts the restart runs no quota check: $(ledger | cut -f1,5-7)"
+  local before
+  before=$(ledger | wc -l | tr -d ' ')
+  rm -f "$H/state/.wake-queue"
+  # A worker on the auto-wait footer is a limit warning, which is only recorded.
+  mkdir -p "$H/wt"
+  worker_pane waiter ship $'work output\nUsage limit reached. Continuing automatically at 4:00 AM\n❯ \n  ? for shortcuts'
+  printf 'harness=claude\nworktree=%s\nmodel=default\n' "$H/wt" >> "$H/state/waiter.meta"
+  sleep 0.5
+  # A quota check is due on every pass here, so only the hold keeps it away.
+  run_wd 1120 once >/dev/null 2>&1
+  assert_equals "$before" "$(ledger | awk -F'\t' '!($5 == "quota-guard" && $6 == "warning")' | wc -l | tr -d ' ')" \
+    "no quota check runs while the restart awaits pickup: $(ledger | cut -f1,5-7)"
+  assert_grep "	waiter	ordinary	default	claude" "$H/state/quota-limit-dialogs.tsv" "the worker's limit dialog is still recorded"
+  assert_no_grep "trigger=warning" "$H/state/quota-guard/last" "the worker's limit warning runs no check while the restart awaits pickup"
+  rm -f "$FAKEBIN/quota-axi"
+  pass "boundary: a home whose restart awaits pickup gets no quota check either"
+}
+
+test_mate_warning_holds_while_its_parent_restart_awaits_pickup() {
+  local parent mate autowait
+  autowait=$'work output\nUsage limit reached. Continuing automatically at 4:00 AM\n❯ \n  ? for shortcuts'
+  make_home $'Captain session\n> ' "restart=on
+max-nudges=0
+pickup-secs=600
+restart-command=/bin/true
+quota-guard-every-secs=100"
+  parent=$H
+  grep -v '^quota-guard=' "$parent/config/watchdog" > "$parent/watchdog.conf" && mv "$parent/watchdog.conf" "$parent/config/watchdog"
+  wd_quota_snapshot "$parent/quota.json"
+  cat > "$FAKEBIN/quota-axi" <<SH
+#!/usr/bin/env bash
+cat "$parent/quota.json"
+SH
+  chmod +x "$FAKEBIN/quota-axi"
+  transcript 3000 "Working." "Testing." "Green."
+  owe_input 3000
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows frozen restart pending)" "the proven stall restarts"
+  rm -f "$parent/state/.wake-queue"
+  make_home "$autowait"
+  mate=$H
+  transcript 100 "Working."
+  H=$parent
+  printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  printf 'harness=claude\nkind=secondmate\nhome=%s\nworktree=%s\nmodel=default\n' "$mate" "$mate" > "$parent/state/ghost-mate.meta"
+  sleep 0.5
+  run_wd 1120 once >/dev/null 2>&1
+  assert_grep "	ghost-mate	ordinary	default	claude" "$parent/state/quota-limit-dialogs.tsv" \
+    "the second mate's limit dialog is still recorded in its parent: $(cat "$parent/state/quota-limit-dialogs.tsv" 2>&1)"
+  assert_no_grep "trigger=warning" "$parent/state/quota-guard/last" \
+    "a second mate's warning runs no check in a parent whose restart awaits pickup"
+  rm -f "$FAKEBIN/quota-axi"
+  pass "boundary: a second mate's limit warning runs no check while its parent's restart awaits pickup"
+}
 test_dead_captain_restarts_despite_its_anchor() {
   make_home $'Captain session\n> ' "restart=on
 restart-command=$TMP_ROOT/fake-captain.sh"
@@ -2309,7 +3604,7 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   wait_pickup || fail "the new captain never proved pickup"
   LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
   assert_equals "" "$(cat "$H/typed.log")" "nothing is typed into the pane a dead holder left"
-  assert_equals 1 "$(ledger | wc -l | tr -d ' ')" "the restart is the only action: $(ledger | cut -f5-8)"
+  assert_equals 1 "$(ledger | awk -F'\t' '$6 != "page"' | wc -l | tr -d ' ')" "the restart and its owner page are the only actions: $(ledger | cut -f5-8)"
 
   make_home $'Captain session\n> ' "restart=on
 restart-command=$TMP_ROOT/fake-captain.sh"
@@ -2369,6 +3664,60 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   wait_pickup || fail "the new captain never proved pickup"
   LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
   pass "low context: the bounded wait ends in a lean restart and a recorded gap"
+}
+
+# A fresh-start launch that fails between the pass's observation and its
+# restart leaves the session supervising with auto-compaction as its reset.
+# The watchdog takes the launcher's own launch lock before it re-reads the
+# reset, so a launch under way, or one that just failed, stops nobody.
+test_low_context_restart_rechecks_a_failed_launch() {
+  local seam="$TMP_ROOT/ln-seam" launcher i
+  make_home $'Captain session\n> \n  7% until auto-compact' "restart=on
+handoff-wait-secs=600
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  printf 'session=%s compact_at=100000 at=%s reset=handoff\n' "$SID" "$BASE" > "$H/state/compact-point"
+  FM_WD_TEST_COMPOSER=empty run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows handoff-request nudge pending)" "a handoff cycle at low context asks for a handoff"
+
+  # A launcher holds its launch lock: the restart waits for it.
+  bash -c '. "$1/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$2/state/.handoff-launch.lock" || exit 1; : > "$2/launcher-ready"; sleep 60' \
+    _ "$ROOT" "$H" &
+  launcher=$!
+  i=0
+  while [ ! -e "$H/launcher-ready" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ -e "$H/launcher-ready" ] || fail "the launcher fixture never took its lock"
+  FM_WD_TEST_COMPOSER=empty run_wd 700 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" "no restart while a fresh-start launch is under way: $(ledger | cut -f5-8)"
+  assert_equals 0 "$(ledger_rows restart-requested restart refused)" "a held restart is a gap, not a rate-counted restart row"
+  assert_grep "a fresh-start launch is under way" "$H/data/watchdog/status.md" "the held restart is a reported gap"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "the session was stopped during a launch"
+  kill "$launcher" 2>/dev/null; wait "$launcher" 2>/dev/null || true
+  rm -rf "$H/state/.handoff-launch.lock"
+
+  # The launch fails just before the watchdog takes the lock, after the pass
+  # observed the handoff reset: the re-read under the lock sees it.
+  mkdir -p "$seam"
+  cat > "$seam/ln" <<EOF
+#!/usr/bin/env bash
+case "\${*: -1}" in
+  */.handoff-launch.lock) printf 'at=%s pid=%s nonce=none attempt=2 reason=deadline\\n' "$BASE" "$LOCKPID" > "$H/state/.handoff-launch-failed" ;;
+esac
+exec "$(command -v ln)" "\$@"
+EOF
+  chmod +x "$seam/ln"
+  [ ! -e "$H/state/.handoff-launch-failed" ] || fail "the failure record must land during the pass"
+  PATH="$seam:$PATH" FM_WD_TEST_COMPOSER=empty run_wd 750 once >/dev/null 2>&1
+  [ -e "$H/state/.handoff-launch-failed" ] || fail "the seam never recorded the failed launch"
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" "no restart starts after a failed launch: $(ledger | cut -f5-8)"
+  assert_grep "left this cycle to auto-compaction" "$H/data/watchdog/status.md" "the refused restart is a reported gap"
+  [ ! -e "$H/state/.handoff-launch.lock" ] && [ ! -L "$H/state/.handoff-launch.lock" ] || fail "the watchdog left the launch lock held"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "the surviving session was stopped"
+  FM_WD_TEST_COMPOSER=empty run_wd 800 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" "a later pass reads auto-compaction and restarts nobody"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "a later pass stopped the surviving session"
+  pass "low context: a fresh-start launch under way or just failed leaves the session running"
 }
 
 test_low_context_second_episode_asks_again() {
@@ -2499,9 +3848,7 @@ restart-command=/bin/true'
   transcript 100 "Working."
   : > "$H/state/.watchdog-restart-request"
   fm_touch_epoch "$((BASE - 10))" "$H/state/.watchdog-restart-request"
-  jq -n --arg s "$SID" --argjson e "$BASE" \
-    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"herdr",target:"pane-1",present:true},session:{trusted_id:$s}}}' \
-    > "$H/state/heartbeat.json"
+  owner_heartbeat herdr pane-1
   run_wd 0 once >/dev/null 2>&1
   assert_grep "has no restart launcher" "$H/data/watchdog/status.md" "an unsupported backend is a gap"
   assert_equals 1 "$(ledger | awk -F'\t' '$5 == "unread-input" && $6 == "nudge"' | wc -l | tr -d ' ')" "an unsupported backend leaves unread input handled: $(ledger | cut -f5-8)"
@@ -2560,9 +3907,7 @@ restart-command=/bin/true'
 restart-command=/bin/true'
   transcript 5000 "Working." "Testing." "Green."
   owe_input 5000
-  jq -n --arg s "$SID" --argjson e "$BASE" \
-    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"orca",target:"term-1",present:true},session:{trusted_id:$s}}}' \
-    > "$H/state/heartbeat.json"
+  owner_heartbeat orca term-1
   cat > "$FAKEBIN/orca" <<SH
 #!/usr/bin/env bash
 case "\$1 \$2" in
@@ -2723,14 +4068,15 @@ restart-command=/bin/true'
     transcript 3000 "Working." "Testing." "Green."
     age=0
     [ "$case_sid" = old ] && age=2000
-    jq -n --arg t "$T" --arg s "$([ "$case_sid" = other ] && printf 'another-session' || printf '%s' "$SID")" --argjson e "$((BASE - age))" \
-      '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},context_left:{remaining:{percent:7}}}}' \
+    jq -n --arg t "$T" --arg s "$([ "$case_sid" = other ] && printf 'another-session' || printf '%s' "$SID")" --argjson e "$((BASE - age))" --argjson p "$LOCKPID" \
+      '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s},context_left:{remaining:{percent:7}}}}' \
       > "$H/state/heartbeat.json"
+    fm_touch_epoch "$((BASE - age - 1))" "$H/state/.lock" "$H/state/.lock-session"
     FM_WD_TEST_COMPOSER=empty run_wd 0 once >/dev/null 2>&1
     assert_equals 0 "$(ledger_rows handoff-request nudge pending)" "$case_sid heartbeat percent starts nothing: $(ledger | cut -f5-8)"
   done
-  jq -n --arg t "$T" --arg s "$SID" --argjson e "$BASE" \
-    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},context_left:{remaining:{percent:7}}}}' \
+  jq -n --arg t "$T" --arg s "$SID" --argjson e "$BASE" --argjson p "$LOCKPID" \
+    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s},context_left:{remaining:{percent:7}}}}' \
     > "$H/state/heartbeat.json"
   FM_WD_TEST_COMPOSER=empty run_wd 0 once >/dev/null 2>&1
   assert_equals 1 "$(ledger_rows handoff-request nudge pending)" "a fresh percent for this session counts: $(ledger | cut -f5-8)"
@@ -2741,9 +4087,7 @@ test_orca_draft_probe_failure_holds_the_nudge() {
   make_home $'Captain session\n> '
   transcript 3000 "Working." "Testing." "Green."
   owe_input 3000
-  jq -n --arg s "$SID" --argjson e "$BASE" \
-    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"orca",target:"term-1",present:true},session:{trusted_id:$s}}}' \
-    > "$H/state/heartbeat.json"
+  owner_heartbeat orca term-1
   cat > "$FAKEBIN/orca" <<SH
 #!/usr/bin/env bash
 case "\$1 \$2" in
@@ -2772,9 +4116,7 @@ test_orca_draft_is_never_typed_onto() {
   make_home $'Captain session\n> '
   transcript 3000 "Working." "Testing." "Green."
   owe_input 3000
-  jq -n --arg s "$SID" --argjson e "$BASE" \
-    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"orca",target:"term-1",present:true},session:{trusted_id:$s}}}' \
-    > "$H/state/heartbeat.json"
+  owner_heartbeat orca term-1
   cat > "$FAKEBIN/orca" <<SH
 #!/usr/bin/env bash
 case "\$1 \$2" in
@@ -2823,6 +4165,8 @@ test_second_mate_restart_ends_the_pass() {
   make_home $'Mate session\n> '
   mate=$H
   transcript 3000 "Working." "Testing." "Green."
+  # The mate's session took its lock before it wrote that transcript.
+  fm_touch_epoch "$((BASE - 5000))" "$mate/state/.lock" "$mate/state/.lock-session"
   : > "$mate/state/.watchdog-restart-request"
   fm_touch_epoch "$((BASE - 10))" "$mate/state/.watchdog-restart-request"
   printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
@@ -2834,6 +4178,169 @@ test_second_mate_restart_ends_the_pass() {
   assert_equals 1 "$(ledger_rows restart-requested restart pending)" "the second mate relaunch ran: $(ledger | cut -f5-8)"
   assert_equals 0 "$(ledger_rows decisions nudge pending)" "the same pass types nothing more: $(ledger | cut -f5-8)"
   pass "second mate: a relaunch ends the pass for its old endpoint"
+}
+
+# mate_code_root: a copy of bin/ whose fm-control.sh logs its argv and exits 0
+# without starting anything, the zero exit a second mate relaunch can give
+# while its session never takes over. Sets MATE_WD.
+MATE_WD=''
+mate_code_root() {
+  [ -z "$MATE_WD" ] || return 0
+  mkdir -p "$TMP_ROOT/code"
+  cp -R "$ROOT/bin" "$TMP_ROOT/code/bin"
+  cat > "$TMP_ROOT/code/bin/fm-control.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TMP_ROOT/code/control.log"
+exit 0
+SH
+  chmod +x "$TMP_ROOT/code/bin/fm-control.sh"
+  MATE_WD=$TMP_ROOT/code/bin/fm-watchdog.sh
+}
+
+# mate_restarted: a parent home whose second mate asked for a restart, run
+# until that relaunch exits 0. Sets H (parent), MATE, and MATE_OLD (the old lock pid).
+mate_restarted() {  # [extra-config]
+  local parent extra=${1:-}
+  mate_code_root
+  : > "$TMP_ROOT/code/control.log"
+  make_home $'Captain session\n> '
+  parent=$H
+  make_home $'Mate session\n> '
+  MATE=$H
+  MATE_OLD=$LOCKPID
+  transcript 3000 "Working." "Testing." "Green."
+  printf '%s\n' "$MATE_OLD" > "$MATE/state/.session-start-complete"
+  fm_touch_epoch "$((BASE - 5000))" "$MATE/state/.lock" "$MATE/state/.lock-session" "$MATE/state/.session-start-complete"
+  : > "$MATE/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$MATE/state/.watchdog-restart-request"
+  printf -- '- ghost-mate - test mate (home: %s)\n' "$MATE" > "$parent/data/secondmates.md"
+  printf 'mode=act\nclaude-config-dirs=%s\nkey-settle-secs=1\nmodels=\nrestart=on\npickup-secs=600\nrelaunch-timeout-secs=20\n%s\n' "$MATE/claude" "$extra" > "$parent/config/watchdog"
+  H=$parent
+  WD=$MATE_WD run_wd 0 once >/dev/null 2>&1
+  WD=$MATE_WD run_wd 10 once >/dev/null 2>&1
+  assert_grep "ghost-mate relaunch --note-file" "$TMP_ROOT/code/control.log" "the relaunch went through the parent"
+  assert_equals 1 "$(ledger_rows restart-requested restart pending)" "the relaunch is pending: $(ledger | cut -f5-8)"
+}
+
+# mate_lock <pid>: the second mate's lock names <pid>, taken at offset 20.
+mate_lock() {
+  printf '%s\n' "$1" > "$MATE/state/.lock"
+  fm_touch_epoch "$((BASE + 20))" "$MATE/state/.lock"
+}
+
+# mate_started <pid> <offset>: session start completed under <pid> at <offset>.
+mate_started() {
+  printf '%s\n' "$1" > "$MATE/state/.session-start-complete"
+  fm_touch_epoch "$((BASE + $2))" "$MATE/state/.session-start-complete"
+}
+
+live_pid() { ( sleep "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$TMP_ROOT/live.pid" ); cat "$TMP_ROOT/live.pid"; }
+
+test_restart_scope_second_mates_never_restarts_a_primary() {
+  make_home $'Captain session\n> ' "restart=on
+restart-scope=second-mates
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart refused)" "a dead primary is refused: $(ledger | cut -f5-8)"
+  assert_equals 0 "$(ledger_rows agent-gone restart pending)" "a dead primary starts nothing"
+  assert_absent "$H/pickup.out" "no new captain session was launched"
+  assert_grep "mode act, restart on (second mates only)" "$H/data/watchdog/status.md" "the status header names the scope"
+
+  make_home $'Captain session\n> \n  7% until auto-compact' "restart=on
+restart-scope=second-mates
+restart-command=/bin/true"
+  transcript 3000 "Working." "Testing." "Green."
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 == "handoff-request"' | wc -l | tr -d ' ')" "a low-context primary is asked for no handoff: $(ledger | cut -f5-8)"
+  assert_grep "restart-scope is second-mates; no handoff is asked for" "$H/data/watchdog/status.md" "the held restart is a gap"
+
+  mate_restarted 'restart-scope=second-mates'
+  pass "restart scope: second-mates restarts a second mate and never a primary"
+}
+
+test_restart_scope_typo_refuses_instead_of_failing_open() {
+  make_home $'Captain session\n> ' "restart=on
+restart-scope=second-mate
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart refused)" "a dead primary is refused under an unrecognized scope: $(ledger | cut -f5-8)"
+  assert_equals 0 "$(ledger_rows agent-gone restart pending)" "an unrecognized scope starts nothing"
+  assert_absent "$H/pickup.out" "no new captain session was launched"
+  assert_grep "unrecognized restart-scope" "$H/data/watchdog/status.md" "the status header names the unrecognized scope"
+  run_wd 120 once >/dev/null 2>&1
+  run_wd 240 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart refused)" "the refusal is rate limited, not re-recorded every pass: $(ledger | cut -f5-8)"
+  pass "restart scope: an unrecognized value refuses restarts instead of failing open"
+}
+
+test_second_mate_zero_exit_relaunch_is_not_done() {
+  local dead new
+  mate_restarted
+  WD=$MATE_WD run_wd 20 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart "done")" "a zero exit with the old lock is not done: $(ledger | cut -f5-8)"
+  assert_grep "RESTART-AWAITING-PICKUP" "$H/data/watchdog/status.md" "the second mate waits for its pickup"
+  # The old session runs session start again under its own lock.
+  mate_started "$MATE_OLD" 30
+  WD=$MATE_WD run_wd 40 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart "done")" "the old pid is no pickup: $(ledger | cut -f5-8)"
+  ( sleep 0 & printf '%s\n' "$!" > "$TMP_ROOT/dead.pid" )
+  dead=$(cat "$TMP_ROOT/dead.pid")
+  while kill -0 "$dead" 2>/dev/null; do sleep 0.1; done
+  mate_lock "$dead"
+  mate_started "$dead" 50
+  WD=$MATE_WD run_wd 60 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart "done")" "a dead new lock holder is no pickup: $(ledger | cut -f5-8)"
+  new=$(live_pid)
+  LOCK_PIDS="$LOCK_PIDS $new"
+  mate_lock "$new"
+  mate_started "$MATE_OLD" 30
+  WD=$MATE_WD run_wd 70 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart "done")" "a new lock before session start completes is no pickup: $(ledger | cut -f5-8)"
+  mate_started "$new" -100
+  WD=$MATE_WD run_wd 80 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart "done")" "a session start from before the restart is no pickup: $(ledger | cut -f5-8)"
+  mate_started "$MATE_OLD" 30
+  WD=$MATE_WD run_wd 610 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows restart-requested restart failed)" "no proof within pickup-secs fails the restart: $(ledger | cut -f5-8)"
+  assert_equals 0 "$(ledger_rows restart-requested restart "done")" "the failed restart is never done: $(ledger | cut -f5-8)"
+  assert_grep "self-heal issue not filed for watchdog-restart-requested" "$H/data/watchdog/status.md" "the unproven pickup reaches self-heal"
+  WD=$MATE_WD run_wd 700 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows restart-requested restart pending)" "restart-secs still holds the next relaunch: $(ledger | cut -f5-8)"
+  assert_equals 1 "$(grep -c relaunch "$TMP_ROOT/code/control.log")" "one relaunch inside the restart interval"
+  pass "second mate: a zero-exit relaunch is done only after a verified pickup, and caps hold"
+}
+
+test_second_mate_restart_done_after_session_start_under_new_lock() {
+  local new
+  mate_restarted
+  new=$(live_pid)
+  LOCK_PIDS="$LOCK_PIDS $new"
+  mate_lock "$new"
+  mate_started "$new" 30
+  WD=$MATE_WD run_wd 40 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows restart-requested restart "done")" "a new live lock with its session start is done: $(ledger | cut -f5-8)"
+  assert_contains "$(ledger | awk -F'\t' '$6 == "restart" && $7 == "done"' | cut -f8)" "session start verified; new lock pid $new" "the done row names the new lock pid"
+  pass "second mate: a relaunch is done once its session start runs under a new live lock"
+}
+
+test_second_mate_session_start_after_the_window_is_not_done() {
+  local new
+  mate_restarted
+  new=$(live_pid)
+  LOCK_PIDS="$LOCK_PIDS $new"
+  mate_lock "$new"
+  # The restart began at offset 10, so pickup-secs=600 closes its window at 610.
+  mate_started "$new" 611
+  WD=$MATE_WD run_wd 620 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart "done")" "a session start after the window is no pickup: $(ledger | cut -f5-8)"
+  assert_equals 1 "$(ledger_rows restart-requested restart failed)" "the late pickup fails the restart: $(ledger | cut -f5-8)"
+  pass "second mate: a session start after pickup-secs is not a pickup"
 }
 
 test_dialog_reserved_check_reads_only_dialog_rows() {
@@ -2866,15 +4373,15 @@ test_dialog_reserved_check_reads_only_dialog_rows() {
 test_dialog_kind_ignores_conversation_rows() {
   local q=$'\n\nWhich task first?\n ❯ 1. Task A\n   2. Task B\n\nEnter to select · Esc to cancel'
   assert_equals question "$(lib fm_wd_pane_dialog "I told the worker to switch to sonnet.$q")" "a model name in conversation is no model switch"
-  assert_equals permission "$(lib fm_wd_pane_dialog "It asked: do you want to proceed?$q")" "a permission phrase with no proven boundary holds"
+  assert_equals question "$(lib fm_wd_pane_dialog "It asked: do you want to proceed?$q")" "a permission phrase in an earlier paragraph does not label the current picker"
   assert_equals question "$(lib fm_wd_pane_dialog $'It asked: do you want to proceed?\n──────────'"$q")" "a rule proves a permission phrase is conversation"
-  assert_equals permission "$(lib fm_wd_pane_dialog $'Do you trust the files in this folder?\n\n/some/path\n\nClaude Code may read files here.\n ❯ 1. Yes, proceed\n   2. No, exit\n\nEnter to confirm · Esc to cancel')" "a trust phrase above a detail paragraph is permission"
+  assert_equals question "$(lib fm_wd_pane_dialog $'Do you trust the files in this folder?\n\n/some/path\n\nClaude Code may read files here.\n ❯ 1. Yes, proceed\n   2. No, exit\n\nEnter to confirm · Esc to cancel')" "a trust phrase outside the current picker paragraph does not label it"
 
   make_home $'Do you want to proceed?\n\ndetail row\n ❯ 1. Yes\n   2. No\n\nEnter to confirm · Esc to cancel'
   transcript 100 "Working."
   run_wd 0 once >/dev/null 2>&1
   assert_equals 0 "$(ledger | awk -F'\t' '$6 == "key"' | wc -l | tr -d ' ')" "an unproven dialog gets no Escape: $(ledger | cut -f5-8)"
-  assert_grep "permission dialog waiting" "$H/data/watchdog/status.md" "the dialog left alone is reported"
+  assert_grep "question dialog waiting" "$H/data/watchdog/status.md" "the dialog left alone is reported"
 
   make_home "I told the worker to switch to sonnet.$q" 'models=claude:haiku'
   fake_models "$H" ok:"OPTION 1" absent
@@ -2901,7 +4408,7 @@ test_dialog_kind_ignores_conversation_rows() {
   transcript 100 "Working."
   run_wd 0 once >/dev/null 2>&1
   assert_equals 0 "$(ledger | awk -F'\t' '$6 == "key"' | wc -l | tr -d ' ')" "a trust dialog gets no key: $(ledger | cut -f5-8)"
-  assert_grep "permission dialog waiting" "$H/data/watchdog/status.md" "the trust dialog is reported"
+  assert_grep "question dialog waiting" "$H/data/watchdog/status.md" "the picker whose trust heading is outside its paragraph is still held and reported"
 
   local screen
   for screen in \
@@ -2971,9 +4478,7 @@ test_unknown_composer_guards_the_nudge() {
 
 test_orca_turn_probe_keeps_errors_unknown() {
   make_home $'Captain session\n> '
-  jq -n --arg s "$SID" --argjson e "$BASE" \
-    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"orca",target:"term-1",present:true},session:{trusted_id:$s}}}' \
-    > "$H/state/heartbeat.json"
+  owner_heartbeat orca term-1
   cat > "$FAKEBIN/orca" <<'SH'
 #!/usr/bin/env bash
 case "$1 $2" in
@@ -3005,6 +4510,107 @@ test_no_activity_source_is_not_reported_ok() {
   run_wd 10 once >/dev/null 2>&1
   assert_grep ": ok" "$H/data/watchdog/status.md" "a subject with a transcript reads ok"
   pass "a subject with no activity source reads as a gap, not ok"
+}
+
+# act_rows <owner-home>: the supervisor-activity record.
+act_rows() { cat "$1/state/night-score/supervisor-activity.tsv" 2>/dev/null; }
+
+test_second_mate_activity_sources() {
+  local parent mate m tag out led
+  make_home $'Captain session\n> '
+  parent=$H
+  transcript 100 "Working."
+  make_home $'Mate session\n> '
+  mate=$H
+  MATE_LOCKPID=$LOCKPID MATE_SID=$SID
+  m=$(canon "$mate")
+  tag=$(basename "$m")
+  printf -- '- act-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  printf 'harness=codex\n' > "$parent/state/act-mate.meta"
+  rm -f "$mate/state/.lock" "$mate/state/.lock-session"
+  H=$parent
+  out=$(run_wd 0 scan --home "$m" 2>&1)
+  assert_contains "$out" 'activity_age=unknowns' "a mate with no record has no activity source: $out"
+  run_wd 0 once >/dev/null 2>&1
+  assert_grep "$tag: no activity source" "$parent/data/watchdog/status.md" "the sourceless mate is reported"
+  assert_equals "$BASE"$'\t'"$m"$'\tnone\t-' "$(act_rows "$parent" | awk -F'\t' -v h="$m" '$2 == h')" "the record names a mate with no source"
+
+  # A mate whose session took its lock and has not acknowledged a wake yet: the
+  # lock is the source, so a harness with no other record is still measured.
+  printf '%s\n' "$MATE_LOCKPID" > "$mate/state/.lock"
+  printf '%s\n' "$MATE_SID" > "$mate/state/.lock-session"
+  fm_touch_epoch "$((BASE - 900))" "$mate/state/.lock" "$mate/state/.lock-session"
+  out=$(run_wd 0 scan --home "$m" 2>&1)
+  assert_contains "$out" 'activity_age=900s (session-lock)' "a freshly started mate reads its session lock: $out"
+
+  # A Codex mate: its own drain acknowledgement is the source. Other removal
+  # rows, a malformed stamp, and a stamp later than the clock do not count.
+  led=$mate/state/wake-ledger.tsv
+  {
+    printf '%s\tack\tg1\t4\t4\t["a"]\n' "$((BASE - 400))"
+    printf '%s\tack\tg1\t5\t5\t["b"]\n' "$((BASE - 120))"
+    printf '%s\tconsumed\tg1\t5\t5\t["b"]\n' "$((BASE - 10))"
+    printf '%s\tretired\t-\t-\t6\t["c"]\n' "$((BASE - 5))"
+    printf '0%s\tack\tg1\t7\t7\t["d"]\n' "$((BASE - 2))"
+    printf '%s\tack\tg1\t8\t8\t["e"]\n' "$((BASE + 500))"
+  } > "$led"
+  assert_equals "$((BASE - 120))" "$(lib fm_wd_last_wake_ack "$led" "$BASE")" "the newest ack row not later than the clock"
+  lib fm_wd_last_wake_ack "$mate/state/absent.tsv" "$BASE" >/dev/null && fail "an absent ledger has no ack"
+  out=$(run_wd 0 scan --home "$m" 2>&1)
+  assert_contains "$out" 'activity_age=120s (wake-ack)' "a Codex mate reads its last acknowledgement: $out"
+  # An acknowledgement the away daemon made is not the session's own activity.
+  printf 'g1\t5\n' > "$mate/state/.supervise-daemon.acks"
+  assert_equals "$((BASE - 400))" "$(lib fm_wd_last_wake_ack "$led" "$BASE" "$mate/state/.supervise-daemon.acks")" "the daemon's ack row is skipped"
+  out=$(run_wd 0 scan --home "$m" 2>&1)
+  assert_contains "$out" 'activity_age=400s (wake-ack)' "the daemon's acknowledgement does not count for the mate: $out"
+  rm -f "$mate/state/.supervise-daemon.acks"
+
+  # A Claude mate: its parent-side busy record, only from a trusted source of
+  # the current incarnation.
+  printf 'harness=claude\n' > "$parent/state/act-mate.meta"
+  printf 'g7\n' > "$parent/state/act-mate.busy-gen"
+  printf 'v1 gen=g7 seq=3 state=idle source=claude-hook event=stop ts=%s\n' "$((BASE - 60))" > "$parent/state/act-mate.busy-state"
+  out=$(run_wd 0 scan --home "$m" 2>&1)
+  assert_contains "$out" 'activity_age=60s (busy-state)' "a Claude mate reads its busy record: $out"
+  printf 'v1 gen=g7 seq=4 state=idle source=pi-ext event=stop ts=%s\n' "$((BASE - 30))" > "$parent/state/act-mate.busy-state"
+  out=$(run_wd 0 scan --home "$m" 2>&1)
+  assert_contains "$out" 'activity_age=120s (wake-ack)' "a source the harness does not trust is no activity: $out"
+  printf 'v1 gen=g6 seq=5 state=idle source=claude-hook event=stop ts=%s\n' "$((BASE - 30))" > "$parent/state/act-mate.busy-state"
+  out=$(run_wd 0 scan --home "$m" 2>&1)
+  assert_contains "$out" 'activity_age=120s (wake-ack)' "a stale incarnation is no activity: $out"
+
+  : > "$parent/state/act-mate.turn-ended"
+  fm_touch_epoch "$((BASE - 20))" "$parent/state/act-mate.turn-ended"
+  out=$(run_wd 0 scan --home "$m" 2>&1)
+  assert_contains "$out" 'activity_age=20s (turn-ended)' "the newest source wins: $out"
+  run_wd 10 once >/dev/null 2>&1
+  assert_grep "$tag: ok, last turn 0m ago via turn-ended" "$parent/data/watchdog/status.md" "a mate with a source reads ok"
+  assert_no_grep "$tag: NO-ACTIVITY-SOURCE" "$parent/data/watchdog/status.md" "the mate is no longer sourceless"
+  assert_equals "$((BASE + 10))"$'\t'"$m"$'\tturn-ended\t30' "$(act_rows "$parent" | awk -F'\t' -v h="$m" '$2 == h' | tail -n 1)" "the record names the source and its age"
+  assert_equals "$((BASE + 10))"$'\t'"$(canon "$parent")"$'\ttranscript\t110' "$(act_rows "$parent" | awk -F'\t' -v h="$(canon "$parent")" '$2 == h' | tail -n 1)" "the owner home has its own row"
+  assert_absent "$mate/state/night-score/supervisor-activity.tsv" "the second mate's own home holds no record"
+  out=$(run_wd 20 scan >/dev/null 2>&1; act_rows "$parent" | wc -l | tr -d ' ')
+  assert_equals 4 "$out" "scan appends nothing"
+  pass "second mate: its session lock, a drain acknowledgement, a trusted busy record, or a turn-ended marker is an activity source"
+}
+
+test_second_mate_freeze_is_seen_without_a_transcript() {
+  local parent mate
+  make_home $'Captain session\n> '
+  parent=$H
+  transcript 100 "Working."
+  make_home $'Mate session\n> '
+  mate=$H
+  printf -- '- frozen-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  printf 'harness=codex\n' > "$parent/state/frozen-mate.meta"
+  printf '%s\tack\tg1\t4\t4\t["a"]\n' "$((BASE - 3000))" > "$mate/state/wake-ledger.tsv"
+  owe_input 3000
+  H=$parent
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows frozen nudge pending)" "a first sight is no stall"
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows frozen nudge pending)" "a frozen Codex mate with owed input gets one nudge: $(ledger | cut -f5-8)"
+  pass "second mate: a mate with no transcript is seen to freeze through its activity source"
 }
 
 test_claude_judge_keeps_the_default_login() {
@@ -3072,6 +4678,10 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   write_fake_captain
   local sess="wd$CASE_N"
   "$REAL_TMUX" -f /dev/null -L "$SOCKET" list-panes -t "=$sess" -F '#{pane_pid}' | head -n 1 > "$H/state/.lock"
+  LOCKPID=$(cat "$H/state/.lock")
+  anchor_lock
+  owner_heartbeat
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock" "$H/state/.lock-session"
   transcript 3000 "Working." "Testing." "Green."
   owe_input 3000
   run_wd 0 once >/dev/null 2>&1
@@ -3103,7 +4713,7 @@ printf 'work output\n● How is Claude doing this session? (optional)\n  1: Bad 
 sleep 0.3
 printf '\n%.0s' {1..45}
 printf 'work output\n> \n'
-exec sleep 100000
+exec sleep $WD_FIXTURE_SLEEP
 SH
   "$REAL_TMUX" -f /dev/null -L "$SOCKET" respawn-pane -k -t "$T" "$H/agent.sh"
   sleep 1
@@ -3132,6 +4742,208 @@ test_dialog_keys_stop_after_two_failures() {
   assert_equals 2 "$(ledger_rows dialog key pending)" "no third key is pressed within the hour"
   assert_grep "no more keys pressed" "$H/data/watchdog/status.md" "the stuck dialog is reported"
   pass "dialog keys stop after two failures in an hour, so a misread screen is never typed into repeatedly"
+}
+
+test_feedback_escape_honors_backend_key_gate() {
+  local claude_modal claude_survey codex_feedback dir state log out
+  claude_modal=$'Submit feedback / bug report\nDescribe the issue below:\n\nPress Enter to continue · Esc to cancel'
+  claude_survey=$'some work\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss'
+  codex_feedback=$'How was this?\n\n ❯ 1. bug         Crash, error message, hang, or broken UI/behavior\n   2. bad_result  Output was off-target, incorrect, incomplete, or unhelpful\n   3. other       Slowness, feature suggestion, UX feedback, or anything else\n\nPress enter to confirm or esc to go back'
+  dir="$TMP_ROOT/escape-gate-$CASE_N"
+  log="$dir/sent.log"
+  gate_run() {
+    bash -c '
+      . "$1/bin/fm-control-lib.sh"
+      shift
+      fm_backend_source() { return 0; }
+      fm_backend_send_key() { printf "KEY:%s:%s\n" "$1" "$3" >> "$GATE_LOG"; }
+      fm_backend_orca_send_literal() { printf "LITERAL:orca:%s\n" "$(printf "%s" "$2" | od -An -c | tr -d " ")" >> "$GATE_LOG"; }
+      fm_backend_tmux_send_literal() { printf "LITERAL:tmux:%s\n" "$2" >> "$GATE_LOG"; }
+      fm_control_capture_feedback_pane() { printf "%s\n" "$SCREEN"; }
+      rc=0; "$@" || rc=$?
+      printf "%s\n" "$rc"
+    ' _ "$ROOT" "$@"
+  }
+  check() {  # <label> <backend> <harness> <screen> <expected-rc> <expected-log>
+    rm -rf "$dir"; mkdir -p "$dir/state"; : > "$log"
+    out=$(GATE_LOG="$log" SCREEN="$4" gate_run fm_control_dismiss_feedback_dialog "$dir/state" "$2" term-1 "$3" "$4" "" 0 5)
+    assert_equals "$5" "$out" "$1: helper return code"
+    assert_equals "$6" "$(cat "$log")" "$1: keys sent"
+    if [ "$5" = 5 ]; then
+      assert_equals "" "$(find "$dir/state" -name '.feedback-*' 2>/dev/null)" "$1: no marker or claim left behind"
+    fi
+  }
+  check "Claude bug report on Orca" orca claude "$claude_modal" 5 ""
+  check "Codex feedback on Orca" orca codex "$codex_feedback" 5 ""
+  check "Claude survey on Orca" orca claude "$claude_survey" 4 "LITERAL:orca:0"
+  check "Claude bug report on tmux" tmux claude "$claude_modal" 4 "KEY:tmux:Escape"
+  rm -rf "$dir"; mkdir -p "$dir"; : > "$log"
+  out=$(GATE_LOG="$log" SCREEN='' gate_run fm_control_send_feedback_dismiss orca term-1 Escape "" claude)
+  assert_equals 5 "$out" "the sender refuses Escape for Claude on Orca"
+  assert_equals "" "$(cat "$log")" "the sender sends no byte for Claude on Orca"
+  rm -rf "$dir"; mkdir -p "$dir"; : > "$log"
+  out=$(GATE_LOG="$log" SCREEN='' gate_run fm_control_send_feedback_dismiss orca term-1 Escape "" droid)
+  assert_equals 5 "$out" "the sender refuses Escape for Droid on Orca without a recorded task label"
+  assert_equals "" "$(cat "$log")" "the sender sends no byte for unlabeled Droid on Orca"
+  pass "feedback dismiss: Escape honors the backend key gate, so no Escape reaches a non-Droid Orca terminal"
+}
+
+test_feedback_escape_recorded_droid_identity() {
+  local dir state log out modal gaps mode
+  dir="$TMP_ROOT/escape-recorded-$CASE_N"
+  state="$dir/state"
+  log="$dir/sent.log"
+  recorded_run() {
+    bash -c '
+      . "$1/bin/fm-backend.sh"
+      . "$1/bin/fm-control-lib.sh"
+      shift
+      fm_backend_send_key() { printf "KEY:%s:%s\n" "$1" "$3" >> "$GATE_LOG"; }
+      rc=0; "$@" || rc=$?
+      printf "%s\n" "$rc"
+    ' _ "$ROOT" "$@"
+  }
+  rm -rf "$dir"; mkdir -p "$state"; : > "$log"
+  fm_write_meta "$state/x.meta" 'harness=droid' 'terminal=other-term'
+  out=$(GATE_LOG="$log" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" recorded_run \
+    fm_control_send_feedback_dismiss orca term-1 Escape fm-x droid)
+  assert_equals 5 "$out" "wrong terminal: helper return code"
+  assert_equals "" "$(cat "$log")" "wrong terminal: no key sent"
+  : > "$log"
+  fm_write_meta "$state/x.meta" 'harness=claude' 'terminal=term-1'
+  out=$(GATE_LOG="$log" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" recorded_run \
+    fm_control_send_feedback_dismiss orca term-1 Escape fm-x droid)
+  assert_equals 5 "$out" "wrong harness: helper return code"
+  assert_equals "" "$(cat "$log")" "wrong harness: no key sent"
+  : > "$log"
+  fm_write_meta "$state/x.meta" 'harness=droid' 'terminal=term-1'
+  out=$(GATE_LOG="$log" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" recorded_run \
+    fm_control_send_feedback_dismiss orca term-1 Escape fm-x droid)
+  assert_equals 0 "$out" "matching meta: helper return code"
+  assert_equals "KEY:orca:Escape" "$(cat "$log")" "matching meta: Escape is delivered"
+  modal=$'Submit feedback / bug report\nDescribe the issue below:\n\nPress Enter to continue · Esc to cancel'
+  for mode in act dry-run; do
+    make_home $'Captain session\n> ' "mode=$mode"
+    fm_write_meta "$H/state/t1.meta" 'harness=droid' 'terminal=other-term'
+    log="$H/orca-sent.log"
+    : > "$log"
+    gaps=$(FM_TEST_SEAM=1 FM_WD_NOW=$BASE FM_HOME="$H" bash -c '
+      . "$1" || exit 9
+      O_HOME=$FM_HOME O_TAG=$(wd_tag "$FM_HOME") O_KEY=$(wd_state_key "$FM_HOME")
+      O_BACKEND=orca O_TARGET=term-1 O_HARNESS=droid O_ID=t1 O_DIALOG=feedback
+      O_DIALOG_PANE=$2 O_PANE=$2 O_REC_SUBJECT=worker:oe
+      sent=$3
+      mkdir -p "$WD" "$OUT"
+      WD_GAPS=$(mktemp "$WD/.gaps.XXXXXX")
+      fm_wd_feedback_dialog_key() { printf "Escape\n"; }
+      fm_backend_send_key() { printf "KEY:%s\n" "$3" >> "$sent"; }
+      fm_backend_orca_send_literal() { printf "LITERAL\n" >> "$sent"; }
+      wd_handle_dialog >/dev/null
+      cat "$WD_GAPS"
+      rm -f "$WD_GAPS"
+    ' _ "$WD" "$modal" "$log") || fail "$mode recorded-identity Orca Droid Escape hold failed"
+    assert_equals "" "$(cat "$log")" "$mode wrong meta sent no key"
+    assert_equals 0 "$(ledger_rows dialog key dry-run)" "$mode wrong meta records no would-press Escape row: $(ledger | cut -f5-8)"
+    assert_contains "$gaps" "cannot deliver" "$mode wrong meta names the cannot-deliver hold: $gaps"
+    assert_contains "$gaps" "no key pressed" "$mode wrong meta hold says no key was pressed: $gaps"
+  done
+  pass "feedback dismiss: Orca Droid Escape follows recorded terminal identity"
+}
+
+test_feedback_escape_dry_run_holds_when_backend_cannot_deliver() {
+  local modal log gaps mode
+  modal=$'Submit feedback / bug report\nDescribe the issue below:\n\nPress Enter to continue · Esc to cancel'
+  for mode in act dry-run; do
+    make_home $'Captain session\n> ' "mode=$mode"
+    log="$H/orca-sent.log"
+    : > "$log"
+    gaps=$(FM_TEST_SEAM=1 FM_WD_NOW=$BASE FM_HOME="$H" bash -c '
+      . "$1" || exit 9
+      O_HOME=$FM_HOME O_TAG=$(wd_tag "$FM_HOME") O_KEY=$(wd_state_key "$FM_HOME")
+      O_BACKEND=orca O_TARGET=term-1 O_HARNESS=claude O_ID= O_DIALOG=feedback
+      O_DIALOG_PANE=$2 O_PANE=$2 O_REC_SUBJECT=worker:oe
+      sent=$3
+      mkdir -p "$WD" "$OUT"
+      WD_GAPS=$(mktemp "$WD/.gaps.XXXXXX")
+      fm_backend_source() { return 0; }
+      fm_backend_send_key() { printf "KEY:%s\n" "$3" >> "$sent"; }
+      fm_backend_orca_send_literal() { printf "LITERAL\n" >> "$sent"; }
+      wd_handle_dialog >/dev/null
+      cat "$WD_GAPS"
+      rm -f "$WD_GAPS"
+    ' _ "$WD" "$modal" "$log") || fail "$mode Orca Escape hold failed"
+    assert_equals "" "$(cat "$log")" "$mode sent no key when Orca cannot deliver Escape"
+    assert_equals 0 "$(ledger_rows dialog key dry-run)" "$mode records no would-press Escape row: $(ledger | cut -f5-8)"
+    assert_contains "$gaps" "cannot deliver" "$mode names the cannot-deliver hold: $gaps"
+    assert_contains "$gaps" "no key pressed" "$mode hold says no key was pressed: $gaps"
+  done
+  for mode in act dry-run; do
+    make_home $'Captain session\n> ' "mode=$mode"
+    log="$H/orca-sent.log"
+    : > "$log"
+    gaps=$(FM_TEST_SEAM=1 FM_WD_NOW=$BASE FM_HOME="$H" bash -c '
+      . "$1" || exit 9
+      O_HOME=$FM_HOME O_TAG=$(wd_tag "$FM_HOME") O_KEY=$(wd_state_key "$FM_HOME")
+      O_BACKEND=orca O_TARGET=term-1 O_HARNESS=droid O_ID=t1 O_DIALOG=feedback
+      O_DIALOG_PANE=$2 O_PANE=$2 O_REC_SUBJECT=worker:oe
+      sent=$3
+      mkdir -p "$WD" "$OUT"
+      WD_GAPS=$(mktemp "$WD/.gaps.XXXXXX")
+      fm_backend_source() { return 0; }
+      fm_wd_feedback_dialog_key() { printf "Escape\n"; }
+      fm_backend_send_key() { printf "KEY:%s\n" "$3" >> "$sent"; }
+      fm_backend_orca_send_literal() { printf "LITERAL\n" >> "$sent"; }
+      wd_handle_dialog >/dev/null
+      cat "$WD_GAPS"
+      rm -f "$WD_GAPS"
+    ' _ "$WD" "$modal" "$log") || fail "$mode unsourced Orca Droid Escape hold failed"
+    assert_equals "" "$(cat "$log")" "$mode unsourced sent no key"
+    assert_equals 0 "$(ledger_rows dialog key dry-run)" "$mode unsourced records no would-press Escape row: $(ledger | cut -f5-8)"
+    assert_contains "$gaps" "cannot deliver" "$mode unsourced names the cannot-deliver hold: $gaps"
+    assert_contains "$gaps" "no key pressed" "$mode unsourced hold says no key was pressed: $gaps"
+  done
+  pass "feedback dismiss: a backend that cannot deliver Escape records the same gap in act and dry-run"
+}
+
+test_earlier_tests_sessions_are_released() {
+  local first_sess sessions
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" new-session -d -s "leftover-$CASE_N" -x 80 -y 24 "sleep 100000"
+  make_home $'idle\n❯ '
+  first_sess="wd$CASE_N"
+  sessions=$("$REAL_TMUX" -f /dev/null -L "$SOCKET" list-sessions -F '#{session_name}' 2>/dev/null)
+  assert_equals "$first_sess" "$sessions" "the first home of a test leaves only its own session"
+  make_home $'idle\n❯ '
+  sessions=$("$REAL_TMUX" -f /dev/null -L "$SOCKET" list-sessions -F '#{session_name}' 2>/dev/null | sort | tr '\n' ' ')
+  assert_equals "$(printf '%s\n' "$first_sess" "wd$CASE_N" | sort | tr '\n' ' ')" "$sessions" "a second home in the same test keeps the first home's session"
+  pass "harness: earlier tests' tmux sessions end at the next test's first home, so a full run does not exhaust the host's terminals"
+}
+
+test_feedback_dialog_detection_without_a_locale() {
+  local survey_rule survey_box boxed_stale near screen
+  nolocale_lib() {
+    # shellcheck disable=SC2016
+    env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE /bin/bash -c '. "$1/bin/fm-watchdog-lib.sh"; shift; "$@"' _ "$ROOT" "$@"
+  }
+  survey_rule=$'some work\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n────────────────────────────────────────\n❯\xc2\xa0\n────────────────────────────────────────\n  [opus-4.6] workspace/firstmate · main'
+  survey_box=$'some work\n● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n╭──────────────────────────────╮\n│ >                            │\n╰──────────────────────────────╯\n  ? for shortcuts'
+  boxed_stale=$'● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good   0: Dismiss\n╭──────────────────────────────╮\n│ >                            │\n╰──────────────────────────────╯\n● Done.\n╭──────────────────────────────╮\n│ >                            │\n╰──────────────────────────────╯'
+  near=$'● How is Claude doing this session? (optional)\n  1: Bad    2: Fine   3: Good'
+  assert_equals "" "$(nolocale_lib printenv LANG LC_ALL LC_CTYPE)" "the no-locale environment carries no locale variable"
+  for screen in "$survey_rule" "$survey_box"; do
+    assert_equals $'claude-session-feedback\t0' "$(nolocale_lib fm_control_feedback_dialog_dismiss claude "$screen")" "no locale: the Claude session survey chooses 0/Dismiss: $screen"
+    assert_equals $'claude-session-feedback\t0' "$(lib fm_control_feedback_dialog_dismiss claude "$screen")" "UTF-8: the Claude session survey chooses 0/Dismiss: $screen"
+    assert_equals feedback "$(nolocale_lib fm_wd_pane_dialog "$screen")" "no locale: the watchdog classifies the survey as feedback: $screen"
+  done
+  ! nolocale_lib fm_control_feedback_dialog_dismiss claude "$boxed_stale" || fail "no locale: a survey above a newer input box matched"
+  ! nolocale_lib fm_control_feedback_dialog_dismiss claude "$near" || fail "no locale: a survey with no 0: Dismiss choice matched"
+
+  make_home "$survey_rule"
+  env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE \
+    FM_TEST_SEAM=1 FM_WD_TEST_COMPOSER=empty FM_WD_NOW="$BASE" FM_HOME="$H" /bin/bash "$WD" once >/dev/null 2>&1 \
+    || fail "no locale: watchdog pass failed"
+  assert_equals 1 "$(ledger | awk -F'\t' '$5 == "dialog" && $6 == "key" && $7 == "pending" && $8 ~ /^press 0: dismiss the feedback survey/' | wc -l | tr -d ' ')" \
+    "no locale: the watchdog pressed 0 on the survey once: $(ledger)"
+  pass "feedback dialogs: detection and the watchdog's dismissal hold with no locale set"
 }
 
 # A ticking status percentage under the dialog's input box is not part of the
@@ -3609,6 +5421,47 @@ test_status_file_short_and_staleness_visible() {
   pass "status file stays under 40 lines with timestamp, health, actions since last read, gaps, and a staleness line"
 }
 
+# fake_memory_tools <swap-used>|fail: a sysctl fake for the memory guard's
+# macOS reader; fail exits 1. The guard reads the real process table.
+fake_memory_tools() {
+  if [ "$1" = fail ]; then
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$FAKEBIN/sysctl"
+  else
+    printf '#!/usr/bin/env bash\nprintf "total = 9.00M  used = %s  free = 1.00M  (encrypted)\\n"\n' "$1" > "$FAKEBIN/sysctl"
+  fi
+  chmod +x "$FAKEBIN/sysctl"
+}
+
+test_memory_guard_samples_once_per_pass() {
+  make_home $'Captain session\n> ' 'memory-guard=on'
+  printf 'swap_warn_mb=5\nproc_rss_mb=999999999\nmode=reap-scratch\n' > "$H/config/memory-guard"
+  fake_memory_tools 7.00M
+  FM_MEMORY_GUARD_OS=Darwin run_wd 0 once >/dev/null 2>&1 || fail "a pass with a memory alarm failed"
+  assert_equals 1 "$(wc -l < "$H/state/memory-guard.tsv" | tr -d ' ')" "one memory sample per pass"
+  assert_equals "$BASE	7" "$(cut -f 1-2 "$H/state/memory-guard.tsv")" "the sample uses the watchdog clock"
+  assert_grep "- host: memory alarm swap_used_mb=7 " "$H/data/watchdog/status.md" "an alarm in force is an open gap"
+  assert_grep "- host: swap used 7 MB is at or over 5 MB" "$H/data/watchdog/status.md" "the new alarm line is an open gap"
+  assert_grep "mode=reap-scratch" "$H/data/watchdog/status.md" "an acting watchdog keeps the configured reap-scratch mode"
+  FM_MEMORY_GUARD_OS=Darwin run_wd 120 once --dry-run >/dev/null 2>&1 || fail "a second pass failed"
+  assert_equals 2 "$(wc -l < "$H/state/memory-guard.tsv" | tr -d ' ')" "the next pass adds one more sample"
+  assert_grep "- host: memory alarm" "$H/data/watchdog/status.md" "a deduplicated alarm stays an open gap"
+  assert_no_grep "- host: swap used" "$H/data/watchdog/status.md" "a deduplicated alarm line is not repeated"
+  assert_grep "mode=observe" "$H/data/watchdog/status.md" "a dry-run watchdog forces observe mode"
+  rm -f "$H/state/memory-guard.tsv"
+  mkdir "$H/state/memory-guard.tsv"
+  # With no alarm in force, a sample that cannot be recorded is a failure.
+  printf 'swap_warn_mb=999999\nproc_rss_mb=999999999\n' > "$H/config/memory-guard"
+  FM_MEMORY_GUARD_OS=Darwin run_wd 240 once >/dev/null 2>&1 || fail "a failed memory sample stopped the pass"
+  assert_grep "- host: memory guard sample failed (exit 1)" "$H/data/watchdog/status.md" "a failed sample is a gap"
+  assert_grep "## Homes" "$H/data/watchdog/status.md" "the pass still writes the status file"
+  rmdir "$H/state/memory-guard.tsv"
+  printf 'memory-guard=off\n' >> "$H/config/watchdog"
+  FM_MEMORY_GUARD_OS=Darwin run_wd 360 once >/dev/null 2>&1
+  assert_absent "$H/state/memory-guard.tsv" "memory-guard=off takes no sample"
+  rm -f "$FAKEBIN/sysctl"
+  pass "the watchdog samples host memory once per pass and never stops on a failed sample"
+}
+
 test_away_permission_dialog_pages_the_owner() {
   local dialog=$'Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently\n\nEsc to cancel'
   local secret=$'Do you want to run curl -H "Authorization: Bearer abc123def456"?\n ❯ 1. Yes\n   2. No\n\nEsc to cancel'
@@ -3699,6 +5552,60 @@ page_subjects() {  # <phase>
   awk -F'\t' -v p="$1" '$5 == "dialog" && $6 == "page" && $7 == p { print $4 }' "$H/state/watchdog/actions.tsv" 2>/dev/null | sort
 }
 
+# A credential stop on an approval picker can show a value that the secret
+# detector does not recognize, so its away page records no pane text at all.
+test_worker_credential_page_withholds_typed_values() {
+  local cookie=$'Bash command\n\n  curl -H "Cookie: session=rvw7731cookie" https://api.example.com/me\n  Fetch the profile\n\nDo you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently\n\nEsc to cancel'
+  local mode key
+  for mode in act dry-run locked; do
+    if [ "$mode" = dry-run ]; then make_home $'Captain session\n> ' 'mode=dry-run'; else make_home $'Captain session\n> '; fi
+    transcript 100 "Working."
+    worker_pane cookie ship "$cookie"
+    if [ "$mode" = locked ]; then
+      # Another pass holds the worker's lock, so this pass writes no marker.
+      key="$(basename "$H")-$(printf '%s' "$H" | cksum | cut -d ' ' -f 1)"
+      mkdir -p "$H/state/watchdog/permission/$key-cookie.lock"
+      printf '%s\n' "$$" > "$H/state/watchdog/permission/$key-cookie.lock/pid"
+    fi
+    sleep 0.5
+    printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+    printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+    : > "$H/state/.afk"
+    run_wd 0 once >/dev/null 2>&1 || fail "the $mode away pass failed"
+    if [ "$mode" = locked ]; then
+      assert_equals 1 "$(grep -c 'another watchdog pass is acting on worker cookie' "$H/state/watchdog/actions.tsv")" "the busy lock is recorded: $(ledger | cut -f4-8)"
+    fi
+    if [ "$mode" != dry-run ]; then
+      assert_equals 1 "$(ledger_rows dialog page pending)" "the credential stop pages the owner: $(ledger | cut -f4-8)"
+    else
+      assert_equals 1 "$(ledger_rows dialog page dry-run)" "dry-run records the page it would send: $(ledger | cut -f4-8)"
+    fi
+    assert_no_grep "rvw7731cookie" "$H/state/watchdog/actions.tsv" "a session cookie in a credential picker stays out of the $mode ledger"
+    assert_equals 1 "$(grep -c 'withheld: a credential or sign-in prompt' "$H/state/watchdog/actions.tsv")" "the $mode ledger names the withheld prompt"
+    if [ -e "$H/paged.log" ]; then
+      assert_no_grep "rvw7731cookie" "$H/paged.log" "the page carries no session cookie"
+    fi
+  done
+  pass "a credential stop on an approval picker pages the owner without recording its pane text, even while another pass holds the worker lock"
+}
+
+test_away_bash_prompt_row_keeps_the_command() {
+  local out
+  make_home "$(cat "$ROOT/tests/fixtures/permission-prompt/claude-2.1.325-bash-prompt.txt")"
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  : > "$H/state/.afk"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows dialog page pending)" "the real Bash prompt pages the owner: $(ledger | cut -f5-8)"
+  out=$(FM_HOME="$H" FM_STATE_OVERRIDE="$H/state" FM_CONFIG_OVERRIDE="$H/config" "$ROOT/bin/fm-afk-preallow.sh" derive) \
+    || fail "derive on the recorded row failed: $out"
+  assert_contains "$out" "entries=1 excluded=0" "the recorded row of a real Bash prompt gives one entry: $out"
+  assert_equals "Bash(touch /tmp/probe/fm-perm-probe2.txt)" "$(cat "$H/state/afk-preallow/candidate.list")" \
+    "the entry is the exact command shown in the prompt"
+  pass "an away Bash prompt with a pane-wide rule records its whole command for the pre-allow list"
+}
+
 test_worker_permission_dialog_pages_the_owner() {
   local dialog=$'Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently\n\nEsc to cancel'
   local question=$'Which plan should I follow?\n ❯ 1. Plan A (Recommended)\n   2. Plan B\n\nEnter to select · ↑/↓ to navigate · Esc to cancel'
@@ -3751,6 +5658,405 @@ test_worker_permission_dialog_pages_the_owner() {
   run_wd 2000 once >/dev/null 2>&1
   assert_equals 4 "$(ledger_rows dialog page pending)" "quiet mode does not page a worker dialog: $(ledger | cut -f4-8)"
   pass "worker permission dialog: ship and scout panes page on their own windows, a plain pane and a question do not, and a gone endpoint is not read"
+}
+
+# stall_task <id> <yolo> <status-line> [terminal]: a recorded ship task with a
+# status file and no pane; the stall page reads its records only.
+stall_task() {
+  printf 'kind=ship\nbackend=tmux\nwindow=%%9%s\nterminal=%s\nyolo=%s\nendpoint_task_id=%s\n' \
+    "$CASE_N" "${4:-term_$1}" "$2" "$1" > "$H/state/$1.meta"
+  printf '%s\n' "$3" > "$H/state/$1.status"
+}
+
+stall_home() {  # [extra-config]
+  make_home $'Captain session\n> ' "${1:-}"
+  transcript 30 "Working."
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  cp "$H/state/.lock" "$H/lock.before"
+  cp "$H/state/.lock-session" "$H/lock-session.before"
+}
+
+assert_no_restart_or_lock_theft() {  # <label>
+  assert_equals 0 "$(ledger | awk -F'\t' '$6 == "restart"' | wc -l | tr -d ' ')" "$1: the stall page restarted something: $(ledger | cut -f5-8)"
+  cmp -s "$H/state/.lock" "$H/lock.before" || fail "$1: the session lock changed"
+  cmp -s "$H/state/.lock-session" "$H/lock-session.before" || fail "$1: the lock session record changed"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "$1: the live lock holder was stopped"
+}
+
+test_stall_page_unhandled_input_pages_once_per_window() {
+  stall_home
+  stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+  owe_input 1000
+  run_wd 0 once >/dev/null 2>&1 || fail "first pass failed"
+  assert_equals 1 "$(ledger_rows stall-input page pending)" "input unhandled for 15 minutes with work in flight pages: $(ledger | cut -f5-8)"
+  assert_equals 1 "$(ledger_rows stall-input page "done")" "the stall page was delivered: $(ledger | cut -f5-8)"
+  assert_grep "1 unhandled inputs, the oldest 16 minutes old, while 1 tasks are in flight" "$H/paged.log" "the page names the stalled input and the work in flight"
+  assert_grep "stalled: 1 inputs unhandled" "$H/data/watchdog/status.md" "the stall is a reported gap"
+  assert_no_grep "captain note waiting" "$H/paged.log" "the page carries no input text"
+  assert_no_restart_or_lock_theft "unhandled input"
+  run_wd 600 once >/dev/null 2>&1 || fail "second pass failed"
+  assert_equals 1 "$(ledger_rows stall-input page pending)" "a second page waits for stall-page-secs: $(ledger | cut -f5-8)"
+  assert_grep "stalled: 1 inputs unhandled" "$H/data/watchdog/status.md" "the stall stays a gap between pages"
+  run_wd 3700 once >/dev/null 2>&1 || fail "third pass failed"
+  assert_equals 2 "$(ledger_rows stall-input page pending)" "a stall still standing after stall-page-secs pages again: $(ledger | cut -f5-8)"
+  assert_equals 0 "$(ledger_rows stall-pr page pending)" "no ready PR, no PR page"
+  assert_no_restart_or_lock_theft "unhandled input, later passes"
+
+  stall_home
+  stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+  owe_input 600
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows stall-input page pending)" "input under stall-secs does not page: $(ledger | cut -f5-8)"
+
+  stall_home
+  owe_input 3000
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "input with no work in flight does not page: $(ledger | cut -f5-8)"
+  [ ! -e "$H/paged.log" ] || fail "an idle home was paged: $(cat "$H/paged.log")"
+
+  stall_home 'stall-secs=300'
+  stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+  owe_input 400
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows stall-input page "done")" "stall-secs sets the threshold: $(ledger | cut -f5-8)"
+  pass "stall page: input unhandled past stall-secs with work in flight pages the owner once per window and restarts nothing"
+}
+
+test_stall_page_runs_during_restart_and_pickup() {
+  local phase age url=https://github.com/acme/repo/pull/42
+  for phase in pickup start; do
+    stall_home 'restart=on
+pickup-secs=600
+restart-command=/bin/true'
+    transcript 3000 "Working." "Testing." "Green."
+    age=1000
+    [ "$phase" != pickup ] || age=800
+    stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+    stall_task fm-p on "done [at=$((BASE - age))]: PR $url checks green"
+    owe_input "$age"
+    kill_holder_with_anchor
+    cp "$H/state/.lock-session" "$H/lock-session.before"
+    run_wd 0 once >/dev/null 2>&1 || fail "$phase: restart pass failed"
+    assert_equals 1 "$(ledger_rows agent-gone restart pending)" "$phase: the dead holder starts one restart"
+    if [ "$phase" = pickup ]; then
+      assert_equals 0 "$(ledger_rows stall-input page pending)" "input below stall-secs does not page on restart"
+      assert_equals 0 "$(ledger_rows stall-pr page pending)" "a PR below stall-secs does not page on restart"
+      run_wd 120 once >/dev/null 2>&1 || fail "pickup pass failed"
+      assert_grep "RESTART-AWAITING-PICKUP" "$H/data/watchdog/status.md" "the restart still awaits pickup when both stalls cross the threshold"
+    fi
+    assert_equals 1 "$(ledger_rows stall-input page 'done')" "$phase: the input stall page is delivered"
+    assert_equals 1 "$(ledger_rows stall-pr page 'done')" "$phase: the PR stall page is delivered"
+    assert_grep "unhandled inputs" "$H/paged.log" "$phase: the alert channel receives the input page"
+    assert_grep "$url" "$H/paged.log" "$phase: the alert channel receives the ready PR page"
+    run_wd 180 once >/dev/null 2>&1 || fail "$phase: rate-limit pass failed"
+    assert_equals 1 "$(ledger_rows stall-input page pending)" "$phase: the input page is rate-limited during pickup"
+    assert_equals 1 "$(ledger_rows stall-pr page pending)" "$phase: the PR page is rate-limited during pickup"
+    assert_grep "stalled: 1 inputs unhandled" "$H/data/watchdog/status.md" "$phase: the input stall remains a gap between pages"
+    assert_grep "stalled: 1 ready PRs unlanded" "$H/data/watchdog/status.md" "$phase: the PR stall remains a gap between pages"
+    assert_equals 1 "$(ledger | awk -F'\t' '$6 == "restart"' | wc -l | tr -d ' ')" "$phase: stall paging adds no restart or restart outcome"
+    cmp -s "$H/state/.lock" "$H/lock.before" || fail "$phase: stall paging changed the lock"
+    cmp -s "$H/state/.lock-session" "$H/lock-session.before" || fail "$phase: stall paging changed the lock session"
+    [ ! -s "$H/typed.log" ] || fail "$phase: stall paging typed into the stopped endpoint"
+  done
+  pass "stall page: both triggers page during restart and pickup without changing restart, endpoint, or lock state"
+}
+
+test_stall_page_declared_waits_stay_quiet() {
+  stall_home
+  stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+  stall_task fm-w off "paused [at=$((BASE - 2000))]: waiting on the machine-wide test queue"
+  printf '%s\t1\tsignal\tfm-w.status\tsignal: %s\n' "$((BASE - 2000))" "$H/state/fm-w.status" > "$H/state/.wake-queue"
+  printf '%s\t2\tstale\tterm_fm-w\tstale: term_fm-w\n' "$((BASE - 1900))" >> "$H/state/.wake-queue"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "wake rows about a task in a declared wait stay quiet: $(ledger | cut -f5-8)"
+  [ ! -e "$H/paged.log" ] || fail "a declared wait paged the owner: $(cat "$H/paged.log")"
+
+  stall_home
+  stall_task fm-w off "paused [at=$((BASE - 2000))]: waiting on the machine-wide test queue"
+  owe_input 2000
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "a home whose only work is a declared wait has no work in flight: $(ledger | cut -f5-8)"
+
+  stall_home
+  stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+  stall_task fm-w off "paused [at=$((BASE - 2000))]: waiting on the machine-wide test queue"
+  printf '%s\t1\tsignal\tfm-w.status\tsignal\n' "$((BASE - 2000))" > "$H/state/.wake-queue"
+  printf '%s\t2\tsignal\tfm-a.status\tsignal\n' "$((BASE - 1000))" >> "$H/state/.wake-queue"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows stall-input page "done")" "a row about working-task input still pages beside a declared wait: $(ledger | cut -f5-8)"
+  assert_grep "1 unhandled inputs, the oldest 16 minutes old" "$H/paged.log" "only the undeclared row counts"
+
+  stall_home
+  stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+  stall_task fm-w off "paused [at=$((BASE - 3000))]: waiting on CI"
+  printf 'resolved [at=%s]: CI finished\n' "$((BASE - 2500))" >> "$H/state/fm-w.status"
+  printf '%s\t1\tsignal\tfm-w.status\tsignal\n' "$((BASE - 2000))" > "$H/state/.wake-queue"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows stall-input page "done")" "a resolved wait is no longer quiet: $(ledger | cut -f5-8)"
+
+  stall_home
+  stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+  printf 'kind=ship\nbackend=t3code\nt3_thread_id=thr-wait-1\nyolo=off\nendpoint_task_id=fm-t3\n' > "$H/state/fm-t3.meta"
+  printf 'paused [at=%s]: waiting on CI\n' "$((BASE - 2000))" > "$H/state/fm-t3.status"
+  printf '08\t1\tsignal\tbad-octal\tsignal\n' > "$H/state/.wake-queue"
+  printf '%s\t2\tstale\tthr-wait-1\tstale: thr-wait-1\n' "$((BASE - 1900))" >> "$H/state/.wake-queue"
+  run_wd 0 once >/dev/null 2>&1 || fail "t3code wait and leading-zero wake timestamp failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "a t3code declared wait stays quiet and leading-zero timestamps are skipped: $(ledger | cut -f5-8)"
+  pass "stall page: rows about declared waits and homes with only declared waits stay quiet"
+}
+
+test_stall_page_finished_tasks_are_not_in_flight() {
+  local url=https://github.com/o/r/pull/7
+  stall_home
+  stall_task fm-d off "done [at=$((BASE - 2000))]: PR $url checks green"
+  owe_input 1000
+  run_wd 0 once >/dev/null 2>&1 || fail "finished-only pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "a home whose only task is done has no work in flight: $(ledger | cut -f5-8)"
+  assert_no_grep "inputs unhandled" "$H/data/watchdog/status.md" "a finished task leaves no stall gap"
+  [ ! -e "$H/paged.log" ] || fail "a home with only finished work was paged: $(cat "$H/paged.log")"
+
+  stall_home
+  stall_task fm-d off "done [at=$((BASE - 2000))]: PR $url checks green"
+  stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+  owe_input 1000
+  run_wd 0 once >/dev/null 2>&1 || fail "mixed pass failed"
+  assert_equals 1 "$(ledger_rows stall-input page "done")" "a working task beside a finished one still pages once: $(ledger | cut -f5-8)"
+  assert_grep "while 1 tasks are in flight" "$H/paged.log" "only the working task counts as in flight"
+  assert_no_restart_or_lock_theft "finished tasks"
+  pass "stall page: a task whose latest status is done is not in flight"
+}
+
+test_stall_page_ready_pr_unlanded() {
+  local url=https://github.com/o/r/pull/7 forgejo_url=https://git.example.com/o/r/pulls/9
+  stall_home
+  stall_task fm-p on "done [at=$((BASE - 1000))]: PR $url checks green"
+  run_wd 0 once >/dev/null 2>&1 || fail "first pass failed"
+  assert_equals 1 "$(ledger_rows stall-pr page "done")" "a ready PR unlanded for 15 minutes pages: $(ledger | cut -f5-8)"
+  assert_grep "1 ready PRs on $(basename "$H") have waited up to 16 minutes" "$H/paged.log" "the page names the age"
+  assert_grep "$url" "$H/paged.log" "the page names the PR"
+  assert_grep "stalled: 1 ready PRs unlanded" "$H/data/watchdog/status.md" "the unlanded PR is a reported gap"
+  assert_no_restart_or_lock_theft "ready PR"
+  run_wd 600 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows stall-pr page pending)" "the PR page is rate-limited: $(ledger | cut -f5-8)"
+  printf 'fm-pr-poll-merge-notified-v1\ngithub\ngithub.com\no/r\n7\n' > "$H/state/fm-p.pr-poll-merge-notified"
+  chmod 600 "$H/state/fm-p.pr-poll-merge-notified"
+  run_wd 3700 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows stall-pr page pending)" "a landed PR no longer pages: $(ledger | cut -f5-8)"
+  assert_no_grep "ready PRs unlanded" "$H/data/watchdog/status.md" "a landed PR leaves the gaps"
+
+  stall_home
+  stall_task fm-p on "done [at=$((BASE - 1000))]: PR $url checks green"
+  printf 'fm-pr-poll-merge-notified-v1\ngithub\ngithub.com\no/r\n6\n' > "$H/state/fm-p.pr-poll-merge-notified"
+  chmod 600 "$H/state/fm-p.pr-poll-merge-notified"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows stall-pr page "done")" "a marker for another PR of the task does not count as landed: $(ledger | cut -f5-8)"
+
+  stall_home
+  stall_task fm-p on "done [at=$((BASE - 1000))]: PR $forgejo_url checks green"
+  printf 'fm-pr-poll-merge-notified-v1\nforgejo\nother.example.com\no/r\n9\n' > "$H/state/fm-p.pr-poll-merge-notified"
+  chmod 600 "$H/state/fm-p.pr-poll-merge-notified"
+  run_wd 0 once >/dev/null 2>&1 || fail "forgejo pass failed"
+  assert_equals 1 "$(ledger_rows stall-pr page "done")" "a Forgejo PR pages and a marker for another host does not count as landed: $(ledger | cut -f5-8)"
+  assert_grep "$forgejo_url" "$H/paged.log" "the page names the Forgejo PR"
+  printf 'fm-pr-poll-merge-notified-v1\nforgejo\ngit.example.com\no/r\n9\n' > "$H/state/fm-p.pr-poll-merge-notified"
+  chmod 600 "$H/state/fm-p.pr-poll-merge-notified"
+  run_wd 3700 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows stall-pr page pending)" "a matching Forgejo marker marks the PR landed: $(ledger | cut -f5-8)"
+
+  stall_home
+  stall_task fm-p on "done [at=$((BASE - 1000))]: PR $forgejo_url checks green"
+  printf 'fm-pr-poll-merge-notified-v0\nforgejo\ngit.example.com\no/r\n9\n' > "$H/state/fm-p.pr-poll-merge-notified"
+  chmod 600 "$H/state/fm-p.pr-poll-merge-notified"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows stall-pr page "done")" "a marker with wrong version does not mark the PR landed: $(ledger | cut -f5-8)"
+
+  stall_home
+  printf 'kind=scout\nbackend=tmux\nwindow=%%9%s\nterminal=term_fm-s\nyolo=on\nendpoint_task_id=fm-s\n' "$CASE_N" > "$H/state/fm-s.meta"
+  printf 'done [at=%s]: reviewed %s\n' "$((BASE - 1000))" "$url" > "$H/state/fm-s.status"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "a scout task naming a PR URL does not trigger stall-pr: $(ledger | cut -f5-8)"
+
+  stall_home
+  stall_task fm-p off "done [at=$((BASE - 1000))]: PR $url checks green"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "a PR waiting on the owner's merge word stays quiet: $(ledger | cut -f5-8)"
+
+  stall_home
+  stall_task fm-p on "done [at=$((BASE - 600))]: PR $url checks green"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows stall-pr page pending)" "a PR ready under stall-secs does not page: $(ledger | cut -f5-8)"
+
+  stall_home
+  stall_task fm-p on "paused [at=$((BASE - 1000))]: PR $url held as a draft"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "a PR held in a declared wait stays quiet: $(ledger | cut -f5-8)"
+  pass "stall page: a ready PR under standing authority unlanded past stall-secs pages once per window until it lands"
+}
+
+test_stall_page_reads_the_delivered_pr_and_the_latest_report() {
+  local url=https://github.com/o/r/pull/7 old=https://github.com/o/r/pull/6
+  # The delivered PR is the one the done line reports after "PR", as
+  # bin/fm-pr-check.sh registers it, not another URL the note mentions.
+  stall_home
+  stall_task fm-p on "done [at=$((BASE - 1000))]: PR $url checks green; replaces $old"
+  printf 'fm-pr-poll-merge-notified-v1\ngithub\ngithub.com\no/r\n7\n' > "$H/state/fm-p.pr-poll-merge-notified"
+  chmod 600 "$H/state/fm-p.pr-poll-merge-notified"
+  run_wd 0 once >/dev/null 2>&1 || fail "landed delivered PR pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "a landed delivered PR does not page for another URL in the note: $(ledger | cut -f5-8)"
+
+  stall_home
+  stall_task fm-p on "done [at=$((BASE - 1000))]: PR $url checks green; replaces $old"
+  run_wd 0 once >/dev/null 2>&1 || fail "unlanded delivered PR pass failed"
+  assert_equals 1 "$(ledger_rows stall-pr page "done")" "an unlanded delivered PR pages: $(ledger | cut -f5-8)"
+  assert_grep "standing authority: $url. The watchdog" "$H/paged.log" "the page names only the delivered PR"
+  assert_no_grep "$old" "$H/paged.log" "the page does not name the replaced PR"
+
+  stall_home
+  stall_task fm-p on "done [at=$((BASE - 1000))]: merged the fix, see $url"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows stall-pr page pending)" "a done note with a URL but no PR report does not page: $(ledger | cut -f5-8)"
+
+  # A resolved line closes a decision; it does not say whether the work finished.
+  stall_home
+  stall_task fm-p on "done [at=$((BASE - 1000))]: PR $url checks green"
+  printf 'resolved [key=pp-1] [at=%s]: worker fm-p no longer shows the prompt\n' "$((BASE - 50))" >> "$H/state/fm-p.status"
+  run_wd 0 once >/dev/null 2>&1 || fail "resolved-after-done pass failed"
+  assert_equals 1 "$(ledger_rows stall-pr page "done")" "a ready PR followed by a resolved line still pages: $(ledger | cut -f5-8)"
+  assert_grep "have waited up to 16 minutes" "$H/paged.log" "the PR age comes from the done line, not the resolved line"
+
+  stall_home
+  stall_task fm-d off "done [at=$((BASE - 2000))]: PR $url checks green"
+  printf 'resolved [key=pp-1] [at=%s]: worker fm-d no longer shows the prompt\n' "$((BASE - 50))" >> "$H/state/fm-d.status"
+  owe_input 1000
+  run_wd 0 once >/dev/null 2>&1 || fail "resolved-after-done input pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "a finished task followed by a resolved line is not in flight: $(ledger | cut -f5-8)"
+
+  # In no-mistakes mode the pre-validation done: is the pipeline handoff, so the
+  # work is still in flight until the CI-ready done: PR line.
+  stall_home
+  stall_task fm-h off "done [at=$((BASE - 2000))]: implemented the stall fix"
+  owe_input 1000
+  run_wd 0 once >/dev/null 2>&1 || fail "handoff pass failed"
+  assert_equals 1 "$(ledger_rows stall-input page "done")" "a pipeline handoff is work in flight: $(ledger | cut -f5-8)"
+  assert_grep "while 1 tasks are in flight" "$H/paged.log" "the handoff task counts as in flight"
+
+  stall_home
+  stall_task fm-h off "done [at=$((BASE - 2000))]: implemented the stall fix"
+  printf 'mode=direct-PR\n' >> "$H/state/fm-h.meta"
+  owe_input 1000
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "outside no-mistakes mode a done line is finished work: $(ledger | cut -f5-8)"
+
+  # Firstmate never lands a Gerrit change, so it is never a stall under standing authority.
+  stall_home
+  stall_task fm-g on "done [at=$((BASE - 1000))]: PR https://review.example.com/c/proj/+/123 published for review"
+  run_wd 0 once >/dev/null 2>&1 || fail "gerrit pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "a Gerrit change does not page stall-pr: $(ledger | cut -f5-8)"
+  assert_no_restart_or_lock_theft "delivered PR and latest report"
+  pass "stall page: the delivered PR, a resolved line after done, the pipeline handoff, and Gerrit changes are read as the records mean"
+}
+
+test_stall_page_captain_hold_is_the_owners_wait() {
+  local url=https://github.com/o/r/pull/7
+  # A captain hold lives on a backlog item, which needs tasks-axi.
+  if ! command -v tasks-axi >/dev/null 2>&1; then
+    pass "stall page: a ready PR held for the owner is the owner's wait and does not page # SKIP tasks-axi not installed"
+    return
+  fi
+  stall_home
+  stall_task fm-p on "done [at=$((BASE - 1000))]: PR $url checks green"
+  FM_HOME="$H" FM_STATE_OVERRIDE="$H/state" "$ROOT/bin/fm-tasks-axi.sh" add fm-p "Held merge" --kind ship --repo example \
+    > "$H/hold-add.out" 2> "$H/hold-add.err" || fail "could not add the task: $(cat "$H/hold-add.err")"
+  FM_HOME="$H" FM_STATE_OVERRIDE="$H/state" "$ROOT/bin/fm-captain-hold.sh" hold fm-p --reason "captain merge approval pending" \
+    > "$H/hold.out" 2> "$H/hold.err" || fail "could not hold the task: $(cat "$H/hold.err")"
+  run_wd 0 once >/dev/null 2>&1 || fail "held PR pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "a ready PR held for the owner stays quiet: $(ledger | cut -f5-8)"
+  [ ! -e "$H/paged.log" ] || fail "a held PR paged the owner: $(cat "$H/paged.log")"
+
+  stall_home
+  stall_task fm-p on "done [at=$((BASE - 1000))]: PR $url checks green"
+  FM_HOME="$H" FM_STATE_OVERRIDE="$H/state" "$ROOT/bin/fm-tasks-axi.sh" add fm-p "Unheld merge" --kind ship --repo example \
+    > "$H/hold-add.out" 2> "$H/hold-add.err" || fail "could not add the unheld task: $(cat "$H/hold-add.err")"
+  run_wd 0 once >/dev/null 2>&1 || fail "unheld PR pass failed"
+  assert_equals 1 "$(ledger_rows stall-pr page "done")" "a ready PR with a backlog item but no hold still pages: $(ledger | cut -f5-8)"
+  assert_no_restart_or_lock_theft "captain hold"
+  pass "stall page: a ready PR held for the owner is the owner's wait and does not page"
+}
+
+test_stall_page_ignores_a_live_holder_and_fresh_heartbeat() {
+  # make_home's lock holder is a live process and its heartbeat is fresh; a
+  # dead holder must not hide the stall either.
+  stall_home
+  stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+  owe_input 1000
+  kill "$LOCKPID" 2>/dev/null; sleep 0.3
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows stall-input page "done")" "a dead lock holder still pages the stall: $(ledger | cut -f5-8)"
+  cmp -s "$H/state/.lock" "$H/lock.before" || fail "the stall page took the lock of a dead holder"
+
+  stall_home 'mode=dry-run'
+  stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+  owe_input 1000
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows stall-input page dry-run)" "dry-run records the page it would send: $(ledger | cut -f5-8)"
+  [ ! -e "$H/paged.log" ] || fail "dry-run paged the owner: $(cat "$H/paged.log")"
+
+  stall_home
+  stall_task fm-a off "working [at=$((BASE - 100))]: implementing"
+  owe_input 1000
+  printf 'off\n' > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows stall-input page refused)" "alerts turned off refuse the page: $(ledger | cut -f5-8)"
+  assert_grep "stall-input not paged" "$H/data/watchdog/status.md" "the unpaged stall is a reported gap"
+  pass "stall page: no live or dead holder and no fresh heartbeat hides it, and mode=dry-run records without paging"
+}
+
+test_stall_page_symlink_leading_dash_and_wake_queue_hardening() {
+  local url=https://github.com/o/r/pull/99 outside
+  stall_home
+  outside="$TMP_ROOT/stall-outside-secret"
+  printf 'done [at=%s]: PR %s checks green\n' "$((BASE - 1000))" "$url" > "$outside"
+
+  # Symlinked .status, symlinked .wake-queue, symlinked inbox note, and leading-hyphen task ID
+  # must all be ignored rather than followed or passed as options.
+  printf 'kind=ship\nyolo=on\n' > "$H/state/fm-sym.meta"
+  ln -s "$outside" "$H/state/fm-sym.status"
+  printf 'kind=ship\nyolo=on\n' > "$H/state/-evil.meta"
+  printf 'done [at=%s]: PR %s checks green\n' "$((BASE - 1000))" "$url" > "$H/state/-evil.status"
+  printf '%s\t1\tcheck\tfm-sym.check\tcheck: old\n' "$((BASE - 1000))" > "$TMP_ROOT/stall-outside-queue"
+  ln -s "$TMP_ROOT/stall-outside-queue" "$H/state/.wake-queue"
+  mkdir -p "$H/state/inbox"
+  printf 'urgent note\n' > "$TMP_ROOT/stall-outside-note"
+  fm_touch_epoch "$((BASE - 1000))" "$TMP_ROOT/stall-outside-note"
+  ln -s "$TMP_ROOT/stall-outside-note" "$H/state/inbox/old.note"
+  run_wd 0 once >/dev/null 2>&1 || fail "symlink/leading-dash pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "symlinked records and leading-dash task IDs must not page: $(ledger | cut -f5-8)"
+  [ ! -e "$H/paged.log" ] || fail "symlinked records paged the owner: $(cat "$H/paged.log")"
+  rm -f "$H/state/inbox/old.note"
+
+  # Symlinked inbox directory must also be ignored.
+  rmdir "$H/state/inbox"
+  mkdir -p "$TMP_ROOT/stall-outside-inbox"
+  printf 'urgent dir note\n' > "$TMP_ROOT/stall-outside-inbox/old.note"
+  fm_touch_epoch "$((BASE - 1000))" "$TMP_ROOT/stall-outside-inbox/old.note"
+  ln -s "$TMP_ROOT/stall-outside-inbox" "$H/state/inbox"
+  run_wd 0 once >/dev/null 2>&1 || fail "symlinked inbox dir pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "symlinked inbox dir must not page: $(ledger | cut -f5-8)"
+  rm -f "$H/state/inbox"
+
+  # Wake queue row with empty intermediate columns still matches declared waits
+  # without tab-collapsing, and unterminated EOF rows for non-waited work still page.
+  stall_home
+  stall_task fm-wait off "paused [at=$((BASE - 100))]: waiting on external CI"
+  stall_task fm-work off "working [at=$((BASE - 100))]: building"
+  printf '%s\t\t\tfm-wait.check\tpayload\n' "$((BASE - 1000))" > "$H/state/.wake-queue"
+  run_wd 0 once >/dev/null 2>&1 || fail "empty-col waited row pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 ~ /^stall-/' | wc -l | tr -d ' ')" "empty-col wake row for declared wait must stay quiet: $(ledger | cut -f5-8)"
+
+  printf '%s\t\t\tfm-work.check\tpayload' "$((BASE - 1000))" > "$H/state/.wake-queue"
+  run_wd 0 once >/dev/null 2>&1 || fail "empty-col non-waited row pass failed"
+  assert_equals 1 "$(ledger_rows stall-input page "done")" "unterminated empty-col wake row for in-flight work must page: $(ledger | cut -f5-8)"
+  pass "stall page: symlinks and leading-dash task IDs are ignored, and wake-queue tab parsing handles empty columns and EOF without newline"
 }
 
 test_never_merges_deploys_or_messages_owner() {
@@ -4131,6 +6437,312 @@ SH
   pass "usage-limit: an unreadable claude-account pin gets no pick"
 }
 
+test_quota_guard_checks_at_kickoff_and_periodically() {
+  local snap
+  make_home $'Captain session\n> '
+  # The guard runs by default, so this home carries no quota-guard key at all.
+  grep -v '^quota-guard=' "$H/config/watchdog" > "$H/watchdog.conf" && mv "$H/watchdog.conf" "$H/config/watchdog"
+  snap="$H/quota.json"
+  wd_quota_snapshot "$snap"
+  : > "$H/quota-axi.calls"
+  cat > "$FAKEBIN/quota-axi" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$H/quota-axi.calls"
+cat "$snap"
+SH
+  chmod +x "$FAKEBIN/quota-axi"
+  transcript 100 "Working."
+  run_wd 0 once >/dev/null 2>&1 || fail "quota guard kickoff pass failed"
+  assert_equals 1 "$(ledger_rows quota-guard check "done")" "the first pass is a kickoff check: $(ledger | cut -f4-8)"
+  assert_grep "trigger=kickoff" "$H/state/quota-guard/last" "the kickoff check is on record"
+  assert_grep "quota-guard: unknown trigger=kickoff" "$H/data/watchdog/status.md" \
+    "a check that is not ok stays a gap"
+  run_wd 60 once >/dev/null 2>&1 || fail "quota guard quiet pass failed"
+  assert_equals 1 "$(ledger_rows quota-guard check "done")" "no check is due inside the period"
+  assert_grep "quota-guard: unknown trigger=kickoff" "$H/data/watchdog/status.md" \
+    "the last check's verdict stays a gap while it is not ok"
+  run_wd 7300 once >/dev/null 2>&1 || fail "quota guard periodic pass failed"
+  assert_equals 2 "$(ledger_rows quota-guard check "done")" "a check runs again after two hours"
+  assert_grep "trigger=periodic" "$H/state/quota-guard/last" "the periodic check is on record"
+  assert_no_grep "allow-keychain-prompt" "$H/quota-axi.calls" "the guard never opens a sign-in prompt"
+  [ ! -s "$H/typed.log" ] || fail "an unknown verdict typed into the pane: $(cat "$H/typed.log")"
+  rm -f "$FAKEBIN/quota-axi"
+  pass "quota guard: by default the watchdog checks at kickoff and every two hours"
+}
+
+test_quota_guard_nudge_names_each_move_with_a_quoted_home() {
+  local home="$TMP_ROOT/owner home" out cmd
+  mkdir -p "$home"
+  out=$(FM_HOME="$home" bash -c '. "$1"; O_HOME=$2; wd_quota_guard_nudge_text "$3"' _ "$WD" "$home" \
+    "quota-guard: act trigger=kickoff window=3600s pools=2 ok=0 unknown=0 short=1 exhausted=1 steer=1 failover=2") ||
+    fail "the nudge text could not be built: $out"
+  assert_contains "$out" "Move each steered worker with bin/fm-control.sh relaunch on its named pick." \
+    "a check with a steered worker names the worker relaunch"
+  assert_contains "$out" "run bin/fm-supervisor-failover.sh primary <handoff-file> --reason quota_guard in the background" \
+    "a check with a supervisor failover names the primary's command"
+  cmd=${out#*for a second mate, run }
+  cmd=${cmd%% --reason quota_guard.*}
+  assert_equals "FM_HOME=$(printf '%q' "$home") bin/fm-supervisor-failover.sh secondmate <id>" "$cmd" \
+    "the second mate command quotes the owning home"
+  assert_contains "$out" "Never change an account pin, sign in, or spend." "the nudge keeps its limits"
+  pass "quota guard: the nudge names each move, and the second mate command quotes its home"
+}
+test_quota_guard_act_nudges_after_any_check() {
+  local snap root
+  make_home $'Captain session\n> '
+  grep -v '^quota-guard=' "$H/config/watchdog" > "$H/watchdog.conf" && mv "$H/watchdog.conf" "$H/config/watchdog"
+  transcript 100 "Working."
+  # The lock holder here is not a harness process, so each pass names it. The
+  # primary's transcript lives under $H/claude, so its account is that root, not
+  # the ordinary ~/.claude; only that lane is exhausted.
+  root="$H/claude"
+  snap="$H/claude-quota.json"
+  jq -n --arg r "$root" '{schemaVersion: 6, providers: [{provider: "claude", accountKey: "acct", accountLocator: {path: $r},
+    state: {status: "fresh", stale: false},
+    quotaSemantics: {status: "known", effectiveAvailability: [{scope: "all_models", status: "known", effectivePercentRemaining: 0, runway: {status: "exhausted_now"}}]}}]}' > "$snap"
+  wd_quota_snapshot "$H/quota.json"
+  cat > "$FAKEBIN/quota-axi" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" --provider claude "*) cat "$snap" ;;
+  *) cat "$H/quota.json" ;;
+esac
+SH
+  chmod +x "$FAKEBIN/quota-axi"
+  FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd 0 once >/dev/null 2>&1 || fail "quota guard kickoff pass failed"
+  assert_grep "pool: claude:$root status=exhausted runway=0 supervisors=primary" "$H/state/quota-guard/report.txt" \
+    "the primary is judged on the account that holds its transcript: $(cat "$H/state/quota-guard/report.txt" 2>&1)"
+  assert_equals 1 "$(ledger_rows quota-guard nudge pending)" "an act check nudges the primary: $(ledger | cut -f4-8)"
+  grep -rqs "quota-guard: act trigger=kickoff" "$H/state/operational-inbox" || fail "the act nudge does not name the kickoff check"
+  grep -rqsF "run bin/fm-supervisor-failover.sh primary <handoff-file> --reason quota_guard in the background" "$H/state/operational-inbox" ||
+    fail "a supervisor failover nudge does not name the failover command: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  ! grep -rqsF "fm-control.sh relaunch" "$H/state/operational-inbox" ||
+    fail "a nudge with no worker move names the worker relaunch: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd 1000 once >/dev/null 2>&1 || fail "quota guard quiet pass failed"
+  assert_equals 1 "$(ledger_rows quota-guard nudge pending)" "a check already nudged is not nudged again: $(ledger | cut -f4-8)"
+  # A limit warning runs its own check between passes; the next pass nudges it
+  # even though no periodic check is due.
+  FM_HOME="$H" FM_TEST_SEAM=1 FM_NOW=$((BASE + 1100)) FM_QUOTA_GUARD_CONF="$H/config/watchdog" "$ROOT/bin/fm-quota-guard.sh" \
+    warning --subject primary --harness claude --primary-harness claude --primary-account "$root" >/dev/null 2>&1
+  assert_grep "trigger=warning" "$H/state/quota-guard/last" "the warning check is on record"
+  FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd 2000 once >/dev/null 2>&1 || fail "quota guard pass after a warning failed"
+  assert_equals 1 "$(ledger_rows quota-guard check "done")" "the pass runs no check of its own after the warning check: $(ledger | cut -f4-8)"
+  assert_equals 2 "$(ledger_rows quota-guard nudge pending)" "a warning's act check nudges on the next pass: $(ledger | cut -f4-8)"
+  grep -rqs "quota-guard: act trigger=warning" "$H/state/operational-inbox" || fail "the second nudge does not name the warning check"
+  rm -f "$FAKEBIN/quota-axi"
+  pass "quota guard: every act check nudges the primary once, whichever path ran it"
+}
+
+test_quota_guard_act_never_nudges_a_human_step_pane() {
+  local snap root
+  make_home $'API Error: 401 · Please run /login\n❯ \n  ? for shortcuts'
+  grep -v '^quota-guard=' "$H/config/watchdog" > "$H/watchdog.conf" && mv "$H/watchdog.conf" "$H/config/watchdog"
+  transcript 100 "Working."
+  root="$H/claude"
+  snap="$H/claude-quota.json"
+  jq -n --arg r "$root" '{schemaVersion: 6, providers: [{provider: "claude", accountKey: "acct", accountLocator: {path: $r},
+    state: {status: "fresh", stale: false},
+    quotaSemantics: {status: "known", effectiveAvailability: [{scope: "all_models", status: "known", effectivePercentRemaining: 0, runway: {status: "exhausted_now"}}]}}]}' > "$snap"
+  wd_quota_snapshot "$H/quota.json"
+  cat > "$FAKEBIN/quota-axi" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" --provider claude "*) cat "$snap" ;;
+  *) cat "$H/quota.json" ;;
+esac
+SH
+  chmod +x "$FAKEBIN/quota-axi"
+  FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd 0 once >/dev/null 2>&1 || fail "quota guard pass failed"
+  assert_equals 1 "$(ledger_rows quota-guard check "done")" "the quota check still runs: $(ledger | cut -f4-8)"
+  assert_equals "act" "$(sed -n 's/^verdict=//p' "$H/state/quota-guard/last")" "the check names moves"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 == "quota-guard" && $6 == "nudge"' | wc -l | tr -d ' ')" \
+    "an act check never nudges a pane showing a human-only step: $(ledger | cut -f4-8)"
+  if grep -rqsF "quota-guard: act" "$H/state/operational-inbox"; then
+    fail "a quota nudge reached a pane showing a human-only step: $(cat "$H"/state/operational-inbox/* 2>&1)"
+  fi
+  [ ! -s "$H/typed.log" ] || fail "something was typed into a human-only step: $(cat "$H/typed.log")"
+  rm -f "$FAKEBIN/quota-axi"
+  pass "quota guard: an act check never nudges a pane showing a human-only step"
+}
+
+# quota_guard_exhausted_root <root>: a fake quota-axi on which only the Claude
+# account at <root> is exhausted.
+quota_guard_exhausted_root() {
+  local root=$1 snap="$H/claude-quota.json"
+  jq -n --arg r "$root" '{schemaVersion: 6, providers: [{provider: "claude", accountKey: "acct", accountLocator: {path: $r},
+    state: {status: "fresh", stale: false},
+    quotaSemantics: {status: "known", effectiveAvailability: [{scope: "all_models", status: "known", effectivePercentRemaining: 0, runway: {status: "exhausted_now"}}]}}]}' > "$snap"
+  wd_quota_snapshot "$H/quota.json"
+  cat > "$FAKEBIN/quota-axi" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" --provider claude "*) cat "$snap" ;;
+  *) cat "$H/quota.json" ;;
+esac
+SH
+  chmod +x "$FAKEBIN/quota-axi"
+}
+
+test_quota_guard_nudge_retries_a_failed_send_and_skips_a_dead_primary() {
+  make_home $'Captain session\n> '
+  grep -v '^quota-guard=' "$H/config/watchdog" > "$H/watchdog.conf" && mv "$H/watchdog.conf" "$H/config/watchdog"
+  transcript 100 "Working."
+  quota_guard_exhausted_root "$H/claude"
+  # A file where the inbox directory goes makes the nudge's record fail.
+  printf 'x\n' > "$H/state/operational-inbox"
+  FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd 0 once >/dev/null 2>&1 || fail "failing-nudge pass failed"
+  assert_equals 1 "$(ledger_rows quota-guard nudge failed)" "the nudge whose record failed is a failed row: $(ledger | cut -f4-8)"
+  rm -f "$H/state/operational-inbox"
+  FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd 1000 once >/dev/null 2>&1 || fail "retry pass failed"
+  assert_equals 2 "$(ledger_rows quota-guard nudge pending)" "a nudge that never reached the primary is sent again: $(ledger | cut -f4-8)"
+  grep -rqs "quota-guard: act trigger=kickoff" "$H/state/operational-inbox" || fail "the retried nudge does not name the kickoff check"
+  FM_HOME="$H" FM_TEST_SEAM=1 FM_NOW=$((BASE + 1100)) FM_QUOTA_GUARD_CONF="$H/config/watchdog" "$ROOT/bin/fm-quota-guard.sh" \
+    warning --subject primary --harness claude --primary-harness claude --primary-account "$H/claude" >/dev/null 2>&1
+  assert_grep "trigger=warning" "$H/state/quota-guard/last" "the warning check is on record"
+  kill "$LOCKPID" 2>/dev/null
+  sleep 0.5
+  ! kill -0 "$LOCKPID" 2>/dev/null || fail "the lock holder is still alive"
+  FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd 2000 once >/dev/null 2>&1 || fail "dead-primary pass failed"
+  assert_equals 2 "$(ledger_rows quota-guard nudge pending)" "a primary whose lock holder is dead is not nudged: $(ledger | cut -f4-8)"
+  # Only the earlier nudge's progress check may land now; no new nudge starts.
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 == "quota-guard" && $6 == "nudge" && $7 != "failed" && $1 >= '"$((BASE + 2000))" | wc -l | tr -d ' ')" \
+    "no nudge of any phase starts for a dead primary: $(ledger | cut -f4-8)"
+  rm -f "$FAKEBIN/quota-axi"
+  pass "quota guard: a nudge that failed is sent again, and a dead primary is never nudged"
+}
+
+test_quota_guard_nudge_skips_a_holder_that_died_during_the_check() {
+  make_home $'Captain session\n> '
+  grep -v '^quota-guard=' "$H/config/watchdog" > "$H/watchdog.conf" && mv "$H/watchdog.conf" "$H/config/watchdog"
+  transcript 100 "Working."
+  quota_guard_exhausted_root "$H/claude"
+  # The Claude read comes after the guard judged the primary live, so the
+  # holder dies while the check is still running.
+  cat > "$FAKEBIN/quota-axi" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" --provider claude "*)
+    kill "$LOCKPID" 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do kill -0 "$LOCKPID" 2>/dev/null || break; sleep 0.1; done
+    cat "$H/claude-quota.json" ;;
+  *) cat "$H/quota.json" ;;
+esac
+SH
+  chmod +x "$FAKEBIN/quota-axi"
+  FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd 0 once >/dev/null 2>&1 || fail "quota guard kickoff pass failed"
+  assert_grep "quota-guard: act trigger=kickoff" "$H/state/quota-guard/report.txt" \
+    "the check judged the primary while it was live: $(cat "$H/state/quota-guard/report.txt" 2>&1)"
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 == "quota-guard" && $6 == "nudge"' | wc -l | tr -d ' ')" \
+    "a holder that died during the check is not nudged: $(ledger | cut -f4-8)"
+  rm -f "$FAKEBIN/quota-axi"
+  pass "quota guard: a primary whose holder died during the check gets no nudge"
+}
+
+test_autowait_footers_on_a_mate_and_a_worker_are_limit_warnings() {
+  local parent mate autowait
+  autowait=$'work output\nUsage limit reached. Continuing automatically at 4:00 AM\n❯ \n  ? for shortcuts'
+  make_home $'Captain session\n> '
+  parent=$H
+  grep -v '^quota-guard=' "$parent/config/watchdog" > "$parent/watchdog.conf" && mv "$parent/watchdog.conf" "$parent/config/watchdog"
+  transcript 100 "Working."
+  make_home "$autowait"
+  mate=$H
+  transcript 100 "Working."
+  # Input that has waited long enough would draw an unread-input nudge, and an
+  # away record with a dead daemon would draw a daemon-dead side check.
+  owe_input 1000
+  : > "$mate/state/.afk"
+  printf '999999\n' > "$mate/state/.supervise-daemon.pid"
+  H=$parent
+  printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  {
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "home=$mate"
+    echo "worktree=$mate"
+    echo "model=default"
+  } > "$parent/state/ghost-mate.meta"
+  mkdir -p "$parent/wt"
+  worker_pane waiter ship "$autowait"
+  printf 'harness=claude\nworktree=%s\nmodel=default\n' "$parent/wt" >> "$parent/state/waiter.meta"
+  # Only the account that holds the primary's transcript is exhausted.
+  quota_guard_exhausted_root "$parent/claude"
+  sleep 0.5
+  FM_SESSION_LOCK_OWNER_HARNESS=claude run_wd 0 once >/dev/null 2>&1 || fail "auto-wait footer pass failed"
+  assert_grep "	ghost-mate	ordinary	default	claude" "$parent/state/quota-limit-dialogs.tsv" \
+    "a second mate's auto-wait footer is recorded as a limit dialog in its parent: $(cat "$parent/state/quota-limit-dialogs.tsv" 2>&1)"
+  assert_grep "	waiter	ordinary	default	claude" "$parent/state/quota-limit-dialogs.tsv" \
+    "a worker's auto-wait footer is recorded as a limit dialog"
+  assert_grep "trigger=warning" "$parent/state/quota-guard/last" "the second mate's warning checks quota"
+  assert_grep "pool: claude:$parent/claude status=exhausted runway=0 supervisors=primary" "$parent/state/quota-guard/report.txt" \
+    "the second mate's check judges the primary on its own account: $(cat "$parent/state/quota-guard/report.txt" 2>&1)"
+  [ ! -s "$mate/typed.log" ] || fail "the watchdog typed into the second mate's auto-wait pane: $(cat "$mate/typed.log")"
+  assert_equals 0 "$(ledger | awk -F'\t' -v m="$(basename "$mate")" '$4 == m && $6 == "nudge"' | wc -l | tr -d ' ')" \
+    "a second mate on the auto-wait gets no nudge: $(ledger | cut -f4-8)"
+  [ ! -s "$parent/worker-waiter.typed" ] || fail "the watchdog typed into the worker's auto-wait pane: $(cat "$parent/worker-waiter.typed")"
+  rm -f "$FAKEBIN/quota-axi"
+  pass "quota guard: an auto-wait footer on a second mate or a worker is a limit warning judged on the primary's account"
+}
+test_failed_limit_dialog_record_is_retried() {
+  local snap dialog
+  dialog=$'You have hit your weekly limit for Opus.\n\n ❯ 1. Switch to Sonnet\n   2. Wait for the limit to reset\n   3. Buy more credits\n\nEnter to confirm · Esc to cancel'
+  make_home $'Captain session\n> ' 'reroute-candidates=codex:gpt-5.4'
+  mkdir -p "$H/wt" "$H/user/.claude"
+  worker_pane limit ship "$dialog"
+  printf 'harness=claude\nworktree=%s\nmodel=default\n' "$H/wt" >> "$H/state/limit.meta"
+  snap="$H/quota.json"
+  wd_quota_snapshot "$snap"
+  cat > "$FAKEBIN/quota-axi" <<SH
+#!/usr/bin/env bash
+cat "$snap"
+SH
+  chmod +x "$FAKEBIN/quota-axi"
+  transcript 100 "Working."
+  sleep 0.5
+  # A directory where the record file goes makes the append fail.
+  mkdir -p "$H/state/quota-limit-dialogs.tsv"
+  HOME="$H/user" run_wd 0 once >/dev/null 2>&1 || fail "failing-record pass failed"
+  assert_equals 1 "$(ledger_rows quota-guard warning failed)" "a dialog that cannot be recorded is a failed row: $(ledger | cut -f4-8)"
+  assert_grep "limit dialog on limit not recorded" "$H/data/watchdog/status.md" "a failed record is a gap"
+  rmdir "$H/state/quota-limit-dialogs.tsv"
+  HOME="$H/user" run_wd 1 once >/dev/null 2>&1 || fail "retry pass failed"
+  assert_equals 1 "$(ledger_rows quota-guard warning "done")" "a failed record is tried again on the next pass: $(ledger | cut -f4-8)"
+  assert_grep "	limit	ordinary	default	claude" "$H/state/quota-limit-dialogs.tsv" "the retried dialog is recorded"
+  HOME="$H/user" run_wd 2 once >/dev/null 2>&1 || fail "rate-limited pass failed"
+  assert_equals 1 "$(wc -l < "$H/state/quota-limit-dialogs.tsv" | tr -d ' ')" "a recorded dialog waits nudge-secs"
+  rm -f "$FAKEBIN/quota-axi"
+  pass "quota guard: a limit dialog that failed to record is tried again on the next pass"
+}
+test_failed_warning_check_records_the_dialog_once() {
+  local snap dialog
+  dialog=$'You have hit your weekly limit for Opus.\n\n ❯ 1. Switch to Sonnet\n   2. Wait for the limit to reset\n   3. Buy more credits\n\nEnter to confirm · Esc to cancel'
+  make_home $'Captain session\n> ' 'reroute-candidates=codex:gpt-5.4'
+  grep -v '^quota-guard=' "$H/config/watchdog" > "$H/watchdog.conf" && mv "$H/watchdog.conf" "$H/config/watchdog"
+  mkdir -p "$H/wt" "$H/user/.claude"
+  worker_pane limit ship "$dialog"
+  printf 'harness=claude\nworktree=%s\nmodel=default\n' "$H/wt" >> "$H/state/limit.meta"
+  snap="$H/quota.json"
+  wd_quota_snapshot "$snap"
+  cat > "$FAKEBIN/quota-axi" <<SH
+#!/usr/bin/env bash
+cat "$snap"
+SH
+  chmod +x "$FAKEBIN/quota-axi"
+  transcript 100 "Working."
+  sleep 0.5
+  # A file where the guard's state directory goes makes every check fail.
+  printf 'x\n' > "$H/state/quota-guard"
+  HOME="$H/user" run_wd 0 once >/dev/null 2>&1 || fail "failing-check pass failed"
+  assert_equals 1 "$(ledger_rows quota-guard warning "done")" "a recorded dialog is done even when its check fails: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(ledger_rows quota-guard warning failed)" "a failed check after the record is no failed record: $(ledger | cut -f4-8)"
+  assert_grep "quota guard check after the limit dialog on limit failed" "$H/data/watchdog/status.md" "the failed check is a gap"
+  assert_equals 0 "$(ledger_rows quota-guard check "done")" "a check that could not save its result is no done check: $(ledger | cut -f4-8)"
+  assert_grep "quota guard check failed (exit 1)" "$H/data/watchdog/status.md" "the pass's failed check is a gap"
+  HOME="$H/user" run_wd 1 once >/dev/null 2>&1 || fail "second failing-check pass failed"
+  assert_equals 1 "$(wc -l < "$H/state/quota-limit-dialogs.tsv" | tr -d ' ')" "a failing check never records the dialog again"
+  rm -f "$FAKEBIN/quota-axi" "$H/state/quota-guard"
+  pass "quota guard: a limit warning whose check fails records its dialog once"
+}
 test_worker_usage_limit_names_a_pick() {
   local snap dialog calls
   dialog=$'You have hit your weekly limit for Opus.\n\n ❯ 1. Switch to Sonnet\n   2. Wait for the limit to reset\n   3. Buy more credits\n\nEnter to confirm · Esc to cancel'
@@ -4182,7 +6794,12 @@ SH
     "a worker pane-text usage-limit must queue until reset"
   assert_not_contains "$(cat "$H/data/watchdog/status.md")" "Supervisor relaunches" \
     "a worker pane-text usage-limit must not send the supervisor to relaunch"
+  assert_grep "	limit	ordinary	default	claude" "$H/state/quota-limit-dialogs.tsv" \
+    "a worker's limit dialog is recorded with its account and model"
+  assert_grep "	limit2	ordinary	default	claude" "$H/state/quota-limit-dialogs.tsv" \
+    "each worker's limit dialog is recorded"
   HOME="$H/user" run_wd 1 once >/dev/null 2>&1 || fail "rate-limited worker usage-limit pass failed"
+  assert_equals 2 "$(wc -l < "$H/state/quota-limit-dialogs.tsv" | tr -d ' ')" "a dialog is recorded once per nudge-secs"
   assert_equals 2 "$(ledger_rows quota suggest held)" "nudge-secs must not add another worker pick: $(ledger | cut -f4-8)"
   calls=$(wc -l < "$H/quota-axi.calls" | tr -d ' ')
   assert_equals 1 "$calls" "a rate-limited pass must not call quota-axi again"
@@ -4236,7 +6853,7 @@ SH
 # Guard, not proof. tmux already uses a true viewport on main, so this case
 # still passes there. The Orca scrollback false-positive is the proof case.
 test_home_usage_limit_ignores_grok_in_scrollback() {
-  local parent mate user snap grok picker mate_t observe history view
+  local parent mate user snap grok picker mate_t history view
   grok=$'                                                                                             █\n\n  ┃\n  ┃  You hit your weekly limit.\n  ┃\n  ┃\n  ┃  1 (○) Buy more credits  Purchase credits to keep using Grok Build\n  ┃  2 (○) Try Again         Resubmit the last prompt once you have usage again\n  ┃\n  ┃  ↑/↓ navigate · y copy                                                  Enter:submit\n  ┃\n\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss'
   picker=$'You have hit your weekly limit for Opus.\n\n ❯ 1. Switch to Sonnet\n   2. Wait for the limit to reset\n   3. Buy more credits\n\nEnter to confirm · Esc to cancel'
   observe() { bash -c '. "$1/bin/fm-watchdog-lib.sh"; . "$1/bin/fm-composer-lib.sh"; shift; "$@"' _ "$ROOT" "$@"; }
@@ -4320,7 +6937,7 @@ SH
 }
 
 test_orca_usage_limit_does_not_relaunch_from_scrollback() {
-  local parent mate user snap grok grok_json observe
+  local parent mate user snap grok grok_json
   grok=$'                                                                                             █\n\n  ┃\n  ┃  You hit your weekly limit.\n  ┃\n  ┃\n  ┃  1 (○) Buy more credits  Purchase credits to keep using Grok Build\n  ┃  2 (○) Try Again         Resubmit the last prompt once you have usage again\n  ┃\n  ┃  ↑/↓ navigate · y copy                                                  Enter:submit\n  ┃\n\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss'
   grok_json=$(printf '%s\n' "$grok" | jq -Rs 'split("\n")')
   observe() { bash -c '. "$1/bin/fm-watchdog-lib.sh"; . "$1/bin/fm-composer-lib.sh"; shift; "$@"' _ "$ROOT" "$@"; }
@@ -5131,7 +7748,7 @@ dd bs=1 count=1 of="$H/worker-agy.key" 2>/dev/null
 stty sane -echo
 clear
 printf '> \n'
-exec sleep 100000
+exec sleep $WD_FIXTURE_SLEEP
 SH
   chmod +x "$H/worker-agy.sh"
   "$REAL_TMUX" -f /dev/null -L "$SOCKET" new-session -d -s "wkagy${CASE_N}" -x 160 -y 40 "$H/worker-agy.sh"
@@ -5405,6 +8022,2140 @@ SH
   pass "feedback and bug-report dialogs: exact per-harness signatures auto-dismiss when idle without submitting, near-misses and unknown dialogs do not"
 }
 
+test_default_heartbeat_freeze_stays_above_a_quiet_home() {
+  make_home $'Captain session\n❯ \n  ? for shortcuts'
+  grep -v '^heartbeat-frozen-secs=' "$H/config/watchdog" > "$H/config/watchdog.new"
+  mv "$H/config/watchdog.new" "$H/config/watchdog"
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 837 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen detect held)" "a quiet home at the 837s healthy age was treated as frozen"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen nudge pending)" "a quiet home at the 837s healthy age was nudged"
+  run_wd 900 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen detect held)" "the default freeze threshold did not observe a 900s heartbeat"
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "the default freeze threshold did not nudge a 900s heartbeat"
+  pass "the default heartbeat freeze stays above a quiet home's healthy age and still fires at 900s"
+}
+
+test_default_heartbeat_freeze_uses_published_deadline() {
+  make_home $'Synthetic session\n❯ \n  ? for shortcuts'
+  grep -v '^heartbeat-frozen-secs=' "$H/config/watchdog" > "$H/config/watchdog.new"
+  mv "$H/config/watchdog.new" "$H/config/watchdog"
+  transcript 3000 "Working."
+  # A 400-second collection starts at BASE. The publisher allows 2271
+  # seconds after publication; generated-age readers must retain that offset.
+  jq --argjson generated "$BASE" --argjson published "$((BASE + 400))" \
+    '.generated_epoch=$generated | .published_epoch=$published | .stale_after_secs=2271' \
+    "$H/state/heartbeat.json" > "$H/state/heartbeat.new"
+  mv "$H/state/heartbeat.new" "$H/state/heartbeat.json"
+  run_wd 400 once >/dev/null 2>&1
+  run_wd 1300 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen nudge pending)" "a valid long-cadence heartbeat was nudged at 900 seconds"
+  assert_no_grep 'watcher heartbeat is' "$H/data/watchdog/status.md" "a valid long-cadence heartbeat was reported stale"
+  run_wd 2671 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen detect held)" "the inclusive publication freshness bound was shortened"
+  run_wd 2672 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen detect held)" "an expired long-cadence heartbeat was not detected"
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "an expired long-cadence heartbeat was not nudged"
+  assert_grep 'watcher heartbeat is' "$H/data/watchdog/status.md" "an expired long-cadence heartbeat was not reported stale"
+  pass "default heartbeat recovery and stale reporting honor publication freshness and collection duration"
+}
+
+test_explicit_heartbeat_freeze_thresholds_keep_precedence() {
+  local threshold offset expected before
+  for threshold in 600 0; do
+    make_home $'Synthetic session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=$threshold
+watcher-stale-secs=600"
+    before=$(cat "$H/config/watchdog")
+    transcript 3000 "Working."
+    jq --argjson generated "$BASE" --argjson published "$((BASE + 400))" \
+      '.generated_epoch=$generated | .published_epoch=$published | .stale_after_secs=2271' \
+      "$H/state/heartbeat.json" > "$H/state/heartbeat.new"
+    mv "$H/state/heartbeat.new" "$H/state/heartbeat.json"
+    run_wd 400 once >/dev/null 2>&1
+    offset=600 expected=1
+    [ "$threshold" != 0 ] || { offset=3400; expected=0; }
+    run_wd "$offset" once >/dev/null 2>&1
+    assert_equals "$expected" "$(ledger_rows heartbeat-frozen detect held)" "explicit heartbeat-frozen-secs=$threshold was replaced by the derived default"
+    assert_equals "$expected" "$(ledger_rows heartbeat-frozen nudge pending)" "explicit heartbeat-frozen-secs=$threshold changed recovery behavior"
+    assert_grep 'watcher heartbeat is' "$H/data/watchdog/status.md" "an explicit stale-watcher threshold was replaced"
+    assert_equals "$before" "$(cat "$H/config/watchdog")" "an explicit recovery setting was rewritten"
+  done
+  pass "explicit positive heartbeat recovery thresholds and zero disable retain their behavior"
+}
+
+test_long_cadence_context_uses_the_default_freshness_bound() {
+  local setting expected
+  for setting in default 900; do
+    make_home $'Synthetic session\n> ' 'restart=on
+restart-command=/bin/true'
+    [ "$setting" = default ] || printf 'watcher-stale-secs=%s\n' "$setting" >> "$H/config/watchdog"
+    transcript 3000 "Working."
+    run_wd 0 once >/dev/null 2>&1
+    jq --argjson published "$((BASE + 400))" \
+      '.published_epoch=$published | .stale_after_secs=2271
+        | .primary.context_left.remaining.percent=7' \
+      "$H/state/heartbeat.json" > "$H/state/heartbeat.new"
+    mv "$H/state/heartbeat.new" "$H/state/heartbeat.json"
+    run_wd 1300 once >/dev/null 2>&1
+    expected=1
+    [ "$setting" = default ] || expected=0
+    assert_equals "$expected" "$(ledger_rows handoff-request nudge pending)" \
+      "$setting stale-watcher setting misclassified the current session's fresh context"
+  done
+  pass "long-cadence context stays usable under the derived default and honors explicit staleness"
+}
+
+test_invalid_heartbeat_freshness_keeps_legacy_default() {
+  local variant
+  for variant in string reversed future; do
+    make_home $'Synthetic session\n❯ \n  ? for shortcuts'
+    grep -v '^heartbeat-frozen-secs=' "$H/config/watchdog" > "$H/config/watchdog.new"
+    mv "$H/config/watchdog.new" "$H/config/watchdog"
+    transcript 3000 "Working."
+    jq --arg variant "$variant" --argjson published "$BASE" \
+      '.published_epoch=$published | .stale_after_secs=2271
+        | if $variant == "string" then .stale_after_secs="2271"
+          elif $variant == "reversed" then .published_epoch=($published-1)
+          else .published_epoch=($published+901) end' \
+      "$H/state/heartbeat.json" > "$H/state/heartbeat.new"
+    mv "$H/state/heartbeat.new" "$H/state/heartbeat.json"
+    run_wd 0 once >/dev/null 2>&1
+    run_wd 900 once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "$variant freshness metadata suppressed the legacy default"
+  done
+  pass "unusable publication freshness cannot extend the legacy watchdog default"
+}
+
+test_pending_handoff_suppresses_heartbeat_recovery() {
+  local claim=$TMP_ROOT/pending-heartbeat.json now=1793000000
+  jq -n --argjson d "$((now + 300))" '{version:1,predecessor_pid:4242,deadline:$d}' > "$claim"
+  lib fm_wd_handoff_in_progress "$claim" 4242 "$now" 600 || fail "bounded matching handoff was not recognized"
+  lib fm_wd_handoff_in_progress "$claim" 4243 "$now" 600 && fail "another owner claim counted"
+  lib fm_wd_handoff_in_progress "$claim" 4242 "$((now + 301))" 600 && fail "expired handoff counted"
+  lib fm_wd_handoff_in_progress "$claim" 4242 "$((now - 400))" 600 && fail "unbounded handoff counted"
+  make_home $'Captain session\n❯ \n  ? for shortcuts' 'heartbeat-frozen-secs=600
+restart=on
+restart-command=/bin/false'
+  transcript 3000 "Working."
+  jq -n --argjson p "$LOCKPID" --argjson d "$((BASE + 1000))" '{version:1,predecessor_pid:$p,deadline:$d}' > "$H/state/.handoff-pending"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 700 once >/dev/null 2>&1
+  run_wd 950 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen detect held)" "the pending-handoff test did not observe a stale heartbeat"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen nudge pending)" "a pending handoff was nudged"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "a pending handoff was restarted"
+  pass "heartbeat recovery leaves a pending handoff alone"
+}
+
+test_heartbeat_recovery_preserves_account_pins() {
+  local pin
+  make_home $'Captain session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=600
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  pin=$H/config/claude-account
+  printf '%s\n' "$H/claude" > "$pin"
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 700 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "stale heartbeat was not nudged"
+  run_wd 800 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "restart preceded its grace period"
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen restart pending)" "unanswered heartbeat nudge did not restart"
+  wait_pickup || fail "configured restart did not prove pickup"
+  LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  assert_equals "$H/claude" "$(cat "$pin")" "heartbeat recovery changed an account pin"
+  pass "heartbeat recovery uses the configured restart without changing account pins"
+}
+
+test_heartbeat_response_cannot_suppress_recovery_forever() {
+  make_home $'Captain session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=600
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 700 once >/dev/null 2>&1
+  fm_touch_epoch "$((BASE + 750))" "$H/claude/projects/p/$SID.jsonl"
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "a response was ignored"
+  run_wd 1700 once >/dev/null 2>&1
+  assert_equals 2 "$(ledger_rows heartbeat-frozen nudge pending)" "a historical response prevented another nudge"
+  run_wd 2000 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen restart pending)" "one old response suppressed recovery indefinitely"
+  wait_pickup || fail "the retried heartbeat recovery did not prove pickup"
+  LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  pass "one transcript response cannot suppress later heartbeat recovery forever"
+}
+
+test_heartbeat_recovery_preserves_the_running_turn_veto() {
+  make_home $'Captain session\n✻ Running tool… (esc to interrupt)' 'heartbeat-frozen-secs=600
+restart=on
+restart-command=/bin/false'
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 700 once >/dev/null 2>&1
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen detect held)" "the busy-turn test did not observe a stale heartbeat"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen nudge pending)" "a running turn was nudged"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "a running turn was restarted"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "busy lock owner was stopped"
+  pass "heartbeat recovery keeps the main running-turn veto"
+}
+
+test_heartbeat_dryrun_never_counts_as_delivery() {
+  make_home $'Captain session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=600
+mode=dry-run
+nudge-secs=1
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 700 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge dry-run)" "the preview nudge was not recorded"
+  printf 'mode=act\n' >> "$H/config/watchdog"
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "preview history authorized a real restart"
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "active mode did not deliver its own nudge"
+  run_wd 1100 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "active delivery lost its full grace period"
+  run_wd 1300 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen restart pending)" "a proven active delivery never recovered"
+  wait_pickup || fail "active recovery did not prove pickup"
+  LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  pass "dry-run history cannot satisfy the active heartbeat delivery prerequisite"
+}
+
+test_heartbeat_swallowed_enter_never_counts_as_delivery() {
+  make_home $'Captain session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=600
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  echoing_composer_pane
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  wrap_tmux_enter_swallowed
+  run_wd 700 once >/dev/null 2>&1
+  case "$(composer_line)" in
+    '❯ '?*) ;;
+    *) fail "the swallowed nudge never stayed in the composer: $(composer_line)" ;;
+  esac
+  [ "$(composer_line 4)" = '────────────────────────────────────────' ] \
+    || fail "the nudge wrapped over the composer's lower rule: $(composer_line 4)"
+  restore_fake_tmux
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "the stale heartbeat was not nudged"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen nudge "done")" "a nudge whose Enter was swallowed was recorded as a delivery"
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "a nudge left unsubmitted in the composer authorized a restart"
+  pass "a heartbeat nudge whose Enter was swallowed never counts as delivery"
+}
+
+test_heartbeat_failed_send_never_counts_as_delivery() {
+  make_home $'Captain session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=600
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  wrap_tmux_literal_send_fails
+  run_wd 700 once >/dev/null 2>&1
+  restore_fake_tmux
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge pending)" "the stale heartbeat was not nudged"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen nudge "done")" "a failed send was recorded as a delivery"
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "a nudge that never reached the session authorized a restart"
+  pass "a heartbeat nudge whose send failed never counts as delivery"
+}
+
+test_heartbeat_ignores_orphan_and_previous_owner_receipts() {
+  local history
+  for history in orphan previous-owner; do
+    make_home $'Captain session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=600
+nudge-secs=1
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+    write_fake_captain
+    transcript 3000 "Working."
+    run_wd 0 once >/dev/null 2>&1
+    printf '%s\told\t%s\tprimary\theartbeat-frozen\tnudge\tpending\tinterrupted delivery\n' "$((BASE + 700))" "$H" >> "$H/state/watchdog/actions.tsv"
+    if [ "$history" = previous-owner ]; then
+      printf '%s\told\t%s\tprimary\theartbeat-frozen\tnudge\tdone\theartbeat-owner=999999:old-session:old-start\n' "$((BASE + 700))" "$H" >> "$H/state/watchdog/actions.tsv"
+    fi
+    run_wd 1000 once >/dev/null 2>&1
+    assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "$history history authorized a restart"
+    assert_equals 2 "$(ledger_rows heartbeat-frozen nudge pending)" "$history history prevented a fresh delivery"
+    awk -F '\t' -v owner="heartbeat-owner=$LOCKPID:$SID:" '
+      $5 == "heartbeat-frozen" && $6 == "nudge" && $7 == "done" && index($8, owner) == 1 { found = 1 }
+      END { exit !found }
+    ' "$H/state/watchdog/actions.tsv" || fail "$history case has no current-owner delivery receipt"
+    run_wd 1300 once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows heartbeat-frozen restart pending)" "$history case never recovered after its own delivery"
+    wait_pickup || fail "$history recovery did not prove pickup"
+    LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  done
+  pass "orphan pending rows and another owner's delivery cannot authorize heartbeat restart"
+}
+
+test_heartbeat_recovery_serializes_with_handoff_launch() {
+  local ready release holder n
+  make_home $'Captain session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=600
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 700 once >/dev/null 2>&1
+  ready=$H/launch-ready
+  release=$H/launch-release
+  FM_HOME="$H" STATE="$H/state" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    fm_lock_try_acquire "$2" || exit 1
+    : > "$3"
+    n=0
+    while [ ! -e "$4" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
+    fm_lock_release "$2"
+  ' _ "$ROOT" "$H/state/.handoff-launch.lock" "$ready" "$release" &
+  holder=$!
+  n=0
+  while [ ! -e "$ready" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+  [ -e "$ready" ] || fail "the isolated launch owner did not acquire its lock"
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "heartbeat recovery raced a launch before its claim existed"
+  : > "$release"
+  wait "$holder" || fail "the isolated launch owner did not release its lock"
+  run_wd 1100 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen restart pending)" "recovery did not resume after launch serialization cleared"
+  wait_pickup || fail "serialized recovery did not prove pickup"
+  LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  pass "heartbeat recovery shares the existing launch lock before restarting"
+}
+
+test_heartbeat_recovery_respects_recent_wake_activity() {
+  make_home $'Captain session\n❯ \n  ? for shortcuts' "heartbeat-frozen-secs=600
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 700 once >/dev/null 2>&1
+  printf '%s\tack\tg1\t1\t1\t["handled"]\n' "$((BASE + 950))" > "$H/state/wake-ledger.tsv"
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "a recent own wake acknowledgement was ignored"
+  assert_contains "$(act_rows "$H")" $'\twake-ack\t50' "the recent activity source was not observed"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "a responsive session was stopped"
+  pass "heartbeat recovery respects the newest verified session activity source"
+}
+
+test_heartbeat_recovery_requires_a_known_activity_source() {
+  make_home $'Captain session\n❯ \n  ? for shortcuts' 'heartbeat-frozen-secs=600
+restart=on
+restart-command=/bin/false'
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 700 once >/dev/null 2>&1
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen detect held)" "the source-less heartbeat case was not observed"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen nudge pending)" "unknown activity was treated as idle"
+  assert_equals 0 "$(ledger_rows heartbeat-frozen restart pending)" "unknown activity authorized restart"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "a session with unknown activity was stopped"
+  pass "heartbeat recovery preserves main's verified activity-source requirement"
+}
+
+# --- human-only steps ----------------------------------------------------------
+
+HS_LOGIN=$'Claude Code can be used with your Claude subscription or billed based on API usage.\n\nSelect login method:\n\n ❯ 1. Claude account with subscription\n   2. Anthropic Console account\n   3. 3rd-party platform'
+HS_OTP=$'! First copy your one-time code: 8F3A-21C4\nPress Enter to open github.com in your browser...'
+HS_CODE=$'We sent a code to your email.\nEnter verification code: '
+
+# hs_base <day|night>: the next Wednesday after today at 12:00 or 23:30 in the
+# default quiet-hours zone (America/Costa_Rica, UTC-6 all year), so the day and
+# night cases never depend on when the suite runs.
+hs_base() {
+  local d
+  d=$(( $(date +%s) / 86400 + 1 ))
+  while [ $(( (d + 4) % 7 )) -ne 3 ]; do d=$((d + 1)); done
+  case "$1" in
+    day) printf '%s\n' $((d * 86400 + 18 * 3600)) ;;
+    weekend) printf '%s\n' $(((d + 3) * 86400 + 18 * 3600)) ;;
+    *) printf '%s\n' $((d * 86400 + 29 * 3600 + 1800)) ;;
+  esac
+}
+
+# hs_screen <text>: replace what the home pane shows.
+hs_screen() {
+  printf '%s\n' "$1" > "$H/screen.txt"
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" respawn-pane -k -t "$T" "$H/agent.sh"
+  sleep 0.5
+}
+
+hs_rows() {  # <subject> <channel>
+  awk -F'\t' -v s="$1" -v c="$2" '$2 == s && $5 == c' "$H/state/watchdog/human-steps.tsv" 2>/dev/null | wc -l | tr -d ' '
+}
+
+test_human_step_detection() {
+  assert_equals sign-in "$(lib fm_wd_human_step "$HS_LOGIN")" "the Claude login picker is a sign-in step"
+  assert_equals otp "$(lib fm_wd_human_step "$HS_OTP")" "a one-time device code is an OTP step"
+  assert_equals verification-code "$(lib fm_wd_human_step "$HS_CODE")" "a verification-code prompt"
+  assert_equals verification-code "$(lib fm_wd_human_step $'Browser did not open? Use the url below to sign in\nPaste code here if prompted > ')" "the pasted sign-in code prompt"
+  assert_equals captcha "$(lib fm_wd_human_step $'Please verify you are human.\nComplete the CAPTCHA to continue.')" "a captcha"
+  assert_equals approval "$(lib fm_wd_human_step $'Waiting for approval on your other device...\nCheck your phone to approve this sign-in.')" "a device approval wait"
+  assert_equals sign-in "$(lib fm_wd_human_step $'API Error: 401 · Please run /login\n❯ \n  ? for shortcuts')" "a sign-in error above the composer"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Login expired · Please run /login\n❯ \n  ? for shortcuts')" "an expired login above the composer is a sign-in step"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Failed to authenticate: OAuth session expired and could not be refreshed\n❯ \n  ? for shortcuts')" "an expired OAuth session above the composer is a sign-in step"
+  assert_equals sign-in "$(lib fm_wd_human_step 'Login expired · Please run /login')" "a standalone expired login is a sign-in step"
+  assert_equals sign-in "$(lib fm_wd_human_step 'Failed to authenticate: OAuth session expired and could not be refreshed')" "a standalone expired OAuth session is a sign-in step"
+  assert_equals "" "$(lib fm_wd_human_step $'I documented Login expired · Please run /login and Failed to authenticate: OAuth session expired.\n❯ \n  ? for shortcuts')" "conversation that mentions expired login errors is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'I updated the sign in to GitHub docs and the OTP section.\nThe verification code flow is unchanged.\n❯ \n  ? for shortcuts')" "conversation that mentions a sign-in is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Captain session\n❯ \n  ? for shortcuts')" "a plain composer is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\nEsc to cancel')" "a permission dialog is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Bash command\n\n  npm test -- auth/mfa.test.ts\n  Run the 2FA tests\n\nDo you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don\'t ask again for npm test commands in /w/fm-2fa-flow\n   3. No\n\nEsc to cancel')" "a permission dialog for an MFA command is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Edit file\n  auth/mfa.ts\n  1 export const x = 1\nDo you want to make this edit to mfa.ts?\n ❯ 1. Yes\n   2. Yes, allow all edits during this session (shift+tab)\n   3. No, and tell Claude what to do differently (esc)\n\nEsc to cancel')" "an edit dialog for an MFA file is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Create file\n  otp-verify.ts\n  1 export {}\nDo you want to create otp-verify.ts?\n ❯ 1. Yes\n   2. Yes, allow all edits during this session (shift+tab)\n   3. No, and tell Claude what to do differently (esc)\n\nEsc to cancel')" "a create dialog for an OTP file is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Working on the MFA enrolment.\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  fm/fm-mfa-enroll · ~/w/fm-2fa-flow · ? for shortcuts')" "a branch name in the status line is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'GitHub needs you to sign in to continue before the push.\n> 1. merge the PR\n  2. then clean up')" "an echoed numbered prompt under a sign-in reply is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'The 2FA and otp checks pass now.\n> 1. merge it')" "a numbered composer draft under a 2FA reply is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Working on the mirror.\n────────────────────────────────────────\n❯ check whether\n  authentication is required for the mirror\n────────────────────────────────────────\n  ? for shortcuts')" "a wrapped composer draft that mentions authentication is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Working.\n────────────────────────────────────────\n❯ check auth\n\n Also update 2FA tests\n────────────────────────────────────────\n  ? for shortcuts')" "a blank line inside a ruled draft does not expose draft text as a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Working.\n────────────────────────────────────────\n❯ check auth\n\n Also update 2FA tests\n────────────────────────────────────────')" "a composer rule alone excludes multiline draft text"
+  assert_equals "" "$(lib fm_wd_human_step $'Working.\n❯ check auth\n\n Also update 2FA tests\n  ? for shortcuts')" "a composer footer alone excludes multiline draft text"
+  local long_draft=$'❯ check auth\n\n Also update 2FA tests' i
+  for i in {1..16}; do long_draft+=$'\n More draft text'; done
+  long_draft+=$'\n Also update OTP tests\n────────────────────────────────────────\n  ? for shortcuts'
+  assert_equals "" "$(lib fm_wd_human_step "$long_draft")" "a long draft whose prompt is outside the detection window is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $' Also update OTP tests\n More draft text\n────────────────────────────────────────\n  ? for shortcuts')" "a cropped composer with no visible prompt is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'Working on the login flow.\n❯ next, enable the\n  2fa check and sign in to the staging app')" "a borderless wrapped draft that mentions 2FA and sign-in is not a step"
+  assert_equals verification-code "$(lib fm_wd_human_step $'❯ /login\n\nBrowser did not open? Use the url below to sign in\nPaste code here if prompted > ')" "a sign-in prompt below an echoed turn, with no composer under it"
+  assert_equals otp "$(lib fm_wd_human_step $'❯ push the PR\n\n! First copy your one-time code: 8F3A-21C4\nPress Enter to open github.com in your browser...')" "a device code below an echoed turn, with no composer under it"
+  assert_equals "" "$(lib fm_wd_human_step $'❯ push the PR\n\n! First copy your one-time code: 8F3A-21C4\n\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ? for shortcuts')" "conversation above a live composer is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'I set up the sign in to GitHub docs.\n› \n\n  ? for shortcuts   100% context left')" "an empty row and one footer row under a composer are not an echoed turn"
+  assert_equals "" "$(lib fm_wd_human_step $'Would you like to run the following command?\n\n  $ op item get gh --otp\n\n› 1. Yes, proceed (y)\n  2. Yes, and don\'t ask again for this command (a)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel')" "a Codex command approval for an OTP command is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'  Would you like to run the following command?\n\n  $ op item get gh --otp\n\n  › 1. Yes, proceed (y)\n    2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel')" "an indented Codex command approval for an OTP command is not a step"
+  assert_equals "" "$(lib fm_wd_human_step $'I set up 2FA on the account earlier.\n\nContinue with paid usage?\n ❯ Yes\n   No\n\n Enter to confirm · Esc to cancel')" "conversation above an unnumbered picker is not a step"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Working.\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n Enter to confirm · Esc to cancel')" "an unnumbered sign-in picker is a step"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Earlier: Do you want to proceed?\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n Enter to confirm · Esc to cancel')" "permission wording in conversation does not mask a sign-in picker"
+  assert_equals sign-in "$(lib fm_wd_human_step $'Earlier: Do you want to proceed?\n\nSign in to continue:\n\n ❯ 1. Open the browser\n   2. Paste a token\n\n Enter to confirm · Esc to cancel')" "permission wording in conversation does not mask a numbered sign-in picker"
+  pass "human-only step: sign-in, OTP, code, captcha, and approval prompts are detected, and conversation, dialogs, and status lines about them are not"
+}
+
+test_wrapped_draft_about_a_sign_in_is_unsent_input_not_a_step() {
+  make_home "Working on the mirror."$'\n'"$(ruled $'> check whether\n  authentication is required for the mirror' '  ? for shortcuts')"
+  transcript 100 "Working."
+  local off
+  for off in 0 400 800 1200; do FM_WD_TEST_COMPOSER=pending run_wd "$off" once >/dev/null 2>&1; done
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 == "human-step"' | wc -l | tr -d ' ')" "a draft that mentions authentication is escalated as a step: $(ledger | cut -f5-8)"
+  assert_no_grep "human-only" "$H/data/watchdog/status.md" "a draft is reported as a human-only step"
+  assert_equals 1 "$(ledger_rows pasted-input key pending)" "the held draft still gets its one Enter: $(ledger | cut -f5-8)"
+  pass "human-only step: a wrapped composer draft that mentions a sign-in is unsent input, not a step"
+}
+
+test_human_step_pages_once_after_ten_minutes_and_is_never_typed_into() {
+  local BASE off
+  BASE=$(hs_base day)
+  make_home "$HS_LOGIN" $'restart=on\nrestart-command=true\nissue-repo=example.invalid/owner/repo'
+  transcript 3000 "Working."
+  owe_input 3000
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf 'needs-decision [at=%s] [key=cache-layout]: A or B?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  for off in 0 300 540; do
+    run_wd "$off" once >/dev/null 2>&1 || fail "human-step pass at +${off}s failed"
+  done
+  assert_equals 0 "$(ledger | awk -F'\t' '$5 == "human-step"' | wc -l | tr -d ' ')" "a step under ten minutes was escalated: $(ledger | cut -f4-8)"
+  [ ! -e "$H/paged.log" ] || fail "a step under ten minutes paged the owner: $(cat "$H/paged.log")"
+  assert_grep "human-only sign-in step" "$H/data/watchdog/status.md" "the waiting step is a reported gap"
+  assert_grep "HUMAN-STEP" "$H/data/watchdog/status.md" "the health line does not read the step as normal work"
+  assert_no_grep ": ok," "$H/data/watchdog/status.md" "a pane waiting on a human step read as ok"
+
+  run_wd 600 once >/dev/null 2>&1 || fail "the ten-minute pass failed"
+  assert_equals 1 "$(ledger_rows human-step page pending)" "a step over ten minutes is escalated: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(ledger_rows human-step page "done")" "the escalation page was delivered: $(ledger | cut -f4-8)"
+  assert_grep "human-only sign-in step has waited 10 minutes" "$H/paged.log" "the page names the step and its wait"
+  assert_no_grep "Select login method" "$H/paged.log" "the page carries no pane text"
+  assert_equals 1 "$(hs_rows "$(basename "$H")" page)" "the escalation is recorded: $(cat "$H/state/watchdog/human-steps.tsv" 2>/dev/null)"
+
+  for off in 700 1700 4000 9000; do
+    FM_WD_TEST_COMPOSER=pending run_wd "$off" once >/dev/null 2>&1 || fail "pass at +${off}s failed"
+  done
+  assert_equals 1 "$(ledger_rows human-step page pending)" "one episode is escalated once: $(ledger | cut -f4-8)"
+  sleep 1
+  [ ! -s "$H/typed.log" ] || fail "the watchdog typed into a human-only step: $(cat "$H/typed.log")"
+  assert_equals 0 "$(ledger | awk -F'\t' '$6 ~ /^(nudge|key|restart|council|self-heal)$/' | wc -l | tr -d ' ')" "a key, nudge, restart, council, or issue reached the step: $(ledger | cut -f4-8)"
+  wd_pid_alive_check "$LOCKPID" || fail "the session holding the step was killed"
+  pass "human-only step: escalated once after ten minutes by day, never typed into, restarted, or nudged"
+}
+
+test_human_step_overnight_reports_only_what_it_recorded() {
+  local BASE
+  BASE=$(hs_base night)
+  make_home "$HS_OTP" 'mode=dry-run'
+  transcript 100 "Working."
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_grep "would be recorded for the morning handoff" "$H/data/watchdog/status.md" "a dry run reports the record it would write"
+  assert_no_grep "; recorded for the morning handoff" "$H/data/watchdog/status.md" "a dry run claims a record it never wrote"
+  assert_equals 0 "$(hs_rows "$(basename "$H")" morning-handoff)" "a dry run writes no morning-handoff row"
+
+  # A record that cannot be written is reported as such, never as recorded.
+  make_home "$HS_OTP"
+  transcript 100 "Working."
+  mkdir -p "$H/state/watchdog/human-steps.tsv"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows human-step handoff failed)" "the failed write is on record: $(ledger | cut -f4-8)"
+  assert_grep "morning-handoff record could not be written" "$H/data/watchdog/status.md" "a failed write is reported"
+  assert_no_grep "; recorded for the morning handoff" "$H/data/watchdog/status.md" "a failed write claims a record"
+  pass "human-only step: overnight, the status names a dry run or a failed write, never a record that was not written"
+}
+
+test_human_step_daytime_dry_run_names_the_page_it_would_send() {
+  local BASE
+  BASE=$(hs_base day)
+  make_home "$HS_LOGIN" 'mode=dry-run'
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1 || fail "the first daytime dry-run pass failed"
+  run_wd 600 once >/dev/null 2>&1 || fail "the ten-minute daytime dry-run pass failed"
+  assert_grep "would page the owner" "$H/data/watchdog/status.md" "a daytime dry run names the page it would send"
+  assert_no_grep "its escalation is retried after nudge-secs" "$H/data/watchdog/status.md" "a daytime dry run that never paged claims a retry"
+  assert_equals 1 "$(ledger_rows human-step page dry-run)" "the dry run is on the ledger: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(ledger_rows human-step page pending)" "a dry run opened a page: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(ledger_rows human-step page "done")" "a dry run delivered a page: $(ledger | cut -f4-8)"
+  [ ! -e "$H/paged.log" ] || fail "a daytime dry run paged the owner: $(cat "$H/paged.log")"
+  sleep 1
+  [ ! -s "$H/typed.log" ] || fail "a daytime dry run typed into the step: $(cat "$H/typed.log")"
+  pass "human-only step: a daytime dry run names the page it would send and sends none"
+}
+
+test_human_step_overnight_goes_to_the_morning_handoff() {
+  local BASE
+  BASE=$(hs_base night)
+  make_home "$HS_OTP"
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_grep "recorded for the morning handoff" "$H/data/watchdog/status.md" "the handoff is reported"
+  run_wd 1800 once >/dev/null 2>&1
+  [ ! -e "$H/paged.log" ] || fail "a step in quiet hours paged the owner: $(cat "$H/paged.log")"
+  assert_equals 0 "$(ledger_rows human-step page pending)" "quiet hours sent a page: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(ledger_rows human-step handoff "done")" "the step went into the morning handoff once: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(hs_rows "$(basename "$H")" morning-handoff)" "the morning-handoff row was written"
+
+  hs_screen $'Captain session\n❯ \n  ? for shortcuts'
+  run_wd 2000 once >/dev/null 2>&1
+  assert_equals 1 "$(hs_rows "$(basename "$H")" cleared)" "a step that left the pane closes its handoff row"
+  hs_screen "$HS_OTP"
+  run_wd 2100 once >/dev/null 2>&1
+  run_wd 2800 once >/dev/null 2>&1
+  assert_equals 2 "$(ledger_rows human-step handoff "done")" "a new episode is escalated again: $(ledger | cut -f4-8)"
+
+  # Saturday noon is inside the weekend quiet window, so it is overnight too.
+  BASE=$(hs_base weekend)
+  make_home "$HS_CODE"
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  [ ! -e "$H/paged.log" ] || fail "a weekend step paged the owner: $(cat "$H/paged.log")"
+  assert_equals 1 "$(ledger_rows human-step handoff "done")" "a weekend step went into the morning handoff: $(ledger | cut -f4-8)"
+
+  # Away or quiet mode by day is not overnight: the step is still paged.
+  local mode
+  for mode in away quiet; do
+    BASE=$(hs_base day)
+    make_home "$HS_CODE"
+    transcript 100 "Working."
+    printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+    printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+    if [ "$mode" = quiet ]; then printf 'quiet\n' > "$H/state/.afk"; else : > "$H/state/.afk"; fi
+    run_wd 0 once >/dev/null 2>&1
+    run_wd 600 once >/dev/null 2>&1
+    assert_grep "human-only verification-code step" "$H/paged.log" "a daytime step in $mode mode paged the owner"
+    assert_equals 1 "$(ledger_rows human-step page "done")" "a daytime step in $mode mode was paged once: $(ledger | cut -f4-8)"
+    assert_equals 0 "$(ledger_rows human-step handoff "done")" "a daytime step in $mode mode was held for the morning: $(ledger | cut -f4-8)"
+    [ ! -s "$H/typed.log" ] || fail "the watchdog typed into a step in $mode mode: $(cat "$H/typed.log")"
+  done
+  pass "human-only step: overnight and weekend steps are recorded for the morning handoff and never paged; daytime away and quiet still page"
+}
+
+test_human_step_overnight_handoff_is_paged_by_day_unless_briefed() {
+  local BASE since
+  BASE=$(hs_base night)
+  make_home "$HS_OTP"
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows human-step handoff "done")" "the overnight step went into the morning handoff: $(ledger | cut -f4-8)"
+  [ ! -e "$H/paged.log" ] || fail "an overnight step paged the owner: $(cat "$H/paged.log")"
+  # 08:30 the next morning, outside away mode: nobody has seen the handoff.
+  run_wd 32400 once >/dev/null 2>&1
+  assert_grep "human-only otp step" "$H/paged.log" "a handed-off step still showing by day was never paged"
+  assert_equals 1 "$(ledger_rows human-step page "done")" "the morning page was not recorded: $(ledger | cut -f4-8)"
+  run_wd 33400 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows human-step page pending)" "the morning page was sent again: $(ledger | cut -f4-8)"
+
+  # A handoff the away return brief already showed counts as delivered.
+  make_home "$HS_OTP"
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  since=$(awk -F'\t' '$5 == "morning-handoff" { print $4 }' "$H/state/watchdog/human-steps.tsv")
+  printf '%s\t%s\totp\t%s\tbriefed\n' "$((BASE + 30000))" "$(basename "$H")" "$since" >> "$H/state/watchdog/human-steps.tsv"
+  run_wd 32400 once >/dev/null 2>&1
+  [ ! -e "$H/paged.log" ] || fail "a briefed handoff was paged again: $(cat "$H/paged.log")"
+  assert_equals 0 "$(ledger_rows human-step page pending)" "a briefed handoff was paged: $(ledger | cut -f4-8)"
+  pass "human-only step: an overnight handoff still showing by day is paged once, unless the away return brief showed it"
+}
+
+test_human_step_removed_worker_closes_its_handoff() {
+  local BASE
+  BASE=$(hs_base night)
+  make_home $'Captain session\n❯ \n  ? for shortcuts'
+  transcript 100 "Working."
+  worker_pane auth ship "$HS_OTP"
+  sleep 0.5
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_equals 1 "$(hs_rows worker:auth morning-handoff)" "the worker step went into the morning handoff: $(cat "$H/state/watchdog/human-steps.tsv" 2>/dev/null)"
+  [ -e "$H/state/watchdog/human-step/$(home_key)-worker_auth" ] || fail "the worker episode was not recorded"
+  rm -f "$H/state/auth.meta"
+  run_wd 700 once >/dev/null 2>&1
+  assert_equals 1 "$(hs_rows worker:auth cleared)" "a removed worker left its handoff open: $(cat "$H/state/watchdog/human-steps.tsv" 2>/dev/null)"
+  [ ! -e "$H/state/watchdog/human-step/$(home_key)-worker_auth" ] || fail "a removed worker left its episode behind"
+  run_wd 800 once >/dev/null 2>&1
+  assert_equals 1 "$(hs_rows worker:auth cleared)" "the removed worker's handoff was closed twice"
+  pass "human-only step: a worker no longer recorded in the home closes its morning-handoff row"
+}
+
+test_human_step_undelivered_page_falls_back_to_the_record() {
+  local BASE subject
+  BASE=$(hs_base day)
+  make_home "$HS_CODE"
+  subject=$(basename "$H")
+  transcript 100 "Working."
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf 'off\n' > "$H/config/wedge-alarm"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 600 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows human-step page failed)" "the undelivered page is recorded: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(( $(ledger_rows human-step page "done") + $(ledger_rows human-step handoff "done") ))" "an undelivered page counted as an escalation: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(hs_rows "$subject" morning-handoff)" "the step was recorded so it stays visible"
+  assert_grep "not paged" "$H/data/watchdog/status.md" "the unpaged step is a reported gap"
+  run_wd 700 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows human-step page pending)" "the page was retried inside nudge-secs: $(ledger | cut -f4-8)"
+  run_wd 1500 once >/dev/null 2>&1
+  assert_equals 2 "$(ledger_rows human-step page failed)" "the page was not retried after nudge-secs: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(hs_rows "$subject" morning-handoff)" "a retry duplicated the record"
+
+  # The channel recovers: the next retry delivers the page, and the record
+  # stays open until the step leaves the pane.
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  run_wd 2500 once >/dev/null 2>&1
+  assert_grep "human-only verification-code step" "$H/paged.log" "the recovered channel was never used"
+  assert_equals 1 "$(ledger_rows human-step page "done")" "the delivered page was not recorded: $(ledger | cut -f4-8)"
+  run_wd 3500 once >/dev/null 2>&1
+  assert_equals 3 "$(ledger_rows human-step page pending)" "a delivered page was sent again: $(ledger | cut -f4-8)"
+  assert_equals 0 "$(hs_rows "$subject" cleared)" "the record closed while the step still showed"
+  hs_screen $'Captain session\n❯ \n  ? for shortcuts'
+  run_wd 3600 once >/dev/null 2>&1
+  assert_equals 1 "$(hs_rows "$subject" cleared)" "the record stayed open after the step left the pane"
+  [ ! -s "$H/typed.log" ] || fail "the watchdog typed into the step: $(cat "$H/typed.log")"
+  pass "human-only step: an undelivered page stays pending and visible, is retried after nudge-secs, and reaches a recovered channel"
+}
+
+test_human_step_daytime_handoff_write_failure_is_reported_and_retried() {
+  if [ "$(id -u)" = 0 ]; then pass "human-step write failure # SKIP root can write permission-denied fixtures"; return; fi
+  local BASE subject record episode
+  BASE=$(hs_base day)
+  make_home "$HS_CODE" 'human-step-secs=0'
+  transcript 100 "Working."
+  subject=$(basename "$H")
+  record=$H/state/watchdog/human-steps.tsv
+  episode=$H/state/watchdog/human-step/$(home_key)
+  printf 'off\n' > "$H/config/wedge-alarm"
+  mkdir -p "${record%/*}"
+  : > "$record"
+  chmod a-w "$record"
+  run_wd 0 once >/dev/null 2>&1 || fail "the failed daytime handoff pass failed"
+  assert_equals 1 "$(ledger_rows human-step page failed)" "the failed page is not recorded"
+  assert_equals 1 "$(ledger_rows human-step handoff failed)" "the failed daytime handoff is not recorded"
+  assert_equals 0 "$(hs_rows "$subject" morning-handoff)" "the unwritable record contains a handoff"
+  assert_grep "morning-handoff record could not be written" "$H/data/watchdog/status.md" "the write failure is not reported"
+  assert_no_grep "; recorded," "$H/data/watchdog/status.md" "the failed append claims persistence"
+  [ -f "$episode" ] || fail "the failed handoff lost its episode"
+  chmod u+w "$record"
+  run_wd 900 once >/dev/null 2>&1 || fail "the daytime handoff retry failed"
+  assert_equals 1 "$(hs_rows "$subject" morning-handoff)" "the recovered writer was not retried"
+  assert_grep "; recorded," "$H/data/watchdog/status.md" "the successful retry is not reported"
+  pass "human-only step: a failed daytime handoff reports the write failure and retries after recovery"
+}
+
+test_human_step_failed_clear_keeps_its_episode_for_retry() {
+  if [ "$(id -u)" = 0 ]; then pass "human-step clear failure # SKIP root can write permission-denied fixtures"; return; fi
+  local BASE subject record episode original
+  BASE=$(hs_base night)
+  make_home "$HS_OTP" 'human-step-secs=0'
+  transcript 100 "Working."
+  subject=$(basename "$H")
+  record=$H/state/watchdog/human-steps.tsv
+  episode=$H/state/watchdog/human-step/$(home_key)
+  run_wd 0 once >/dev/null 2>&1 || fail "the overnight handoff pass failed"
+  assert_equals 1 "$(hs_rows "$subject" morning-handoff)" "the overnight handoff was not written"
+  original=$(cat "$episode")
+  chmod a-w "$record"
+  hs_screen $'Captain session\n❯ \n  ? for shortcuts'
+  run_wd 1 once >/dev/null 2>&1 || fail "the failed handoff closure pass failed"
+  assert_equals 0 "$(hs_rows "$subject" cleared)" "the unwritable record contains a closure"
+  assert_equals "$original" "$(cat "$episode" 2>/dev/null)" "the failed closure lost its episode"
+  assert_grep "morning-handoff record could not be cleared" "$H/data/watchdog/status.md" "the failed closure is not reported"
+  chmod u+w "$record"
+  run_wd 2 once >/dev/null 2>&1 || fail "the handoff closure retry failed"
+  assert_equals 1 "$(hs_rows "$subject" cleared)" "the recovered writer did not close the handoff"
+  [ ! -e "$episode" ] || fail "the successful closure kept its episode"
+  run_wd 3 once >/dev/null 2>&1 || fail "the pass after closure failed"
+  assert_equals 1 "$(hs_rows "$subject" cleared)" "the handoff was closed twice"
+  pass "human-only step: a failed handoff closure keeps its episode and retries until the closure is written"
+}
+
+test_worker_human_step_keeps_other_work_moving() {
+  local BASE perm_pane dialog=$'Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently\n\nEsc to cancel'
+  BASE=$(hs_base day)
+  make_home $'Captain session\n❯ \n  ? for shortcuts'
+  transcript 100 "Working."
+  worker_pane auth ship "$HS_OTP"
+  worker_pane perm ship "$dialog"
+  perm_pane=$WP
+  worker_pane plain scout $'work output\n> '
+  sleep 0.5
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf 'needs-decision [at=%s] [key=cache-layout]: A or B?\n' "$((BASE - 9000))" > "$H/state/t1.status"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  : > "$H/state/.afk"
+  run_wd 0 once >/dev/null 2>&1 || fail "the first worker pass failed"
+  assert_equals 1 "$(ledger_rows dialog page "done")" "another worker's permission dialog still pages: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(ledger_rows decisions nudge pending)" "the home's decision nudge still goes out: $(ledger | cut -f4-8)"
+  assert_grep "human-only otp step on $(basename "$H") worker auth" "$H/data/watchdog/status.md" "the worker step is a reported gap"
+  run_wd 600 once >/dev/null 2>&1 || fail "the ten-minute worker pass failed"
+  assert_grep "human-only otp step has waited 10 minutes on $(basename "$H") worker auth" "$H/paged.log" "a daytime away worker step was not paged"
+  assert_equals 0 "$(hs_rows worker:auth morning-handoff)" "a daytime away worker step was held for the morning: $(cat "$H/state/watchdog/human-steps.tsv" 2>/dev/null)"
+  sleep 1
+  [ ! -s "$H/worker-auth.typed" ] || fail "the watchdog typed into the worker step: $(cat "$H/worker-auth.typed")"
+  [ ! -s "$H/worker-plain.typed" ] || fail "the watchdog typed into a plain worker pane: $(cat "$H/worker-plain.typed")"
+  [ ! -e "$H/state/auth.status" ] || fail "the watchdog wrote a status that could hold the worker's PR: $(cat "$H/state/auth.status")"
+  assert_equals 0 "$(ledger | awk -F'\t' '$4 == "worker:auth" && $6 != "page"' | wc -l | tr -d ' ')" "the worker step got an action other than its page: $(ledger | cut -f4-8)"
+  local word
+  for word in merge deploy hold; do
+    assert_no_grep "$word" "$H/state/watchdog/human-steps.tsv" "the record names no merge, deploy, or hold: $word"
+  done
+
+  rm -f "$H/state/.afk"
+  printf '%s\n' "$HS_CODE" > "$H/worker-perm.txt"
+  "$REAL_TMUX" -f /dev/null -L "$SOCKET" respawn-pane -k -t "$perm_pane" "$H/worker-perm.sh"
+  sleep 0.5
+  run_wd 700 once >/dev/null 2>&1
+  run_wd 1300 once >/dev/null 2>&1
+  assert_grep "human-only verification-code step has waited 10 minutes on $(basename "$H") worker perm" "$H/paged.log" "a worker step is paged by day: $(ledger | cut -f4-8)"
+  assert_equals 1 "$(ledger | awk -F'\t' '$4 == "worker:perm" && $5 == "human-step" && $6 == "page" && $7 == "done"' | wc -l | tr -d ' ')" "the day worker page is recorded once: $(ledger | cut -f4-8)"
+  pass "human-only step: a worker step is escalated on its own episode while other workers and the home keep being handled"
+}
+
+# A Codex approval that names an OTP command is a permission prompt, not a
+# human-only step: the hard stop and its away page still run on the worker.
+test_codex_approval_on_a_worker_is_a_hard_stop_not_a_human_step() {
+  local approval=$'\n  Would you like to run the following command?\n\n  $ op item get gh --otp\n\n  › 1. Yes, proceed (y)\n    2. Yes, and don\'t ask again for this command (p)\n    3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel'
+  make_home $'Captain session\n❯ \n  ? for shortcuts'
+  transcript 100 "Working."
+  worker_pane cx ship "$approval"
+  printf 'harness=codex\n' >> "$H/state/cx.meta"
+  sleep 0.5
+  printf '%s\n' "$LOCKPID" > "$H/state/.supervise-daemon.pid"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  : > "$H/state/.afk"
+  run_wd 0 once >/dev/null 2>&1 || fail "the worker pass failed"
+  run_wd 600 once >/dev/null 2>&1 || fail "the ten-minute worker pass failed"
+  assert_equals 0 "$(ledger | awk -F'\t' '$4 == "worker:cx" && $5 == "human-step"' | wc -l | tr -d ' ')" "the Codex approval was read as a human-only step: $(ledger | cut -f4-8)"
+  assert_no_grep "human-only" "$H/data/watchdog/status.md" "the Codex approval is reported as a human-only step"
+  assert_grep "permission-prompt-hardstop" "$H/state/cx.status" "the Codex credential approval got no hard stop: $(cat "$H/state/cx.status" 2>/dev/null)"
+  sleep 1
+  [ ! -s "$H/worker-cx.typed" ] || fail "the watchdog answered the Codex approval: $(cat "$H/worker-cx.typed")"
+  pass "permission prompt: a Codex approval naming an OTP command on a worker is a hard stop, not a human-only step"
+}
+
+test_worker_permission_blocker_clears_on_a_human_step() {
+  local BASE pane open screen off=0 approval=$'  Would you like to run the following command?\n\n  $ gh auth login\n\n  › 1. Yes, proceed (y)\n    2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel'
+  BASE=$(hs_base day)
+  make_home $'Captain session\n❯ \n  ? for shortcuts' 'human-step-secs=0'
+  transcript 100 "Working."
+  worker_pane cx ship "$approval"
+  pane=$WP
+  printf 'harness=codex\n' >> "$H/state/cx.meta"
+  printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+  sleep 0.5
+  run_wd 0 once >/dev/null 2>&1 || fail "the tool-approval pass failed"
+  grep -Eq '^blocked .*\[key=permission-prompt-hardstop\]' "$H/state/cx.status" || fail "the sign-in command did not create a permission hard stop"
+
+  for screen in "$HS_OTP" $'Earlier: Do you want to proceed?\n\nSign in to continue:\n ❯ Open the browser\n   Paste a token\n\n Enter to confirm · Esc to cancel'; do
+    off=$((off + 1))
+    printf '%s\n' "$screen" > "$H/worker-cx.txt"
+    "$REAL_TMUX" -f /dev/null -L "$SOCKET" respawn-pane -k -t "$pane" "$H/worker-cx.sh"
+    sleep 0.5
+    run_wd "$off" once >/dev/null 2>&1 || fail "the human-step pass failed"
+    grep -Eq '^resolved .*\[key=permission-prompt-hardstop\]' "$H/state/cx.status" || fail "the obsolete permission hard stop was not resolved"
+    open=$(bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2"' _ "$ROOT" "$H/state/cx.status") || fail "the worker status could not be read"
+    assert_equals "" "$open" "the human-only step left an open blocker: $open"
+  done
+  assert_equals 1 "$(ledger | awk -F'\t' '$4 == "worker:cx" && $5 == "human-step" && $6 == "page" && $7 == "done"' | wc -l | tr -d ' ')" "the human-only step was not escalated"
+  assert_grep "human-only otp step" "$H/paged.log" "the device-code page was not delivered"
+  sleep 1
+  [ ! -s "$H/worker-cx.typed" ] || fail "the watchdog typed into the approval or device-code step: $(cat "$H/worker-cx.typed")"
+  pass "human-only step: replacing a tool approval resolves its permission blocker without typing into the worker"
+}
+
+# hv_field <line> <name>: the value of name=value on a health-verdict line.
+hv_field() {
+  printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"
+}
+
+# hv_ledger_action_count <state> <action>: health-verdict rows of that pair.
+hv_ledger_action_count() {
+  awk -F '\t' -v st="$1" -v act="$2" \
+    '$5 == "health-verdict" && $6 == st && $11 == act' \
+    "$H/state/incident-ledger.tsv" 2>/dev/null | wc -l | tr -d ' '
+}
+
+# hv_dead_escalates: count of health-verdict dead escalate rows.
+hv_dead_escalates() {
+  hv_ledger_action_count dead escalate
+}
+
+# hv_force_unconfirmed: keep the lock pid alive and break the recorded
+# instance so the captain record reads unconfirmed after observe.
+hv_force_unconfirmed() {
+  printf 'session_id=%s\nanchor_pid=%s\nanchor_start=1\n' "$SID" "$LOCKPID" \
+    > "$H/state/.lock-session"
+}
+
+# hv_kill_lock: stop the fixture lock holder and wait until it is gone.
+hv_kill_lock() {
+  kill "$LOCKPID" 2>/dev/null
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.1; done
+}
+
+# hv_revive_lock: start a new lock holder so a later pass can read live again.
+hv_revive_lock() {
+  ( sleep "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/lockpid" )
+  LOCKPID=$(cat "$H/lockpid")
+  LOCK_PIDS="$LOCK_PIDS $LOCKPID"
+  printf '%s\n' "$LOCKPID" > "$H/state/.lock"
+  anchor_lock
+  jq -n --arg t "$T" --arg s "$SID" --argjson e "$BASE" --argjson p "$LOCKPID" \
+    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
+    > "$H/state/heartbeat.json"
+}
+
+# enable_monitor_unit: install this home's monitor unit and a PATH-local
+# launchctl/systemctl fake so manager-status reads enabled. The fake lives
+# outside FAKEBIN so test_manager_units is unchanged.
+enable_monitor_unit() {
+  local name
+  HV_FAKE_USER="$TMP_ROOT/mon-user-$CASE_N"
+  HV_FAKEBIN="$TMP_ROOT/mon-bin-$CASE_N"
+  mkdir -p "$HV_FAKE_USER/Library/LaunchAgents" "$HV_FAKE_USER/.config/systemd/user" "$HV_FAKEBIN"
+  name=$(FM_HOME="$H" bash "$ROOT/bin/fm-monitor-watchdog.sh" manager-name)
+  : > "$HV_FAKE_USER/Library/LaunchAgents/$name.plist"
+  : > "$HV_FAKE_USER/.config/systemd/user/$name.service"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$HV_FAKEBIN/launchctl"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$HV_FAKEBIN/systemctl"
+  chmod +x "$HV_FAKEBIN/launchctl" "$HV_FAKEBIN/systemctl"
+}
+
+restore_monitor_fakes() {
+  HV_FAKE_USER=''
+  HV_FAKEBIN=''
+}
+
+run_wd_hv() {  # <offset-secs> <args...>: once pass with the escalate deliver stub
+  local off=$1 deliver=${FM_ESCALATE_DELIVER:-true}
+  shift
+  if [ -n "${HV_FAKEBIN:-}" ]; then
+    PATH="$HV_FAKEBIN:$PATH" HOME="$HV_FAKE_USER" XDG_CONFIG_HOME="$HV_FAKE_USER/.config" \
+      FM_ESCALATE_DELIVER="$deliver" run_wd "$off" "$@"
+  else
+    FM_ESCALATE_DELIVER="$deliver" run_wd "$off" "$@"
+  fi
+}
+
+test_health_verdict_off_writes_nothing() {
+  make_home $'Captain session\n> '
+  run_wd 0 once --dry-run >/dev/null 2>&1 || fail "the default once pass failed"
+  assert_absent "$H/state/health-verdict" "the default once pass writes no health-verdict file"
+  assert_absent "$H/state/incident-ledger.tsv" "the default once pass writes no incident ledger"
+  pass "health-verdict stays off unless config/watchdog sets it on"
+}
+
+test_health_verdict_on_writes_the_record() {
+  local rec
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  run_wd_hv 0 once --dry-run >/dev/null 2>&1 || fail "an enabled once pass failed"
+  assert_present "$H/state/health-verdict" "health-verdict=on writes the record"
+  rec=$(cat "$H/state/health-verdict")
+  case "$rec" in
+    verdict=*) ;;
+    *) fail "the record does not start with verdict=: $rec" ;;
+  esac
+  pass "health-verdict=on writes state/health-verdict on a once pass"
+}
+
+test_health_verdict_transition_escalates_once_without_wake() {
+  local n wake
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the first enabled pass failed"
+  assert_present "$H/state/health-verdict" "the first pass writes the record"
+  hv_kill_lock
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the dead-lock pass failed"
+  assert_equals dead "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a dead lock holder records verdict=dead"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the dead transition escalates once"
+  wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
+  assert_not_contains "$wake" $'\tincident\t' "the report does not enqueue an incident wake"
+  run_wd_hv 40 once >/dev/null 2>&1 || fail "the repeat dead pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a repeat of the same dead verdict does not escalate again"
+  wake=$(cat "$H/state/.wake-queue" 2>/dev/null || true)
+  assert_not_contains "$wake" $'\tincident\t' "a repeat still enqueues no incident wake"
+  pass "a health-verdict transition escalates once and never passes --wake"
+}
+
+test_health_verdict_failed_escalate_retries_once() {
+  local n
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  : > "$H/state/incident-ledger.tsv"
+  chmod a-w "$H/state/incident-ledger.tsv"
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the failing-escalate pass failed"
+  assert_equals dead "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "the failed report still writes the verdict file"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "a failed escalate leaves no dead escalate row"
+  chmod u+w "$H/state/incident-ledger.tsv"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the retry pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the next pass retries the failed dead report"
+  run_wd_hv 40 once >/dev/null 2>&1 || fail "the post-success pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a repeat after a successful report does not re-escalate"
+  pass "a failed health-verdict escalate retries once, then does not re-escalate"
+}
+
+test_health_verdict_lost_file_keeps_past_one_pass() {
+  local n
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_force_unconfirmed
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the first unconfirmed pass failed"
+  assert_equals unconfirmed "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a live mismatched instance records verdict=unconfirmed"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the second unconfirmed pass failed"
+  n=$(hv_ledger_action_count unconfirmed-past-one-pass escalate)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a second consecutive unconfirmed escalates past-one-pass"
+  rm -f "$H/state/health-verdict"
+  run_wd_hv 40 once >/dev/null 2>&1 || fail "the lost-file pass failed"
+  n=$(hv_ledger_action_count unconfirmed-past-one-pass escalate)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a lost verdict file does not re-escalate past-one-pass"
+  n=$(hv_ledger_action_count unconfirmed closure)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "a lost verdict file does not close the past-one-pass episode"
+  pass "a lost verdict file keeps an open unconfirmed-past-one-pass episode"
+}
+
+test_health_verdict_dry_run_holds_the_page_and_act_delivers() {
+  local n stub
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  stub="$TMP_ROOT/hv-deliver-$CASE_N"
+  cat > "$stub" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$H/delivered.log"
+EOF
+  chmod +x "$stub"
+  : > "$H/delivered.log"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 0 once --dry-run >/dev/null 2>&1 \
+    || fail "the dry-run live pass failed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run emits no hold gap for a routine ok verdict"
+  [ ! -s "$H/delivered.log" ] || fail "dry-run delivered a page on ok: $(cat "$H/delivered.log")"
+  hv_kill_lock
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 20 once --dry-run >/dev/null 2>&1 \
+    || fail "the dry-run dead pass failed"
+  assert_equals dead "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "dry-run still writes the verdict file"
+  [ ! -s "$H/delivered.log" ] || fail "dry-run delivered a page: $(cat "$H/delivered.log")"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 0 "$n" "dry-run writes no dead escalate row"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run records that a page was held for dead"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 40 once --dry-run >/dev/null 2>&1 \
+    || fail "the repeat dry-run dead pass failed"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run repeats the hold gap while dead persists"
+  hv_revive_lock
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 60 once --dry-run >/dev/null 2>&1 \
+    || fail "the revived dry-run pass failed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "the hold gap clears when the state returns to a routine verdict"
+  hv_force_unconfirmed
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 80 once --dry-run >/dev/null 2>&1 \
+    || fail "the unconfirmed dry-run pass failed"
+  assert_equals unconfirmed "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a live mismatched instance records verdict=unconfirmed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run emits no hold gap for routine unconfirmed"
+  hv_kill_lock
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 100 once --dry-run >/dev/null 2>&1 \
+    || fail "the second dry-run dead pass failed"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run gaps again on a second dead episode"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 120 once >/dev/null 2>&1 \
+    || fail "the act dead pass failed"
+  [ -s "$H/delivered.log" ] || fail "act did not deliver a page"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "act escalates the dead transition"
+  pass "dry-run repeats the hold gap while an exception persists; routine states emit nothing; act delivers"
+}
+
+test_health_verdict_failed_delivery_gaps_without_double_page() {
+  local n stub
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  stub="$TMP_ROOT/hv-fail-deliver-$CASE_N"
+  cat > "$stub" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$H/delivered.log"
+exit 1
+EOF
+  chmod +x "$stub"
+  : > "$H/delivered.log"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 0 once >/dev/null 2>&1 \
+    || fail "the failing-delivery pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a failed delivery still appends the dead escalate row"
+  assert_equals 1 "$(wc -l < "$H/delivered.log" | tr -d ' ')" \
+    "a failed delivery attempts one page"
+  assert_grep "health verdict dead send=failed" "$H/data/watchdog/status.md" \
+    "a failed delivery records a gap naming the state"
+  FM_ESCALATE_DELIVER="$stub" run_wd_hv 20 once >/dev/null 2>&1 \
+    || fail "the post-fail pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a failed delivery does not append a second escalate row"
+  assert_equals 1 "$(wc -l < "$H/delivered.log" | tr -d ' ')" \
+    "a failed delivery does not send a second page"
+  assert_grep "health verdict dead send=failed" "$H/data/watchdog/status.md" \
+    "the undelivered gap repeats until the state changes"
+  pass "a failed health-verdict delivery gaps without a second page"
+}
+
+test_health_verdict_truncated_ledger_row_is_ignored() {
+  local n
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the dead pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the dead transition escalates once"
+  printf 't2\tnot-a-complete-row\n' >> "$H/state/incident-ledger.tsv"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the truncated-ledger pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a truncated ledger row is ignored and does not re-escalate"
+  pass "a truncated health-verdict ledger row is ignored"
+}
+
+test_health_verdict_secondmate_pages_via_owner_config() {
+  local parent mate
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  parent=$H
+  make_home $'Captain session\n> '
+  mate=$H
+  printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+  {
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "home=$mate"
+    echo "worktree=$mate"
+    echo "model=default"
+  } > "$parent/state/ghost-mate.meta"
+  printf "command:cat >> '%s'\n" "$parent/owner-page.log" > "$parent/config/wedge-alarm"
+  printf "command:cat >> '%s'\n" "$mate/mate-page.log" > "$mate/config/wedge-alarm"
+  hv_kill_lock
+  H=$parent
+  run_wd 0 once >/dev/null 2>&1 || fail "the owner pass over a dead secondmate failed"
+  [ -s "$parent/owner-page.log" ] || fail "the secondmate dead page did not use the owner config"
+  [ ! -s "$mate/mate-page.log" ] || fail "the secondmate dead page used the mate config"
+  assert_grep "home=$mate" "$parent/owner-page.log" \
+    "the page names the secondmate home"
+  pass "a secondmate health-verdict page uses the owner config"
+}
+
+test_health_verdict_pages_through_owner_config_not_override() {
+  local leaked
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  printf "command:cat >> '%s'\n" "$H/owner-page.log" > "$H/config/wedge-alarm"
+  leaked="$TMP_ROOT/leaked-cfg-$CASE_N"
+  mkdir -p "$leaked"
+  printf "command:cat >> '%s'\n" "$H/leaked-page.log" > "$leaked/wedge-alarm"
+  hv_kill_lock
+  FM_CONFIG_OVERRIDE="$leaked" run_wd 0 once >/dev/null 2>&1 \
+    || fail "the leaked-override pass failed"
+  [ -s "$H/owner-page.log" ] || fail "the page did not use the owner config"
+  [ ! -s "$H/leaked-page.log" ] || fail "the leaked FM_CONFIG_OVERRIDE received the page"
+  pass "a leaked FM_CONFIG_OVERRIDE does not take the health-verdict page"
+}
+
+test_health_verdict_timeout_records_send_timeout() {
+  local stub
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  stub="$TMP_ROOT/hv-slow-deliver-$CASE_N"
+  cat > "$stub" <<EOF
+#!/usr/bin/env bash
+sleep 3
+printf '%s\n' "\$1" >> "$H/delivered.log"
+EOF
+  chmod +x "$stub"
+  : > "$H/delivered.log"
+  FM_WD_HEALTH_ESCALATE_SECS=1 FM_ESCALATE_DELIVER="$stub" run_wd_hv 0 once >/dev/null 2>&1 \
+    || fail "the timed-out escalate pass failed"
+  assert_grep "health verdict dead send=timeout" "$H/data/watchdog/status.md" \
+    "a timed-out report records send=timeout"
+  assert_present "$H/state/watchdog/health-verdict-undelivered" \
+    "a timed-out report leaves the undelivered marker"
+  pass "a timed-out health-verdict report records send=timeout"
+}
+
+test_health_verdict_ledger_matches_a_backslash_home() {
+  local n new
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  new="$TMP_ROOT/hv\\home$CASE_N"
+  mv "$H" "$new"
+  H=$new
+  hv_kill_lock
+  run_wd_hv 0 once >/dev/null 2>&1 || fail "the backslash-home dead pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "a home path with a backslash still escalates dead once"
+  run_wd_hv 20 once >/dev/null 2>&1 || fail "the backslash-home repeat pass failed"
+  n=$(hv_dead_escalates)
+  [ -n "$n" ] || n=0
+  assert_equals 1 "$n" "the ledger awk matches a home path that contains a backslash"
+  pass "a health-verdict ledger compare matches a home path with a backslash"
+}
+
+test_health_verdict_dry_run_hold_clears_on_routine() {
+  make_home $'Captain session\n> ' 'health-verdict=on'
+  hv_kill_lock
+  run_wd_hv 0 once --dry-run >/dev/null 2>&1 || fail "the dry-run dead pass failed"
+  assert_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "dry-run records the hold gap while dead"
+  hv_revive_lock
+  run_wd_hv 20 once --dry-run >/dev/null 2>&1 || fail "the revived dry-run pass failed"
+  assert_no_grep "held by dry-run" "$H/data/watchdog/status.md" \
+    "the hold gap is gone when the verdict is routine again"
+  pass "the dry-run hold gap clears when the state returns to a routine verdict"
+}
+
+test_health_verdict_idle_home_keeps_watcher_exemption() {
+  local now n
+  make_home $'Captain session\n> ' 'health-verdict=on
+watcher-stale-secs=120'
+  enable_monitor_unit
+  now=$(date +%s)
+  jq -n --arg t "$T" --arg s "$SID" --argjson e "$now" --argjson p "$LOCKPID" \
+    '{schema:"fm-heartbeat.v1", generated_epoch:$e, published_epoch:$e, stale_after_secs:3600,
+      primary:{terminal:{backend:"tmux",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
+    > "$H/state/heartbeat.json"
+  : > "$H/state/.last-watcher-beat"
+  fm_touch_epoch "$((now - 300))" "$H/state/.last-watcher-beat"
+  run_wd_hv 0 once --dry-run >/dev/null 2>&1 || fail "the idle-home pass failed"
+  restore_monitor_fakes
+  assert_equals ok "$(hv_field "$(cat "$H/state/health-verdict")" verdict)" \
+    "a live lock with no open work and no away record reads ok"
+  assert_equals fresh "$(hv_field "$(cat "$H/state/health-verdict")" reason)" \
+    "an old watcher beat on that idle home is not watcher-stale"
+  n=0
+  if [ -f "$H/state/incident-ledger.tsv" ]; then
+    n=$(awk -F '\t' '$5 == "health-verdict" && $11 == "escalate"' \
+      "$H/state/incident-ledger.tsv" | wc -l | tr -d ' ')
+  fi
+  assert_equals 0 "$n" "the idle watcher exemption does not escalate"
+  pass "an idle home with an old watcher beat stays ok/fresh through the watchdog caller"
+}
+
+# Start a local Unix-socket WebSocket Codex app-server daemon fixture whose
+# argv matches bin/fm-session-process.py's daemon classifier on Linux and macOS.
+# Prints "<pid> <start> <sock> <states-json>" and appends pid to LOCK_PIDS.
+start_daemon_codex_fixture() {  # <dir> <initial-states-json>
+  local dir=$1 initial=$2 ddir sock states pid start i
+  ddir="$dir/daemon-fixture"
+  mkdir -p "$ddir"
+  sock="$TMP_ROOT/cd-${CASE_N}-${RANDOM}.sock"
+  states="$ddir/thread-states.json"
+  printf '%s\n' "$initial" > "$states"
+  cat > "$ddir/app-server" <<'PYTHON'
+import base64
+import hashlib
+import json
+import os
+import socket
+import struct
+import sys
+from pathlib import Path
+
+sock_path = sys.argv[2]
+states_path = Path(sys.argv[3])
+try:
+    os.unlink(sock_path)
+except FileNotFoundError:
+    pass
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+listener.bind(sock_path)
+listener.listen(16)
+while True:
+    conn, _ = listener.accept()
+    conn.settimeout(8)
+    stream = conn.makefile("rwb", buffering=0)
+    try:
+        headers = {}
+        stream.readline()
+        while True:
+            line = stream.readline().strip()
+            if not line:
+                break
+            k, v = line.split(b":", 1)
+            headers[k.lower()] = v.strip()
+        accept = base64.b64encode(hashlib.sha1(
+            headers[b"sec-websocket-key"] + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        ).digest())
+        stream.write(
+            b"HTTP/1.1 101 Switching Protocols\r\n"
+            b"Upgrade: websocket\r\n"
+            b"Connection: Upgrade\r\n"
+            b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+        )
+        while True:
+            hdr = stream.read(2)
+            if len(hdr) < 2:
+                break
+            size = hdr[1] & 127
+            if size == 126:
+                size = struct.unpack("!H", stream.read(2))[0]
+            mask = stream.read(4)
+            data = stream.read(size)
+            req = json.loads(bytes(c ^ mask[i % 4] for i, c in enumerate(data)))
+            if "id" not in req:
+                continue
+            result = {}
+            if req["method"] == "thread/read":
+                tid = req["params"]["threadId"]
+                st = json.loads(states_path.read_text())
+                result = {"thread": {"id": tid, "status": {"type": st.get(tid, "notLoaded")}}}
+            encoded = json.dumps({"id": req["id"], "result": result}).encode()
+            prefix = bytes([129, len(encoded)]) if len(encoded) < 126 else bytes([129, 126]) + struct.pack("!H", len(encoded))
+            stream.write(prefix + encoded)
+    except (OSError, ValueError, KeyError):
+        pass
+    finally:
+        stream.close()
+        conn.close()
+PYTHON
+  (
+    cd "$ddir" || exit 1
+    exec python3 app-server --managed-daemon "$sock" "$states" >/dev/null 2>&1
+  ) &
+  pid=$!
+  LOCK_PIDS="$LOCK_PIDS $pid"
+  for i in $(seq 1 50); do
+    [ -S "$sock" ] && break
+    sleep 0.05
+  done
+  [ -S "$sock" ] || fail "daemon codex fixture socket did not bind: $sock"
+  start=$(python3 "$ROOT/bin/fm-session-process.py" start "$pid") \
+    || fail "daemon codex fixture start time could not be read"
+  printf '%s %s %s %s\n' "$pid" "$start" "$sock" "$states"
+}
+
+# Build a case-local PATH directory with fake orca and lsof for daemon-codex
+# Orca endpoint recovery tests. Pass show-worktree=EMPTY to emit worktreePath="".
+write_daemon_orca_shims() {  # <bin-dir> <home> <terminal> <live-pty-pid> [show-worktree] [close-mode]
+  local bindir=$1 home=$2 term=$3 pty_pid=$4 real_lsof
+  local show_wt=${5:-$home} close_mode=${6:-normal}
+  [ "$show_wt" != EMPTY ] || show_wt=''
+  mkdir -p "$bindir"
+  real_lsof=$(command -v lsof)
+  cat > "$bindir/orca" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$home/orca-calls.log"
+case "\$1 \$2" in
+  "terminal read")
+    printf '{"ok":true,"result":{"terminal":{"tail":["Primary session","> "]}}}\n'
+    ;;
+  "terminal wait")
+    printf '{"ok":true,"result":{}}\n'
+    ;;
+  "terminal send")
+    printf '%s\n' "\$*" >> "$home/orca-sends.log"
+    printf '{"ok":true,"result":{}}\n'
+    ;;
+  "terminal show")
+    if [ -e "$home/orca-$term.closed" ]; then
+      printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","ptyId":"pty-%s","worktreePath":"%s","exitCause":{"kind":"operator_close"}}}}\n' "$term" "$term" "$show_wt"
+    else
+      printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":true,"writable":true,"executionHostId":"local","ptyId":"pty-%s","worktreePath":"%s","exitCause":null}}}\n' "$term" "$term" "$show_wt"
+    fi
+    ;;
+  "diagnostics memory")
+    if [ -e "$home/orca-$term.closed" ]; then
+      printf '{"ok":true,"result":{"worktrees":[]}}\n'
+    else
+      printf '{"ok":true,"result":{"worktrees":[{"sessions":[{"sessionId":"pty-%s","pid":%s}]}]}}\n' "$term" "$pty_pid"
+    fi
+    ;;
+  "terminal close")
+    printf '%s\n' "\$*" >> "$home/orca-closed.log"
+    if [ "$close_mode" = normal ]; then
+      : > "$home/orca-$term.closed"
+    fi
+    printf '{"ok":true,"result":{}}\n'
+    ;;
+  "terminal create")
+    printf '%s\n' "\$*" >> "$home/orca-created.log"
+    cmd_arg=''
+    prev=''
+    for a in "\$@"; do
+      if [ "\$prev" = --command ]; then cmd_arg=\$a; break; fi
+      prev=\$a
+    done
+    printf '%s\n' "\$cmd_arg" > "$home/orca-created-cmd.txt"
+    printf '{"ok":true,"result":{"terminal":{"handle":"term-succ"}}}\n'
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$bindir/lsof" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *' -d cwd '*)
+    if [ -s "$home/lsof-agent-pid" ]; then
+      printf 'p%s\nn%s\n' "\$(cat "$home/lsof-agent-pid")" "$home"
+    else
+      printf 'p1\nn/\n'
+    fi
+    exit 0
+    ;;
+esac
+exec "$real_lsof" "\$@"
+SH
+  chmod +x "$bindir/orca" "$bindir/lsof"
+}
+
+test_bug_b1_b2_idle_daemon_codex_restarts_and_closes_endpoint() {
+  local dinfo dpid dstart dsock _dstates dead_pid case_bin created_cmd tok succ_agent_pid succ_pid i
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true
+pickup-secs=600"
+  printf '%s\tack\t1\t1\n' "$((BASE - 3000))" > "$H/state/wake-ledger.tsv"
+  dinfo=$(start_daemon_codex_fixture "$H" '{"TA":"idle","TB":"active"}')
+  read -r dpid dstart dsock _dstates <<EOF
+$dinfo
+EOF
+  # Simulate an exited acquiring tool-shell PID on line 1 of state/.lock.
+  ( exit 0 ) &
+  dead_pid=$!
+  wait "$dead_pid" || true
+  kill "$LOCKPID" 2>/dev/null || true
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.05; done
+  printf '%s\n' "$dead_pid" > "$H/state/.lock"
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-pred\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  rm -f "$H/state/heartbeat.json"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  case_bin="$H/case-bin"
+  write_daemon_orca_shims "$case_bin" "$H" term-pred "$dpid" "$H" normal
+
+  # Bug B1: watchdog must recognize the idle daemon-served owner on this home's
+  # Orca endpoint and restart instead of refusing on O_INSTANCE=mismatch.
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=2 run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart refused)" \
+    "idle daemon-codex restart must not refuse: $(ledger | cut -f5-8)"
+  assert_equals 1 "$(ledger_rows restart-requested restart pending)" \
+    "idle daemon-codex must record restart pending: ledger=$(ledger | cut -f5-8) status=$(cat "$H/data/watchdog/status.md" 2>/dev/null)"
+  assert_present "$H/orca-closed.log" "watchdog must close predecessor Orca endpoint before launch"
+  assert_grep "terminal close --terminal term-pred --json" "$H/orca-closed.log" \
+    "watchdog must close the exact recorded predecessor Orca terminal"
+  assert_present "$H/orca-created.log" "watchdog must launch replacement Orca terminal after endpoint close"
+  # Close must strictly precede create in orca-calls.log.
+  awk '
+    /terminal close --terminal term-pred/ && !cl { cl = NR }
+    /terminal create/ && !cr { cr = NR }
+    END { exit !(cl > 0 && cr > cl) }
+  ' "$H/orca-calls.log" || fail "predecessor close must precede replacement launch: $(cat "$H/orca-calls.log")"
+
+  # Bug B2: after proving term-pred gone, watchdog must have retired the dead
+  # predecessor lock files BEFORE launching the successor, so a live successor
+  # agent running with cwd=$H (visible in lsof -d cwd) acquires state/.lock via
+  # the real bin/fm-lock.sh instead of self-blocking into refuse_live_owner.
+  assert_absent "$H/state/.lock" \
+    "predecessor state/.lock must be retired after proven endpoint close so successor does not self-block"
+  assert_absent "$H/state/.lock-session" \
+    "predecessor state/.lock-session must be retired after proven endpoint close"
+
+  created_cmd=$(cat "$H/orca-created-cmd.txt")
+  tok=$(printf '%s\n' "$created_cmd" | sed 's/\\//g' | sed -n 's/.*pickup \([0-9a-f][0-9a-f]*\).*/\1/p')
+  [ -n "$tok" ] || fail "restart command did not include a pickup token: $created_cmd"
+
+  # Launch a real codex-named successor process in $H, make lsof -d cwd report
+  # it running in $H, and invoke the real bin/fm-lock.sh + bin/fm-watchdog.sh pickup.
+  ln -sf "$(command -v bash)" "$case_bin/codex"
+  (
+    cd "$H" || exit 1
+    # shellcheck disable=SC2016  # Positional parameters belong to the child codex shell.
+    exec env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+      CODEX_THREAD_ID=TB CODEX_SESSION_ID=TB \
+      FM_HOME="$H" PATH="$case_bin:$PATH" \
+      "$case_bin/codex" -c '
+        printf "%s\n" "$$" > "$1/lsof-agent-pid"
+        bash "$2/bin/fm-lock.sh" > "$1/succ-lock.out" 2>&1
+        printf "%s\n" "$?" > "$1/succ-lock.rc"
+        FM_TEST_SEAM=1 FM_WD_NOW="$3" FM_HOME="$1" bash "$4" pickup "$5" > "$1/succ-pickup.out" 2>&1
+        printf "%s\n" "$?" > "$1/succ-pickup.rc"
+        : > "$1/succ-ready"
+        exec sleep 300
+      ' _ "$H" "$ROOT" "$((BASE + 30))" "$WD" "$tok"
+  ) >/dev/null 2>&1 &
+  succ_agent_pid=$!
+  LOCK_PIDS="$LOCK_PIDS $succ_agent_pid"
+  for i in $(seq 1 80); do
+    [ -e "$H/succ-ready" ] && break
+    sleep 0.1
+  done
+  [ -e "$H/succ-ready" ] || fail "successor fixture did not finish lock/pickup"
+  assert_equals 0 "$(cat "$H/succ-lock.rc")" \
+    "spawned successor must acquire state/.lock cleanly via real fm-lock.sh: $(cat "$H/succ-lock.out")"
+  assert_equals 0 "$(cat "$H/succ-pickup.rc")" \
+    "spawned successor pickup command failed: $(cat "$H/succ-pickup.out")"
+  assert_equals TB "$(head -n 1 "$H/state/.lock-session")" \
+    "successor lock-session must record TB"
+
+  # Also verify pickup reconciles to done when the successor is daemon-backed
+  # and its acquiring line-1 PID has already exited while TB is active on daemon.
+  kill "$succ_agent_pid" 2>/dev/null || true
+  while kill -0 "$succ_agent_pid" 2>/dev/null; do sleep 0.05; done
+  rm -f "$H/lsof-agent-pid"
+  ( exit 0 ) &
+  succ_pid=$!
+  wait "$succ_pid" || true
+  [ "$succ_pid" != "$dead_pid" ] || succ_pid=$((dead_pid + 1))
+  printf '%s\n' "$succ_pid" > "$H/state/.lock"
+  printf 'TB\nanchor_pid=%s\nanchor_start=stale-succ\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-succ\nworktree=%s\nspawn_gen=s2.2.2\n' \
+    "$succ_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  PATH="$case_bin:$PATH" run_wd 60 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows restart-requested restart "done")" \
+    "daemon-codex successor pickup must reconcile to done: $(ledger | cut -f5-8)"
+  kill "$dpid" 2>/dev/null || true
+  rm -f "$dsock"
+  pass "bug_b1/b2: idle daemon-codex closes Orca endpoint, retires lock, and live successor acquires via fm-lock.sh"
+}
+
+test_daemon_codex_recycled_lock_pid_never_signaled() {
+  local dinfo dpid dstart dsock _dstates bystander_pid case_bin
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true"
+  printf '%s\tack\t1\t1\n' "$((BASE - 3000))" > "$H/state/wake-ledger.tsv"
+  dinfo=$(start_daemon_codex_fixture "$H" '{"TA":"idle"}')
+  read -r dpid dstart dsock _dstates <<EOF
+$dinfo
+EOF
+  # Simulate PID recycling: state/.lock holds a live unrelated process PID whose
+  # anchor_start does not match. Watchdog must close term-pred, never signal it.
+  bystander_pid=$LOCKPID
+  printf '%s\n' "$bystander_pid" > "$H/state/.lock"
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-recycled-start\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-pred\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$bystander_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  rm -f "$H/state/heartbeat.json"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  case_bin="$H/case-bin"
+  write_daemon_orca_shims "$case_bin" "$H" term-pred "$dpid" "$H" normal
+
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=2 run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows restart-requested restart pending)" \
+    "idle daemon-codex with recycled line-1 PID must restart via endpoint close: $(ledger | cut -f5-8)"
+  kill -0 "$bystander_pid" 2>/dev/null \
+    || fail "unrelated recycled PID $bystander_pid was signaled during daemon-codex restart"
+  assert_present "$H/orca-closed.log" "predecessor Orca endpoint was not closed"
+  assert_present "$H/orca-created.log" "replacement Orca endpoint was not launched"
+  kill "$dpid" 2>/dev/null || true
+  rm -f "$dsock"
+  pass "daemon-codex restart closes Orca endpoint and never signals a recycled line-1 PID"
+}
+
+test_daemon_codex_active_turn_refuses_restart_and_close() {
+  local dinfo dpid dstart dsock _dstates dead_pid case_bin owner_live_rc
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true"
+  printf '%s\tack\t1\t1\n' "$((BASE - 3000))" > "$H/state/wake-ledger.tsv"
+  dinfo=$(start_daemon_codex_fixture "$H" '{"TA":"active"}')
+  read -r dpid dstart dsock _dstates <<EOF
+$dinfo
+EOF
+  ( exit 0 ) &
+  dead_pid=$!
+  wait "$dead_pid" || true
+  kill "$LOCKPID" 2>/dev/null || true
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.05; done
+  printf '%s\n' "$dead_pid" > "$H/state/.lock"
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-pred\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  rm -f "$H/state/heartbeat.json"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  case_bin="$H/case-bin"
+  write_daemon_orca_shims "$case_bin" "$H" term-pred "$dpid" "$H" normal
+
+  # Even though pane text and terminal wait look idle, daemon thread/read says active.
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=1 run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" \
+    "an active daemon-codex turn must never restart: $(ledger | cut -f5-8)"
+  assert_absent "$H/orca-closed.log" "an active daemon-codex turn must never have its endpoint closed"
+  assert_absent "$H/orca-created.log" "an active daemon-codex turn must never spawn a replacement"
+  owner_live_rc=0
+  PATH="$case_bin:$PATH" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    . "$1/bin/fm-session-lock-lib.sh"
+    fm_session_lock_recorded_owner_live "$2/state"
+  ' _ "$ROOT" "$H" >/dev/null 2>&1 || owner_live_rc=$?
+  assert_equals 0 "$owner_live_rc" "active daemon-codex thread must remain HELD"
+  kill "$dpid" 2>/dev/null || true
+  rm -f "$dsock"
+  pass "safety: active daemon-codex turn vetoes restart and never closes its endpoint"
+}
+
+test_daemon_codex_foreign_worktree_and_unconfirmed_owner_refuse() {
+  local dinfo dpid dstart dsock _dstates dead_pid case_bin other_home
+  # Subcase A: lock-session records a different home's worktree (cross-home mismatch).
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true"
+  other_home="$TMP_ROOT/other-home-$CASE_N"
+  mkdir -p "$other_home"
+  printf '%s\tack\t1\t1\n' "$((BASE - 3000))" > "$H/state/wake-ledger.tsv"
+  dinfo=$(start_daemon_codex_fixture "$H" '{"TA":"idle"}')
+  read -r dpid dstart dsock _dstates <<EOF
+$dinfo
+EOF
+  ( exit 0 ) &
+  dead_pid=$!
+  wait "$dead_pid" || true
+  kill "$LOCKPID" 2>/dev/null || true
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.05; done
+  printf '%s\n' "$dead_pid" > "$H/state/.lock"
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-foreign\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$other_home" > "$H/state/.lock-session"
+  jq -n --arg t "term-foreign" --arg s "TA" --argjson e "$BASE" --argjson p "$dead_pid" \
+    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"orca",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
+    > "$H/state/heartbeat.json"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  case_bin="$H/case-bin"
+  write_daemon_orca_shims "$case_bin" "$H" term-foreign "$dpid" "$other_home" normal
+
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=1 run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" \
+    "cross-home worktree in .lock-session must refuse restart: $(ledger | cut -f5-8)"
+  assert_absent "$H/orca-closed.log" "cross-home terminal must never be closed"
+  assert_absent "$H/orca-created.log" "cross-home mismatch must never launch replacement"
+
+  # Subcase B: .lock-session claims this home, but Orca terminal show reports another worktree.
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-foreign\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock-session"
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=1 run_wd 120 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" \
+    "Orca worktree mismatch must refuse before close: $(ledger | cut -f5-8)"
+  assert_equals 1 "$(ledger_rows restart-requested restart refused)" \
+    "Orca worktree mismatch must record refusal: $(ledger | cut -f5-8)"
+  assert_absent "$H/orca-closed.log" "terminal belonging to another Orca worktree must never be closed"
+  assert_absent "$H/orca-created.log" "Orca worktree mismatch must never launch replacement"
+
+  # Subcase D: Orca terminal show returns empty worktreePath="" while PWD == $H
+  # (guards against Bash <= 5.2 `cd -P -- ""` returning $PWD).
+  write_daemon_orca_shims "$case_bin" "$H" term-foreign "$dpid" EMPTY normal
+  ( cd "$H" && PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=1 run_wd 8000 once >/dev/null 2>&1 )
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" \
+    "empty Orca worktreePath with PWD==home must refuse before close: $(ledger | cut -f5-8)"
+  assert_equals 2 "$(ledger_rows restart-requested restart refused)" \
+    "empty Orca worktreePath must record refusal: $(ledger | cut -f5-8)"
+  assert_absent "$H/orca-closed.log" "terminal with empty Orca worktreePath must never be closed"
+  assert_absent "$H/orca-created.log" "empty Orca worktreePath must never launch replacement"
+
+  # Subcase E: .lock-session omits worktree= (empty) while PWD == $H.
+  write_daemon_orca_shims "$case_bin" "$H" term-foreign "$dpid" "$H" normal
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-foreign\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock-session"
+  ( cd "$H" && PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=1 run_wd 16000 once >/dev/null 2>&1 )
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" \
+    "missing worktree in .lock-session with PWD==home must refuse: $(ledger | cut -f5-8)"
+  assert_absent "$H/orca-closed.log" "missing worktree in .lock-session must never close terminal"
+
+  # Subcase F: leading-dash terminal handle in .lock-session must be rejected.
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=-bad\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock-session"
+  ( cd "$H" && PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=1 run_wd 24000 once >/dev/null 2>&1 )
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" \
+    "leading-dash terminal handle must be rejected: $(ledger | cut -f5-8)"
+  assert_absent "$H/orca-closed.log" "leading-dash terminal handle must never be closed"
+  kill "$dpid" 2>/dev/null || true
+  rm -f "$dsock"
+
+  # Subcase C: genuine foreign/unconfirmed direct-PID mismatch still refuses and never signals PID.
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true"
+  transcript 3000 "Working." "Done."
+  printf '%s\nanchor_pid=%s\nanchor_start=wrong-start\n' "$SID" "$LOCKPID" > "$H/state/.lock-session"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows restart-requested restart pending)" \
+    "foreign direct-PID mismatch must still refuse restart: $(ledger | cut -f5-8)"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "foreign direct-PID mismatch must never be signaled"
+  pass "safety: cross-home, empty-worktree, leading-dash, and foreign direct-PID mismatches all refuse"
+}
+
+test_daemon_codex_heartbeat_frozen_recovers_via_endpoint_close() {
+  local dinfo dpid dstart dsock _dstates dead_pid case_bin
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true
+heartbeat-frozen-secs=900
+heartbeat-restart-secs=240"
+  printf '%s\tack\t1\t1\n' "$((BASE - 3000))" > "$H/state/wake-ledger.tsv"
+  dinfo=$(start_daemon_codex_fixture "$H" '{"TA":"idle"}')
+  read -r dpid dstart dsock _dstates <<EOF
+$dinfo
+EOF
+  ( exit 0 ) &
+  dead_pid=$!
+  wait "$dead_pid" || true
+  kill "$LOCKPID" 2>/dev/null || true
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.05; done
+  printf '%s\n' "$dead_pid" > "$H/state/.lock"
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-hb\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  jq -n --arg t "term-hb" --arg s "TA" --argjson e "$((BASE - 1800))" --argjson p "$dead_pid" \
+    '{schema:"fm-heartbeat.v1", generated_epoch:$e, primary:{terminal:{backend:"orca",target:$t,present:true},session:{trusted_id:$s},writer:{anchor_pid:$p,session_id:$s}}}' \
+    > "$H/state/heartbeat.json"
+  fm_touch_epoch "$((BASE - 2000))" "$H/state/.lock" "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 1800))" "$H/state/heartbeat.json"
+  case_bin="$H/case-bin"
+  write_daemon_orca_shims "$case_bin" "$H" term-hb "$dpid" "$H" normal
+
+  # Pass 1: stale heartbeat sends a nudge stamped with daemon heartbeat-owner.
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=2 run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen nudge "done")" \
+    "heartbeat-frozen daemon-codex must record nudge delivery under daemon owner: $(ledger | cut -f5-8)"
+  # Pass 2: after heartbeat-restart-secs with no activity advance, restarts via
+  # Orca endpoint close and retires the old lock.
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=2 run_wd 300 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows heartbeat-frozen restart pending)" \
+    "heartbeat-frozen daemon-codex must restart after unresponsive nudge: $(ledger | cut -f5-8)"
+  assert_present "$H/orca-closed.log" "heartbeat-frozen restart must close term-hb"
+  assert_absent "$H/state/.lock" "heartbeat-frozen restart must retire predecessor state/.lock"
+  assert_present "$H/orca-created.log" "heartbeat-frozen restart must launch replacement"
+  kill "$dpid" 2>/dev/null || true
+  rm -f "$dsock"
+  pass "heartbeat-frozen: idle daemon-codex nudges with daemon owner key then recovers via endpoint close"
+}
+
+test_daemon_codex_failed_endpoint_close_fails_closed() {
+  local dinfo dpid dstart dsock _dstates dead_pid case_bin
+  make_home $'Primary session\n> ' "restart=on
+restart-command=/bin/true"
+  printf '%s\tack\t1\t1\n' "$((BASE - 3000))" > "$H/state/wake-ledger.tsv"
+  dinfo=$(start_daemon_codex_fixture "$H" '{"TA":"idle"}')
+  read -r dpid dstart dsock _dstates <<EOF
+$dinfo
+EOF
+  ( exit 0 ) &
+  dead_pid=$!
+  wait "$dead_pid" || true
+  kill "$LOCKPID" 2>/dev/null || true
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.05; done
+  printf '%s\n' "$dead_pid" > "$H/state/.lock"
+  printf 'TA\nanchor_pid=%s\nanchor_start=stale-anchor\ncodex_daemon_pid=%s\ncodex_daemon_start=%s\nbackend=orca\nterminal=term-stuck\nworktree=%s\nspawn_gen=s1.1.1\n' \
+    "$dead_pid" "$dpid" "$dstart" "$H" > "$H/state/.lock-session"
+  rm -f "$H/state/heartbeat.json"
+  : > "$H/state/.watchdog-restart-request"
+  fm_touch_epoch "$((BASE - 10))" "$H/state/.lock" "$H/state/.lock-session" "$H/state/.watchdog-restart-request"
+  case_bin="$H/case-bin"
+  write_daemon_orca_shims "$case_bin" "$H" term-stuck "$dpid" "$H" ignore
+
+  PATH="$case_bin:$PATH" FM_WD_CLOSE_WAIT_SECS=0 run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows restart-requested restart failed)" \
+    "unclosed daemon endpoint must fail-closed: $(ledger | cut -f5-8)"
+  assert_present "$H/orca-closed.log" "watchdog should have attempted to close term-stuck"
+  assert_absent "$H/orca-created.log" "watchdog must not launch replacement when predecessor endpoint stays open"
+  kill "$dpid" 2>/dev/null || true
+  rm -f "$dsock"
+  pass "safety: daemon-codex restart fails closed when predecessor Orca endpoint does not close"
+}
+
+# prior_restart <age-secs>: one earlier restart of this home, already picked up.
+prior_restart() {
+  local home
+  home=$(cd -P "$H" && pwd -P)
+  mkdir -p "$H/state/watchdog"
+  printf '%s\tp%s\t%s\thome\tfrozen\trestart\tpending\ttoken=ab old_pid=1\n%s\tp%s\t%s\thome\tfrozen\trestart\tdone\tverified\n' \
+    "$((BASE - $1))" "$1" "$home" "$((BASE - $1 + 1))" "$1" "$home" >> "$H/state/watchdog/actions.tsv"
+}
+
+escalate_home() {
+  mkdir -p "$H/state/watchdog/escalated"
+  printf '%s\n' "$((BASE - 100))" > "$H/state/watchdog/escalated/$(home_key)"
+}
+
+test_dead_captain_restarts_while_escalated_and_pages() {
+  local escalated
+  for escalated in yes no; do
+    make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+    write_fake_captain
+    printf "command:cat >> '%s'\n" "$H/paged.log" > "$H/config/wedge-alarm"
+    transcript 3000 "Working." "Testing." "Green."
+    # Two restarts today already reach max-restarts, which escalates a live session.
+    prior_restart 20000
+    prior_restart 10000
+    [ "$escalated" = no ] || escalate_home
+    kill_holder_with_anchor
+    run_wd 0 once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows agent-gone restart pending)" "escalated=$escalated: a dead captain restarts: $(ledger | cut -f5-8)"
+    wait_pickup || fail "escalated=$escalated: the new captain never proved pickup: $(ledger | cut -f5-8)"
+    LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+    assert_equals 1 "$(ledger_rows agent-gone page "done")" "escalated=$escalated: the restart pages the owner: $(ledger | cut -f5-8)"
+    assert_grep "had exited" "$H/paged.log" "escalated=$escalated: the page says the captain exited and was restarted"
+    if [ "$escalated" = yes ]; then
+      assert_present "$H/state/watchdog/escalated/$(home_key)" "the escalation still brakes a live session"
+    else
+      assert_absent "$H/state/watchdog/escalated/$(home_key)" "a dead-holder restart never escalates"
+    fi
+  done
+  # A lock pid reused by another process is a dead holder: restarted, and the stranger is never signaled.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  escalate_home
+  printf '%s\nanchor_pid=%s\nanchor_start=Sat Nov  1 02:00:00 2026\n' "$SID" "$LOCKPID" > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "a reused lock pid restarts the captain: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "the process that reused the pid was signaled"
+
+  # Negative control: an escalated live, frozen captain is never restarted.
+  make_home $'Captain session\n> ' "restart=on
+max-nudges=0
+restart-command=$TMP_ROOT/fake-captain.sh"
+  transcript 3000 "Working." "Testing." "Green."
+  owe_input 3000
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 1000 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows frozen restart pending)" "an escalated live session is not restarted: $(ledger | cut -f5-8)"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "an escalated live session was stopped"
+  pass "agent gone: a dead captain restarts and pages despite escalation or max-restarts, and never escalates"
+}
+
+# A second mate seen dead is relaunched only while its lock still names that
+# dead holder. A patched copy of the code root moves the lock to a live
+# session right after the handoff is written, the boundary before the relaunch.
+test_dead_second_mate_taken_over_before_relaunch_is_left_alone() {
+  local parent mate code=$TMP_ROOT/takeover-code takeover=$TMP_ROOT/takeover.pid stoplate=$TMP_ROOT/stoplate.pid live
+  rm -rf "$code"
+  mkdir -p "$code"
+  cp -R "$ROOT/bin" "$code/bin"
+  cat > "$code/bin/fm-control.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$code/control.log"
+exit 0
+SH
+  chmod +x "$code/bin/fm-control.sh"
+  # Two seams: right after the handoff is written, and right after a live
+  # restart is recorded, past its up-front checks and before the stop.
+  awk -v f="$takeover" -v g="$stoplate" '{ print } /handoff=\$\(wd_write_handoff "\$symptom"\)/ {
+    print "  [ ! -f \"" f "\" ] || { cat \"" f "\" > \"$O_HOME/state/.lock\"; rm -f \"" f "\"; }" }
+    /restart pending "token=/ {
+    print "  [ ! -f \"" g "\" ] || { cat \"" g "\" > \"$O_HOME/state/.lock\"; rm -f \"" g "\"; }" }' \
+    "$ROOT/bin/fm-watchdog.sh" > "$code/bin/fm-watchdog.sh"
+  grep -q "$takeover" "$code/bin/fm-watchdog.sh" || fail "the takeover seam was not inserted"
+  grep -q "$stoplate" "$code/bin/fm-watchdog.sh" || fail "the stop seam was not inserted"
+  local takes
+  for takes in no yes; do
+    : > "$code/control.log"
+    make_home $'Captain session\n> '
+    parent=$H
+    make_home $'Mate session\n> '
+    mate=$H
+    transcript 3000 "Working." "Testing." "Green."
+    kill_holder_with_anchor
+    printf -- '- ghost-mate - test mate (home: %s)\n' "$mate" > "$parent/data/secondmates.md"
+    printf 'mode=act\nclaude-config-dirs=%s\nkey-settle-secs=1\nmodels=\nrestart=on\nrelaunch-timeout-secs=20\n' "$mate/claude" > "$parent/config/watchdog"
+    rm -f "$takeover"
+    if [ "$takes" = yes ]; then live=$(live_pid); LOCK_PIDS="$LOCK_PIDS $live"; printf '%s\n' "$live" > "$takeover"; fi
+    H=$parent
+    WD=$code/bin/fm-watchdog.sh run_wd 0 once >/dev/null 2>&1
+    if [ "$takes" = no ]; then
+      assert_grep "ghost-mate relaunch --note-file" "$code/control.log" "a dead second mate is relaunched: $(ledger | cut -f5-8)"
+      assert_grep "had exited" "$mate/paged.log" "the relaunch pages the owner through the second mate's alert channel"
+    else
+      assert_absent "$takeover" "the takeover ran at the relaunch boundary"
+      assert_no_grep "relaunch" "$code/control.log" "a second mate that took its lock is not relaunched"
+      assert_equals 1 "$(ledger_rows agent-gone restart failed)" "the attempt is recorded as not launched: $(ledger | cut -f5-8)"
+      assert_grep "nothing launched" "$H/state/watchdog/actions.tsv" "the failed row says nothing launched"
+      assert_equals 0 "$(ledger_rows agent-gone page "done")" "no page for a relaunch that never ran: $(ledger | cut -f5-8)"
+    fi
+  done
+  # The primary captain's launch rechecks the same boundary.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  kill_holder_with_anchor
+  live=$(live_pid)
+  LOCK_PIDS="$LOCK_PIDS $live"
+  printf '%s\n' "$live" > "$takeover"
+  WD=$code/bin/fm-watchdog.sh run_wd 0 once >/dev/null 2>&1
+  assert_absent "$takeover" "the primary takeover ran at the launch boundary"
+  assert_equals "$live" "$(cat "$H/state/.lock")" "no replacement captain took the lock"
+  assert_grep "came back before the launch; nothing launched" "$H/state/watchdog/actions.tsv" "the primary attempt is recorded as not launched"
+  assert_equals 0 "$(ledger_rows agent-gone page "done")" "no page for a launch that never ran: $(ledger | cut -f5-8)"
+  # A live frozen holder proven earlier in the pass hands its lock to another
+  # session right before the stop: the old pid is never signaled.
+  make_home $'Captain session\n> ' "restart=on
+max-nudges=0
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  owe_input 3000
+  WD=$code/bin/fm-watchdog.sh run_wd 0 once >/dev/null 2>&1
+  live=$(live_pid)
+  LOCK_PIDS="$LOCK_PIDS $live"
+  printf '%s\n' "$live" > "$stoplate"
+  WD=$code/bin/fm-watchdog.sh run_wd 1000 once >/dev/null 2>&1
+  assert_absent "$stoplate" "the live takeover ran after the restart was recorded"
+  kill -0 "$LOCKPID" 2>/dev/null || fail "the old holder was signaled after its lock moved"
+  assert_equals "$live" "$(cat "$H/state/.lock")" "no replacement took the moved lock"
+  assert_grep "lock owner changed before the stop; nothing signaled, nothing launched" "$H/state/watchdog/actions.tsv" "the stop records that nothing was signaled: $(ledger | cut -f4-8)"
+  pass "agent gone: a captain or second mate that takes its lock before the launch is not relaunched or paged, and a live holder whose lock moves before the stop is never signaled"
+}
+
+# A live frozen holder is stopped only when its lock records that process's
+# own start time. A lock with no start time, as a legacy or hand-made lock,
+# proves nothing about whatever process now holds that pid.
+test_live_holder_without_start_time_is_never_signaled() {
+  local anchored
+  for anchored in yes no; do
+    make_home $'Captain session\n> ' "restart=on
+max-nudges=0
+restart-command=$TMP_ROOT/fake-captain.sh"
+    write_fake_captain
+    transcript 3000 "Working." "Testing." "Green."
+    owe_input 3000
+    [ "$anchored" = yes ] || printf '%s\n' "$SID" > "$H/state/.lock-session"
+    fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
+    run_wd 0 once >/dev/null 2>&1
+    run_wd 1000 once >/dev/null 2>&1
+    if [ "$anchored" = yes ]; then
+      assert_equals 1 "$(ledger_rows frozen restart pending)" "an anchored frozen holder is restarted: $(ledger | cut -f5-8)"
+      wait_pickup || fail "the anchored restart never proved pickup: $(ledger | cut -f5-8)"
+      LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+    else
+      kill -0 "$LOCKPID" 2>/dev/null || fail "a holder with no recorded start time was stopped"
+      assert_equals 0 "$(ledger_rows frozen restart pending)" "no restart starts: $(ledger | cut -f5-8)"
+      assert_grep "records no start time" "$H/state/watchdog/actions.tsv" "the refusal names the missing start time"
+    fi
+  done
+  pass "restart: a live holder is signaled only when its lock records that process's start time"
+}
+
+test_dead_captain_restart_backs_off() {
+  local spec n held go home
+  # <restarts today> <seconds since the last restart: held> <...: restarts>
+  for spec in "1 30 70" "2 200 320" "3 800 920"; do
+    read -r n held go <<< "$spec"
+    make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+    write_fake_captain
+    # Two minutes of quiet prove the dead holder is not mid-takeover.
+    transcript 300 "Working." "Testing." "Green."
+    while [ "$n" -gt 1 ]; do prior_restart $((20000 + n)); n=$((n - 1)); done
+    prior_restart "$held"
+    kill_holder_with_anchor
+    run_wd 0 once >/dev/null 2>&1
+    assert_equals 0 "$(ledger_rows agent-gone restart pending)" "$spec: a restart inside the backoff is held: $(ledger | cut -f5-8)"
+    assert_grep "restart backs off" "$H/data/watchdog/status.md" "$spec: the backoff is a gap"
+    run_wd $((go - held)) once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows agent-gone restart pending)" "$spec: the restart runs once the backoff passed: $(ledger | cut -f5-8)"
+    wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  done
+  # Only restarts in the last day count: two from yesterday leave the first step's 60s.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 300 "Working." "Testing." "Green."
+  prior_restart 95000
+  prior_restart 90000
+  prior_restart 100
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "restarts older than a day do not lengthen the backoff: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+
+  # A live restart whose stop failed launched nothing, so it is no restart either.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 300 "Working." "Testing." "Green."
+  home=$(cd -P "$H" && pwd -P)
+  mkdir -p "$H/state/watchdog"
+  for n in 1 2; do
+    printf '%s\tf%s\t%s\thome\tfrozen\trestart\tpending\ttoken=ab old_pid=1\n%s\tf%s\t%s\thome\tfrozen\trestart\tfailed\told session pid 1 did not stop on TERM; left running, nothing launched\n' \
+      "$((BASE - 100 * n))" "$n" "$home" "$((BASE - 100 * n + 30))" "$n" "$home" >> "$H/state/watchdog/actions.tsv"
+  done
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "failed stops do not hold the first dead-holder restart: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+
+  # With no activity source, the quiet is measured from when the holder was first seen dead.
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 100 once >/dev/null 2>&1
+  assert_equals 0 "$(ledger_rows agent-gone restart pending)" "a dead holder with no activity source waits the quiet time: $(ledger | cut -f5-8)"
+  run_wd 130 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "a dead holder with no activity source is restarted after it: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+
+  # Dry-run passes record what they would do, and none of them is a restart.
+  make_home $'Captain session\n> ' "mode=dry-run
+restart=on
+restart-command=$TMP_ROOT/fake-captain.sh"
+  write_fake_captain
+  transcript 300 "Working." "Testing." "Green."
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 120 once >/dev/null 2>&1
+  run_wd 240 once >/dev/null 2>&1
+  assert_equals 3 "$(ledger_rows agent-gone restart dry-run)" "dry-run records each would-be restart: $(ledger | cut -f5-8)"
+  sed 's/^mode=dry-run$/mode=act/' "$H/config/watchdog" > "$H/config/watchdog.new" && mv "$H/config/watchdog.new" "$H/config/watchdog"
+  run_wd 260 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows agent-gone restart pending)" "the first real restart is not held by dry-run records: $(ledger | cut -f5-8)"
+  wait_pickup && LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  pass "agent gone: dead-holder restarts back off 1, 5, then 15 minutes after the previous restart"
+}
+
+test_spent_ladder_keeps_ringing_when_restart_does_not_run() {
+  local variant
+  for variant in escalated off; do
+    if [ "$variant" = escalated ]; then
+      make_home $'Captain session\n> ' 'max-nudges=1
+restart=on
+restart-command=/bin/false'
+      escalate_home
+    else
+      make_home $'Captain session\n> ' 'max-nudges=1
+restart=off'
+    fi
+    transcript 3000 "Working." "Testing." "Green."
+    owe_input 3000
+    run_wd 0 once >/dev/null 2>&1
+    run_wd 1000 once >/dev/null 2>&1
+    assert_equals 1 "$(ledger_rows frozen nudge pending)" "$variant: the first frozen nudge: $(ledger | cut -f5-8)"
+    run_wd 2000 once >/dev/null 2>&1
+    assert_equals 2 "$(ledger_rows frozen nudge pending)" "$variant: a spent ladder whose restart cannot run still rings: $(ledger | cut -f5-8)"
+    run_wd 2100 once >/dev/null 2>&1
+    assert_equals 2 "$(ledger_rows frozen nudge pending)" "$variant: the doorbell keeps its nudge-secs rate"
+    assert_equals 0 "$(ledger_rows frozen restart pending)" "$variant: no restart ran"
+    kill -0 "$LOCKPID" 2>/dev/null || fail "$variant: the session was stopped"
+  done
+  # A restart whose stop fails leaves the session running, so it still gets its doorbell that pass.
+  make_home $'Captain session\n> ' 'max-nudges=1
+restart=on
+restart-command=/bin/false'
+  ( trap '' TERM; exec sleep "$WD_FIXTURE_SLEEP" ) > /dev/null 2>&1 &
+  LOCKPID=$!
+  printf '%s\n' "$LOCKPID" > "$H/state/.lock"
+  anchor_lock
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock" "$H/state/.lock-session"
+  owner_heartbeat
+  transcript 3000 "Working." "Testing." "Green."
+  owe_input 3000
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 1000 once >/dev/null 2>&1
+  run_wd 2000 once >/dev/null 2>&1
+  assert_equals 1 "$(ledger_rows frozen restart failed)" "the stop failed: $(ledger | cut -f5-8)"
+  assert_equals 2 "$(ledger_rows frozen nudge pending)" "the session the failed stop left running is still nudged: $(ledger | cut -f5-8)"
+  kill -KILL "$LOCKPID" 2>/dev/null
+  pass "frozen ladder: an escalated or disabled restart never leaves queued wakes without a doorbell"
+}
+
+test_escalation_clears_after_a_healthy_streak() {
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 3600 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "an hour of health is not enough"
+  run_wd 7200 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "two healthy hours lift the escalation: $(cat "$H/data/watchdog/status.md")"
+  assert_equals 1 "$(ledger_rows restart-loop escalation cleared)" "the lift is recorded: $(ledger | cut -f5-8)"
+
+  # escalation-clear-secs sets the streak length.
+  make_home $'Captain session\n> ' 'interval-secs=3600
+escalation-clear-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 1800 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "half the configured streak is not enough"
+  run_wd 3600 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "the configured hour lifts the escalation: $(cat "$H/data/watchdog/status.md")"
+
+  # An unhealthy pass restarts the streak.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  owe_input 2000
+  run_wd 3600 once >/dev/null 2>&1
+  rm -f "$H/state/.wake-queue"
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a pass with a symptom restarts the healthy streak: $(ledger | cut -f5-8)"
+  run_wd 10700 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "the new streak is still short"
+  run_wd 14400 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "the new streak lifts it after two hours"
+
+  # A dead owner is never healthy.
+  make_home $'Captain session\n> ' 'interval-secs=3600
+restart=off'
+  transcript 100 "Working."
+  escalate_home
+  kill_holder_with_anchor
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a dead owner never lifts the escalation"
+
+  # Nor is a running lock pid that is not the proven owner.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  printf '%s\nanchor_pid=1\nanchor_start=Sat Nov  1 02:00:00 2026\n' "$SID" > "$H/state/.lock-session"
+  # Dated before the heartbeat, so the pane endpoint stays known and only ownership is unproven.
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
+  run_wd 3600 once >/dev/null 2>&1
+  assert_equals unconfirmed "$(captain_field alive)" "the stranger pid is unconfirmed"
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "an unproven owner never lifts the escalation"
+  # Nor is a live lock pid whose lock records no start time.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  printf '%s\n' "$SID" > "$H/state/.lock-session"
+  fm_touch_epoch "$((BASE - 1))" "$H/state/.lock-session"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a lock with no start time never lifts the escalation"
+  # A Codex owner proven by its session id, with no anchored lock, still lifts it.
+  local bound
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  printf 'setInterval(() => {}, 1e9);\n' > "$H/codex.js"
+  ( env CODEX_THREAD_ID="$SID" CODEX_SESSION_ID="$SID" node "$H/codex.js" "$WD_FIXTURE_SLEEP" > /dev/null 2>&1 & printf '%s\n' "$!" > "$H/bound" )
+  bound=$(cat "$H/bound")
+  LOCK_PIDS="$LOCK_PIDS $bound"
+  for _ in $(seq 1 20); do python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$SID" && break; sleep 0.1; done
+  python3 "$ROOT/bin/fm-session-process.py" bound "$bound" "$SID" || fail "the fixture process is not bound to session $SID"
+  kill "$LOCKPID" 2>/dev/null
+  while kill -0 "$LOCKPID" 2>/dev/null; do sleep 0.1; done
+  run_wd 0 once >/dev/null 2>&1
+  assert_equals live "$(captain_field alive)" "the session-bound Codex owner reads live"
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "a Codex owner proven by its session lifts the escalation: $(ledger | cut -f5-8)"
+  # A ready PR left unlanded is a stall, not health.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  printf 'kind=ship\nbackend=tmux\nwindow=%%9%s\nterminal=term_fm-p\nyolo=on\nendpoint_task_id=fm-p\n' "$CASE_N" > "$H/state/fm-p.meta"
+  printf 'done [at=%s]: PR https://github.com/acme/repo/pull/42 checks green\n' "$((BASE - 2000))" > "$H/state/fm-p.status"
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  assert_grep "ready PRs unlanded" "$H/data/watchdog/status.md" "the PR stall is seen"
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a stalled home never lifts the escalation"
+
+  # A stretch with no pass is not a healthy one.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  run_wd 11000 once >/dev/null 2>&1
+  run_wd 14600 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "an unobserved gap restarts the healthy streak"
+  run_wd 18200 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "two observed healthy hours after the gap lift it"
+
+  # A restart awaiting pickup is not healthy either.
+  make_home $'Captain session\n> ' 'interval-secs=3600'
+  transcript 100 "Working."
+  escalate_home
+  run_wd 0 once >/dev/null 2>&1
+  printf '%s\tq1\t%s\thome\tfrozen\trestart\tpending\ttoken=cd old_pid=1\n' "$((BASE + 3500))" "$(cd -P "$H" && pwd -P)" >> "$H/state/watchdog/actions.tsv"
+  run_wd 3600 once >/dev/null 2>&1
+  run_wd 7200 once >/dev/null 2>&1
+  run_wd 10800 once >/dev/null 2>&1
+  assert_present "$H/state/watchdog/escalated/$(home_key)" "a pass awaiting a restart pickup restarts the healthy streak: $(ledger | cut -f5-8)"
+  run_wd 14400 once >/dev/null 2>&1
+  assert_absent "$H/state/watchdog/escalated/$(home_key)" "two healthy hours after the pickup wait lift it"
+  pass "escalation: lifts itself after two hours of a live owner with no symptom, and only then"
+}
+
 if [ "$#" -gt 0 ]; then
   fm_test_run "$@"
   exit
@@ -5412,6 +10163,12 @@ fi
 
 fm_test_run \
   test_dialog_detection \
+  test_dead_captain_restarts_while_escalated_and_pages \
+  test_dead_second_mate_taken_over_before_relaunch_is_left_alone \
+  test_live_holder_without_start_time_is_never_signaled \
+  test_dead_captain_restart_backs_off \
+  test_spent_ladder_keeps_ringing_when_restart_does_not_run \
+  test_escalation_clears_after_a_healthy_streak \
   test_feedback_claim_recovery_serializes_contenders \
   test_feedback_claim_recovers_legacy_owner \
   test_feedback_claim_release_preserves_another_owner \
@@ -5421,6 +10178,11 @@ fm_test_run \
   test_mtime_uses_the_platform_stat_dialect \
   test_dismissed_dialog_in_scrollback_is_not_showing \
   test_dialog_keys_stop_after_two_failures \
+  test_earlier_tests_sessions_are_released \
+  test_feedback_dialog_detection_without_a_locale \
+  test_feedback_escape_honors_backend_key_gate \
+  test_feedback_escape_recorded_droid_identity \
+  test_feedback_escape_dry_run_holds_when_backend_cannot_deliver \
   test_statusline_percentage_does_not_rearm_feedback_dismiss \
   test_loop_verdicts \
   test_stall_proof_and_text_guards \
@@ -5462,6 +10224,33 @@ fm_test_run \
   test_automatic_decisions_refuse_oversized_recorded_context \
   test_council_command_honours_the_dry_run_switch \
   test_council_runs_one_at_a_time_per_decision \
+  test_awaiting_approval_reaches_council_despite_merge_word \
+  test_known_unreachable_timing_flake_defaults_approve_not_clean \
+  test_native_gate_pointer_reaches_council_with_evidence \
+  test_native_gate_pointer_holds_unverifiable_or_human_only_evidence \
+  test_native_gate_retains_non_ask_user_failures \
+  test_flake_default_requires_known_sole_failure_after_rerun \
+  test_ineligible_flakes_reach_council_without_default \
+  test_native_pr_identity_precedes_reference_urls \
+  test_flake_qualification_survives_automatic_nudges \
+  test_flake_deferrals_are_not_approval_qualified \
+  test_human_only_keeps_real_change_and_releases_negation \
+  test_human_only_releases_passing_changed_behavior \
+  test_council_routes_passing_checks_and_holds_real_failures \
+  test_human_only_respects_negative_pr_attribution \
+  test_council_shared_classifier_regressions \
+  test_council_routes_passing_code_and_holds_prod_writes \
+  test_human_only_distinguishes_production_mentions_from_mutations \
+  test_awaiting_approval_requires_no_mistakes_step_context \
+  test_awaiting_approval_recognizes_parked_no_mistakes_steps \
+  test_human_only_holds_normalized_sign_in_variants \
+  test_pr_caused_failure_stays_held_and_a_negated_flake_reaches_council \
+  test_council_revisit_on_contradicting_record \
+  test_native_revisit_ignores_only_parked_age \
+  test_native_stale_snapshot_cannot_hide_live_failure \
+  test_native_distinct_descriptions_keep_context_limit \
+  test_council_failed_revisit_keeps_the_prior_ruling \
+  test_decision_nudge_names_pr_by_number \
   test_judge_fallback_and_spend_cap \
   test_no_model_still_acts_and_reports_gap \
   test_timer_loop_needs_owed_input \
@@ -5478,6 +10267,8 @@ fm_test_run \
   test_captain_record_follows_the_lock_owner \
   test_captain_record_ignores_a_heartbeat_written_outside_the_owner \
   test_no_action_while_restart_awaits_pickup \
+  test_no_quota_check_while_restart_awaits_pickup \
+  test_mate_warning_holds_while_its_parent_restart_awaits_pickup \
   test_dead_captain_restarts_despite_its_anchor \
   test_watchdog_allows_muse_restart_with_approval_flag \
   test_watchdog_adds_yolo_to_bare_muse_restart \
@@ -5485,6 +10276,7 @@ fm_test_run \
   test_dead_holder_is_not_hidden_by_earlier_symptoms \
   test_low_context_waits_for_full_handoff_then_restarts \
   test_low_context_timeout_restarts_with_lean_handoff \
+  test_low_context_restart_rechecks_a_failed_launch \
   test_low_context_second_episode_asks_again \
   test_low_context_undelivered_nudge_starts_no_wait \
   test_restart_interval_holds_without_escalating \
@@ -5496,7 +10288,9 @@ fm_test_run \
   test_context_burn_file_is_not_a_context_source \
   test_dialog_kind_ignores_conversation_rows \
   test_away_permission_dialog_pages_the_owner \
+  test_away_bash_prompt_row_keeps_the_command \
   test_worker_permission_dialog_pages_the_owner \
+  test_worker_credential_page_withholds_typed_values \
   test_low_context_undeliverable_nudge_leaves_frozen_recovery \
   test_homes_with_one_basename_keep_their_own_state \
   test_dialog_reserved_check_reads_only_dialog_rows \
@@ -5509,8 +10303,12 @@ fm_test_run \
   test_orca_draft_is_never_typed_onto \
   test_reserved_task_or_key_is_held_and_refused_nudges_are_gaps \
   test_second_mate_restart_ends_the_pass \
+  test_second_mate_zero_exit_relaunch_is_not_done \
+  test_second_mate_restart_done_after_session_start_under_new_lock \
+  test_second_mate_session_start_after_the_window_is_not_done \
   test_reserved_model_switch_dialog_is_held \
   test_secret_looking_decision_reaches_no_council \
+  test_worker_human_step_key_is_held_for_the_owner \
   test_secret_looking_model_switch_dialog_is_held \
   test_model_switch_judge_is_rate_limited \
   test_worker_dialog_key_does_not_close_home_key_window \
@@ -5521,6 +10319,15 @@ fm_test_run \
   test_usage_limit_claude_without_tooling_names_a_pick \
   test_unreadable_claude_account_pin_gets_no_pick \
   test_worker_usage_limit_names_a_pick \
+  test_quota_guard_checks_at_kickoff_and_periodically \
+  test_quota_guard_act_nudges_after_any_check \
+  test_quota_guard_act_never_nudges_a_human_step_pane \
+  test_quota_guard_nudge_names_each_move_with_a_quoted_home \
+  test_quota_guard_nudge_retries_a_failed_send_and_skips_a_dead_primary \
+  test_quota_guard_nudge_skips_a_holder_that_died_during_the_check \
+  test_autowait_footers_on_a_mate_and_a_worker_are_limit_warnings \
+  test_failed_limit_dialog_record_is_retried \
+  test_failed_warning_check_records_the_dialog_once \
   test_grok_weekly_limit_on_a_secondmate_names_a_pick \
   test_home_usage_limit_ignores_grok_in_scrollback \
   test_orca_usage_limit_does_not_relaunch_from_scrollback \
@@ -5536,9 +10343,25 @@ fm_test_run \
   test_primary_autowait_side_checks_type_nothing_and_file_no_issue \
   test_primary_quoted_autowait_is_not_paged \
   test_primary_ordinary_idle_is_not_paged \
+  test_human_step_detection \
+  test_codex_approval_on_a_worker_is_a_hard_stop_not_a_human_step \
+  test_worker_permission_blocker_clears_on_a_human_step \
+  test_wrapped_draft_about_a_sign_in_is_unsent_input_not_a_step \
+  test_human_step_pages_once_after_ten_minutes_and_is_never_typed_into \
+  test_human_step_overnight_reports_only_what_it_recorded \
+  test_human_step_daytime_dry_run_names_the_page_it_would_send \
+  test_human_step_overnight_goes_to_the_morning_handoff \
+  test_human_step_overnight_handoff_is_paged_by_day_unless_briefed \
+  test_human_step_removed_worker_closes_its_handoff \
+  test_human_step_undelivered_page_falls_back_to_the_record \
+  test_human_step_daytime_handoff_write_failure_is_reported_and_retried \
+  test_human_step_failed_clear_keeps_its_episode_for_retry \
+  test_worker_human_step_keeps_other_work_moving \
   test_unknown_composer_guards_the_nudge \
   test_orca_turn_probe_keeps_errors_unknown \
   test_no_activity_source_is_not_reported_ok \
+  test_second_mate_activity_sources \
+  test_second_mate_freeze_is_seen_without_a_transcript \
   test_claude_judge_keeps_the_default_login \
   test_unknown_heartbeat_endpoint_is_not_reported_ok \
   test_tmux_restart_survives_a_closed_session \
@@ -5549,5 +10372,55 @@ fm_test_run \
   test_supervisor_gap_rows_name_each_watched_home \
   test_supervisor_gap_torn_line_and_failed_append \
   test_status_file_short_and_staleness_visible \
+  test_memory_guard_samples_once_per_pass \
   test_manager_units \
-  test_never_merges_deploys_or_messages_owner
+  test_stall_page_unhandled_input_pages_once_per_window \
+  test_stall_page_runs_during_restart_and_pickup \
+  test_stall_page_declared_waits_stay_quiet \
+  test_stall_page_finished_tasks_are_not_in_flight \
+  test_stall_page_ready_pr_unlanded \
+  test_stall_page_reads_the_delivered_pr_and_the_latest_report \
+  test_stall_page_captain_hold_is_the_owners_wait \
+  test_stall_page_ignores_a_live_holder_and_fresh_heartbeat \
+  test_stall_page_symlink_leading_dash_and_wake_queue_hardening \
+  test_never_merges_deploys_or_messages_owner \
+  test_default_heartbeat_freeze_stays_above_a_quiet_home \
+  test_default_heartbeat_freeze_uses_published_deadline \
+  test_explicit_heartbeat_freeze_thresholds_keep_precedence \
+  test_long_cadence_context_uses_the_default_freshness_bound \
+  test_invalid_heartbeat_freshness_keeps_legacy_default \
+  test_pending_handoff_suppresses_heartbeat_recovery \
+  test_heartbeat_recovery_preserves_account_pins \
+  test_heartbeat_response_cannot_suppress_recovery_forever \
+  test_heartbeat_recovery_preserves_the_running_turn_veto \
+  test_heartbeat_dryrun_never_counts_as_delivery \
+  test_heartbeat_failed_send_never_counts_as_delivery \
+  test_heartbeat_swallowed_enter_never_counts_as_delivery \
+  test_heartbeat_ignores_orphan_and_previous_owner_receipts \
+  test_heartbeat_recovery_serializes_with_handoff_launch \
+  test_heartbeat_recovery_respects_recent_wake_activity \
+  test_heartbeat_recovery_requires_a_known_activity_source \
+  test_zero_cap_runs_only_unmetered_models \
+  test_restart_scope_second_mates_never_restarts_a_primary \
+  test_restart_scope_typo_refuses_instead_of_failing_open \
+  test_health_verdict_off_writes_nothing \
+  test_health_verdict_on_writes_the_record \
+  test_health_verdict_transition_escalates_once_without_wake \
+  test_health_verdict_failed_escalate_retries_once \
+  test_health_verdict_lost_file_keeps_past_one_pass \
+  test_health_verdict_dry_run_holds_the_page_and_act_delivers \
+  test_health_verdict_failed_delivery_gaps_without_double_page \
+  test_health_verdict_truncated_ledger_row_is_ignored \
+  test_health_verdict_secondmate_pages_via_owner_config \
+  test_health_verdict_pages_through_owner_config_not_override \
+  test_health_verdict_timeout_records_send_timeout \
+  test_health_verdict_ledger_matches_a_backslash_home \
+  test_health_verdict_dry_run_hold_clears_on_routine \
+  test_health_verdict_idle_home_keeps_watcher_exemption \
+  test_bug_b1_b2_idle_daemon_codex_restarts_and_closes_endpoint \
+  test_daemon_codex_recycled_lock_pid_never_signaled \
+  test_daemon_codex_active_turn_refuses_restart_and_close \
+  test_daemon_codex_foreign_worktree_and_unconfirmed_owner_refuse \
+  test_daemon_codex_heartbeat_frozen_recovers_via_endpoint_close \
+  test_daemon_codex_failed_endpoint_close_fails_closed \
+  test_tmux_endpoint_is_read_on_its_recorded_server

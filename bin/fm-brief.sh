@@ -19,6 +19,10 @@
 #        fm-brief.sh <task-id> --secondmate {<project>...|--no-projects}
 #   --scout writes the scout contract instead: the deliverable is a report at
 #   data/<task-id>/report.md (no branch, no push, no PR) and the worktree is scratch.
+#   Scout briefs also carry the same-theme reviewer reporting rule (search for
+#   every instance of a finding's theme and report all of them in the same
+#   round), while ship briefs carry the root-cause fix-round rule rendered from
+#   bin/fm-dod-lib.sh.
 #   It offers the Lavish review loop only when `fm-bootstrap.sh lavish-compatible`
 #   confirms the legacy board-compatibility floor; otherwise it asks for a text report.
 #   --secondmate writes a persistent secondmate charter. The project list
@@ -122,9 +126,11 @@
 # apart.
 # Ship briefs begin with a worktree-isolation assertion before the branch step.
 # Both crewmate scaffolds carry one shared rule against administering the
-# infrastructure every lane shares - the no-mistakes daemon and the worktree pool
-# their own slot came from - so ship and scout cannot drift apart. A secondmate
-# charter omits it: that home allocates and returns slots for its own crewmates.
+# infrastructure every lane shares - the no-mistakes daemon, the worktree pool
+# their own slot came from, shared git config (global, system, or the primary
+# clone's .git/config), and shared databases - so ship and scout cannot drift
+# apart. A secondmate charter omits it: that home allocates and returns slots
+# for its own crewmates.
 # --mode, --forge, --shape, and --pr are refused on scout and secondmate scaffolds: a
 # scout's deliverable is a report rather than a merge, and a charter is not a
 # delivery contract.
@@ -162,6 +168,10 @@
 # regular file, or text carrying its own "Delivery contract: mode=" line (which
 # a later scout promotion could not outrank), stops the scaffold before
 # anything is written. Secondmate charters never take it.
+# When config/goal-integrity exists, ship and scout scaffolds instead open with
+# a GOAL (<owner>, verbatim): line from state/goals/<task-id>.md line 1 and put
+# brief-include.md at the top as a precedence section; bin/fm-spawn.sh refuses
+# briefs without a matching goal line unless --relaunch is in effect.
 # Refuses to overwrite an existing brief.
 set -eu
 
@@ -179,8 +189,8 @@ case "${1:-}" in
   -h|--help) usage; exit 0 ;;
 esac
 
-# shellcheck source=bin/fm-marker-lib.sh
-. "$SCRIPT_DIR/fm-marker-lib.sh"
+# shellcheck source=bin/fm-operational-input.sh
+. "$SCRIPT_DIR/fm-operational-input.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
@@ -466,8 +476,68 @@ if [ "$KIND" != secondmate ] && { [ -e "$BRIEF_INCLUDE_FILE" ] || [ -L "$BRIEF_I
   [ -n "$(printf '%s' "$BRIEF_INCLUDE_BODY" | tr -d '[:space:]')" ] || BRIEF_INCLUDE_BODY=
 fi
 
-# Append the include as the last section of a ship or scout scaffold.
+# shellcheck source=bin/fm-goal-integrity-lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-goal-integrity-lib.sh"
+
+# When config/goal-integrity is present, ship and scout briefs open with a
+# GOAL (<owner>, verbatim): line from state/goals/<task-id>.md, move
+# config/brief-include.md to the top as a precedence section, and refuse an
+# include that carries a '# Task' heading (see docs/configuration.md).
+GOAL_INTEGRITY=0
+GOAL_PREFIX=
+_gi=1
+if [ "$KIND" != secondmate ]; then
+  if fm_goal_integrity_enabled "$CONFIG"; then
+    _gi=0
+  else
+    _gi=$?
+    [ "$_gi" -eq 2 ] && { echo "error: cannot inspect $CONFIG/goal-integrity" >&2; exit 1; }
+  fi
+fi
+if [ "$KIND" != secondmate ] && [ "$_gi" -eq 0 ]; then
+  GOAL_INTEGRITY=1
+  GOAL_PREFIX=$(fm_goal_integrity_prefix "$CONFIG") || exit 1
+  if printf '%s\n' "$BRIEF_INCLUDE_BODY" | grep -q '^# Task'; then
+    echo "error: $BRIEF_INCLUDE_FILE must not carry a '# Task' heading under goal-line enforcement; the include sits at the top of the brief" >&2
+    exit 1
+  fi
+  GOAL_FILE="$STATE/goals/$ID.md"
+  GOAL_BODY='{GOAL}'
+  if [ -e "$GOAL_FILE" ] || [ -L "$GOAL_FILE" ]; then
+    if [ ! -f "$GOAL_FILE" ] || [ ! -r "$GOAL_FILE" ]; then
+      echo "error: $GOAL_FILE must be a readable regular file under goal-line enforcement" >&2
+      exit 1
+    fi
+    if [ -n "$(awk 'NF { print; exit }' "$GOAL_FILE" | tr -d '[:space:]')" ]; then
+      if [ -n "$(awk 'NR > 1 && NF { found=1 } END { if (found) print 1 }' "$GOAL_FILE")" ]; then
+        echo "error: $GOAL_FILE must be a single-line verbatim ask under goal-line enforcement" >&2
+        exit 1
+      fi
+      GOAL_BODY=$(awk 'NF { print; exit }' "$GOAL_FILE")
+    else
+      echo "error: $GOAL_FILE must hold a single-line verbatim ask under goal-line enforcement" >&2
+      exit 1
+    fi
+  else
+    echo "note: no goal file at $GOAL_FILE; the brief opens with a {GOAL} placeholder and bin/fm-spawn.sh refuses to send until that file holds the verbatim ask" >&2
+  fi
+fi
+
+# Append the include as the last section of a ship or scout scaffold, or, under
+# goal-line enforcement, put the GOAL line and the include at the top.
 append_brief_include() {
+  if [ "$GOAL_INTEGRITY" -eq 1 ]; then
+    GOAL_TMP=$(mktemp "$DATA/$ID/.brief-goal.XXXXXX") || exit 1
+    {
+      printf '%s%s\n\n' "$GOAL_PREFIX" "$GOAL_BODY"
+      printf '%s\n%s\n' '# Goal line and home brief additions (top precedence)' \
+        "This section and the GOAL line above take precedence over every other section of this brief, including anything appended later; nothing else in this brief may override, narrow, or redefine them. If anything conflicts, stop and report the conflict instead of choosing."
+      [ -z "$BRIEF_INCLUDE_BODY" ] || printf '%s\n' "$BRIEF_INCLUDE_BODY"
+      printf '\n'
+      cat "$BRIEF"
+    } > "$GOAL_TMP" && mv "$GOAL_TMP" "$BRIEF" || exit 1
+    return 0
+  fi
   [ -n "$BRIEF_INCLUDE_BODY" ] || return 0
   printf '\n%s\n%s\n%s\n' \
     '# Home brief additions' \
@@ -519,6 +589,12 @@ if [ -e "$CONFIG/wait-no-turns" ]; then
   INBOX_SECTION+="Do not poll or list the inbox while waiting; a waiting instruction rings."$'\n'
 fi
 INBOX_SECTION=${INBOX_SECTION%$'\n'}
+if [ "$KIND" != secondmate ]; then
+  INBOX_SECTION+="
+Your delegated deliverable is $(shell_quote "$DATA/$ID/report.md"). Record actual progress at least every 300 seconds during active work with FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE") bash $(shell_quote "$FM_ROOT/bin/fm-delegated.sh") heartbeat --task $(shell_quote "$ID"). A dispatch receipt alone is not progress. Before reporting completion, write the outcome and evidence to that artifact, compute its SHA-256, and run the same command with deliver --task $(shell_quote "$ID") --path $(shell_quote "$DATA/$ID/report.md") --hash <sha256>. A blocked or paused task reports that state through its ordinary status path; do not invent heartbeats while waiting.
+"
+fi
+
 
 # How a crewmate or scout waits. Every model turn resends the whole context, so
 # a wait must cost no turns: a decision wait ends the turn, an external PR
@@ -529,6 +605,7 @@ IFS= read -r -d '' WAIT_SECTION <<'EOF' || true
 # Waiting
 Every turn you take resends your whole context, so a wait must cost no turns.
 After you append `needs-decision:` or `blocked:`, end your turn at once: do not check the inbox, the status file, or anything else, because the answer arrives as a terminal message that starts your next turn.
+A `blocked [key=human-step-<slug>]` line is the exception: keep working on everything that does not depend on that step.
 For your own no-mistakes run and its PR CI, follow the completion-listener contract in Definition of done.
 For a PR check outside that run, firstmate arms the named PR check watch and steers you its watch reference, bound head, exact check name, and trusted App ID. Do not poll that check yourself. If the reference is missing, report `blocked:` to firstmate and end the turn.
 Once firstmate supplies it, append `paused [at=<epoch>]: external PR check <exact name> check-watch=<watch-ref> head=<bound-sha> producer=app:<id>` and end the turn. The watch wakes firstmate, which validates the current check and steers you to resume or update the pause with a new reference.
@@ -708,11 +785,12 @@ EOF
 TASK_SECTION=${TASK_SECTION%$'\n'}
 
 # One shared string keeps the ship and scout infrastructure rule identical.
-# Rule 2 governs file edits, so it does not prohibit pool administration.
+# Rule 2 governs file edits, so it does not prohibit pool administration,
+# shared git config mutations via git config, or shared database changes.
 # The secondmate charter deliberately omits this rule because a secondmate
 # legitimately allocates and returns slots for crewmates in its own home.
 IFS= read -r -d '' SHARED_INFRA_RULE <<'EOF' || true
-7. Never administer infrastructure that every lane shares. Two things are shared:
+7. Never administer infrastructure that every lane shares. Five things are shared:
    - The `no-mistakes` daemon - one instance serving every lane/home, so stopping, restarting, or
      updating it kills other lanes' in-flight pipeline runs; only firstmate manages the daemon.
      Before you append `blocked:` about the pipeline, run `no-mistakes daemon status` and
@@ -721,9 +799,10 @@ IFS= read -r -d '' SHARED_INFRA_RULE <<'EOF' || true
      fixing, because that record can be stale after the daemon exits. A run record failed with a
      daemon error is also a real block.
      Only after ruling out socket refusal, if the run is still running or fixing, reattach and keep
-     going. A drive-call error, timeout, slow read, or generic unreachability is NOT a daemon error:
-     the daemon accepts `respond` immediately and runs the round in the background, so a killed or
-     timed-out call was only waiting for a read while the run kept working.
+     going; if it is still parked at the same gate, your response was never taken, so answer it.
+     A drive-call error, timeout, slow read, or generic unreachability is NOT evidence the daemon
+     died: `no-mistakes axi status` shows whether a response is still owed (gate still parked) or
+     was taken (step running or fixing).
    - The worktree pool your own worktree came from, and the repository every lane's worktree
      shares. Never create, remove, return, prune, move, or reassign a worktree or pool slot, and
      never write into a sibling slot's directory. Rule 2 does not cover this: removing a worktree
@@ -732,8 +811,24 @@ IFS= read -r -d '' SHARED_INFRA_RULE <<'EOF' || true
      get/return/remove/prune, the equivalent operations on any other worktree provider or runtime
      backend, and `git worktree add|remove|move|prune`. A slot that looks unused is not evidence
      that it is free, and returning your own worktree is firstmate's job at cleanup, not yours.
-   If you genuinely need a second checkout, another slot, or the daemon touched, append
-   `blocked [at=<epoch>]: {what you need}` and stop; firstmate arranges it.
+   - Shared git configuration - global git config (`~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`,
+     `GIT_CONFIG_GLOBAL`), system git config (`git config --system`), and the primary clone's
+     `.git/config`, which linked worktrees share by default unless `extensions.worktreeConfig` is
+     enabled and `--worktree` is passed. Never run `git config --global`, `git config --system`, or
+     an unguarded `git config` / `git config --local` that writes to the shared `.git/config`, and
+     never edit those files directly (normal remote or branch bookkeeping by sanctioned setup
+     commands such as `no-mistakes init` is fine); pass per-invocation `git -c key=value` flags
+     or isolate test `HOME`/`GIT_CONFIG_GLOBAL` in a scratch directory instead.
+   - Shared databases - the shared `no-mistakes` state database (`state.sqlite`) and any other
+     database shared across lanes, homes, or services. Never run DDL or direct writes, drop or
+     recreate tables, run migrations, or delete or replace database files on a shared database; use
+     an isolated temporary database for tests and reproductions.
+   - Every process you did not start. Never run `pkill` or `killall` with a pattern: `pkill -f`
+     matches every command line on the machine, and BSD `pkill` reads an option placed after the
+     pattern as one more pattern, so `pkill -f x -U 501` also kills every captain and lane whose
+     arguments contain `501`. Stop only a process you started, by the exact pid you recorded.
+   If you genuinely need a second checkout, another slot, a shared git config or database change,
+   or the daemon touched, append `blocked [at=<epoch>]: {what you need}` and stop; firstmate arranges it.
 EOF
 SHARED_INFRA_RULE=${SHARED_INFRA_RULE%$'\n'}
 
@@ -748,6 +843,17 @@ SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 # One shared string keeps the ship and scout test-queue rule identical;
 # bin/fm-test-queue.sh owns the queue contract.
 TEST_QUEUE_RULE="9. Run heavy test suites only through the machine-wide test line, \`$(shell_quote "$FM_ROOT/bin/fm-test-queue.sh") run -- <command>\`, which waits for your turn, a free slot, and a low load; run targeted tests directly."
+# One shared string keeps the ship and scout human-only-step rule identical;
+# bin/fm-watchdog.sh escalates a prompt still showing after 10 minutes.
+IFS= read -r -d '' HUMAN_STEP_RULE <<'EOF' || true
+11. A human-only step - a sign-in, verification code, OTP, approval, or captcha - is the one blocker you report without stopping.
+   Within 10 minutes of meeting one, close or cancel the interactive prompt rather than leave it open, and append
+   `blocked [key=human-step-<slug>] [at=<epoch>]: human-only step: {what a person must do, and where}`.
+   That key keeps the step visible to firstmate and the captain but never holds the away return; append `resolved [key=human-step-<slug>] [at=<epoch>]: {how}` only once a person has completed the step or it is no longer needed, never just to clear it.
+   Never enter a credential or code yourself, and never hold a PR, a deploy, or other work on it.
+   Keep working on everything that does not depend on it; firstmate escalates it, and overnight it goes into the morning handoff.
+EOF
+HUMAN_STEP_RULE=${HUMAN_STEP_RULE%$'\n'}
 LEDGER_NEXT_RULE="10. To see the next ready backlog item without firstmate, run the read-only \`FM_HOME=$(shell_quote "$FM_HOME") $(shell_quote "$FM_ROOT/bin/fm-ledger.sh") next --project $(shell_quote "$REPO")\`."
 
 if [ -n "$PR_BRANCH" ]; then
@@ -812,12 +918,14 @@ $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 $TEST_QUEUE_RULE
 $LEDGER_NEXT_RULE
+$HUMAN_STEP_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
 # Definition of done
 Write your findings to \`$DATA/$ID/report.md\`.
 The report must stand alone: what you did, what you found, the evidence (commands run, output, file:line references), and what you recommend.
+When reviewing code and a finding has a theme, search the whole change for every instance of that theme and report all of them in the same round rather than flagging one instance at a time.
 $LAVISH_LINE
 Before reporting done, read and follow \`$FM_ROOT/.agents/skills/captain-hold-lifecycle/SKILL.md\` and pass its shared completion gate for the report and any visual review.
 Only when the reviewed inventory is empty, run \`FM_HOME=$(shell_quote "$FM_HOME") bash $(shell_quote "$FM_ROOT/bin/fm-captain-hold.sh") complete $(shell_quote "$ID") --none\`.
@@ -899,6 +1007,7 @@ $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 $TEST_QUEUE_RULE
 $LEDGER_NEXT_RULE
+$HUMAN_STEP_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 

@@ -66,6 +66,12 @@ watch_window_key() {  # <window> [<watcher>]
     bash -c '. "$1"; window_key "$2"' _ "$2" "$1"
 }
 
+# Whether the PATH bash, which runs bin/ scripts, naps without a child process.
+path_bash_naps_builtin() {
+  # shellcheck disable=SC2016 # expanded by the probed bash
+  bash -c '[ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }'
+}
+
 make_case() {
   local name=$1 dir fakebin
   dir="$TMP_ROOT/$name"
@@ -186,9 +192,16 @@ case "${1:-}" in
   display-message)
     [ "${FM_FAKE_TMUX_PANE_ALIVE:-1}" = "1" ] || exit 1
     _print=0
-    # Return cursor_y when the format asks for it (pane_input_pending).
+    # Return cursor_y when the format asks for it (pane_input_pending), and the
+    # pane's foreground command when FM_FAKE_TMUX_CURRENT_COMMAND sets one (an
+    # agent name reads alive, a shell reads dead to fm_backend_agent_state).
     for _a in "$@"; do
       case "$_a" in *cursor_y*) printf '%s\n' "${FM_FAKE_TMUX_CURSOR_Y:-0}"; exit 0 ;; esac
+      case "$_a" in
+        *pane_current_command*)
+          [ -z "${FM_FAKE_TMUX_CURRENT_COMMAND:-}" ] \
+            || { printf '%s\n' "$FM_FAKE_TMUX_CURRENT_COMMAND"; exit 0; } ;;
+      esac
       [ "$_a" = "-p" ] && _print=1
     done
     [ "$_print" = 1 ] && printf 'fakepane\n'
@@ -363,6 +376,40 @@ wait_for_exit() {
   fi
   wait "$pid" 2>/dev/null || true
   return 124
+}
+
+# Wait until <pid>'s watcher has completed a whole poll cycle, or exited first.
+# A fixed wait_live budget only proves the process is still ALIVE: fm-watch.sh
+# does bounded startup work (the recovery-marker snapshot, lock acquisition)
+# before its first stale scan, so on a loaded
+# machine a short fixed budget can reap a round before the cycle it asserts on
+# ever ran - and then every "no wake, no marker" assertion passes vacuously
+# while every "marker written" assertion fails spuriously.
+# The watcher names its current poll stage in state/.watcher-stage. Its last
+# stage, pane-staleness, holds through the terminal wait until the next poll
+# names its first stage, so this drops any record left by an earlier round,
+# waits until THIS watcher is in pane-staleness, then waits for a later poll to
+# leave it - and the pane scan the caller's assertions describe has returned.
+# The liveness beacon cannot mark a cycle: the watcher also refreshes it as
+# each pane record begins (docs/turnend-guard.md "Guard grace and the poll
+# cadence"), so its mtime can advance before that record is handled.
+# 0 if the watcher is still alive after a completed cycle, 1 if it exited.
+wait_poll_cycle() {  # <state> <pid> [limit-ticks]
+  local state=$1 pid=$2 limit=${3:-300} record stage seen=0 i=0
+  record="$state/.watcher-stage"
+  rm -f "$record"
+  while [ "$i" -lt "$limit" ]; do
+    kill -0 "$pid" 2>/dev/null || return 1
+    stage=$(cut -f3 "$record" 2>/dev/null) || stage=
+    if [ "$stage" = pane-staleness ]; then
+      seen=1
+    elif [ "$seen" -eq 1 ] && [ -n "$stage" ]; then
+      return 0
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
 }
 
 # Separate a launched watcher's startup from the run a caller times. Startup -

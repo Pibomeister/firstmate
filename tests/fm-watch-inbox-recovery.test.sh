@@ -64,10 +64,17 @@ recover_check() {  # <case-dir>  (RECOVER_CAPTURE replaces the idle pane)
   # The age ceiling stays above these fixtures so its one-time report stays out
   # of their wake counts. RECOVER_AGE_SECS= selects the product default (300s).
   PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
-    FM_FAKE_TMUX_CAPTURE="${RECOVER_CAPTURE:-$(idle_capture "$1")}" FM_TASK_INBOX_GRACE_SECS=0 FM_TASK_INBOX_RING_MAX="${RECOVER_RING_MAX:-0}" \
+    FM_FAKE_TMUX_CAPTURE="${RECOVER_CAPTURE:-$(idle_capture "$1")}" FM_TASK_INBOX_GRACE_SECS="${RECOVER_GRACE_SECS:-0}" FM_TASK_INBOX_RING_MAX="${RECOVER_RING_MAX:-0}" \
     FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS="${RECOVER_AGE_SECS-999999999}" \
     FM_CONTROL_BIN="$1/fakebin/fm-control" FM_CONTROL_LOG="$1/control.log" FM_HOME="$1/home" \
-    bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$1/check.out" 2>&1
+    bash -c '
+      . "$1" || exit 1
+      if [ -n "$2" ]; then
+        frozen_now=$2
+        fm_epoch_seconds_to() { printf -v "$1" "%s" "$frozen_now"; }
+      fi
+      inbox_steer_check sess:fm-t1 t1
+    ' _ "$WATCH" "${2:-}" > "$1/check.out" 2>&1
 }
 
 recover_wakes() { cat "$1/state/.wake-queue" 2>/dev/null | grep -c 'unread firstmate instruction' || true; }
@@ -181,7 +188,7 @@ test_watcher_grok_usage_limit_recover_names_relaunch() {
     '  ┃  ↑/↓ navigate · y copy                                                  Enter:submit' \
     '  ┃' \
     '' \
-    '  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss' > "$dir/limit.capture"
+    '  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking' > "$dir/limit.capture"
   RECOVER_CAPTURE="$dir/limit.capture" recover_check "$dir"
   [ "$(recover_interrupts "$dir")" = 0 ] || fail "a Grok weekly-limit session was interrupted:"$'\n'"$(cat "$dir/control.log")"
   [ "$(recover_rings "$dir")" = 0 ] || fail "a Grok weekly-limit session was redirected:"$'\n'"$(cat "$dir/send.log")"
@@ -220,22 +227,30 @@ test_watcher_recovery_rings_first_only_for_a_proven_answer() {
   pass "watcher: only a proven post-enqueue answer makes the first recovery ring-only, and it consumes a slot"
 }
 
-# Each recovery restarts the record's ladder, so the redirect is followed by
-# ordinary doorbells before the next recovery rather than an immediate repeat.
-test_watcher_recovery_restarts_the_ladder() {
-  local dir rec
+test_watcher_recovery_preserves_the_spent_ring_budget() {
+  local dir rec status corr=ab12cd34ab12cd34 reply
   dir=$(recover_case recover-ladder "kind=secondmate" "harness=codex")
-  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "routed ask")
-  age_path "$rec"
-  printf '001.msg\t1\t0\n' > "$dir/state/t1.inbox/.ring-state"
+  status="$dir/state/t1.status"
+  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "[from-firstmate] corr=$corr $(printf '%01200d' 1) keep this ending")
+  age_by "$rec" 60
+  RECOVER_RING_MAX=1 recover_check "$dir"
+  [ "$(recover_rings "$dir")" = 1 ] && [ ! -s "$status" ] || fail "expected one re-ring before filing"
+  RECOVER_RING_MAX=1 recover_check "$dir"
+  grep -qF 'keep this ending' "$status" || fail "the full steer must be filed before recovery is due"
+  reply=$(bash -c '. "$1/bin/fm-pending-reply-lib.sh" && fm_pending_reply_find_resolve_line "$2" "$3"' _ "$ROOT" "$status" "$corr") || fail "reply scan failed"
+  [ -z "$reply" ] || fail "the unread blocker answered its own request"
+  age_by "$rec" 310
   RECOVER_RING_MAX=1 recover_check "$dir"
   [ "$(recover_interrupts "$dir")" = 1 ] || fail "a spent ladder was not recovered"
   RECOVER_RING_MAX=1 recover_check "$dir"
-  [ "$(recover_interrupts "$dir")" = 1 ] || fail "the restarted ladder was skipped: a second interrupt followed at once"
-  [ "$(recover_rings "$dir")" = 2 ] || fail "the restarted ladder did not ring after the redirect:"$'\n'"$(cat "$dir/send.log")"
+  [ "$(recover_interrupts "$dir")" = 2 ] || fail "a budget re-ring displaced the second recovery"
   RECOVER_RING_MAX=1 recover_check "$dir"
-  [ "$(recover_interrupts "$dir")" = 2 ] || fail "the restarted ladder did not lead to the second recovery"
-  pass "watcher: each recovery restarts the ladder before the next recovery"
+  [ "$(recover_rings "$dir")" = 3 ] || fail "expected one re-ring and two recovery redirects"
+  [ "$(grep -cF '[key=unread-steer-001]' "$status")" = 1 ] || fail "recovery duplicated or closed the blocker"
+  mv "$rec" "$dir/state/t1.inbox/handled/"
+  recover_check "$dir"
+  grep -qF 'resolved [key=unread-steer-001]' "$status" || fail "acknowledgement left the blocker open"
+  pass "watcher: local recovery preserves the spent ring budget and the unanswered blocker until acknowledgement"
 }
 
 test_watcher_recovery_scope_and_generation() {
@@ -278,11 +293,13 @@ age_by() {  # <path> <seconds>: set the mtime that many seconds in the past
 # (no slot, no interrupt, no doorbell, no alarm) and the first recovery
 # follows once the record is past the default 300 s bound.
 test_watcher_recovery_waits_for_the_charter_bound() {
-  local dir rec
+  local dir rec now
   dir=$(recover_case recover-bound "kind=secondmate" "harness=codex")
   rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "routed ask")
+  # Keep both polls before the deadline even on a slow host.
   age_by "$rec" 290
-  recover_check "$dir"; recover_check "$dir"
+  now=$(python3 -c 'import os, sys; print(int(os.stat(sys.argv[1]).st_mtime) + 290)' "$rec")
+  recover_check "$dir" "$now"; recover_check "$dir" "$now"
   [ "$(recover_interrupts "$dir")" = 0 ] && [ "$(recover_rings "$dir")" = 0 ] && [ "$(recover_wakes "$dir")" = 0 ] \
     || fail "a 290 s record was interrupted, rung or alarmed before the bound:"$'\n'"$(cat "$dir/control.log" "$dir/send.log" "$dir/state/.wake-queue" 2>/dev/null)"
   [ ! -e "$dir/state/t1.inbox/.recover-state" ] || fail "a record younger than the bound claimed a recovery slot"
@@ -477,6 +494,7 @@ test_due_action_age_ceiling_leaves_a_young_record_on_the_ladder() {
   fm_write_meta "$state/t1.meta" "window=sess:fm-t1" "kind=secondmate" "harness=grok"
   rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "old steer")
   age_by "$rec" 310
+  inbox_lib "$state" fm_task_inbox_record_ring "$state" t1 "$rec"
   out=$(FM_TASK_INBOX_GRACE_SECS=0 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
   case "$out" in
     escalate-age\ *) ;;
@@ -485,8 +503,8 @@ test_due_action_age_ceiling_leaves_a_young_record_on_the_ladder() {
   inbox_lib "$state" fm_task_inbox_record_age_escalated "$state" t1 "$rec"
   out=$(FM_TASK_INBOX_GRACE_SECS=0 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)
   case "$out" in
-    ring\ *) ;;
-    *) fail "a reported aged secondmate record left the ring ladder: $out" ;;
+    escalate\ *) ;;
+    *) fail "an age report reset the spent ring budget: $out" ;;
   esac
 
   dir=$(setup_watch_case due-ship)
@@ -501,12 +519,31 @@ test_due_action_age_ceiling_leaves_a_young_record_on_the_ladder() {
   pass "due action escalates only an aged secondmate record and still rings a younger one"
 }
 
+test_secondmate_first_poll_past_ceiling_rings_before_filing() {
+  local dir rec status
+  local RECOVER_AGE_SECS='' RECOVER_RING_MAX=1 RECOVER_GRACE_SECS=90
+  dir=$(recover_case age-first-poll "kind=secondmate" "harness=codex" "spawn_gen=g1")
+  status="$dir/state/t1.status"
+  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "review release")
+  age_by "$rec" 310
+  recover_check "$dir" || fail "late first poll failed"
+  [ "$(recover_rings "$dir")" = 1 ] && [ ! -s "$status" ] || fail "age ceiling bypassed the first ring"
+  recover_check "$dir" || fail "post-ring poll failed"
+  [ ! -s "$status" ] && [ "$(recover_wakes "$dir")" = 0 ] || fail "age ceiling bypassed post-ring grace"
+  printf '001.msg\t1\t%s\n' "$(( $(date +%s) - 120 ))" > "$dir/state/t1.inbox/.ring-state"
+  recover_check "$dir" || fail "age escalation failed"
+  grep -qF 'unread steer 001.msg: review release' "$status" || fail "no blocker after post-ring grace"
+  [ "$(recover_rings "$dir")" = 1 ] && [ "$(recover_wakes "$dir")" = 1 ] || fail "age escalation repeated the ring or missed the wake"
+  pass "a late first secondmate poll rings once and allows a full grace period before filing"
+}
+
 test_secondmate_unread_age_ceiling_reports_once_then_recovers() {
   local dir rec
   dir=$(recover_case age-ceiling "kind=secondmate" "harness=codex" "spawn_gen=g1")
   rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "unread steer")
   age_by "$rec" 310
   RECOVER_AGE_SECS='' recover_check "$dir"
+  grep -qF 'blocked [key=unread-steer-001]' "$dir/state/t1.status" || fail "age report omitted the blocker"
   grep -q 'reported without another interrupt' "$dir/state/.wake-queue" \
     || fail "an aged unread instruction was not reported without another interrupt:"$'\n'"$(cat "$dir/state/.wake-queue" 2>/dev/null)"
   [ "$(recover_wakes "$dir")" = 1 ] || fail "the age ceiling did not report exactly once:"$'\n'"$(cat "$dir/state/.wake-queue" 2>/dev/null)"
@@ -522,13 +559,30 @@ test_secondmate_unread_age_ceiling_reports_once_then_recovers() {
   pass "watcher: an unread secondmate instruction past 300s is reported once, then still recovered automatically"
 }
 
+test_age_filing_failure_allows_recovery() {
+  local dir rec
+  dir=$(recover_case age-filing-failure "kind=secondmate" "harness=codex" "spawn_gen=g1")
+  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "retry this steer")
+  age_by "$rec" 310
+  ln -s "$dir/unavailable" "$dir/state/t1.status"
+  RECOVER_AGE_SECS='' recover_check "$dir"
+  RECOVER_AGE_SECS='' recover_check "$dir"
+  [ "$(recover_wakes "$dir")" = 1 ] || fail "failed filing repeated the age wake"
+  [ "$(recover_interrupts "$dir")" = 1 ] || fail "failed filing prevented recovery"
+  rm "$dir/state/t1.status"
+  RECOVER_AGE_SECS='' recover_check "$dir"
+  grep -qF 'unread steer 001.msg: retry this steer' "$dir/state/t1.status" || fail "ordinary escalation did not retry filing"
+  pass "secondmate age notification survives failed filing without delaying recovery"
+}
+
+test_age_filing_failure_allows_recovery
 test_watcher_busy_secondmate_is_recovered_before_alarm
 test_watcher_auto_recovers_a_secondmate_twice_then_alarms_once
 test_watcher_usage_limit_recover_does_not_interrupt
 test_watcher_grok_usage_limit_recover_names_relaunch
 test_watcher_recovers_a_record_behind_an_escalated_one
 test_watcher_recovery_rings_first_only_for_a_proven_answer
-test_watcher_recovery_restarts_the_ladder
+test_watcher_recovery_preserves_the_spent_ring_budget
 test_watcher_recovery_scope_and_generation
 test_watcher_recovery_waits_for_the_charter_bound
 test_watcher_busy_recovery_waits_for_the_charter_bound
@@ -538,4 +592,244 @@ test_watcher_recovery_doorbell_failure_alarms_at_once
 test_watcher_recovery_ladder_failure_spends_no_slot
 test_watcher_busy_bookkeeping_failure_never_recovers
 test_due_action_age_ceiling_leaves_a_young_record_on_the_ladder
+test_secondmate_first_poll_past_ceiling_rings_before_filing
 test_secondmate_unread_age_ceiling_reports_once_then_recovers
+
+# Drive the normal watcher poll with an enrolled home and a controlled Orca
+# observation boundary. The queue, inbox, locks and drain are production code.
+test_droid_wake_reconciles_parent_mail() (
+  local home="$TMP_ROOT/droid-parent" child="$TMP_ROOT/droid-child" state inbox rec seq gen previous test_send_log fixture_runtime_pid self_pid
+  state="$home/state"
+  mkdir -p "$state" "$child/state" "$child/data"
+  printf '%s\n' mate > "$child/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$home" > "$child/.fm-secondmate-parent"
+  # shellcheck disable=SC2030,SC2031 # Each subshell test owns its home.
+  export FM_HOME="$home" FM_STATE_OVERRIDE="$state"
+  unset FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
+  # shellcheck source=/dev/null
+  . "$WATCH"
+  fm_write_meta "$state/mate.meta" 'kind=secondmate' 'harness=droid' 'backend=orca' \
+    "home=$child" "worktree=$child" "project=$child" 'window=fm-mate' 'terminal=term-1' \
+    "orca_worktree_id=wt-1::$child" 'endpoint_task_id=mate' 'spawn_gen=g1' 'orca_wake_incarnation=i1'
+  previous=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$state" mate --state busy --source droid-hook --event user-prompt-submit)
+  printf 'busy_gen=%s\n' "$previous" >> "$state/mate.meta"
+  mkdir "$home/fakebin"
+  cat > "$home/fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_DROID_TEST_CLI_LOG"
+exit 1
+SH
+  chmod +x "$home/fakebin/orca"
+  touch "$state/.last-watcher-beat"
+  PATH="$home/fakebin:$PATH" FM_DROID_TEST_CLI_LOG="$home/orca-cli.log" \
+    bash "$ROOT/bin/fm-send.sh" mate --fire-and-forget 123456789012abcd 'original parent instruction' ||
+    fail "ordinary parent send did not record the instruction"
+  [ ! -e "$home/orca-cli.log" ] || fail "ordinary parent send bypassed watcher ownership"
+  inbox="$state/mate.inbox"
+  rec="$inbox/001.msg"
+  grep -Fq 'original parent instruction' "$rec" || fail "original parent record was not preserved"
+  mkdir "$state/.watch.lock"
+  fm_current_pid self_pid || fail "could not resolve test subshell pid"
+  printf '%s\n' "$self_pid" > "$state/.watch.lock/pid"
+  printf '%s\n' "$FM_HOME" > "$state/.watch.lock/fm-home"
+  printf '%s\n' "$WATCH_PATH" > "$state/.watch.lock/watcher-path"
+  fm_pid_identity "$self_pid" > "$state/.watch.lock/pid-identity"
+  test_send_log="$home/sends"
+  : > "$test_send_log"
+  # shellcheck disable=SC2329 # Fixture override called by the sourced watcher.
+  fm_backend_source() { [ "$1" = orca ]; }
+  # shellcheck disable=SC2329 # Fixture override called by the sourced watcher.
+  fm_backend_orca_terminal_facts() {
+    printf 'ok\037true\037\037local\037pty\037%s\037true\037%s' "$child" "$OBSERVED_INCAR"
+  }
+  fixture_runtime_pid=$self_pid
+  printf 'orca_wake_process=%s\n' "$(fm_pid_identity "$fixture_runtime_pid")" >> "$state/mate.meta"
+  # shellcheck disable=SC2329 # Fixture override called by the sourced watcher.
+  fm_backend_orca_session_pid() {
+    [ "$1" = pty ] && printf '%s' "$fixture_runtime_pid"
+  }
+  # shellcheck disable=SC2329 # Fixture override called by the sourced watcher.
+  fm_backend_orca_process_tree() {
+    [ "$OBSERVED_AGENT" != unreadable ] || return 1
+    printf '%s\t%s\n' "$fixture_runtime_pid" "$OBSERVED_AGENT"
+  }
+  # shellcheck disable=SC2329 # Fixture override called by the sourced watcher.
+  fm_backend_composer_state() { printf empty; }
+  # The child-home watcher start is the one process launch in this tick; record
+  # it instead of starting a background watcher inside the fixture.
+  # The tick has its own local home, so record through a fixed path.
+  CHILD_WATCH_LOG="$home/child-watch"
+  # shellcheck disable=SC2329 # Fixture override called by the sourced watcher.
+  droid_secondmate_child_watch_ensure() { printf '%s\n' "$1" >> "$CHILD_WATCH_LOG"; }
+  # shellcheck disable=SC2329 # Fixture override called by the sourced watcher.
+  fm_backend_send_text_submit() {
+    if [ "$TRANSPORT_AVAILABLE" = no ]; then
+      printf send-failed
+      return
+    fi
+    printf '%s\n' "$2" >> "$test_send_log"
+    printf empty
+  }
+  OBSERVED_INCAR=i1 OBSERVED_AGENT=droid TRANSPORT_AVAILABLE=yes
+  mv "$child/.fm-secondmate-parent" "$child/parent.saved"
+  secondmate_wake_stall_tick || true
+  [ ! -e "$child/state/.wake-queue" ] && [ ! -s "$home/sends" ] || fail "wrong-home route admitted"
+  mv "$child/parent.saved" "$child/.fm-secondmate-parent"
+  secondmate_wake_stall_tick || fail "Droid parent ingress failed"
+  grep -Fq "parent-mail:${rec##*/}" "$child/state/.wake-queue" || fail "parent record did not produce a referenced wake"
+  printf '%s\n' "$(<"$child/state/.wake-queue")" > "$home/expected-row"
+  [ ! -s "$home/sends" ] || fail "busy Droid received a wake"
+  mkdir "$state/.control-mate.lock"
+  secondmate_wake_stall_tick || true
+  [ ! -s "$home/sends" ] || fail "lifecycle contender received a wake"
+  rmdir "$state/.control-mate.lock"
+  gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$state" mate --state idle --source droid-hook --event stop)
+  secondmate_wake_stall_tick || true
+  [ ! -s "$home/sends" ] || fail "unregistered hook generation delivered"
+  sed -i.bak "s/spawn_gen=g1/spawn_gen=g2/;s/terminal=term-1/terminal=term-2/;s/incarnation=i1/incarnation=i2/;s/busy_gen=$previous/busy_gen=$gen/" "$state/mate.meta"
+  secondmate_wake_stall_tick || true
+  [ ! -s "$home/sends" ] || fail "old terminal incarnation accepted"
+  OBSERVED_INCAR=i2 OBSERVED_AGENT=unreadable
+  secondmate_wake_stall_tick || fail "unknown runtime did not defer"
+  [ ! -s "$home/sends" ] || fail "unknown runtime received a wake"
+  OBSERVED_AGENT=droid
+  secondmate_wake_stall_tick || fail "seed-only handshake did not defer"
+  [ ! -s "$home/sends" ] || fail "arm seed was mistaken for a hook acknowledgement"
+  mv "$state/mate.busy-state" "$home/arm-seed"
+  secondmate_wake_stall_tick || fail "absent hook acknowledgement did not defer"
+  [ ! -s "$home/sends" ] || fail "absent hook acknowledgement rang the target"
+  cmp -s "$home/expected-row" "$child/state/.wake-queue" || fail "missing acknowledgement changed pending work"
+  [ "$(cat "$child/.fm-secondmate-home")" = mate ] || fail "missing acknowledgement damaged child registration"
+  mv "$home/arm-seed" "$state/mate.busy-state"
+  bash "$ROOT/bin/fm-busy-event.sh" apply "$state" mate idle --gen "$gen" --source droid-hook --event stop >/dev/null ||
+    fail "fixture hook event did not advance the armed sequence"
+  sed -i.bak 's/^orca_wake_process=/orca_wake_process=stale-/' "$state/mate.meta"
+  # An undeliverable wake must not hold the lifecycle lock across its checks.
+  LOCK_LOG="$home/locks"
+  : > "$LOCK_LOG"
+  eval "$(declare -f fm_lock_try_acquire | sed '1s/^fm_lock_try_acquire/fm_lock_try_acquire_unlogged/')"
+  # shellcheck disable=SC2329 # Fixture override called by the sourced watcher.
+  fm_lock_try_acquire() { printf '%s\n' "$1" >> "$LOCK_LOG"; fm_lock_try_acquire_unlogged "$@"; }
+  secondmate_wake_stall_tick || fail "stale process did not defer"
+  [ ! -s "$home/sends" ] || fail "a different process received a wake"
+  if grep -q 'control-mate' "$LOCK_LOG"; then fail "an undeliverable wake took the lifecycle lock"; fi
+  sed -i.bak 's/^orca_wake_process=stale-/orca_wake_process=/' "$state/mate.meta"
+  TRANSPORT_AVAILABLE=no
+  secondmate_wake_stall_tick || fail "transport failure did not leave the wake pending"
+  [ ! -s "$home/sends" ] || fail "suppressed delivery reached the endpoint"
+  cmp -s "$home/expected-row" "$child/state/.wake-queue" || fail "suppressed delivery changed the pending wake"
+  TRANSPORT_AVAILABLE=yes
+  printf '%s\n' 0 > "$state/.watch.lock/pid"
+  secondmate_wake_stall_tick || fail "wrong watcher owner did not defer"
+  [ ! -s "$home/sends" ] || fail "wrong watcher owner sent a wake"
+  printf '%s\n' "$self_pid" > "$state/.watch.lock/pid"
+  secondmate_wake_stall_tick || fail "replacement did not reconcile the wake"
+  secondmate_wake_stall_tick || fail "duplicate poll failed"
+  [ "$(cat "$home/sends")" = term-2 ] || fail "wake did not ring exactly the replacement terminal"
+  grep -Fqx "$child" "$home/child-watch" || fail "parent watcher did not keep the enrolled home watcher owned"
+  cmp -s "$home/expected-row" "$child/state/.wake-queue" || fail "replacement changed the pending wake"
+  FM_HOME="$child" FM_STATE_OVERRIDE="$child/state" bash "$ROOT/bin/fm-wake-drain.sh" > "$home/drain" 2> "$home/drain.err" || fail "replacement drain failed"
+  seq=$(cut -f2 "$home/expected-row")
+  gen=$(sed -n "s/^WAKE_ACK_REQUIRED:.*--ack-through $seq --recovery-generation \\([A-Za-z0-9._-]*\\)$/\\1/p" "$home/drain.err")
+  [ -n "$gen" ] || fail "replacement drain did not name the pending wake"
+  mkdir -p "$inbox/handled"
+  mv "$rec" "$inbox/handled/"
+  FM_HOME="$child" FM_STATE_OVERRIDE="$child/state" bash "$ROOT/bin/fm-wake-drain.sh" --ack-through "$seq" --recovery-generation "$gen" >/dev/null 2>&1 || fail "replacement ack failed"
+  secondmate_wake_stall_tick || fail "post-ack poll failed"
+  [ ! -s "$child/state/.wake-queue" ] && [ "$(cat "$home/sends")" = term-2 ] || fail "acknowledged wake was recreated"
+  STATE="$child/state" FM_WAKE_QUEUE="$child/state/.wake-queue" FM_WAKE_QUEUE_LOCK="$child/state/.wake-queue.lock" \
+    fm_wake_append check fixture-event 'check: independent child event' ||
+    fail "could not queue a child event after acknowledgement"
+  secondmate_wake_stall_tick || fail "watcher did not re-arm"
+  secondmate_wake_stall_tick || fail "re-armed watcher could not poll twice"
+  [ "$(cat "$home/sends")" = $'term-2\nterm-2' ] || fail "new wake did not ring once after acknowledgement"
+  cp "$child/state/.wake-queue" "$home/expected-row"
+  gen=$(bash "$ROOT/bin/fm-busy-event.sh" arm "$state" mate --state idle --source droid-hook --event stop)
+  sed -i.bak "s/spawn_gen=g2/spawn_gen=g3/;s/terminal=term-2/terminal=term-3/;s/incarnation=i2/incarnation=i3/;s/^busy_gen=.*/busy_gen=$gen/" "$state/mate.meta"
+  OBSERVED_INCAR=i3
+  bash "$ROOT/bin/fm-busy-event.sh" apply "$state" mate idle --gen "$gen" --source droid-hook --event stop >/dev/null ||
+    fail "replacement hook event did not advance the armed sequence"
+  secondmate_wake_stall_tick || fail "confirmed ring from old generation blocked its replacement"
+  cmp -s "$home/expected-row" "$child/state/.wake-queue" || fail "replacement changed the already-rung wake"
+  [ "$(cat "$home/sends")" = $'term-2\nterm-2\nterm-3' ] || fail "already-rung wake did not reach the replacement once"
+  FM_HOME="$child" FM_STATE_OVERRIDE="$child/state" bash "$ROOT/bin/fm-wake-drain.sh" > "$home/drain" 2> "$home/drain.err" ||
+    fail "replacement could not drain the already-rung wake"
+  seq=$(cut -f2 "$home/expected-row")
+  gen=$(sed -n "s/^WAKE_ACK_REQUIRED:.*--ack-through $seq --recovery-generation \([A-Za-z0-9._-]*\)$/\1/p" "$home/drain.err")
+  [ -n "$gen" ] || fail "drain did not identify the already-rung wake"
+  FM_HOME="$child" FM_STATE_OVERRIDE="$child/state" bash "$ROOT/bin/fm-wake-drain.sh" --ack-through "$seq" --recovery-generation "$gen" >/dev/null 2>&1 ||
+    fail "replacement could not acknowledge the already-rung wake"
+  [ ! -s "$child/state/.wake-queue" ] || fail "acknowledged wake persisted"
+  rec=$(fm_task_inbox_write "$state" mate "review the release notes") || fail "ordinary Droid steer failed"
+  age_by "$rec" 600
+  TRANSPORT_AVAILABLE=no
+  FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "failed transport poll failed"
+  if grep -qF '[key=unread-steer-' "$state/mate.status" 2>/dev/null; then fail "Droid blocker filed before delivery or for fire-and-forget"; fi
+  TRANSPORT_AVAILABLE=yes
+  FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "ordinary Droid wake failed"
+  [ "$(cat "$home/sends")" = $'term-2\nterm-2\nterm-3\nterm-3' ] || fail "Droid did not ring the old steer"
+  FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "Droid grace poll failed"
+  if grep -qF '[key=unread-steer-' "$state/mate.status" 2>/dev/null; then fail "Droid blocker filed during post-send grace"; fi
+  age_by "$state/.droid-wake-ring-mate" 120
+  FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "Droid escalation failed"
+  FM_TASK_INBOX_GRACE_SECS=90 secondmate_wake_stall_tick || fail "duplicate Droid poll failed"
+  [ "$(cat "$home/sends")" = $'term-2\nterm-2\nterm-3\nterm-3' ] || fail "Droid sent more than once for the same queue row"
+  [ "$(grep -cF 'blocked [key=unread-steer-002]' "$state/mate.status")" = 1 ] || fail "expected one Droid blocker"
+  _fm_wake_require_classify || fail "status reader unavailable"
+  assert_contains "$(status_open_decisions "$state/mate.status")" 'review the release notes' "Droid blocker lost the steer"
+  mv "$rec" "$inbox/handled/"
+  secondmate_wake_stall_tick || fail "Droid acknowledgement failed"
+  grep -qF 'resolved [key=unread-steer-002]' "$state/mate.status" || fail "Droid acknowledgement missing"
+  [ -z "$(status_open_decisions "$state/mate.status")" ] || fail "Droid acknowledgement left the blocker open"
+  pass "Droid watcher binds parent ingress, leaves a busy or stale target alone and reconciles the same wake through replacement acknowledgement"
+)
+test_droid_wake_reconciles_parent_mail || exit 1
+
+# A Droid mate keeps the parent's bounded stall notification: a frozen child
+# queue alarms the parent once past the stall interval without the generic
+# idle ring, and a failing Droid tick for one mate neither stops the loop nor
+# hides that alarm.
+test_droid_frozen_queue_still_alarms_the_parent() (
+  local home="$TMP_ROOT/droid-stall-parent" child="$TMP_ROOT/droid-stall-child" state out
+  state="$home/state"
+  mkdir -p "$state" "$child/state"
+  printf '%s\n' mate > "$child/.fm-secondmate-home"
+  printf '100\t7\tcheck\trouted\tcheck: routed row\n' > "$child/state/.wake-queue"
+  # shellcheck disable=SC2030,SC2031 # Each subshell test owns its home.
+  export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_SECONDMATE_WAKE_STALL_SECS=5
+  unset FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
+  # shellcheck source=/dev/null
+  . "$WATCH"
+  fm_write_meta "$state/mate.meta" 'kind=secondmate' 'harness=droid' 'backend=orca' \
+    "home=$child" "worktree=$child" 'window=fm-mate' 'terminal=term-1'
+  RING_LOG="$home/rings"; WAKE_LOG="$home/wakes"; TICK_LOG="$home/ticks"
+  : > "$RING_LOG"; : > "$WAKE_LOG"; : > "$TICK_LOG"
+  # shellcheck disable=SC2329 # Fixture overrides called by the sourced watcher.
+  secondmate_in_active_turn() { return 1; }
+  # shellcheck disable=SC2329
+  secondmate_idle_ring_safe() { return 0; }
+  # shellcheck disable=SC2329
+  secondmate_ring_to_drain() { printf '%s\n' "$1" >> "$RING_LOG"; }
+  # shellcheck disable=SC2329
+  wake() { printf '%s\n' "$1" >> "$WAKE_LOG"; }
+  # shellcheck disable=SC2329
+  droid_secondmate_wake_tick() { printf '%s\n' "$1" >> "$TICK_LOG"; return 1; }
+  FM_WATCH_NOW=1000
+  out=$(secondmate_wake_stall_tick 2>&1) || fail "a failing Droid tick stopped the watcher loop: $out"
+  assert_contains "$out" "Droid secondmate mate wake tick failed" "a failing Droid tick should be logged"
+  [ ! -s "$WAKE_LOG" ] || fail "a fresh row alarmed before the stall interval"
+  FM_WATCH_NOW=1005
+  secondmate_wake_stall_tick 2>/dev/null || fail "the second poll stopped the watcher loop"
+  [ "$(grep -c '^mate$' "$TICK_LOG")" = 2 ] || fail "the Droid tick did not run on every poll"
+  [ ! -s "$RING_LOG" ] || fail "a Droid mate received the generic idle ring"
+  grep -Fq 'check: secondmate wake-loop stalled: mate=mate row=7 idle=5s' "$WAKE_LOG" ||
+    fail "a frozen Droid queue did not alarm the parent: $(cat "$WAKE_LOG")"
+  grep -Fq 'secondmate-wake-loop-mate-100-7' "$state/.wake-queue" ||
+    fail "the Droid stall alarm was not queued durably"
+  # shellcheck disable=SC2034 # Read by the sourced watcher's clock.
+  FM_WATCH_NOW=1010
+  secondmate_wake_stall_tick 2>/dev/null || fail "the third poll stopped the watcher loop"
+  [ "$(wc -l < "$WAKE_LOG")" -eq 1 ] || fail "the same frozen Droid row alarmed twice"
+  pass "a frozen Droid queue alarms the parent once and a failing Droid tick does not stop the loop"
+)
+test_droid_frozen_queue_still_alarms_the_parent || exit 1

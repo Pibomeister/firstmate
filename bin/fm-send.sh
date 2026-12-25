@@ -44,6 +44,11 @@
 # fire-and-forget request instead retries with its same caller-supplied delivery
 # id. A still-unconfirmed reply-bearing request keeps its reply expectation
 # preserved for the record that may have landed.
+# A local caller that may repeat one logical delivery sets FM_SEND_IDEMPOTENT=1:
+# the local enqueue then reuses an existing record with the same body, pending
+# or already handled, instead of writing a second one (bin/fm-promote.sh uses
+# it for promotion's ship instructions). Without it a repeated identical local
+# steer is a deliberate new instruction.
 # Pending-reply bookkeeping trouble after a durable enqueue NEVER exits
 # nonzero: with the recovery marker stored the watcher reconciles it silently,
 # and with both the commit and the marker lost the send prints a distinct
@@ -164,7 +169,9 @@
 # OPEN DECISIONS record closes at answer time and never depends on the busy
 # worker writing a matching resolved line. For ordinary keys the payload is
 # "resolved [key=<key>]: answered: <capped excerpt>" before the emission-time
-# handling owned by bin/fm-classify-lib.sh. A reserved key
+# handling owned by bin/fm-classify-lib.sh. That library refuses --resolve-key
+# for unread-steer-<digits> because only the inbox can confirm pickup.
+# An answerable reserved key
 # (pending-reply-* or claim-refuted-*; bin/fm-classify-lib.sh's reserved-key
 # guard) is closed with the owning library's vocabulary note
 # (fm_pending_reply_close_note_for_key / fm_pending_reply_resolved_note, or
@@ -595,7 +602,7 @@ fi
 
 # Classify a from-firstmate -> secondmate request. Only a task selector resolved
 # through this home's meta whose authoritative kind is secondmate is marked: the
-# secondmate then routes its reply via the status path (see fm-marker-lib.sh).
+# secondmate then routes its reply via the status path (see fm-operational-input.sh).
 # An explicit backend target (the escape hatch for endpoints outside this home)
 # and any crewmate/scout target are left unmarked, and so is the --key path.
 MARK_FROM_FIRSTMATE=0
@@ -956,10 +963,16 @@ if [ "${1:-}" = "--key" ]; then
   fm_send_record_interrupt "$semantic_key" || exit 1
 else
   MESSAGE=$*
-  if [ -z "${MESSAGE//[[:space:]]/}" ]; then
+  # Match for one non-space byte instead of stripping every space byte into a
+  # copy: ${MESSAGE//[[:space:]]/} rescans quadratically, which reads as an
+  # indefinite hang on the multi-kilobyte payloads the inbox plane carries.
+  case "$MESSAGE" in
+  *[![:space:]]*) ;;
+  *)
     echo "error: a text steer requires a nonempty message; nothing was sent (an empty marked request would deliver only marker and correlation bytes and leave the parent waiting on a reply to nothing)" >&2
     exit 1
-  fi
+    ;;
+  esac
   if [ "$TARGET_BACKEND" = remote ]; then
     FM_SEND_REMOTE_BUDGET=${FM_SEND_REMOTE_BUDGET:-30}
     case "$FM_SEND_REMOTE_BUDGET" in
@@ -1223,6 +1236,11 @@ $HOLDS_BLOCK"
       echo "error: steer not sent to $INBOX_TASK_ID: the task retired or changed endpoint during target resolution" >&2
       exit 1
     fi
+    DROID_SECONDMATE_INBOX=0
+    if [ "$(fm_meta_get "$TARGET_META" kind)" = secondmate ] &&
+      [ "$(fm_meta_get "$TARGET_META" harness)" = droid ]; then
+      DROID_SECONDMATE_INBOX=1
+    fi
     if [ "${FM_SEND_IDEMPOTENT:-0}" = 1 ]; then
       INBOX_RECORD=$(fm_task_inbox_write_idempotent "$STATE" "$INBOX_TASK_ID" "$MESSAGE" \
         "${FIRE_AND_FORGET_ID:+fire-and-forget}") || inbox_write_rc=$?
@@ -1271,6 +1289,8 @@ $HOLDS_BLOCK"
     # Ring the doorbell, best-effort: no ring outcome changes the exit status,
     # because the watcher owns loss detection from here, either through its
     # bounded re-ring ladder or direct unavailable-endpoint recovery.
+    # Droid secondmate mail is mirrored and rung by the home-scoped watcher.
+    [ "${DROID_SECONDMATE_INBOX:-0}" -eq 0 ] || exit 0
     ring_rc=0
     fm_task_inbox_ring "$TARGET_BACKEND" "$T" "$INBOX_RECORD" "$EXPECTED_LABEL" || ring_rc=$?
     ring_retry="the watcher will re-ring"
@@ -1288,7 +1308,7 @@ $HOLDS_BLOCK"
     fi
     case "$ring_rc" in
     1) echo "fm-send: doorbell skipped (composer visibly holds pending text); the steer is durably recorded at $INBOX_RECORD and $ring_retry" >&2 ;;
-    2) echo "fm-send: doorbell did not reach $T; the steer is durably recorded at $INBOX_RECORD and $ring_retry" >&2 ;;
+    2) echo "fm-send: doorbell did not reach $T (${FM_TASK_INBOX_RING_REASON:-reason not recorded}); the steer is durably recorded at $INBOX_RECORD and $ring_retry" >&2 ;;
     3) echo "fm-send: doorbell not typed because the agent in $T has exited; the steer is durably recorded at $INBOX_RECORD for recovery (stuck-crewmate-recovery), and the watcher will not re-ring a dead pane" >&2 ;;
     esac
     exit 0

@@ -7,6 +7,7 @@
 #   fm-capacity.sh --json     the fm-lane-capacity.v1 document on stdout
 #   fm-capacity.sh --publish  write that document to state/lane-capacity.json
 #   fm-capacity.sh --admit    this home's own admission verdict as an exit status
+#   fm-capacity.sh --spawn-gate  the capacity verdict supplied to bin/fm-spawn.sh
 #
 # It reads this home's state/*.meta, the optional config/lane-capacity, the
 # pressure files and reserve flags that file names, and the host's own probes.
@@ -20,20 +21,30 @@
 # list in this fixed order:
 #   capacity: free_lanes=<N|unknown> reason=<reason> lanes=<N> target=<N|none|invalid>
 #     secondmates=<N> load1=<X|unknown> cores=<N|unknown>
-#     mem_free_pct=<N|unknown> disk_free_mb=<N|unknown>
+#     mem_free_pct=<N|unknown> disk_free_mb=<N|unknown> not_live=<N>
 # (one physical line). A short human summary follows it. load1, cores,
 # mem_free_pct and disk_free_mb are always this host's own probes.
 #
 # lanes counts task metadata records whose kind is not secondmate (ship and
 # scout work, including records not yet reconciled after an endpoint died).
 # secondmates counts persistent secondmates separately; they hold no lane.
+# A finished lane (fm_task_record_is_finished in bin/fm-classify-lib.sh: a
+# done or failed status outcome, a recorded PR handoff, or a written scout
+# report) is still counted in lanes but holds no place, exactly as a
+# PR-ready lane does.
 #
 # target is the cap from config/lane-capacity. Absent means no target, so
 # free_lanes=unknown reason=no-target and the counts are still printed. A
 # malformed file reports target=invalid reason=invalid-target, names the
 # problem and its line on stderr, and exits 1.
 #
-# With a target, free_lanes is target minus lanes (never below 0), unless a
+# With a target, free_lanes is target minus the lanes that hold a place
+# (never below 0): a lane whose record carries a pr= line has recorded its
+# ready PR, waits on review or merge, and frees its place exactly as the
+# project-capacity gate releases one (bin/fm-project-capacity-lib.sh). It is
+# still counted in lanes and in lanes.pr_ready. A lane that is not live
+# (idle two hours and its terminal gone; the lanes section below owns the
+# rule) also frees its place and is counted in not_live. That holds unless a
 # constraint holds, in which case free_lanes=0 and reason names every
 # constraint, comma-separated, in this order:
 #   cpu       probe basis: 1-minute load average >= logical cores
@@ -75,7 +86,8 @@
 #   schema, generated_epoch (this host's clock), home ("main", or the id in
 #   .fm-secondmate-home), machine (the first readable beat's host, else the
 #   short host name),
-#   lanes {count, pr_ready (records with a pr= line), ids},
+#   lanes {count, pr_ready (records with a pr= line), ids, not_live,
+#     not_live_ids[{id, why gone}]},
 #   cap {target (number or null), status ok|none|invalid},
 #   projects (clone directory names under projects/),
 #   pressure {level ok|warn|critical|unknown, why[], basis beat|probe|none,
@@ -94,8 +106,8 @@
 #     when it cannot be read),
 #   limits {min_avail_gb, min_disk_gb, max_load1} (null when unset),
 #   verdict {admit, free_lanes, reasons[]}.
-# verdict.admit is true only with a valid cap, lanes under it, and no
-# constraint; its reasons are the constraints in words. The document carries
+# verdict.admit is true only with a valid cap, the lanes holding a place
+# (lanes minus pr_ready, finished, and not_live) under it, and no constraint; its reasons are the constraints in words. The document carries
 # labels and derived states only, never paths, addresses, commands, or tokens:
 # a beat's own why and error text is published as counts (pressure_why=N,
 # beat_errors=N), and an invalid config line by its line number and a fixed
@@ -110,12 +122,32 @@
 # --admit exits 0 when config/lane-capacity is absent or the verdict admits,
 # and 75 with one `deferred:` line on stderr when it does not.
 #
+# --spawn-gate [<task-id>] is the narrower fresh-spawn capacity verdict;
+# bin/fm-spawn.sh owns admission and its priority exception.
+# The named spawning task's own record never counts against this verdict.
+# It exits 0 when config/lane-capacity is absent, when the lanes holding a
+# place are under the cap, and when load1 is under the load level that
+# bin/fm-load-relief.sh levels reports: its ceiling (config/load-relief
+# ceiling, else max-load1, else the logical core count) while no worker is
+# paused for load, and its resume level while any record is kept - including
+# one held for an open decision or captain hold - to reserve room for paused
+# workers. An unreadable load or core
+# probe imposes no load hold; a malformed config/load-relief makes the gate
+# exit 1. Otherwise it exits 75 with one `deferred:` line naming the cause;
+# `deferred: memory-start:` marks a memory hold that --priority cannot bypass.
+# With min-mem-free-pct or max-swap-mb set it also requires
+# bin/fm-memory-gate.sh, which owns that memory start check, to admit with
+# those limits (an unset one keeps that script's default).
+# The memory, disk, pressure, reserve, battery, and report-only cpu holds
+# stay advisory in the report, the document, and --admit;
+# bin/fm-disk-alarm.sh owns the spawn disk gate.
+#
 # Environment: FM_HOME, FM_STATE_OVERRIDE, FM_CONFIG_OVERRIDE, and
 # FM_PROJECTS_OVERRIDE resolve the home exactly as the other bin/ scripts do.
 #
 # Exit status: 0 on a report, 1 on an invalid config/lane-capacity (report,
-# --json, --admit), 2 on a usage error or --json without jq, 75 on an --admit
-# deferral.
+# --json, --admit, --spawn-gate), 2 on a usage error or --json without jq, 75
+# on an --admit or --spawn-gate deferral.
 set -u
 export LC_ALL=C
 
@@ -126,7 +158,16 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 LANE_CONFIG="$CONFIG/lane-capacity"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
 PUBLISHED="$STATE/lane-capacity.json"
+
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-watch-key-lib.sh
+. "$SCRIPT_DIR/fm-watch-key-lib.sh"
 
 MEM_FREE_MIN_PCT=10
 DISK_FREE_MIN_MB=5120
@@ -141,9 +182,13 @@ case "${1:-}" in
   --json) mode=json ;;
   --publish) mode=publish ;;
   --admit) mode=admit ;;
-  *) echo "usage: fm-capacity.sh [--json|--publish|--admit|--help]" >&2; exit 2 ;;
+  --spawn-gate) mode=spawn-gate ;;
+  *) echo "usage: fm-capacity.sh [--json|--publish|--admit|--spawn-gate|--help]" >&2; exit 2 ;;
 esac
-[ "$#" -le 1 ] || { echo "usage: fm-capacity.sh [--json|--publish|--admit|--help]" >&2; exit 2; }
+[ "$#" -le 1 ] || { [ "$mode" = spawn-gate ] && [ "$#" -le 2 ]; } || { echo "usage: fm-capacity.sh [--json|--publish|--admit|--spawn-gate [<task-id>]|--help]" >&2; exit 2; }
+# --spawn-gate's optional task id names the spawning task, whose own stale
+# record (a fresh re-dispatch of the same id) never counts against itself.
+SPAWN_GATE_ID=${2:-}
 
 is_uint() {
   case "$1" in ''|*[!0-9]*) return 1 ;; esac
@@ -165,7 +210,7 @@ file_mtime() {
 now=$(date +%s)
 
 case "$mode" in
-  admit|publish) [ -e "$LANE_CONFIG" ] || exit 0 ;;
+  admit|publish|spawn-gate) [ -e "$LANE_CONFIG" ] || exit 0 ;;
 esac
 if [ "$mode" = publish ]; then
   interval=${FM_LANE_CAPACITY_PUBLISH_INTERVAL:-30}
@@ -184,28 +229,311 @@ if [ "$have_jq" -eq 0 ]; then
 fi
 
 # --- lanes ------------------------------------------------------------------
+# A lane frees its place only when it is both idle and dead: nothing changed
+# within LIVE_LANE_MIN to the task's record, status, busy state, steering
+# inbox, or the watcher's terminal marker, and its recorded endpoint is
+# provably gone. A failed probe is unknown, never gone. A tmux window counts
+# as gone when the tmux server answers without it, or when tmux answers that
+# no server or session exists on the exact socket the record names; a wrong
+# socket, an unrecorded socket with no server, or any other failure is
+# unknown. A herdr pane counts as gone when its session's server is running
+# (tri-state read, never auto-started) yet the pane query fails, or when that
+# server is positively stopped, which the herdr adapter treats as absence of
+# every pane in the session; an unreadable server state is unknown. Rex,
+# t3code, tern, and hc lanes count as gone only on their adapter's
+# authoritative `missing` verdict. A down or unreachable endpoint therefore
+# keeps the lane's place instead of silently freeing it. A record a finished or
+# abandoned worker left behind must not hold a place, or a cap freezes every
+# spawn until someone archives it; a live worker idle on a decision or a
+# long validation keeps its place. Orca lanes share one trusted terminal
+# list whose absent verdict frees the lane; an untrusted list answers for
+# none of them. A record with no endpoint, a remote one, a backend the pass
+# cannot prove anything about, or a lane the pass did not answer for keeps
+# its place.
+LIVE_LANE_MIN=120
+LIVE_LANE_PROBE_SECS=20
+
+# lane_read_meta <meta>: one fork-free pass over a task record, setting
+# LM_SECONDMATE, LM_PR, LM_BACKEND, LM_TARGET, LM_REMOTE, and LM_SOCKET. The target
+# follows fm_backend_target_of_meta, which owns that rule; the rest keep the
+# last value of each key, as fm_meta_get does.
+lane_read_meta() {
+  local line terminal='' thread='' window=''
+  LM_SECONDMATE=0; LM_PR=0; LM_BACKEND=''; LM_TARGET=''; LM_REMOTE=''; LM_SOCKET=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      kind=secondmate) LM_SECONDMATE=1 ;;
+      pr=?*) LM_PR=1 ;;
+      backend=*) LM_BACKEND=${line#*=} ;;
+      terminal=*) terminal=${line#*=} ;;
+      t3_thread_id=*) thread=${line#*=} ;;
+      window=*) window=${line#*=} ;;
+      remote_host=*) LM_REMOTE=${line#*=} ;;
+      tmux_socket=*) LM_SOCKET=${line#*=} ;;
+    esac
+  done < "$1" 2>/dev/null || true
+  LM_BACKEND=${LM_BACKEND:-tmux}
+  LM_TARGET=$window
+  if [ "$LM_BACKEND" = orca ] && [ -n "$terminal" ]; then
+    LM_TARGET=$terminal
+  elif [ "$LM_BACKEND" = t3code ] && [ -n "$thread" ]; then
+    LM_TARGET=$thread
+  fi
+}
+
+# Tri-state tmux target probe for a running server: prints `exists`, `gone`, or
+# nothing (unknown). Absence is reported only after the pane or window
+# inventory command itself succeeds (or tmux answers definitively that the
+# session is absent); a non-zero inventory exit stays unknown.
+# shellcheck disable=SC2329 # Called by lane_terminal_batch through fm_run_timed_fn.
+lane_tmux_target_state() {  # <target>
+  local target=${1:-} inv session selector rows base pane_index window_id
+  local window_index panes rc=0
+  [ -n "$target" ] || return 0
+  case "$target" in
+    %*)
+      inv=$(tmux list-panes -a -F '#{pane_id}' 2>/dev/null) || return 0
+      if printf '%s\n' "$inv" | grep -Fqx -- "$target"; then
+        echo exists
+      else
+        echo gone
+      fi
+      ;;
+    @*)
+      inv=$(tmux list-windows -a -F '#{window_id}' 2>/dev/null) || return 0
+      if printf '%s\n' "$inv" | grep -Fqx -- "$target"; then
+        echo exists
+      else
+        echo gone
+      fi
+      ;;
+    *:*:*)
+      return 0
+      ;;
+    *:*)
+      session=${target%%:*}
+      selector=${target#*:}
+      case "$session" in =*) session=${session#=} ;; esac
+      case "$selector" in =*) selector=${selector#=} ;; esac
+      [ -n "$session" ] && [ -n "$selector" ] || return 0
+      inv=$(fm_backend_tmux_window_inventory "=$session") || rc=$?
+      if [ "$rc" -eq 2 ]; then
+        echo gone
+        return 0
+      elif [ "$rc" -ne 0 ]; then
+        return 0
+      fi
+      case "$selector" in
+        @*)
+          rows=$(LC_ALL=C tmux list-windows -t "=$session" \
+            -F '#{window_id}|#{window_index}|#{window_name}' 2>/dev/null) || return 0
+          while IFS='|' read -r window_id _ _; do
+            if [ "$window_id" = "$selector" ]; then
+              echo exists
+              return 0
+            fi
+          done <<EOF_WIN
+$rows
+EOF_WIN
+          echo gone
+          return 0
+          ;;
+        *[!0-9]*) ;;
+        *)
+          rows=$(LC_ALL=C tmux list-windows -t "=$session" \
+            -F '#{window_id}|#{window_index}|#{window_name}' 2>/dev/null) || return 0
+          while IFS='|' read -r _ window_index _; do
+            if [ "$window_index" = "$selector" ]; then
+              echo exists
+              return 0
+            fi
+          done <<EOF_WIN
+$rows
+EOF_WIN
+          echo gone
+          return 0
+          ;;
+      esac
+      if printf '%s\n' "$inv" | grep -Fqx -- "$selector"; then
+        echo exists
+        return 0
+      fi
+      case "$selector" in
+        *.*)
+          base=${selector%.*}
+          pane_index=${selector##*.}
+          [ -n "$base" ] && [ -n "$pane_index" ] || { echo gone; return 0; }
+          case "$base" in *[!0-9]*) echo gone; return 0 ;; esac
+          case "$pane_index" in *[!0-9]*) echo gone; return 0 ;; esac
+          rows=$(LC_ALL=C tmux list-windows -t "=$session" \
+            -F '#{window_id}|#{window_index}|#{window_name}' 2>/dev/null) || return 0
+          window_id=''
+          while IFS='|' read -r window_id window_index _; do
+            if [ "$window_index" = "$base" ]; then
+              break
+            fi
+            window_id=''
+          done <<EOF_WIN
+$rows
+EOF_WIN
+          if [ -z "$window_id" ]; then
+            echo gone
+            return 0
+          fi
+          panes=$(tmux list-panes -t "$window_id" -F '#{pane_index}' 2>/dev/null) || return 0
+          if printf '%s\n' "$panes" | grep -Fqx -- "$pane_index"; then
+            echo exists
+          else
+            echo gone
+          fi
+          ;;
+        *)
+          echo gone
+          ;;
+      esac
+      ;;
+  esac
+}
+
+# shellcheck disable=SC2329 # Invoked through fm_run_timed_fn.
+lane_terminal_batch() {  # <rows>: one `<id> <backend> <target> [tmux-socket]` per line
+  local id backend target socket orca_ids='' orca_rows='' handle verdict session
+  while read -r id backend target socket; do
+    [ -n "$target" ] || continue
+    if [ "$backend" = orca ]; then
+      orca_ids="$orca_ids $target"
+      orca_rows="$orca_rows$target $id
+"
+    elif [ "$backend" = tmux ]; then
+      fm_backend_source tmux >/dev/null 2>&1 || continue
+      if [ -n "$socket" ] \
+         && [ "$(fm_backend_tmux_canonical_socket "$socket")" != "$(fm_backend_tmux_addressed_socket)" ]; then
+        continue
+      fi
+      if tmux list-sessions >/dev/null 2>&1; then
+        case "$(lane_tmux_target_state "$target")" in
+          exists) echo "$id exists" ;;
+          gone) echo "$id gone" ;;
+        esac
+      elif [ -n "$socket" ]; then
+        case "$(fm_backend_tmux_window_inventory "${target%%:*}" >/dev/null 2>&1; echo "$?")" in
+          2) echo "$id gone" ;;
+        esac
+      fi
+    elif [ "$backend" = herdr ]; then
+      session=${target%%:*}
+      fm_backend_source herdr >/dev/null 2>&1 || continue
+      case "$(fm_backend_herdr_server_running_state "$session")" in
+        running)
+          if fm_backend_herdr_cli "$session" pane get "${target#*:}" >/dev/null 2>&1; then
+            echo "$id exists"
+          else
+            echo "$id gone"
+          fi
+          ;;
+        stopped) echo "$id gone" ;;
+      esac
+    else
+      case "$backend" in rex|t3code|tern|hc) ;; *) continue ;; esac
+      case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null)" in
+        missing) echo "$id gone" ;;
+      esac
+    fi
+  done <<EOF_ROWS
+$1
+EOF_ROWS
+  # Orca lanes share one terminal list; an untrusted list answers for none.
+  [ -n "$orca_ids" ] && fm_backend_source orca || return 0
+  # shellcheck disable=SC2086 # Terminal handles hold no whitespace.
+  fm_orca_terminals_listed $orca_ids 2>/dev/null | while read -r handle verdict; do
+    printf '%s' "$orca_rows" | while read -r target id; do
+      [ "$target" = "$handle" ] || continue
+      case "$verdict" in present) echo "$id exists" ;; absent) echo "$id gone" ;; esac
+    done
+  done
+}
+# Every file this pass reads activity from, listed once by age instead of one
+# stat per file, so the publish the watcher runs every 30 seconds stays cheap.
+recent_files() {  # <minutes>
+  find "$STATE" -maxdepth 1 \( -name '*.meta' -o -name '*.status' -o -name '*.busy-state' \
+    -o -name '*.inbox' -o -name '.hash-*' \) -mmin "-$1" 2>/dev/null
+}
+recent_active="
+$(recent_files "$LIVE_LANE_MIN")
+"
+is_listed() {  # <list> <path>
+  case "$1" in *"
+$2
+"*) return 0 ;; esac
+  return 1
+}
+
 lanes=0
 secondmates=0
 pr_ready=0
+finished=0
+not_live=0
 lane_ids=
+not_live_ids=
+probe_rows=
 for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] || continue
-  if grep -qx 'kind=secondmate' "$meta" 2>/dev/null; then
-    secondmates=$((secondmates + 1))
-  else
-    lanes=$((lanes + 1))
-    lane_ids="$lane_ids$(basename "$meta" .meta)
-"
-    grep -q '^pr=..*' "$meta" 2>/dev/null && pr_ready=$((pr_ready + 1))
+  id=${meta##*/}
+  id=${id%.meta}
+  if [ "$mode" = spawn-gate ] && [ -n "$SPAWN_GATE_ID" ] && [ "$id" = "$SPAWN_GATE_ID" ]; then
+    continue
   fi
+  lane_read_meta "$meta"
+  if [ "$LM_SECONDMATE" = 1 ]; then
+    secondmates=$((secondmates + 1))
+    continue
+  fi
+  lanes=$((lanes + 1))
+  lane_ids="$lane_ids$id
+"
+  if [ "$LM_PR" = 1 ]; then
+    pr_ready=$((pr_ready + 1))
+    continue
+  fi
+  if fm_task_record_is_finished "$meta"; then
+    finished=$((finished + 1))
+    continue
+  fi
+  active=0
+  for f in "$meta" "$STATE/$id.status" "$STATE/$id.busy-state" "$STATE/$id.inbox" \
+    ${LM_TARGET:+"$STATE/.hash-$(window_key "$LM_TARGET")"}; do
+    is_listed "$recent_active" "$f" && { active=1; break; }
+  done
+  [ "$active" = 0 ] || continue
+  [ -z "$LM_REMOTE" ] || continue
+  case "$LM_TARGET" in ''|*[[:space:]]*) continue ;; esac
+  probe_rows="$probe_rows$id $LM_BACKEND $LM_TARGET${LM_SOCKET:+ $LM_SOCKET}
+"
 done
-
+if [ -n "$probe_rows" ]; then
+  probe_out=$(fm_run_timed_fn "$LIVE_LANE_PROBE_SECS" lane_terminal_batch "$probe_rows" 2>/dev/null) || true
+  while read -r id verdict; do
+    [ "$verdict" = gone ] || continue
+    case "
+$probe_rows" in *"
+$id "*) ;; *) continue ;; esac
+    not_live=$((not_live + 1))
+    not_live_ids="$not_live_ids$id gone
+"
+  done <<EOF_PROBED
+$probe_out
+EOF_PROBED
+fi
+holding=$((lanes - pr_ready - finished - not_live))
+[ "$holding" -ge 0 ] || holding=0
 # --- config/lane-capacity ---------------------------------------------------
 target=none
 target_error=
 min_avail_gb=
 min_disk_gb=
 max_load1=
+min_mem_free_pct=
+max_swap_mb=
 captain_idle=
 quota_provider=
 pressure_files=
@@ -240,7 +568,7 @@ parse_lane_config() {
     [ "$key" = "$line" ] || rest=$(printf '%s' "${line#* }" | sed 's/^ *//')
     value=${rest%% *}
     case "$key" in
-      min-avail-gb|min-disk-gb|max-load1|captain-idle|quota-provider|pressure-file|reserve-flag) ;;
+      min-avail-gb|min-disk-gb|max-load1|min-mem-free-pct|max-swap-mb|captain-idle|quota-provider|pressure-file|reserve-flag) ;;
       *) config_error "$lineno" "unknown key" "'$key'"; return 1 ;;
     esac
     case "$key" in
@@ -254,10 +582,18 @@ parse_lane_config() {
     case "$key" in
       min-avail-gb|min-disk-gb|max-load1)
         is_num "$value" || { config_error "$lineno" "$key needs a non-negative number"; return 1; }
+        if [ "$key" = max-load1 ] && ! num_lt 0 "$value"; then config_error "$lineno" "max-load1 needs a positive number"; return 1; fi
         case "$key" in
           min-avail-gb) min_avail_gb=$value ;;
           min-disk-gb) min_disk_gb=$value ;;
           max-load1) max_load1=$value ;;
+        esac
+        ;;
+      min-mem-free-pct|max-swap-mb)
+        is_uint "$value" && [ "${#value}" -le 9 ] || { config_error "$lineno" "$key needs a non-negative whole number"; return 1; }
+        case "$key" in
+          min-mem-free-pct) min_mem_free_pct=$((10#$value)) ;;
+          max-swap-mb) max_swap_mb=$((10#$value)) ;;
         esac
         ;;
       captain-idle)
@@ -290,7 +626,7 @@ if [ -e "$LANE_CONFIG" ]; then
     target_error="config/lane-capacity: $target_error"
     target_reason="config/lane-capacity: $target_reason"
     target=invalid
-    min_avail_gb='' min_disk_gb='' max_load1='' captain_idle='' quota_provider='' pressure_files='' reserve_flags=''
+    min_avail_gb='' min_disk_gb='' max_load1='' min_mem_free_pct='' max_swap_mb='' captain_idle='' quota_provider='' pressure_files='' reserve_flags=''
   fi
 fi
 
@@ -308,6 +644,38 @@ case "$v" in [0-9]*) load1=$v ;; esac
 cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || cores=
 is_uint "$cores" || cores=$(sysctl -n hw.logicalcpu 2>/dev/null) || cores=
 is_uint "$cores" && [ "$cores" -gt 0 ] || cores=unknown
+
+if [ "$mode" = spawn-gate ]; then
+  [ "$target" != invalid ] || { echo "fm-capacity: $target_error" >&2; exit 1; }
+  gate_reasons=
+  [ "$holding" -lt "$target" ] || gate_reasons="full: $holding of $target lanes hold a place"
+  levels=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-load-relief.sh" levels) || { echo "fm-capacity: the load-relief levels are unreadable; refusing to guess the load ceiling" >&2; exit 1; }
+  gate_ceiling=$(printf '%s\n' "$levels" | sed -n 's/^ceiling=//p')
+  gate_resume=$(printf '%s\n' "$levels" | sed -n 's/^resume_below=//p')
+  gate_basis=$(printf '%s\n' "$levels" | sed -n 's/^basis=//p')
+  gate_paused=$(printf '%s\n' "$levels" | sed -n 's/^paused=//p')
+  is_uint "$gate_paused" || gate_paused=0
+  if [ "$load1" != unknown ]; then
+    if [ "$gate_paused" -gt 0 ] && [ -n "$gate_resume" ]; then
+      num_lt "$load1" "$gate_resume" \
+        || gate_reasons="${gate_reasons:+$gate_reasons; }load: $load1 at or over the load-relief resume level $gate_resume while $gate_paused worker(s) stay paused for load"
+    elif [ -n "$gate_ceiling" ] && ! num_lt "$load1" "$gate_ceiling"; then
+      gate_reasons="${gate_reasons:+$gate_reasons; }load: $load1 at or over its ceiling $gate_ceiling ($gate_basis)"
+    fi
+  fi
+  memory_hold=0
+  if [ -n "$min_mem_free_pct$max_swap_mb" ]; then
+    mem_gate_err=$("$SCRIPT_DIR/fm-memory-gate.sh" ${min_mem_free_pct:+--min-free-pct "$min_mem_free_pct"} ${max_swap_mb:+--max-swap-mb "$max_swap_mb"} 2>&1 >/dev/null) \
+      || { memory_hold=1; gate_reasons="${gate_reasons:+$gate_reasons; }${mem_gate_err#deferred: }"; }
+  fi
+  [ -n "$gate_reasons" ] || exit 0
+  if [ "$memory_hold" = 1 ]; then
+    echo "deferred: memory-start: lane capacity of this home ($LANE_CONFIG) does not admit another lane: $gate_reasons" >&2
+  else
+    echo "deferred: lane capacity of this home ($LANE_CONFIG) does not admit another lane: $gate_reasons" >&2
+  fi
+  exit 75
+fi
 
 mem_free_pct=unknown
 probe_avail_gb=
@@ -530,7 +898,7 @@ case "$target" in
   none) reason=no-target ;;
   invalid) reason=invalid-target ;;
   *)
-    free_lanes=$((target - lanes))
+    free_lanes=$((target - holding))
     [ "$free_lanes" -ge 0 ] || free_lanes=0
     if [ -n "$constraints" ]; then
       free_lanes=0
@@ -540,7 +908,7 @@ case "$target" in
       admit=true
     else
       reason=full
-      reasons="full: $lanes of $target lanes
+      reasons="full: $holding of $target lanes
 "
       pub_reasons=$reasons
     fi
@@ -560,14 +928,15 @@ fi
 
 # --- report -----------------------------------------------------------------
 if [ "$mode" = report ]; then
-  printf 'capacity: free_lanes=%s reason=%s lanes=%s target=%s secondmates=%s load1=%s cores=%s mem_free_pct=%s disk_free_mb=%s\n' \
-    "$free_lanes" "$reason" "$lanes" "$target" "$secondmates" "$load1" "$cores" "$mem_free_pct" "$disk_free_mb"
+  printf 'capacity: free_lanes=%s reason=%s lanes=%s target=%s secondmates=%s load1=%s cores=%s mem_free_pct=%s disk_free_mb=%s not_live=%s\n' \
+    "$free_lanes" "$reason" "$lanes" "$target" "$secondmates" "$load1" "$cores" "$mem_free_pct" "$disk_free_mb" "$not_live"
 
   case "$target" in
     none) echo "Lanes: $lanes running, no target set (config/lane-capacity absent)." ;;
     invalid) echo "Lanes: $lanes running, target unreadable ($target_error)." ;;
-    *) echo "Lanes: $lanes running of $target target, $free_lanes open." ;;
+    *) echo "Lanes: $lanes running of $target target$([ "$pr_ready" -eq 0 ] || printf ' (%s with a ready PR, holding no place)' "$pr_ready"), $free_lanes open." ;;
   esac
+  [ "$not_live" -eq 0 ] || echo "Not live: $not_live lane record(s) idle for 2h with a gone terminal, holding no place: $(printf '%s' "$not_live_ids" | paste -sd ',' - | sed 's/,/, /g')."
   [ "$secondmates" -eq 0 ] || echo "Secondmates: $secondmates (hold no lane)."
   mem_text="${mem_free_pct}%"; [ "$mem_free_pct" != unknown ] || mem_text=unknown
   disk_text="$disk_free_mb MB"; [ "$disk_free_mb" != unknown ] || disk_text=unknown
@@ -676,6 +1045,7 @@ verdict_reasons=$pub_reasons
 doc=$(jq -n \
   --argjson now "$now" --arg home "$home" --arg machine "$machine" \
   --arg lanes "$lanes" --arg pr_ready "$pr_ready" --arg lane_ids "$lane_ids" \
+  --arg not_live "$not_live" --arg not_live_ids "$not_live_ids" \
   --arg target "$target" --arg cap_status "$cap_status" --arg projects "$project_names" \
   --arg level "$level" --arg why "$pub_why" --arg basis "$basis" --arg beat_age "$beat_age_s" \
   --arg avail "$avail_gb" --arg total "$total_gb" --arg runq "$runq_per_core" \
@@ -690,7 +1060,8 @@ doc=$(jq -n \
   def num: if . == "" then null else tonumber + 0 end;
   def lines: split("\n") | map(select(. != ""));
   {schema: "fm-lane-capacity.v1", generated_epoch: $now, home: $home, machine: $machine,
-   lanes: {count: ($lanes | tonumber), pr_ready: ($pr_ready | tonumber), ids: ($lane_ids | lines)},
+   lanes: {count: ($lanes | tonumber), pr_ready: ($pr_ready | tonumber), ids: ($lane_ids | lines),
+     not_live: ($not_live | tonumber), not_live_ids: [$not_live_ids | lines[] | split(" ") | {id: .[0], why: .[1]}]},
    cap: {target: (if $cap_status == "ok" then ($target | tonumber) else null end), status: $cap_status},
    projects: ($projects | lines),
    pressure: {level: $level, why: ($why | lines), basis: $basis, beat_age_s: ($beat_age | num),

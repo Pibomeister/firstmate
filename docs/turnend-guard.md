@@ -164,6 +164,8 @@ A cycle the extension never restores is loud once the beacon passes grace.
 
 Under every persistent-watcher harness a live identity-matched watcher with a fresh beacon is still required, so the pull guard keeps the same strict semantics there.
 Its banner names the true failing condition, either a missing live watcher process or a genuinely stale beacon with its real age.
+When the stage record matches the watcher holding the lock, the banner also names its last recorded stage and that stage's age.
+The away scans use `away-decision-age` and `away-gate-council` rather than retaining the preceding `stall-watch` label.
 It keys the per-episode dedup on that condition rather than the beacon mtime, and re-prints the full banner every `FM_GUARD_BANNER_RESURFACE_SECS` while the episode lasts.
 A watcher that still beats but has skipped part of its work behind a held lock past that lock's bound is reported as WATCHER BLOCKED, naming the work and the holder (the `bin/fm-guard.sh` header owns the detail).
 
@@ -197,6 +199,10 @@ That handling can legitimately outrun a fixed 300-second window under load (a sl
 
 With `state/.afk` absent the daemon lock proves nothing and the strict watcher predicate is unchanged.
 
+A home that runs the supervision host is the exception that never writes `state/.afk` for away mode.
+There the host is the away session ([`supervision-host.md`](supervision-host.md)), so away entry writes only the away-posture record `state/.afk-contract` and the daemon launch refuses.
+The Stop-parked primaries therefore keep parking the host beside that record, while `state/.afk` still stands them down wherever the daemon owns supervision.
+
 ### State directory, grace, and missing input
 
 - `FM_STATE_OVERRIDE` wins over `FM_HOME/state`, and `FM_HOME` wins over repository-root `state/`.
@@ -205,11 +211,11 @@ With `state/.afk` absent the daemon lock proves nothing and the strict watcher p
 
 ### Guard grace and the poll cadence
 
-`bin/fm-watch.sh` touches `state/.last-watcher-beat` at the start of each cycle, again when a pane-staleness record begins after the previous record has returned, and again when that scan returns.
-A subordinate call that has not returned does not refresh the beacon, so a helper that stays blocked still ages past grace.
-That extra touch is the completed-record boundary, not a timer and not a larger grace.
+`bin/fm-watch.sh` touches `state/.last-watcher-beat` at the start of each cycle, again when the next stage begins after the previous stage has returned, at completed-record and scan-completion boundaries in the away decision, page-retry, council-result, and council-candidate scans, again when a pane-staleness record begins after the previous record has returned, and again when that scan returns.
+A stage or subordinate call that has not returned does not refresh the beacon, so a helper that stays blocked still ages past grace.
+Those extra touches are completed-boundary beats, not a timer and not a larger grace.
 After the scan returns, the beacon can still age through the rest of the cycle and the terminal wait (`event_wait_or_sleep`).
-A healthy watcher can therefore age for one in-flight record plus up to `FM_POLL` seconds.
+A healthy watcher can therefore age for one in-flight stage or record plus up to `FM_POLL` seconds.
 
 A fixed 300-second grace default stops correctly bounding staleness once a home's `FM_POLL` reaches or exceeds it.
 A perfectly healthy watcher mid-wait would then read stale at the edge of every full poll cycle by definition.
@@ -287,7 +293,7 @@ The registrations in detail:
   Cursor also loads `<project>/.claude/settings.json`, so every tracked Claude-shaped entrypoint whose event Cursor covers stands down on a Cursor-delivered payload through `bin/fm-hook-host-lib.sh`.
   That predicate reads the delivered payload's own `cursor_version`, never the environment.
   Cursor exports `CURSOR_INVOKED_AS`, `CURSOR_PROJECT_DIR`, and `CURSOR_VERSION` into every child process, so an environment guard would also disable the hooks of a Claude session started by hand from a Cursor pane, which is the hazard the `GROK_SESSION_ID` exclusion below records.
-  The guarded set is the `SessionStart` entry, the two `PreToolUse` Bash entries, both `Stop` entries, and the `bin/fm-handoff-trigger.sh` entries.
+  The guarded set is the `SessionStart` entry, the `PreToolUse` Bash entries, both `Stop` entries, the `bin/fm-handoff-trigger.sh` entries, and the `bin/fm-pstack-verify-hook.sh` entries.
   Cursor 2026.08.11-e8db854 does not fire the Claude-shaped `Stop` entry at all, but it is guarded anyway because Cursor has no `asyncRewake`.
   If a later build did fire it, `bin/fm-claude-stop-autoarm.sh` would run synchronously inside Cursor's stop step and hold that turn open for its declared multi-hour timeout, exactly the wedge grok 1.0.0 produced.
 - Grok registers a `Stop` hook in `.grok/hooks/fm-primary-turnend-guard.json` and delegates capability selection to `bin/fm-turnend-guard-grok.sh`.
@@ -299,6 +305,8 @@ The registrations in detail:
   Do NOT widen this guard to `GROK_SESSION_ID`: Grok injects that into every child process, so it can survive into a Claude session that Grok launched and would silently disable Claude's own continuity.
   The same marker guard carries every tracked `.claude/settings.json` entry whose event Grok already covers through its own `.grok/hooks/` registration, which is both `Stop` entries, the `SessionStart` entry, and the two `PreToolUse` Bash entries.
   The `bin/fm-handoff-trigger.sh` entries carry the same guard because that trigger is Claude-only.
+  The `bin/fm-failover.sh` `StopFailure` entry carries it too, because that hook maps Claude's own failure payload.
+  The `bin/fm-pstack-verify-hook.sh` entries carry it too, because Cursor has its own registration in `.cursor/hooks.json`.
   `bin/fm-subagent-pretool-check.sh` is the one deliberate unguarded exception because no Grok registration covers the subagent-spawn event, recorded in [`subagent-guard.md`](subagent-guard.md) "Known residual gap".
   `tests/fm-turnend-guard.test.sh` pins that inventory so neither the guarded set nor the exception can change silently.
 - pi-code, Pi's Claude-hook compatibility extension, also loads `<project>/.claude/settings.json` and has no `asyncRewake`, so it awaits every Stop hook it delivers.
@@ -338,6 +346,7 @@ Away daemon ownership retains its existing allow path.
 
 A local tmux or Herdr Codex secondmate with a validated parent/inbox binding uses the existing watcher outside the model turn instead.
 `bin/fm-watch.sh`'s header owns its command interfaces.
+Public eligibility and start refusals include their reason; a missing current native endpoint registration remains a prerequisite rather than permission to reuse a stale binding.
 Its actionable events ring the existing durable steering inbox, while the watcher's ordinary triage absorbs no-change heartbeats and retains the actionable-status backstop.
 The Stop guard allows a supervised stop only with the live watcher, session/process identity and delivery route proven.
 An active-hook continuation can also end after its own checkpoint closes, retaining pending wakes.
@@ -395,8 +404,15 @@ A claim is open while all of these hold:
 - Its recorded identity successfully recomputes and matches that pid.
 - Its owner is still reachable by its session: it descends from the numeric pid in `state/.lock`, or, for a tagged Windows holder outside the local process table, its recorded `owner_session_id` matches the trusted session id in `state/.lock-session` while the session-lock identity recorded on entry line 3 still recomputes from that lock's holder.
 - It is not stuck.
+- It is younger than the Stop hook's registered timeout (`FM_AUTOARM_HOOK_TIMEOUT`, default 28800 seconds), past which the harness no longer delivers its exit 2.
 
 Stuck means the entry and the watcher beacon are both older than the guard grace, which proves the owner hung mid-arm.
+A claim is closed when `state/.context-epoch` exists and is younger than the claim file.
+That is `fm_path_age` of `.context-epoch` less than `fm_path_age` of `.claude-autoarm-epoch`.
+A missing `.context-epoch` does not close the claim.
+`bin/fm-sessionstart-run.sh` writes `.context-epoch` when the completed lock owner opens a `clear` or `compact` context.
+The hook-timeout bound and this close rule hold whatever the beacon says, because the watchdog's managed-hold watcher keeps the beacon fresh indefinitely; without them a hook parked on an arm that never returned kept every later Stop deferring to it.
+A claim parked on an arm that never returns is retired by the next `clear` or `compact`, or by the next Stop once it is past the hook timeout; ending that orphaned hook process sooner is an optional operator step, and nothing in Firstmate signals it.
 A healthy hours-long foregrounded cycle keeps the beacon beating, and every arming phase with no watcher is bounded in seconds.
 A missing or unusable lock means no session can receive a rewake, so such a claim is never open.
 The reachability test is what makes an open claim deliverable: a hook whose session exited mid-cycle stays alive with no parent to receive its exit 2, so deferring to it would leave the replacement session deaf until a captain turn.
@@ -524,6 +540,7 @@ While supervision is needed it PARKS:
 3. It returns an actionable close as one `watcher`-kind follow-up.
 
 It spends no model tokens while parked.
+On a home that runs the supervision host the park runs `bin/fm-supervision-host.sh park` in the arm's place, including while the away-posture record is live, and a handback beside an away record says it is not the captain's return.
 This is the same between-turns shape as Claude's Stop auto-arm, so `fm_supervision_model` classifies Cursor as `autoarm` and the mid-turn pull guard accepts a fresh beacon without a live watcher.
 
 #### Cursor park under a Pi host
@@ -585,6 +602,7 @@ Like Cursor, Antigravity does not expose an asynchronous background rewake chann
 It polls the child every `FM_AGY_PARK_POLL` seconds (default 2) and waits on it under the 28800s hook timeout, so an idle watcher cycle forces no model turn and consumes no `executionNum`; the optional `FM_AGY_PARK_TIMEOUT` bounds the total wait across every attempt:
 
 - An actionable close (a watcher reason line, or a `supervision-host:` line in host mode) resets `state/.turnend-blocks` and returns `{"decision":"continue","reason":"<wake>"}` on stdout, immediately starting a follow-up supervision turn.
+  A host handback beside an away record (not quiet mode's) says it is not the captain's return, as on Claude and Cursor.
 - When an `FM_AGY_PARK_TIMEOUT` bound is set and passes with the child still running, the hook stops the child and returns `{"decision":"continue","reason":"[supervision-park] ..."}` so the next turn boundary parks again.
 - A non-actionable close beside a verified healthy watcher, a host that stood down, or a fleet that no longer needs supervision resets `state/.turnend-blocks`, emits `{}`, and lets the turn end cleanly.
 - A park that cannot establish a cycle after two bounded attempts delegates to `bin/fm-turnend-guard.sh --agy` for a bounded 3-block repair nag before failing open.
@@ -667,9 +685,12 @@ It also covers true-reason banner wording and reason-keyed episode dedup survivi
 - The nested loop bounds.
 - Supersession.
 - Away-mode and lock-ownership inertness.
+- Supervision-host parking beside a manual or automatic away entry, which writes no `state/.afk`, and stand-down beside the away daemon's flag in away and quiet mode.
 - Pi-host stand-down without Cursor identity and continued parking when `PI_CODING_AGENT` leaks alongside `CURSOR_AGENT` or `CURSOR_INVOKED_AS`.
 - Child-worktree exclusion.
 - That the adapter never exits 2.
+
+`tests/fm-agy-primary.test.sh` covers the Antigravity park over real processes with no harness installed, including supervision-host parking beside a manual or automatic away entry with its away-posture note and stand-down beside the away daemon's flag in away and quiet mode.
 
 `tests/fm-kimi-harness.test.sh` covers the separate Kimi crew hook's format preservation, idempotence, refusal cases, token guard, spawn registration, and teardown cleanup.
 `tests/fm-supervision-instructions.test.sh` covers recovery-line ownership and pi-signed's identity-preserving reuse of Pi's protocol.

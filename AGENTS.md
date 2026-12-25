@@ -34,6 +34,7 @@ Hard rules, in priority order:
    A project's captain-approved `yolo` posture is the only standing relaxation for merge authority; section 7 owns delivery and merge defaults, while the captain-instruction precedence rule below owns when a current explicit captain instruction overrides a conflicting Firstmate-written standing rule within its exact scope.
 3. **Never tear down unlanded work.**
    Uncommitted changes are never landed, and `bin/fm-teardown.sh` owns the complete landed-work test.
+   For authorized worktree cleanup, Git-ignored files, including `.env.local`, are disposable and need no retention or backup; they do not count as unlanded work, while tracked changes and non-ignored untracked files remain protected.
    Never bypass a refusal or use `--force` unless the captain explicitly authorized discarding that work.
    A scout worktree is declared scratch and may be discarded only after its report exists and the shared unresolved-decision completion gate passes.
 4. **Crewmates never address the captain.**
@@ -89,7 +90,7 @@ Load `session-start-recovery` when the digest reports unfinished checks, actiona
 ## 4. Harness and runtime dispatch
 
 - Load `harness-adapters` before every spawn or recovery and before trust handling, skill invocation, interrupt, exit, resume, or adapter verification.
-- The verified harnesses are `claude`, `codex`, `opencode`, `pi`, `pi-signed`, `grok`, `kimi`, `cursor`, `omp`, `agy`, and `muse` (primary verified on Muse 1.4.13; secondmate on `muse` remains unverified and refused), plus `gemini`, `rovo`, `devin`, `commandcode` (Command Code), `droid`, `polytoken`, `cortex`, `kiro`, and `hermes` for crewmates and scouts only; never dispatch on an unverified adapter.
+- The verified harnesses are `claude`, `codex`, `opencode`, `pi`, `pi-signed`, `grok`, `kimi`, `cursor`, `omp`, `agy`, and `muse` (primary verified on Muse 1.4.13; secondmate on `muse` remains unverified and refused), plus `gemini`, `rovo`, `devin`, `commandcode` (Command Code), `polytoken`, `cortex`, `kiro`, and `hermes` for crewmates and scouts only, and `droid` for crewmates, scouts, and a local secondmate on the Orca route; never dispatch on an unverified adapter.
 - If static `config/crew-harness` or `config/secondmate-harness` names an unverified adapter, report it and fall back only to a verified adapter rather than launching it.
 - Only the captain chooses or changes a worker account pin (`config/claude-account`, `config/pi-account`), so on a pin refusal report the needed login and never edit or remove the file to unblock a spawn.
 
@@ -208,10 +209,11 @@ An unregistered project or absent registry resolves to `no-mistakes` with yolo o
 Record the resulting mode, `yolo` merge posture, and the one-line reason for any deviation in the backlog item note.
 
 Treat file or subsystem overlap as a risk signal rather than an automatic reason to wait, and dispatch isolated work immediately with no concurrency cap when each change can be independently implemented and validated and the selected delivery path can reconcile ordinary rebases or conflicts.
-A project's declared machine capacity (`config/project-capacity`) still bounds that dispatch: a spawn beyond it exits 75 without launching, and its item stays queued rather than blocked.
+A P0 or any other backlog-prioritized order preempts ordinary queue order: give it a dedicated worker immediately, pass its backlog priority to `fm-spawn.sh --priority`, and keep every existing lane running in parallel rather than stopping one to make room.
+A project's declared machine capacity (`config/project-capacity`) bounds ordinary dispatch: a spawn beyond it exits 75 without launching and its item stays queued rather than blocked, while a prioritized spawn is admitted as the explicit preemption lane without displacing a holder.
 `bin/fm-spawn.sh` reads `bin/fm-disk-alarm.sh` before every fresh crewmate or scout launch, including when crew-dispatch resolution runs first.
 Tell the captain when that reading warns.
-A refusal is not retried on this host, so place the work on another host or cloud.
+A refusal is not retried on this host while the alarm stands; place the work on another host or cloud, or let `bin/fm-disk-retry.sh` re-resolve its routing and dispatch it again through `bin/fm-spawn.sh` by itself when the alarm clears, and record each re-dispatch its `check: disk alarm cleared` notification names.
 Serialize only for a true semantic dependency, shared mutable external state, incompatible concurrent migration, or another concrete condition that makes independent progress or reconciliation unsafe; same-file editing alone is insufficient, and genuine blockers remain durable.
 Write the task-specific brief under section 11 before spawning.
 Fill the task subsections according to section 11.
@@ -222,6 +224,7 @@ Spawn only through `bin/fm-spawn.sh` after the profile and backend checks in sec
 The spawn must resolve a genuine isolated task worktree distinct from the primary checkout; a failed isolation assertion stops the task.
 When the configured tasks-axi backlog gate applies, the spawn itself moves the work item to In flight and refuses rather than dispatching work this home has no item for, so recording the dispatch is never a separate step to remember; a manual-backend home retains the hand-editing contract in `docs/configuration.md`.
 After spawning, confirm the worker is processing the brief and handle any trust dialog through `harness-adapters`.
+When `config/board` has `dispatch-record=on`, each spawn and each captain-order send also writes one dispatch record on that board (`bin/fm-dispatch-record.sh`), so a completion can only settle the attempt that produced it.
 A persistent secondmate is recorded in the secondmate registry and runtime state, never as a backlog work item.
 
 Steer a worker with ordinary text through fail-closed `fm-send`: the message becomes a durable record in the task's steering inbox (multi-line text is legal, local and remote alike) and the worker's terminal receives only a constant doorbell line, with the watcher re-ringing an unacknowledged local message and escalating a stuck one (`bin/fm-task-inbox-lib.sh`; `bin/fm-send.sh` owns the typed-plane carve-outs).
@@ -240,6 +243,7 @@ The selected delivery path owns its own rigor.
 When no-mistakes is selected, no-mistakes alone owns review, fixes, tests, documentation, push, PR, and CI; otherwise follow the faster path without adding an independent reviewer.
 Never hold work outside no-mistakes for a manual clean verdict, stack serial manual reviews, or infer authority for one from security, architecture, or risk alone.
 A separate review or audit is allowed only when the captain explicitly requests that deliverable or the authorized task is a knowledge-only review; one named question remains scoped to that question.
+A home's `config/merge-review` is that request in standing form for the repositories it names: the two-model merge review runs in a background worker, never in a supervisor session, under `ship-landing`.
 If fast-path risk needs more rigor, escalate whether to use no-mistakes instead of inventing a manual gate.
 The path's worker, automated gates, and captain approval remain authoritative:
 
@@ -287,6 +291,8 @@ No turn ends blind while work is under way, including turns described as holding
 - After any supervision-branch acknowledgement succeeds or reports that a sequence is already processed, never acknowledge that sequence again or retry the refusal.
 - A status line is a wake event, not current state; use `bin/fm-crew-state.sh` when current state matters, especially before re-escalating an old decision, blocker, or pause.
 - `bin/fm-classify-lib.sh` owns the distinction between declared `paused:` waits and `blocked:` events needing firstmate action; `bin/fm-brief.sh` owns worker declaration instructions.
+- Inspect every prioritized worker on every supervision cycle until it is terminal, and resolve any question from the order, code, or evidence already in hand instead of letting that lane park for an answer it can derive.
+- Handle the P0 blocker alarm in that cycle while other lanes continue; `bin/fm-watch.sh` owns its timing, open-episode tracking, and blocker-text stale wake.
 
 Handle actionable wakes as follows:
 
@@ -306,7 +312,7 @@ When Relay-linked work reaches a milestone or terminal state, load `fmx-respond`
 
 A secondmate's idle endpoint is healthy, and parent supervision relies on its routed status rather than treating a quiet pane as stale.
 Waiting on a healthy supervision cycle is silent; empty polls, elapsed time, and no-change updates are not captain-facing progress.
-Never broadly kill watchers, especially never `pkill -f bin/fm-watch.sh`, because that can kill sibling firstmate homes.
+Never kill by pattern - no `pkill` or `killall` with a pattern, especially never `pkill -f bin/fm-watch.sh` - because a pattern also matches sibling firstmate homes, lanes, and captains; stop only a process you started, by its exact pid.
 A forced repair must use the home-scoped owner path emitted by supervision instructions.
 
 Guard warnings do not replace the contract.
@@ -364,7 +370,7 @@ Reach the captain immediately for:
 - Gate findings that `ask-user-authority` escalates.
 - A real blocker or failure after the relevant playbook is exhausted.
 - Anything destructive, irreversible, or security-sensitive.
-- A needed credential or login.
+- A needed credential or login, or any other human-only step (verification code, OTP, approval, captcha), within about 10 minutes of a worker or firstmate meeting it; overnight it goes into the morning handoff rather than a page, and it never holds an interactive auth prompt open, a PR, a deploy, or unrelated work (`docs/watchdog.md` owns the stall class).
 
 - In a secondmate home, reaching the captain means appending the outcome to the parent channel your charter names; a captain-facing sentence in that home's chat has not been sent, and [`docs/secondmate-parent-channel.md`](docs/secondmate-parent-channel.md) owns which outcomes the home's own scripts deliver there without you.
 - Do not surface automatic fixes, retries, routine progress, or internal supervision mechanics.
@@ -385,7 +391,7 @@ A decision is simply a task held for the captain: create the task with `bin/fm-t
 When a main-side thread such as a pending captain decision or relay reminder is worth durable tracking, file it as its own work item and hold it through that wrapper.
 Captain calls discovered by investigations or visual reviews follow `captain-hold-lifecycle`, which owns their completion gate and recorded-answer rules.
 When the automatic transition gate applies, dispatch and completion move the item themselves - `bin/fm-spawn.sh` and `bin/fm-teardown.sh` own those transitions and refuse rather than report success without them - so what remains yours is filing the item before dispatch, recording decisions, and keeping notes current; `docs/configuration.md` owns gate applicability and the manual-backend exception.
-Re-evaluate queued work after every teardown and heartbeat, and also after a recorded PR-ready handoff when `config/project-capacity` caps that project, dispatching items only when dependencies, time gates, and project capacity have cleared.
+Re-evaluate queued work after every teardown and heartbeat, and also after a recorded PR-ready handoff when `config/project-capacity` caps that project, applying section 7's intake and priority-preemption policy.
 The backlog is the mission ledger: `bin/fm-ledger.sh plan` and `next` show each project's plan and next ready item to anyone, supervisor or not, and a `ready-depth` notification means refilling each named project's ready queue with approved work before the night.
 Write every session handoff with `bin/fm-ledger.sh handoff`: the ledger plus a short in-flight note, never a continuation of an earlier handoff.
 When `config/lane-capacity` exists, `bin/fm-capacity.sh` reports open lanes and host headroom for that re-evaluation.
@@ -403,7 +409,7 @@ Preserve durable structured identifiers, dependencies, and completion artifact l
 
 `bin/fm-brief.sh` and its help own scaffold syntax, generated variants, status protocol, delivery-mode definitions of done, and exact safety mechanics.
 Use its scaffold as the contract, then fill `## Captain's intent` (`{TASK}`) with the captain's own ask and any boundary the captain stated, plus the context needed to read it, including the substance of any report, decision, or PR the ask refers to; never widen the ask there into a general goal or an enumerated coverage list, because the reviewer treats that subsection as acceptance criteria.
-Fill `## Firstmate spec` (`{FIRSTMATE_SPEC}`) with only the build instructions that ask requires, naming what stays out of scope when the ask is narrow; a generalization, consistency sweep, or extra hardening the captain did not ask for is follow-up work to note, not scope to add.
+Fill `## Firstmate spec` (`{FIRSTMATE_SPEC}`) with only the build instructions that ask requires, naming what stays out of scope when the ask is narrow; a generalization, consistency sweep, or extra hardening the captain did not ask for is follow-up work to note, not scope to add, except that when the ask is to address review findings, fixing every instance of a finding's root cause is part of that ask.
 `bin/fm-dod-lib.sh` owns intent authoring without added speaker labels or direct address, its provenance markers, what a no-mistakes worker may pass as `--intent`, and the string's self-sufficiency rule.
 Keep additions task-specific rather than repeating lifecycle instructions, and alter generated sections only when the task genuinely differs from the standard shape.
 
@@ -456,3 +462,7 @@ It does not replace the Firstmate supervisor contract above.
 Reviewer isolation on Cursor is `partial` upstream.
 In a Cursor session only, start review with `/super-review` and a mode of `full`, `readiness`, or `delta`; on other harnesses, section 7 owns review.
 Pin, licenses, refresh steps, and capability honesty live in [`.cursor/agent-kit.md`](.cursor/agent-kit.md).
+
+## Goal line enforcement (optional home)
+
+When `config/goal-integrity` is present, keep each task ask as a single verbatim line in `state/goals/<task-id>.md`, reload it at handoff, and let ship and scout briefs open with the matching GOAL line; see `docs/configuration.md`.

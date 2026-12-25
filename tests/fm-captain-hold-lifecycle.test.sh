@@ -145,9 +145,39 @@ SH
   : > "$home/gh-axi.log"
 }
 
+# Every merge needs an exact-head non-author review file
+# (bin/fm-review-file-lib.sh). Give each task record of a state directory an
+# approving one: a local-only task at its done head, a task with a pull request
+# at the head the fake forge reports. A record that names no author harness
+# gets the default test author first.
+seed_reviews() {  # <home> [state-dir]
+  local home=$1 state=${2:-$1/state} meta id head pr
+  for meta in "$state"/*.meta; do
+    [ -f "$meta" ] || continue
+    id=${meta##*/}
+    id=${id%.meta}
+    grep -q '^harness=' "$meta" || printf '%s\n' "${FM_TEST_AUTHOR_META[@]}" >> "$meta"
+    head=$(sed -n 's/^local_done_head=//p' "$meta" | tail -n 1)
+    if [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+      fm_test_review_file "$home" "local:$id" "$head" "--meta=$meta" >/dev/null || return 1
+    fi
+    pr=$(sed -n 's/^pr=//p' "$meta" | tail -n 1)
+    if [ -n "$pr" ]; then
+      fm_test_review_file "$home" "$pr" 1111111111111111111111111111111111111111 "--meta=$meta" \
+        >/dev/null || return 1
+    fi
+  done
+}
+
 run_pr_merge() {  # <home> <id> <url>
   local home=$1
   shift
+  seed_reviews "$home" || return 1
+  # The pull request named here may not be in the task record yet.
+  if [ -f "$home/state/${1:-}.meta" ] && [ -n "${2:-}" ]; then
+    fm_test_review_file "$home" "$2" 1111111111111111111111111111111111111111 \
+      "--meta=$home/state/$1.meta" >/dev/null || return 1
+  fi
   PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_CONFIG_OVERRIDE="$home/config" FM_TEST_GH_LOG="$home/gh.log" \
@@ -192,16 +222,6 @@ fi
 exec "$FM_TEST_REAL_SLEEP" "$@"
 SH
   chmod +x "$home/fakebin/perl" "$home/fakebin/sleep"
-}
-
-# The retired command surface, kept for one release as a shim; in-flight
-# pre-collapse work still drives the lifecycle through these spellings.
-run_shim() {  # <home> <command args...>
-  local home=$1
-  shift
-  PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" \
-    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
-    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-decision-hold.sh" "$@"
 }
 
 write_origin_meta() {  # <home> <id> [kind]
@@ -2286,10 +2306,10 @@ EOF
 }
 
 # Everything a pre-collapse install already has keeps working: composed
-# identities through the shim, short decision keys in recorded metadata, a
-# concrete-origin binding, and the chat fallback for old rows.
+# identities, short decision keys in recorded metadata, a concrete-origin
+# binding, pre-collapse resolution records, and the chat fallback for old rows.
 test_legacy_identities_keep_working() {
-  local home id hold out show legacy_text legacy_digest old_hold
+  local home id hold out show legacy_text legacy_digest
   home=$(make_home legacy-compat)
   id=sample-legacy-review
   mkdir -p "$home/data/$id"
@@ -2298,17 +2318,16 @@ test_legacy_identities_keep_working() {
   printf 'done: report complete\n' > "$home/state/$id.status"
   printf '# Legacy review\n\nTwo captain choices remain.\n' > "$home/data/$id/report.md"
 
-  hold=$(run_shim "$home" id "$id" pick-one)
-  [ "$hold" = "$id-decision-pick-one" ] || fail "the shim identity was not deterministic: $hold"
-  out=$(run_shim "$home" hold "$id" pick-one \
+  hold="$id-decision-pick-one"
+  out=$(run_captain "$home" hold "$hold" --origin "$id" \
     --title "Pick one" --reason "captain choice pending" --repo sample) \
-    || fail "the shim hold path failed"
-  [ "$out" = "$hold" ] || fail "the shim hold did not print the composed identity: $out"
-  run_shim "$home" hold "$id" keep-two \
+    || fail "holding a legacy composed identity failed"
+  [ "$out" = "$hold" ] || fail "legacy composed hold did not print the composed identity: $out"
+  run_captain "$home" hold "$id-decision-keep-two" --origin "$id" \
     --title "Keep two" --reason "captain second choice pending" --repo sample >/dev/null \
-    || fail "the shim second hold failed"
+    || fail "second legacy composed hold failed"
   show=$(tasks_in "$home" show "$hold" --full)
-  assert_contains "$show" "hold_kind: captain" "the shim-created row is not a plain captain-held task"
+  assert_contains "$show" "hold_kind: captain" "the legacy composed row is not a plain captain-held task"
 
   # A pre-collapse metadata attestation records SHORT keys; verify must resolve
   # them through the legacy composed identity.
@@ -2316,68 +2335,20 @@ test_legacy_identities_keep_working() {
   run_captain "$home" verify "$id" >/dev/null \
     || fail "legacy short-key metadata did not verify against composed identities"
 
-  # The shim's routed close records the routed work inside the captain decision
-  # and clears the recorded edge.
-  tasks_in "$home" add sample-legacy-work "Apply the legacy choice" \
-    --kind ship --repo sample --blocked-by "$hold" >/dev/null
-  tasks_in "$home" add sample-unrouted-work "Unrouted legacy work" \
-    --kind ship --repo sample >/dev/null
   printf 'Use route north.\n' > "$home/route.txt"
-  if run_shim "$home" resolve "$id" pick-one --decision-file "$home/route.txt" \
-    --routed-to sample-missing-work > "$home/missing-route.out" 2> "$home/missing-route.err"; then
-    fail "the shim resolve accepted a missing routed task"
-  fi
-  if run_shim "$home" resolve "$id" pick-one --decision-file "$home/route.txt" \
-    --routed-to sample-unrouted-work > "$home/unrouted.out" 2> "$home/unrouted.err"; then
-    fail "the shim resolve accepted work not blocked by the legacy decision"
-  fi
-  show=$(tasks_in "$home" show "$hold" --full)
-  assert_contains "$show" "state: queued" "invalid shim routing closed the legacy decision"
-  assert_not_contains "$show" "Resolution recorded" "invalid shim routing recorded an answer"
-  run_shim "$home" resolve "$id" pick-one --decision-file "$home/route.txt" \
-    --routed-to sample-legacy-work >/dev/null \
-    || fail "the shim resolve path failed"
-  show=$(tasks_in "$home" show "$hold" --full)
-  assert_contains "$show" "state: done" "the shim resolve did not close the row"
-  assert_contains "$show" "Use route north." "the shim resolve lost the captain decision"
-  assert_contains "$show" "- sample-legacy-work" "the shim resolve lost the routed identities"
-  show=$(tasks_in "$home" show sample-legacy-work --full)
-  assert_contains "$show" "blocked: no" "the shim resolve did not release the routed work"
-
-  old_hold=$(run_shim "$home" hold "$id" old-route \
-    --title "Old routed choice" --reason "captain old route pending" --repo sample)
-  tasks_in "$home" add sample-old-routed-work "Apply the old routed choice" \
-    --kind ship --repo sample --blocked-by "$old_hold" >/dev/null
-  printf 'Use the historical route.\n' > "$home/old-route.txt"
-  legacy_text=$(cat "$home/old-route.txt")
-  if command -v shasum >/dev/null 2>&1; then
-    legacy_digest=$(printf '%s' "$legacy_text" | shasum -a 256 | awk '{print $1}')
-  else
-    legacy_digest=$(printf '%s' "$legacy_text" | sha256sum | awk '{print $1}')
-  fi
-  printf 'Resolution recorded by fm-decision-hold.\nDecision digest: %s\nRouted identities: sample-old-routed-work\nResolution mode: routed\n\nCaptain decision:\n%s\n\nRouted work:\n- sample-old-routed-work\n' \
-    "$legacy_digest" "$legacy_text" > "$home/old-route-body.txt"
-  tasks_in "$home" update "$old_hold" --body-file "$home/old-route-body.txt" --archive-body >/dev/null
-  run_shim "$home" resolve "$id" old-route --decision-file "$home/old-route.txt" \
-    --routed-to sample-old-routed-work >/dev/null \
-    || fail "the shim did not replay a matching pre-collapse routed record"
-  show=$(tasks_in "$home" show "$old_hold" --full)
-  assert_contains "$show" "state: done" "the replayed legacy resolve did not close its hold"
-  show=$(tasks_in "$home" show sample-old-routed-work --full)
-  assert_contains "$show" "blocked_by: none" "the replayed legacy resolve did not clear its recorded edge"
-
-  # The shim decline path maps onto the same recorded answer.
+  run_captain "$home" answer "$hold" --decision-file "$home/route.txt" >/dev/null \
+    || fail "closing the first legacy composed hold failed"
   printf 'Declined: keep the current shape.\n' > "$home/decline.txt"
-  run_shim "$home" decline "$id" keep-two --decision-file "$home/decline.txt" >/dev/null \
-    || fail "the shim decline path failed"
+  run_captain "$home" answer "$id-decision-keep-two" --decision-file "$home/decline.txt" >/dev/null \
+    || fail "closing the second legacy composed hold failed"
   run_captain "$home" verify "$id" >/dev/null \
-    || fail "shim-closed rows did not satisfy the completion gate"
+    || fail "closed legacy composed rows did not satisfy the completion gate"
 
   # A concrete-origin binding (a pre-collapse record) makes short channel keys
   # resolve through the composed identity.
-  run_shim "$home" hold "$id" third-choice \
+  run_captain "$home" hold "$id-decision-third-choice" --origin "$id" \
     --title "Third choice" --reason "captain third choice pending" --repo sample >/dev/null
-  run_shim "$home" bind legacy-src "$id" >/dev/null || fail "the shim bind path failed"
+  run_captain "$home" bind legacy-src "$id" >/dev/null || fail "concrete-origin bind failed"
   [ "$(run_captain "$home" binding legacy-src)" = "$id" ] \
     || fail "the concrete-origin binding was not preserved"
   printf 'third-choice\toption b\t\n' \
@@ -2387,7 +2358,7 @@ test_legacy_identities_keep_working() {
   show=$(tasks_in "$home" show "$id-decision-third-choice" --full)
   assert_contains "$show" "state: done" "the legacy-keyed answer did not close its row"
 
-  run_shim "$home" hold "$id" fourth-choice \
+  run_captain "$home" hold "$id-decision-fourth-choice" --origin "$id" \
     --title "Fourth choice" --reason "captain fourth choice pending" --repo sample >/dev/null
   legacy_text=$(printf 'Captain answered this decision through legacy replay.\nDecision key: fourth-choice\nAnswer: option c\n')
   if command -v shasum >/dev/null 2>&1; then
@@ -2409,7 +2380,7 @@ test_legacy_identities_keep_working() {
     || fail "a full legacy task-id replay without an origin was not idempotent"
   assert_contains "$out" "closed: $id-decision-fourth-choice" \
     "the origin-free legacy replay digest was treated as drift"
-  pass "legacy identities, metadata, bindings, and the shim keep working"
+  pass "legacy identities, metadata, bindings, and pre-collapse records keep working"
 }
 
 # A board answer must reach the keyed-answer intake through the RUNNER, not just
@@ -2481,7 +2452,7 @@ test_chat_channel_feeds_the_same_keyed_answer_intake() {
   write_origin_meta "$home" "$id" ship
   printf 'needs-decision [key=chat-choice]: pick option A or option B\n' > "$home/state/$id.status"
   printf '# Chat review\n\nTwo captain choices remain.\n' > "$home/data/$id/report.md"
-  run_shim "$home" hold "$id" chat-choice \
+  run_captain "$home" hold "$id-decision-chat-choice" --origin "$id" \
     --title "Choose the sample chat option" --reason "captain chat choice pending" --repo sample >/dev/null \
     || fail "could not register the legacy chat row"
   run_captain "$home" hold sample-chat-followup --title "Choose the chat follow-up" \
@@ -2977,6 +2948,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   show=$(tasks_in "$home" show "$local_id" --full) || fail "the released local merge disappeared"
   assert_not_contains "$show" "hold_kind: captain" \
     "local merge approval retained its captain hold kind"
+  seed_reviews "$home" || fail "could not write the local review file"
   PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-merge-local.sh" "$local_id" \
     > "$home/local-merge.out" 2> "$home/local-merge.err" \
@@ -3132,17 +3104,27 @@ SH
     FM_CONFIG_OVERRIDE="$home/config" FM_BOOTSTRAP_NETWORK=skip \
     "$ROOT/bin/fm-bootstrap.sh" 2>&1) \
     || fail "session start could not replay the interrupted retention: $bootstrap"
-  assert_contains "$bootstrap" "kept the captain call for $id open" \
-    "session start did not report the retained captain call"
-  assert_absent "$home/state/$id.meta" "session start left the interrupted task record behind"
-  assert_absent "$home/state/$id.backlog-close" "session start left the pending record behind"
+  assert_contains "$bootstrap" "physical cleanup for $id was not verified" \
+    "session start did not report the pending physical cleanup"
+  assert_present "$home/state/$id.meta" "session start removed the task before cleanup retry"
+  assert_present "$home/state/$id.backlog-close" "session start removed the pending close before cleanup retry"
+  show=$(tasks_in "$home" show "$id" --full) || fail "session start erased the captain call"
+  assert_contains "$show" "state: in_flight" "session start retained the captain call before cleanup"
+
+  PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$TEARDOWN" "$id" --force \
+    > "$home/teardown-retry.out" 2> "$home/teardown-retry.err" \
+    || fail "cleanup retry failed: $(cat "$home/teardown-retry.err")"
+  assert_absent "$home/state/$id.meta" "cleanup retry left the task record behind"
+  assert_absent "$home/state/$id.backlog-close" "cleanup retry left the pending record behind"
   show=$(tasks_in "$home" show "$id" --full) || fail "session start erased the captain call"
   assert_not_contains "$show" "state: done" "session start closed the captain call with no recorded answer"
   assert_contains "$show" "state: queued" "session start did not return the captain call to the queue"
   assert_contains "$show" "hold_kind: captain" "session start dropped the captain hold"
   assert_contains "$show" "Deliverable of the finished work: report data/$id/report.md" \
     "session start did not record the finished work's deliverable"
-  pass "an interrupted cleanup keeps the captain call recoverable and session start retains it"
+  pass "an interrupted cleanup retains the captain call after a successful retry"
 }
 
 test_answer_before_cleanup_replay_preserves_the_retained_report() {
@@ -3188,8 +3170,15 @@ SH
     FM_CONFIG_OVERRIDE="$home/config" FM_BOOTSTRAP_NETWORK=skip \
     "$ROOT/bin/fm-bootstrap.sh" 2>&1) \
     || fail "session start could not replay cleanup after the answer: $bootstrap"
-  assert_absent "$home/state/$id.meta" "session start left the interrupted task record behind"
-  assert_absent "$home/state/$id.backlog-close" "session start left the pending record behind"
+  assert_present "$home/state/$id.meta" "session start removed the task before cleanup retry"
+  assert_present "$home/state/$id.backlog-close" "session start removed the pending close before cleanup retry"
+  PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$TEARDOWN" "$id" --force \
+    > "$home/teardown-retry.out" 2> "$home/teardown-retry.err" \
+    || fail "cleanup retry after answer failed: $(cat "$home/teardown-retry.err")"
+  assert_absent "$home/state/$id.meta" "cleanup retry left the task record behind"
+  assert_absent "$home/state/$id.backlog-close" "cleanup retry left the pending close behind"
   json=$(run_bearings "$home") || fail "Bearings failed after the answer-before-replay lifecycle"
   printf '%s' "$json" | jq -e \
     --arg id "$id" --arg report "data/$id/report.md" \
@@ -3375,8 +3364,15 @@ SH
     FM_CONFIG_OVERRIDE="$home/config" FM_BOOTSTRAP_NETWORK=skip \
     "$ROOT/bin/fm-bootstrap.sh" 2>&1) \
     || fail "session start could not replay relocated cleanup after the answer: $bootstrap"
-  assert_absent "$home/state/$id.meta" "session start left the relocated task record behind"
-  assert_absent "$home/state/$id.backlog-close" "session start left the relocated pending record behind"
+  assert_present "$home/state/$id.meta" "session start removed the relocated task before cleanup retry"
+  assert_present "$home/state/$id.backlog-close" "session start removed the relocated pending close before cleanup retry"
+  PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$TEARDOWN" "$id" --force \
+    > "$home/teardown-retry.out" 2> "$home/teardown-retry.err" \
+    || fail "relocated cleanup retry failed: $(cat "$home/teardown-retry.err")"
+  assert_absent "$home/state/$id.meta" "cleanup retry left the relocated task record behind"
+  assert_absent "$home/state/$id.backlog-close" "cleanup retry left the relocated pending close behind"
   json=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_DATA_OVERRIDE="$data" \
     FM_BEARINGS_NOW=2026-07-14T12:00:00Z "$BEARINGS" --json) \
     || fail "Bearings failed after the relocated answer-before-replay lifecycle"
@@ -3588,6 +3584,7 @@ test_local_merge_entrypoint_refuses_a_captain_held_task() {
   printf 'local_done_head=%s\n' "$(git -C "$local_wt" rev-parse HEAD)" >> "$home/state/$local_id.meta"
   run_captain "$home" hold "$local_id" --reason "captain local merge approval pending" \
     >/dev/null || fail "could not hold the local entrypoint fixture"
+  seed_reviews "$home" || fail "could not write the local review file"
   before=$(git -C "$local_repo" rev-parse main)
 
   # Without the entrypoint guard, this run fast-forwards main while the task
@@ -3657,6 +3654,7 @@ test_local_merge_entrypoint_separates_an_unreadable_record_from_an_absent_one() 
     "project=$repo" "harness=codex" "kind=ship" "mode=local-only" \
     "spawn_gen=fixture-$id"
   printf 'local_done_head=%s\n' "$(git -C "$wt" rev-parse HEAD)" >> "$home/state/$id.meta"
+  seed_reviews "$home" || fail "could not write the local review file"
   before=$(git -C "$repo" rev-parse main)
 
   # Unreadable authority record: refuse, and leave the default branch where it was.
@@ -3677,6 +3675,7 @@ test_local_merge_entrypoint_separates_an_unreadable_record_from_an_absent_one() 
 
   # No backlog at all: nothing can be held, so the landing proceeds.
   rm "$home/data/backlog.md"
+  seed_reviews "$home" || fail "could not write the local review file"
   PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-merge-local.sh" "$id" \
@@ -3860,6 +3859,7 @@ test_merge_entrypoints_refuse_a_reused_task_incarnation() {
     "kind=ship" "mode=local-only" "spawn_gen=original-$local_id"
   printf 'local_done_head=%s\n' "$(git -C "$local_old_wt" rev-parse HEAD)" >> "$local_home/state/$local_id.meta"
   printf 'done: local merge ready\n' > "$local_home/state/$local_id.status"
+  seed_reviews "$local_home" || fail "could not write the local review file"
 
   local_teardown_ready="$local_home/reuse-teardown-ready"
   local_teardown_release="$local_home/reuse-teardown-release"
@@ -4044,6 +4044,7 @@ SH
     "spawn_gen=fixture-$local_id"
   printf 'local_done_head=%s\n' "$(git -C "$local_wt" rev-parse HEAD)" >> "$local_home/state/$local_id.meta"
   printf 'done: local merge ready\n' > "$local_home/state/$local_id.status"
+  seed_reviews "$local_home" || fail "could not write the local review file"
   run_captain "$local_home" hold "$local_id" \
     --reason "captain local merge approval pending" >/dev/null \
     || fail "could not hold the local teardown-race fixture"

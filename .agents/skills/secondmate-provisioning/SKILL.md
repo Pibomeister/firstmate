@@ -90,7 +90,9 @@ Select the registered mate's id when resolving its pin; [`bin/fm-harness.sh`](..
 This section is the single owner of the secondmate sync and inherited-local-material propagation contract; `AGENTS.md` sections 3 and 4 point here.
 Before a local launch, `fm-spawn.sh --secondmate` locally fast-forwards the home to the primary firstmate checkout's current default-branch commit when it is safe, or reconciles a clean divergence whose complete local result is already present there (e.g. after a squash merge) with `reset --keep`; dirty, uniquely diverged, or in-flight homes launch unchanged with a warning, and a genuine divergence gets the same durable reconciliation record `bin/fm-ff-lib.sh` writes for `/updatefirstmate`.
 The locked session-start deferred network stage runs the same bootstrap sweep for every live local secondmate home, discovered from `state/<id>.meta` records with `kind=secondmate` (`data/secondmates.md` only backfills `home=` for older records).
-That no-fetch path is a purely local fast-forward or redundant-divergence reconcile of tracked files, never an origin fetch, and it never touches the gitignored operational dirs, so a secondmate's backlog, projects, and in-flight work are never disturbed; a linked worktree advances immediately, while a standalone clone that lacks the target receives firstmate updates through `/updatefirstmate`'s origin refresh.
+That local sync path never touches the network or origin and never touches the gitignored operational dirs, so a secondmate's backlog, projects, and in-flight work are never disturbed.
+A linked worktree shares the primary's object store and advances directly with no fetch, while a local standalone `.git` clone that lacks the target imports that one commit from the primary checkout on local disk (objects only, without mutating refs or `FETCH_HEAD` before the clean, branch, and ancestry guards pass) and advances under the exact same guards.
+During `/updatefirstmate`, once the primary checkout refreshes `origin`, a local standalone clone tracking the same repository (or with no `origin` remote) also imports that freshly fetched primary `origin` target locally instead of issuing a second network fetch, while a standalone clone pointing to a different `origin` still fetches its own remote.
 A remote launch and the deferred bootstrap sweep hand the configured host the primary's own default-branch commit and ask it to fast-forward, or reconcile a redundant divergence, the persistent home to exactly that commit, under the same clean, ancestry, and branch guards a local home gets.
 A remote home is a standalone clone on another machine, so that host imports the one commit it was given - already present, else from that host's own Firstmate copy without moving it, else from the home's origin - and skips with an actionable reason when none of them holds it, which is what an unpushed primary commit looks like from there.
 Neither path moves the host's Firstmate copy, and the host-local launch never re-targets that copy after the parent has already synced the home.
@@ -208,6 +210,52 @@ That same rule governs routing generally: a Relay-linked request whose work goes
 It refuses any destination that is not a genuine seeded firstmate home with safe operational directories and a matching `.fm-secondmate-home` marker, so a move can never land in a project.
 Do not hand off `local-only` items.
 
+## Lane owner
+
+A lane owner is a persistent secondmate whose charter makes it the delivery owner for one repository with standing merge authority.
+It plans, builds, ships, and lands that repository's approved work in its own home, so a quiet main firstmate does not hold finished work.
+Its charter, its registry line, and the grants in its own home together make it a lane owner; a scope that merely names the repository grants nothing.
+
+### Keep moving when the supervisor is quiet
+
+A lane owner continues an item without the main firstmate only while all four of these hold:
+
+1. Approved: the item traces to a captain order, an approved ticket, or a backlog item sourced from one.
+2. Known next step: its charter, the task's instructions, or the `ship-landing` skill names that step.
+3. Nothing pending: no captain hold, open decision key, or ask-user finding is on the item.
+4. Mechanical gate: every guarded script on the path accepts the step.
+
+When one condition fails, the lane owner parks only that item, records why in the item's durable record and the parent channel, and goes on with its other items.
+Silence from the main firstmate never grants new authority, and it is never a reason to stop.
+This rule moves routed and approved work forward; it never creates work, so the charter's idle-by-default rule still governs an empty queue.
+
+### Authority split
+
+- The lane owner may dispatch its own crew to implement approved items under its charter's delegation rule, never editing code itself, and may drive its own no-mistakes runs, dispatch the two-model merge review, land its own approved pull requests through `bin/fm-self-land.sh` (pending ticket V11), tear down its own landed crew tasks with `bin/fm-teardown.sh`, file follow-ups, and report each outcome.
+- Only the main firstmate routes work across homes, creates or relaunches a secondmate, changes a charter, reconciles captain holds, runs cross-home or orphaned worktree sweeps and any unlanded or forced cleanup, writes or removes a lane owner's grants, and resets a tripped self-landing circuit breaker.
+- Only the captain approves a merge in any repository the grant does not name, any waiver, a release, tag, or deploy, spend, a sign-in, a forge setting change, closing a pull request with unlanded work, and anything destructive, irreversible, or security-sensitive.
+
+### Grants
+
+Self-landing stays off until the lane owner's own home holds `config/self-land` naming the repository (schema pending ticket V11) and `config/merge-review` requiring the review for it ([`docs/configuration.md`](../../../docs/configuration.md#merge-review-configmerge-review)).
+The grant never replaces merge authority: a self-landing also needs the task's own merge authority under `AGENTS.md` hard rule 2, meaning the task's resolved `yolo` posture under `AGENTS.md` section 7 is on or the captain gave the word for that merge, and without it the lane owner parks the pull request for the captain.
+Neither file is inherited, so the main firstmate writes both in the lane owner's home, and only after the captain explicitly approves self-landing for that repository; a lane owner never writes its own grant.
+Name each repository in at most one home's `config/self-land`, the main home included: the wrapper's lock, pending, and breaker records are local to one home, so one lane owner per repository is what lets them guard the repository.
+Before granting, read `config/self-land` in the main home and every registered secondmate home, and refuse a second owner for the same repository.
+The main home keeps landing tasks it already owns through `bin/fm-pr-merge.sh`; a lane owner never adopts, lands, or reconstructs another home's tasks.
+Create the self-landing stop file defined by ticket V11 (pending) in the lane owner's home to stop its self-landing at once, and remove the repository's entry from `config/self-land` (line syntax pending ticket V11) to revoke the grant.
+A lane for the firstmate repository itself also needs a publication role for its pull-request target; `firstmate-self-repo` owns that boundary.
+
+### Charter change and relaunch
+
+A lane owner's custom charter text names the repository, its delivery-owner role, landing only through `bin/fm-self-land.sh` (pending ticket V11) under the home's grant and the task's merge authority, this section's keep-moving rule by pointer, and any domain hard rules.
+Its registry `scope:` names delivery and landing for that repository, so intake routes the repository's new work there.
+Only the main firstmate changes a live lane owner's charter: replace the home's `data/charter.md` with the filled charter, update that mate's summary and `scope:` in `data/secondmates.md` with the generated suffix intact, and run `bin/fm-home-seed.sh validate`.
+Then relaunch it by the path that Recovery below gives for its placement and backend; `bin/fm-control.sh <id> relaunch` fits only a live local mate on a backend with [replacement support](../../../docs/agent-control.md#fail-closed-boundaries), and that plane refuses a remotely placed mate and any other backend.
+A dead lane owner respawns under Recovery, and a remote one is changed on its host, where its home and charter live.
+Every such launch reads `data/charter.md` fresh and never rewrites it.
+The change is in force when `bin/fm-health-verdict.sh --home <lane-home>` prints `verdict=ok` with `reason=fresh` and the lane owner lands one approved pull request through `bin/fm-self-land.sh` (pending ticket V11) while the main firstmate is idle.
+
 ## Recovery
 
 For local `kind=secondmate` meta with no window, treat the secondmate as a dead persistent direct report and respawn it with:
@@ -229,6 +277,7 @@ The same relaunch and recovery paths honor the durable [per-secondmate account p
 That plane refuses a remotely placed secondmate by name, because its agent runs on another host where none of the plane's postconditions can be read.
 Move a REMOTE one with `bin/fm-remote-secondmate-relaunch.sh <id> <harness> <model|default|-> <effort|default|->`, which runs that same control-plane relaunch on its host and then republishes this primary's own route metadata from the identity the host confirmed; pass the profile explicitly and use `default` for an absent pin, because `config/secondmate-harness` is not inherited and the copy on that host belongs to a different home ([`docs/remote-secondmates.md`](../../../docs/remote-secondmates.md)).
 Never call `fm-remote-secondmate-control.sh relaunch` through `fm-on.sh` directly for this: it leaves this primary's own record naming the runtime the mate used to run.
+A mate's open `handoff-relaunch` blocker is its request for that same relaunch after a planned fresh-start handoff: relaunch it once, and the relaunch closes the request (`bin/fm-handoff-relaunch.sh` owns the contract).
 A successful update restarts every live mate of both placements on its own, including one already on the target commit; the `/updatefirstmate` skill owns that pass, and `bin/fm-secondmate-restart.sh` owns its persist gate and failure vocabulary.
 
 Do not reconstruct a secondmate's whole tree from the main home.

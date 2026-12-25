@@ -35,6 +35,7 @@ install_runner() {  # <case-dir>
   # The return brief's durable sources: the posture-record owner, the outcome
   # store owner, and the backlog reader with its tasks-axi probe.
   cp "$ROOT/bin/fm-afk-contract.sh" "$dir/bin/"
+  cp "$ROOT/bin/fm-backend.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-branch-outcome.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-tasks-axi-lib.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-hold-reason-lib.sh" "$dir/bin/"
@@ -42,6 +43,7 @@ install_runner() {  # <case-dir>
   # The merge-notification marker reader behind the brief's landed section.
   cp "$ROOT/bin/fm-pr-lib.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-supervision-engine-lib.sh" "$dir/bin/"
+  cp "$ROOT/bin/fm-postmortem-checklist.sh" "$dir/bin/"
   fm_test_tasks_toml "$dir/home/.tasks.toml"
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$dir/home/data/backlog.md"
   # The fake stop mirrors the real one's ordering: the away flag goes, then the
@@ -411,7 +413,9 @@ test_return_brief_composes_from_record_store_and_held_set() {
   printf 'window=synthetic:fm-other\nbackend=tmux\nkind=ship\n' > "$dir/home/state/other.meta"
   printf 'blocked [key=dep]: needs the upstream dependency\nneeds-decision [key=pick]: choose the target\n' > "$dir/home/state/other.status"
   printf 'window=synthetic:fm-dead\nbackend=tmux\nkind=scout\n' > "$dir/home/state/dead.meta"
-  printf 'failed: the reproduction never compiled\n' > "$dir/home/state/dead.status"
+  printf '%s\n' 'blocked [key=unread-steer-001]: unread steer 001.msg: check release' \
+    'failed: the reproduction never compiled' \
+    'resolved [key=unread-steer-001]: unread steer 001.msg acknowledged' > "$dir/home/state/dead.status"
   outcome_in "$dir" append --task fix-windows --verdict captain \
     --summary 'blocked on a token only the captain holds; held for return' --wake 'signal: fix-windows.status' >/dev/null \
     || fail "could not seed the captain outcome row"
@@ -493,11 +497,480 @@ test_return_brief_composes_from_record_store_and_held_set() {
   pass "the return brief renders health, the words with the session account, waiting, could-not-fix, handled, and cost from durable records, and the gate shrinks to what the away session could not fix"
 }
 
+# Recovery evidence an intervening entry retained (state/.afk-carried-retained)
+# is re-checked at the next return: a missing earlier archive gates even
+# under a fresh posture, and restoring it clears catch-up.
+test_retained_record_from_entry_still_gates_until_recovered() {
+  local dir out rc gate retained missing second cycle backup
+  dir="$TMP_ROOT/retained-record"
+  install_runner "$dir"
+  contract_in "$dir" enter --words 'watch the fleet' >/dev/null 2>&1 \
+    || fail "could not enter the retained fixture posture"
+  backup="$dir/valid-contract"
+  cp "$dir/home/state/.afk-contract" "$backup"
+  missing="$dir/home/state/afk-contracts/1790000000.afk-contract"
+  retained="$dir/home/state/.afk-carried-retained"
+  printf 'retained-record\t%s\n' "$missing" > "$retained"
+  touch "$dir/home/state/.last-watcher-beat"
+  : > "$dir/home/state/.fake-drain"
+
+  set +e
+  out=$(run_return "$dir" begin)
+  rc=$?
+  set -e
+  gate="$dir/home/state/.afk-return-catchup"
+  [ "$rc" -eq 3 ] || fail "a missing retained archive should still gate the return (rc=$rc): $out"
+  assert_contains "$out" "retained away-posture record missing: $missing" "the brief did not name the missing retained archive"
+  [ -e "$gate" ] || fail "the retained gate was not persisted"
+  [ ! -e "$retained" ] || fail "the seeded gate did not take ownership of the retained evidence"
+
+  for cycle in 1 2; do
+    out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_TEST_HARNESS=pi \
+      "$ROOT/bin/fm-afk-launch.sh" enter --words "watch the fleet again $cycle" 2>&1) \
+      || fail "re-entry $cycle refused the posture: $out"
+    [ ! -e "$gate" ] || fail "re-entry $cycle did not consume the old gate"
+    set +e
+    out=$(run_return "$dir" begin)
+    rc=$?
+    set -e
+    [ "$rc" -eq 3 ] || fail "re-entry $cycle lost the earlier archive obligation (rc=$rc): $out"
+    assert_contains "$out" "retained away-posture record missing: $missing" "re-entry $cycle lost the earlier missing archive"
+  done
+
+  printf 'version: 1\n' > "$missing"
+  set +e
+  out=$(run_return "$dir" check)
+  rc=$?
+  set -e
+  [ "$rc" -eq 3 ] || fail "an unreadable retained archive cleared catch-up (rc=$rc): $out"
+  assert_contains "$out" "retained away-posture record unreadable: $missing" "check lost the unreadable retained archive"
+  cp "$backup" "$missing" \
+    || fail "could not restore the retained archive fixture"
+  second=$(run_return "$dir" check) || fail "restoring the retained archive did not clear catch-up: $second"
+  assert_contains "$second" 'catch-up clear' "check did not clear after retained recovery"
+  [ ! -e "$gate" ] || fail "the cleared retained check left the gate behind"
+  pass "a retained earlier archive gates the next return until it is restored valid"
+}
+
+test_retained_records_gate_after_launch_rollback() {
+  local dir out rc final superseded backup gate
+  dir="$TMP_ROOT/retained-after-rollback"
+  install_runner "$dir"
+  FM_HOME="$dir/home" FM_AFK_MODE=quiet "$dir/bin/fm-afk-contract.sh" enter >/dev/null
+  run_return "$dir" begin >/dev/null || fail "could not create the earlier quiet receipt"
+  final="$dir/home/state/afk-contracts/1790000000.afk-contract"
+  superseded="$dir/home/state/afk-contracts/1790000000-superseded-1.afk-contract"
+  gate="$dir/home/state/.afk-return-catchup"
+  printf 'schema\tfm-afk-return.v1\nphase\tblocked\nretained-record\t%s\nsuperseded\t%s\n' "$final" "$superseded" > "$gate"
+  out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_TEST_HARNESS=pi \
+    "$ROOT/bin/fm-afk-launch.sh" enter --words 'watch after recovery' 2>&1) \
+    || fail "retained recovery refused entry: $out"
+  backup="$dir/valid-contract"
+  cp "$dir/home/state/.afk-contract" "$backup"
+  set +e
+  out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_TEST_HARNESS=pi \
+    "$ROOT/bin/fm-afk-launch.sh" start-native 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "the Pi native-launch refusal did not fail"
+  out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_TEST_HARNESS=pi \
+    "$ROOT/bin/fm-afk-launch.sh" stop 2>&1) || fail "launch rollback failed: $out"
+  [ ! -e "$dir/home/state/.afk-contract" ] && [ ! -e "$dir/home/state/.afk" ] \
+    && [ ! -e "$gate" ] || fail "rollback did not leave the sidecar-only recovery state"
+
+  set +e
+  out=$(run_return "$dir" guard)
+  rc=$?
+  set -e
+  [ "$rc" -eq 4 ] || fail "guard allowed work before retained recovery (rc=$rc): $out"
+  assert_contains "$out" "$final" "guard did not name the retained archive"
+  out=$(run_return "$dir" catchup-summary) || fail "summary omitted retained catch-up: $out"
+  assert_contains "$out" "$final" "summary did not identify retained recovery"
+  [ ! -e "$gate" ] || fail "the read-only guard or summary created a gate"
+
+  set +e
+  out=$(run_return "$dir" begin)
+  rc=$?
+  set -e
+  [ "$rc" -eq 3 ] || fail "an old quiet receipt bypassed retained recovery (rc=$rc): $out"
+  assert_contains "$out" "retained away-posture record missing: $final" "return skipped the retained archive without a current contract"
+  assert_contains "$out" "superseded away-posture record missing: $superseded" "return skipped the superseded archive without a current contract"
+  cp "$backup" "$final"
+  printf 'version: 1\n' > "$superseded"
+  set +e
+  out=$(run_return "$dir" check)
+  rc=$?
+  set -e
+  [ "$rc" -eq 3 ] || fail "partial archive recovery cleared catch-up (rc=$rc): $out"
+  assert_contains "$out" "superseded away-posture record unreadable: $superseded" "check did not validate the remaining superseded archive"
+  assert_not_contains "$out" "retained away-posture record missing: $final" "check kept the recovered final archive open"
+  cp "$backup" "$superseded"
+  out=$(run_return "$dir" check) || fail "valid retained archives did not clear catch-up: $out"
+  [ ! -e "$gate" ] && [ ! -e "$dir/home/state/.afk-carried-retained" ] || fail "recovery left retained catch-up pending"
+  [ -f "$dir/home/state/.quiet-exit-receipt" ] || fail "recovery deleted the earlier quiet receipt"
+  pass "retained recovery gates guards, summaries, and returns after launch rollback, even beside an old quiet receipt"
+}
+
+test_return_recovers_interrupted_entry_handoff() {
+  local stage dir out rc old_epoch new_epoch archive backup saved_gate gate section
+  for stage in before-retain before-delete; do
+    dir="$TMP_ROOT/interrupted-entry-$stage"
+    install_runner "$dir"
+    contract_in "$dir" enter --words 'earlier mandate' >/dev/null 2>&1 || fail "could not enter the earlier posture"
+    old_epoch=$(contract_in "$dir" field entered_epoch)
+    seed_live_blocker "$dir" tmux interrupted-entry
+    touch "$dir/home/state/.last-watcher-beat"
+    : > "$dir/home/state/.fake-drain"
+    set +e
+    out=$(run_return "$dir" begin)
+    rc=$?
+    set -e
+    [ "$rc" -eq 3 ] || fail "the earlier blocker did not gate return (rc=$rc): $out"
+    archive="$dir/home/state/afk-contracts/$old_epoch.afk-contract"
+    backup="$dir/earlier-contract"
+    cp "$archive" "$backup"
+    rm "$archive"
+    if [ "$stage" = before-delete ]; then
+      printf 'resolved [key=interrupted-entry]: repaired the earlier blocker\n' >> "$dir/home/state/repair-task.status"
+      set +e
+      out=$(run_return "$dir" check)
+      rc=$?
+      set -e
+      [ "$rc" -eq 3 ] || fail "the missing earlier archive did not retain catch-up (rc=$rc): $out"
+    fi
+    gate="$dir/home/state/.afk-return-catchup"
+    saved_gate="$dir/earlier-gate"
+    cp "$gate" "$saved_gate"
+    sleep 1
+    out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_TEST_HARNESS=pi \
+      "$ROOT/bin/fm-afk-launch.sh" enter --words 'current mandate' 2>&1) \
+      || fail "the next posture refused entry: $out"
+    new_epoch=$(contract_in "$dir" field entered_epoch)
+    [ "$new_epoch" != "$old_epoch" ] || fail "the interruption fixture did not create a new window"
+    cp "$saved_gate" "$gate"
+    if [ "$stage" = before-retain ]; then
+      rm "$dir/home/state/.afk-carried-retained"
+    fi
+    : > "$dir/home/state/.watcher-down"
+    set +e
+    out=$(run_return "$dir" begin)
+    rc=$?
+    set -e
+    [ "$rc" -eq 3 ] || fail "$stage: interrupted entry lost recovery (rc=$rc): $out"
+    section=$(printf '%s\n' "$out" | sed -n '/^Your instructions:$/,/^Waiting on you:$/p')
+    assert_contains "$section" 'current mandate' "$stage: return presented the earlier mandate"
+    assert_not_contains "$section" 'earlier mandate' "$stage: return used the earlier archive as current instructions"
+    if [ "$stage" = before-retain ]; then
+      assert_contains "$section" 'repair-task [key=interrupted-entry]' "interrupted entry lost its carried blocker"
+    fi
+    section=$(printf '%s\n' "$out" | sed -n '/^Supervisor health:$/,/^Your instructions:$/p')
+    assert_contains "$section" 'GAP: watcher downtime' "$stage: old health suppressed the new window snapshot"
+    assert_not_contains "$section" 'no detected gap' "$stage: historical health was displayed as current"
+    assert_contains "$out" "retained away-posture record missing: $archive" "$stage: return lost the earlier archive obligation"
+    [ "$(awk -F '\t' '$1 == "contract" { print $2 }' "$gate")" = "$new_epoch" ] \
+      && [ "$(awk -F '\t' '$1 == "window" { print $2 }' "$gate")" = "$new_epoch" ] \
+      || fail "$stage: the return gate retained the wrong window"
+    cp "$backup" "$archive"
+    printf 'resolved [key=interrupted-entry]: repaired the earlier blocker\n' >> "$dir/home/state/repair-task.status"
+    out=$(run_return "$dir" check) || fail "$stage: recovered entry did not clear catch-up: $out"
+    assert_contains "$out" 'current mandate' "$stage: retry lost the current instructions"
+    assert_contains "$out" 'GAP: watcher downtime' "$stage: retry lost the new window snapshot"
+    [ ! -e "$gate" ] || fail "$stage: recovered entry left the gate pending"
+  done
+  pass "return recovers both interrupted entry handoffs before choosing instructions, snapshots, and recovery obligations"
+}
+
+test_reentry_takes_fresh_health_and_engine_snapshots() {
+  local dir out rc section now tab second
+  dir="$TMP_ROOT/reentry-health"
+  install_runner "$dir"
+  contract_in "$dir" enter --words 'watch the fleet' >/dev/null 2>&1 \
+    || fail "could not enter the health fixture posture"
+  seed_live_blocker "$dir" tmux health-repair
+  touch "$dir/home/state/.last-watcher-beat"
+  : > "$dir/home/state/.fake-drain"
+  set +e
+  out=$(run_return "$dir" begin)
+  rc=$?
+  set -e
+  [ "$rc" -eq 3 ] || fail "the health fixture blocker did not retain catch-up (rc=$rc): $out"
+  assert_contains "$out" 'supervision ran through the away window with no detected gap' "the first window was not healthy"
+
+  out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_TEST_HARNESS=pi \
+    "$ROOT/bin/fm-afk-launch.sh" enter --words 'watch the next window' 2>&1) \
+    || fail "the second health window refused entry: $out"
+  : > "$dir/home/state/.watcher-down"
+  now=$(date +%s)
+  tab=$(printf '\t')
+  seed_host_latch "$dir" 2 300 "$((now + 300))" "$now${tab}latch${tab}errors=2${tab}cooldown=300s"
+  set +e
+  out=$(run_return "$dir" begin)
+  rc=$?
+  set -e
+  [ "$rc" -eq 3 ] || fail "the second health window lost its blocker (rc=$rc): $out"
+  section=$(printf '%s\n' "$out" | sed -n '/^Supervisor health:$/,/^Your instructions:$/p')
+  assert_contains "$section" 'GAP: watcher downtime' "historical healthy evidence hid the new outage"
+  assert_not_contains "$section" 'no detected gap' "historical healthy evidence was displayed as current health"
+  assert_contains "$out" 'catch-up retained-health: supervision ran through the away window with no detected gap' "the old health snapshot was lost"
+  section=$(printf '%s\n' "$out" | sed -n '/^Tried and failed, or could not be fixed:$/,/^Landed, cleanup due:$/p')
+  assert_contains "$section" 'after 2 consecutive engine errors and paused away supervision' "historical health suppressed the new engine snapshot"
+
+  rm "$dir/home/state/.watcher-down" "$dir/home/state/.supervision-host.log" "$dir/home/state/.supervision-host-health"
+  set +e
+  second=$(run_return "$dir" check)
+  rc=$?
+  set -e
+  [ "$rc" -eq 3 ] || fail "same-window check lost its blocker (rc=$rc): $second"
+  assert_contains "$second" 'GAP: watcher downtime' "same-window check replaced the initial health snapshot"
+  assert_contains "$second" 'after 2 consecutive engine errors and paused away supervision' "same-window check replaced the initial engine snapshot"
+
+  out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_TEST_HARNESS=pi \
+    "$ROOT/bin/fm-afk-launch.sh" enter --words 'watch the recovered window' 2>&1) \
+    || fail "the recovered health window refused entry: $out"
+  printf 'resolved [key=health-repair]: repaired the synthetic blocker\n' >> "$dir/home/state/repair-task.status"
+  touch "$dir/home/state/.last-watcher-beat"
+  out=$(run_return "$dir" begin) || fail "the recovered window did not clear catch-up: $out"
+  section=$(printf '%s\n' "$out" | sed -n '/^Supervisor health:$/,/^Your instructions:$/p')
+  assert_contains "$section" 'no detected gap' "historical gap evidence hid the recovered window"
+  assert_not_contains "$section" 'GAP:' "historical gap evidence was displayed as current health"
+  assert_contains "$out" 'catch-up retained-health: GAP: watcher downtime' "the historical outage evidence was lost"
+  assert_contains "$out" 'catch-up retained-engine: the supervision session latched' "the historical engine evidence was lost"
+  section=$(printf '%s\n' "$out" | sed -n '/^Tried and failed, or could not be fixed:$/,/^Landed, cleanup due:$/p')
+  assert_not_contains "$section" 'engine errors' "historical engine evidence was displayed as a current failure"
+  [ ! -e "$dir/home/state/.afk-return-catchup" ] || fail "the recovered window left catch-up pending"
+  pass "each re-entry snapshots current health and engine failures while retaining historical evidence and same-window snapshots"
+}
+
+# Carried items from the previous return stay visible in the next brief, a
+# wake handled under the new posture is recorded and counted, and the
+# per-key gate mechanics are unchanged: a still-open carried blocker
+# gates, and resolving its key clears it while the brief keeps listing it.
+test_return_brief_lists_carried_items_and_records_a_wake_under_the_posture() {
+  local dir out rc gate carried second
+  dir="$TMP_ROOT/carried-brief"
+  install_runner "$dir"
+  carried="$dir/carried.tsv"
+  printf 'fix-windows\tkey-a\tfirst reason\ntask-b\tkey-b\tsecond reason\n' > "$carried"
+  contract_in "$dir" enter --words 'watch the fleet' --carried-file "$carried" >/dev/null 2>&1 \
+    || fail "could not enter the carried fixture posture"
+  printf 'window=synthetic:fm-fix-windows\nbackend=tmux\nkind=ship\n' > "$dir/home/state/fix-windows.meta"
+  printf 'blocked [key=key-a]: first reason\n' > "$dir/home/state/fix-windows.status"
+  # One natural wake handled under the posture and recorded in the store.
+  outcome_in "$dir" append --task fix-windows --verdict routine \
+    --summary 'handled a wake under the away posture; worker resumed' --wake 'signal: fix-windows.status' >/dev/null \
+    || fail "could not record the wake handled under the posture"
+  touch "$dir/home/state/.last-watcher-beat"
+  : > "$dir/home/state/.fake-drain"
+
+  set +e
+  out=$(run_return "$dir" begin)
+  rc=$?
+  set -e
+  gate="$dir/home/state/.afk-return-catchup"
+  [ "$rc" -eq 3 ] || fail "a still-open carried blocker should still gate the return (rc=$rc): $out"
+  assert_contains "$out" 'Carried from the previous return:' "the brief did not list carried items"
+  assert_contains "$out" 'fix-windows [key=key-a] first reason' "the brief lost the first carried key and reason"
+  assert_contains "$out" 'task-b [key=key-b] second reason' "the brief lost the second carried key and reason"
+  assert_contains "$out" '1 outcome(s) handled by the away session (1 routine, 0 escalated above)' "the wake handled under the posture was not recorded in the brief"
+  assert_contains "$out" 'firstmate-actionable blocker: fix-windows [key=key-a]' "the carried blocker did not gate by its own key"
+
+  printf 'resolved [key=key-a]: first reason fixed\n' >> "$dir/home/state/fix-windows.status"
+  second=$(run_return "$dir" check) || fail "resolving the carried key did not clear the gate: $second"
+  assert_contains "$second" 'Carried from the previous return:' "the cleared brief dropped the carried section"
+  assert_contains "$second" 'task-b [key=key-b] second reason' "the cleared brief lost a carried item"
+  assert_contains "$second" 'catch-up clear' "check did not clear after the carried key resolved"
+  [ ! -e "$gate" ] || fail "the cleared carried check left the gate behind"
+  pass "the next return brief lists carried items, records a wake handled under the posture, and keeps per-key resolution mechanics"
+}
+
+# When stop fails before archive, the live record still holds the carried
+# rows. The brief must list them from that live record.
+test_return_brief_lists_carried_from_live_record_when_stop_does_not_archive() {
+  local dir out rc carried
+  dir="$TMP_ROOT/live-carried-stop-fail"
+  install_runner "$dir"
+  carried="$dir/carried.tsv"
+  printf 'repair-task\tkey-a\tfirst reason\n' > "$carried"
+  contract_in "$dir" enter --words 'watch the fleet' --carried-file "$carried" >/dev/null 2>&1 \
+    || fail "could not enter the live-carried fixture"
+  seed_live_blocker "$dir" tmux key-a
+  touch "$dir/home/state/.last-watcher-beat"
+  : > "$dir/home/state/.fake-drain"
+  touch "$dir/home/state/.fail-terminal-stop-once"
+  set +e
+  out=$(run_return "$dir" begin)
+  rc=$?
+  set -e
+  [ "$rc" -eq 3 ] || fail "failed stop should keep catch-up gated (rc=$rc): $out"
+  [ -f "$dir/home/state/.afk-contract" ] || fail "failed stop archived the live record"
+  assert_contains "$out" 'Carried from the previous return:' "the brief omitted carried items from the live record"
+  assert_contains "$out" 'repair-task [key=key-a] first reason' "the brief lost the live record's carried row"
+  pass "the return brief lists carried rows from the live record when stop does not archive"
+}
+
+# An unreadable or truncated retained sidecar must keep catch-up gated and
+# must not be deleted.
+test_unreadable_or_malformed_retained_sidecar_keeps_catchup_gated() {
+  local dir out rc sidecar case_name
+  for case_name in unreadable malformed; do
+    dir="$TMP_ROOT/sidecar-$case_name"
+    install_runner "$dir"
+    sidecar="$dir/home/state/.afk-carried-retained"
+    : > "$dir/home/state/.fake-drain"
+    if [ "$case_name" = unreadable ]; then
+      printf 'retained-record\t%s\n' "$dir/home/state/afk-contracts/1.afk-contract" > "$sidecar"
+      chmod 000 "$sidecar"
+    else
+      printf 'retained-recor\t%s\n' "$dir/home/state/afk-contracts/1.afk-contract" > "$sidecar"
+    fi
+    set +e
+    out=$(run_return "$dir" begin)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "$case_name sidecar printed catch-up clear (rc=$rc): $out"
+    assert_not_contains "$out" 'catch-up clear' "$case_name sidecar cleared catch-up"
+    if [ "$case_name" = unreadable ]; then
+      chmod 600 "$sidecar"
+    fi
+    [ -e "$sidecar" ] || fail "$case_name sidecar was deleted"
+  done
+  pass "an unreadable or malformed retained sidecar keeps catch-up gated and is not deleted"
+}
+
 # On a supervision-host home off Pi the drain's BRANCH OUTCOMES section is the
 # one presenter of branch outcomes and the one owner of their read cursor, so
 # the return brief counts the window's outcomes and points there instead of
 # listing them, and leaves the cursor alone. On Pi the brief lists them as
 # before.
+test_return_brief_lists_open_human_only_steps() {
+  local dir out now waiting fri rc
+  dir="$TMP_ROOT/brief-human-steps"
+  install_runner "$dir"
+  contract_in "$dir" enter --words 'keep the fleet moving' >/dev/null 2>&1 || fail "could not confirm the away-posture record"
+  now=$(date +%s)
+  # Friday 17:10 to Monday 08:00 is the weekend quiet window of
+  # bin/fm-quiet-hours-lib.sh: a step handed off at its start is ~63h old by
+  # the Monday return.
+  fri=$((now - 63 * 3600))
+  mkdir -p "$dir/home/state/watchdog"
+  # The watchdog's record: one step still showing, one that cleared, a step
+  # handed off at the start of the weekend and never cleared, and a weekend
+  # step that cleared on Sunday.
+  {
+    printf '%s\tworker:auth\totp\t%s\tmorning-handoff\n' "$((now - 600))" "$((now - 1200))"
+    printf '%s\tworker:done\tsign-in\t%s\tmorning-handoff\n' "$((now - 900))" "$((now - 1500))"
+    printf '%s\tworker:done\tsign-in\t%s\tcleared\n' "$((now - 300))" "$((now - 1500))"
+    printf '%s\tworker:weekend\tcaptcha\t%s\tmorning-handoff\n' "$fri" "$((fri - 600))"
+    printf '%s\tworker:sunday\tapproval\t%s\tmorning-handoff\n' "$((fri + 60))" "$((fri - 540))"
+    printf '%s\tworker:sunday\tapproval\t%s\tcleared\n' "$((now - 20 * 3600))" "$((fri - 540))"
+  } > "$dir/home/state/watchdog/human-steps.tsv"
+  # A worker reported its own human-only step and kept working; it never holds
+  # the catch-up gate. A real blocker on another task still does.
+  printf 'window=synthetic:fm-auth-task\nbackend=tmux\nkind=ship\n' > "$dir/home/state/auth-task.meta"
+  {
+    printf 'blocked [key=human-step-gh-login] [at=%s]: human-only step: sign in to gh on the build host\n' "$((now - 700))"
+    printf 'working [at=%s]: the docs change continues while the sign-in waits\n' "$((now - 100))"
+  } > "$dir/home/state/auth-task.status"
+  touch "$dir/home/state/.last-watcher-beat"
+  : > "$dir/home/state/.fake-drain"
+  out=$(run_return "$dir" begin) || fail "a worker's human-only step held the return gate: $out"
+  [ ! -e "$dir/home/state/.afk-return-catchup" ] || fail "a worker's human-only step opened the catch-up gate"
+  assert_not_contains "$out" 'firstmate-actionable blocker: auth-task' "a worker's human-only step was treated as a firstmate blocker"
+  waiting=$(printf '%s\n' "$out" | awk '/^Waiting on you:/{show=1} /^Tried and failed, or could not be fixed:/{show=0} show')
+  assert_contains "$waiting" 'human-only steps recorded by the watchdog' "the open human-only step was not listed under waiting on you: $out"
+  assert_contains "$waiting" '    - worker:auth: otp step waiting since' "the open step does not name its subject and kind: $waiting"
+  assert_contains "$waiting" '    - worker:weekend: captcha step waiting since' "a step handed off on Friday evening vanished by Monday: $waiting"
+  assert_not_contains "$waiting" 'worker:done' "a cleared step was still listed"
+  assert_not_contains "$waiting" 'worker:sunday' "a weekend step that cleared was still listed"
+  assert_contains "$waiting" 'auth-task [key=human-step-gh-login] human-only step, other work continues: human-only step: sign in to gh on the build host' "the worker's open human-only step was not listed: $waiting"
+  assert_not_contains "$waiting" '(nothing)' "an open human-only step left waiting on you empty"
+  assert_equals 1 "$(awk -F'\t' '$2 == "worker:auth" && $5 == "briefed"' "$dir/home/state/watchdog/human-steps.tsv" | wc -l | tr -d ' ')" "the shown step was not marked briefed"
+  assert_equals 0 "$(awk -F'\t' '$2 == "worker:done" && $5 == "briefed"' "$dir/home/state/watchdog/human-steps.tsv" | wc -l | tr -d ' ')" "a cleared step was marked briefed"
+
+  # Once a person completes it, the worker resolves the key and it is gone.
+  printf 'resolved [key=human-step-gh-login]: signed in\n' >> "$dir/home/state/auth-task.status"
+  # An ordinary blocker on another task still gates the return.
+  printf 'window=synthetic:fm-dep-task\nbackend=tmux\nkind=ship\n' > "$dir/home/state/dep-task.meta"
+  printf 'blocked [key=dep]: firstmate can refresh the synthetic token\n' > "$dir/home/state/dep-task.status"
+  set +e
+  out=$(run_return "$dir" check)
+  rc=$?
+  set -e
+  [ "$rc" -eq 3 ] || fail "an ordinary blocker no longer gated the return (rc=$rc): $out"
+  assert_contains "$out" 'firstmate-actionable blocker: dep-task [key=dep]' "the ordinary blocker was not assigned to firstmate"
+  assert_not_contains "$out" 'human-step-gh-login' "a resolved human-only step was still listed"
+  assert_equals 1 "$(awk -F'\t' '$2 == "worker:auth" && $5 == "briefed"' "$dir/home/state/watchdog/human-steps.tsv" | wc -l | tr -d ' ')" "a step shown twice was marked briefed twice"
+  pass "the return brief lists open human-only steps until cleared, across a Friday-to-Monday weekend, and a worker's human-only step never holds the gate"
+}
+
+test_return_brief_names_unclosed_postmortem_machines() {
+  local dir out waiting night artifact hash machine real_date old_path
+  old_path=$PATH
+  dir="$TMP_ROOT/brief-postmortems"
+  install_runner "$dir"
+  mkdir -p "$dir/fakebin" "$dir/home/config"
+  printf 'host-a\nhost-b\nhost-c\nlocal\n' > "$dir/home/config/postmortem-machines"
+  real_date=$(command -v date)
+  export POSTMORTEM_REAL_DATE="$real_date"
+  cat > "$dir/fakebin/date" <<'SH'
+#!/bin/bash
+case "$*" in
+  +%s) printf '%s\n' "$POSTMORTEM_TEST_EPOCH" ;;
+  +%F) python3 -c 'import datetime, os; print(datetime.datetime.fromtimestamp(int(os.environ["POSTMORTEM_TEST_EPOCH"])).date())' ;;
+  *) exec "$POSTMORTEM_REAL_DATE" "$@" ;;
+esac
+SH
+  chmod +x "$dir/fakebin/date"
+  export PATH="$dir/fakebin:$old_path"
+  export POSTMORTEM_TEST_EPOCH
+  POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,23,20).timestamp()))')
+  contract_in "$dir" enter --words 'collect the overnight postmortems' >/dev/null 2>&1 || fail "could not confirm the away-posture record"
+  POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,7,45).timestamp()))')
+  night=2026-11-24
+  for machine in host-a local; do
+    artifact="$dir/home/$machine-postmortem.md"
+    printf '%s postmortem\n' "$machine" > "$artifact"
+    if command -v shasum >/dev/null 2>&1; then
+      hash=$(shasum -a 256 "$artifact" | awk '{print $1}')
+    else
+      hash=$(sha256sum "$artifact" | awk '{print $1}')
+    fi
+    if [ "$machine" = host-a ]; then
+      FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" "$dir/bin/fm-postmortem-checklist.sh" receipt \
+        --machine "$machine" --path "$artifact" --hash "$hash" >/dev/null || fail "could not record default-date receipt"
+    else
+      out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" "$ROOT/bin/fm-inbox.sh" note \
+        "$(printf 'postmortem-receipt\t%s\t%s\t%s\t%s' "$night" "$machine" "$artifact" "$hash")") || fail "could not submit inbox receipt: $out"
+    fi
+  done
+  artifact="$dir/home/host-b-postmortem.md"
+  printf 'host-b postmortem\n' > "$artifact"
+  out=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" "$ROOT/bin/fm-inbox.sh" note \
+    "$(printf 'postmortem-receipt\t%s\thost-b\t%s\t%064d' "$night" "$artifact" 0)") || fail "could not submit bad-hash inbox receipt: $out"
+  touch "$dir/home/state/.last-watcher-beat"
+  : > "$dir/home/state/.fake-drain"
+  out=$(run_return "$dir" begin) || fail "the postmortem return did not complete: $out"
+  waiting=$(printf '%s\n' "$out" | awk '/^Waiting on you:/{show=1} /^Tried and failed, or could not be fixed:/{show=0} show')
+  assert_contains "$waiting" 'overnight postmortems not received:' "unclosed postmortems were not listed under waiting on you: $out"
+  assert_contains "$waiting" '    - host-c: 2026-11-24: no artifact receipt recorded' "the missing machine was not named at the morning cutoff: $waiting"
+  assert_contains "$waiting" '    - host-b: 2026-11-24: artifact hash mismatch' "a bad-hash artifact was not kept open in the brief: $waiting"
+  assert_not_contains "$waiting" '    - host-a:' "a default-date receipt was lost across midnight: $waiting"
+  assert_not_contains "$waiting" '    - local:' "the inbox receipt did not close the local row: $waiting"
+  assert_not_contains "$waiting" '(nothing)' "unclosed postmortems left waiting on you empty"
+  POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,8,30).timestamp()))')
+  contract_in "$dir" enter --words 'keep watching the fleet' >/dev/null 2>&1 || fail "could not start the next away window"
+  POSTMORTEM_TEST_EPOCH=$(python3 -c 'import datetime as d; print(int(d.datetime(2026,11,24,9).timestamp()))')
+  out=$(run_return "$dir" begin) || fail "the second morning return did not complete: $out"
+  waiting=$(printf '%s\n' "$out" | awk '/^Waiting on you:/{show=1} /^Tried and failed, or could not be fixed:/{show=0} show')
+  assert_contains "$waiting" '    - host-c: 2026-11-24: no artifact receipt recorded' "new away window hid the missing machine"
+  assert_contains "$waiting" '    - host-b: 2026-11-24: artifact hash mismatch' "new away window hid the bad hash"
+  assert_not_contains "$waiting" '    - host-a:' "second return reopened a verified machine"
+  assert_not_contains "$waiting" '    - local:' "second return lost the inbox receipt"
+  export PATH="$old_path"
+  unset POSTMORTEM_REAL_DATE POSTMORTEM_TEST_EPOCH
+  pass "the return collects receipts across midnight and names missing and bad-hash machines at the morning cutoff"
+}
+
 test_return_brief_points_at_the_drain_on_a_host_home_only() {
   local dir harness fakebin out n
   for harness in claude pi; do
@@ -623,6 +1096,79 @@ EOF
   pass "a drain that cannot record its branch-outcome presentation keeps the return's catch-up gated until a check records it"
 }
 
+test_return_preserves_receipted_output_after_late_failure() {
+  local dir stage f out rc state
+  for stage in status outcomes; do
+    dir="$TMP_ROOT/late-failure-$stage"
+    install_runner "$dir"
+    rm "$dir/bin/fm-wake-drain.sh"
+    for f in "$ROOT"/bin/*; do
+      [ -e "$dir/bin/${f##*/}" ] || cp -R "$f" "$dir/bin/"
+    done
+    state="$dir/home/state"
+    : > "$dir/home/config/supervision-host"
+    contract_in "$dir" enter --words 'watch the fleet' >/dev/null || fail 'could not enter disposable away posture'
+    printf 'note: completed status must reach the return consumer\n' > "$state/demo.status"
+    outcome_in "$dir" append --task demo --verdict routine --summary 'completed routine must reach the return consumer' >/dev/null \
+      || fail 'could not seed routine outcome'
+    FM_HOME="$dir/home" FM_STATE_OVERRIDE="$state" /bin/bash -c '
+      . "$1/bin/fm-wake-lib.sh"
+      fm_wake_append check late-timeout "pending wake must remain queued"
+    ' _ "$dir" || fail 'could not seed wake'
+    cp "$state/.wake-queue" "$dir/queue.before"
+    mv "$dir/bin/fm-branch-outcome.sh" "$dir/bin/fm-branch-outcome.real.sh"
+    cat > "$dir/bin/fm-branch-outcome.sh" <<'SH'
+#!/usr/bin/env bash
+real="$(dirname "$0")/fm-branch-outcome.real.sh"
+if [ -f "$FM_HOME/block-late" ]; then
+  stage=$(cat "$FM_HOME/block-late")
+  case "$stage:${1:-}" in
+    status:present)
+      : > "$FM_HOME/late-phase-reached"
+      exit 1 ;;
+    outcomes:mark-read)
+      "$real" "$@" || exit "$?"
+      : > "$FM_HOME/late-phase-reached"
+      exit 1 ;;
+  esac
+fi
+exec "$real" "$@"
+SH
+    printf '%s\n' "$stage" > "$dir/home/block-late"
+    chmod +x "$dir/bin/"*.sh
+    rc=0
+    out=$(FM_TEST_HARNESS=claude FM_WAKE_DRAIN_PRESENTATION_TIMEOUT=120 FM_CONFIG_OVERRIDE="$dir/home/config" run_return "$dir" begin) || rc=$?
+    assert_equals 3 "$rc" 'late failure must retain the return gate'
+    [ -f "$dir/home/late-phase-reached" ] || fail "drain did not reach the intended late failure ($stage): $out"
+    assert_contains "$out" 'durable wake drain failed' 'return did not report the drain failure'
+    assert_contains "$out" 'completed status must reach the return consumer' 'return discarded receipted status'
+    [ -s "$state/.status-presentation-cursor" ] || fail 'fixture did not commit the status receipt'
+    if [ "$stage" = outcomes ]; then
+      assert_equals 1 "$(cat "$state/.branch-outcomes-cursor")" 'fixture did not commit the routine receipt'
+      assert_contains "$out" 'demo: completed routine must reach the return consumer' 'return discarded receipted routine outcome'
+    fi
+    cmp "$dir/queue.before" "$state/.wake-queue" || fail 'failed return acknowledged wakes'
+    [ -s "$state/.afk-return-catchup" ] || fail 'failed return cleared catch-up'
+    assert_not_contains "$out" 'catch-up clear' 'failed return announced completion'
+    assert_not_contains "$out" 'WAKE_ACK_REQUIRED:' 'failed return published an acknowledgement command'
+    rc=0
+    run_return "$dir" guard >/dev/null || rc=$?
+    assert_equals 4 "$rc" 'ordinary work must remain gated after the failure'
+    rc=0
+    FM_HOME="$dir/home" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-launch.sh" start-native >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || fail 'failed catch-up allowed away re-entry'
+    rm "$dir/home/block-late"
+    out=$(FM_TEST_HARNESS=claude FM_CONFIG_OVERRIDE="$dir/home/config" run_return "$dir" check) || fail "retry did not recover: $out"
+    assert_contains "$out" 'catch-up clear' 'successful retry did not clear catch-up'
+    cmp "$dir/queue.before" "$state/.wake-queue" || fail 'successful presentation implicitly acknowledged wakes'
+    FM_TEST_HARNESS=claude FM_HOME="$dir/home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/home/config" \
+      "$dir/bin/fm-wake-drain.sh" > "$dir/final.out" 2> "$dir/final.err" || fail 'ordinary drain failed after retry'
+    assert_no_grep 'completed status must reach the return consumer' "$dir/final.out" 'committed status was replayed'
+    assert_no_grep 'demo: completed routine must reach the return consumer' "$dir/final.out" 'committed outcome was replayed'
+  done
+  pass 'late status and routine receipts reach the return consumer while incomplete catch-up stays gated'
+}
+
 test_return_brief_lists_landed_work_awaiting_cleanup() {
   local dir out landed_line failed_line handled_line
   dir="$TMP_ROOT/brief-landed"
@@ -692,25 +1238,51 @@ test_return_brief_keeps_refresh_history() {
 }
 
 test_malformed_posture_record_keeps_catchup_gated() {
-  local dir out rc gate record before
+  local dir out rc gate record before today mode
   dir="$TMP_ROOT/malformed-posture-record"
   install_runner "$dir"
+  # Recovery must retain existing missing-machine rows, but an invalid posture
+  # must not create historical checklists from its untrusted epoch.
+  FM_HOME="$dir/home" "$dir/bin/fm-postmortem-checklist.sh" start --night 2000-01-01 >/dev/null \
+    || fail "could not seed an unresolved historical checklist"
+  today=$(date +%F)
   gate="$dir/home/state/.afk-return-catchup"
   record="$dir/home/state/.afk-contract"
   printf 'version: 1\nentered: 2026-09-08T08:00:00Z\nentered_epoch: 123\nwords: |-\n  captain words survive\n' > "$record"
   before=$(cat "$record"; printf x)
   touch "$dir/home/state/.last-watcher-beat"
   : > "$dir/home/state/.fake-drain"
+  for mode in begin check; do
+    set +e
+    out=$(run_return "$dir" "$mode")
+    rc=$?
+    set -e
+    [ "$rc" -eq 3 ] || fail "a malformed posture record should keep catch-up gated (rc=$rc): $out"
+    [ -f "$gate" ] || fail "a malformed posture record did not retain the return gate"
+    [ -f "$record" ] || fail "a malformed posture record was archived or deleted"
+    [ "$(cat "$record"; printf x)" = "$before" ] || fail "a malformed posture record lost its captain words"
+    [ ! -e "$dir/home/state/afk-contracts/123.afk-contract" ] || fail "a malformed posture record was archived"
+    assert_contains "$out" "away-posture record unreadable: $record; catch-up stays gated" "return did not name the malformed posture record"
+    assert_contains "$out" '    - local: 2000-01-01: no artifact receipt recorded' "recovery hid an existing unresolved checklist"
+    awk -F '\t' -v today="$today" '$1 != "2000-01-01" && $1 != today { exit 1 }' \
+      "$dir/home/state/postmortem-checklist.tsv" || fail "recovery manufactured historical checklists from an invalid posture"
+    ! grep -q $'^evidence\tretained-health\t' "$gate" \
+      || fail "$mode demoted health snapshot to retained-health from an unvalidated malformed contract"
+    ! grep -q $'^retained-record\t' "$gate" \
+      || fail "$mode created a spurious retained-record from an unvalidated malformed contract"
+  done
+  # A malformed live contract over an existing valid gate must also preserve
+  # the gate's active contract and health snapshot without demoting them.
+  printf 'contract\t1700000000\nwindow\t1700000000\nevidence\thealth\toriginal-health-snapshot\n' > "$gate"
   set +e
-  out=$(run_return "$dir" begin)
+  out=$(run_return "$dir" check)
   rc=$?
   set -e
-  [ "$rc" -eq 3 ] || fail "a malformed posture record should keep catch-up gated (rc=$rc): $out"
-  [ -f "$gate" ] || fail "a malformed posture record did not retain the return gate"
-  [ -f "$record" ] || fail "a malformed posture record was archived or deleted"
-  [ "$(cat "$record"; printf x)" = "$before" ] || fail "a malformed posture record lost its captain words"
-  [ ! -e "$dir/home/state/afk-contracts/123.afk-contract" ] || fail "a malformed posture record was archived"
-  assert_contains "$out" "away-posture record unreadable: $record; catch-up stays gated" "return did not name the malformed posture record"
+  [ "$rc" -eq 3 ] || fail "malformed live contract over existing gate should stay gated (rc=$rc): $out"
+  grep -Fq $'contract\t1700000000' "$gate" || fail "malformed live contract evicted existing gate contract row"
+  grep -Fq $'evidence\thealth\toriginal-health-snapshot' "$gate" || fail "malformed live contract demoted existing gate health snapshot"
+  ! grep -q $'^evidence\tretained-health\t' "$gate" || fail "malformed live contract turned existing gate health into retained-health"
+  ! grep -q $'^retained-record\t' "$gate" || fail "malformed live contract converted active gate contract into retained-record"
   pass "a malformed posture record stays live and gates return catch-up"
 }
 
@@ -1372,6 +1944,24 @@ test_missing_final_archive_keeps_retained_contract_gated() {
   pass "the retained contract epoch requires its final archive on every check"
 }
 
+test_fixture_entry_excludes_windowless_workers() {
+  local dir i out spend
+  dir="$TMP_ROOT/fixture-entry-spend"
+  install_runner "$dir"
+  # Five unfinished legacy records with no endpoint must not raise the default
+  # cap of four. This exercises the backend helpers loaded lazily at entry.
+  for i in 1 2 3 4 5; do
+    printf 'kind=ship\nbackend=tmux\nproject=%s\nworktree=%s\n' \
+      "$dir/project" "$dir/worktree-$i" > "$dir/home/state/leftover-$i.meta"
+  done
+  out=$(contract_in "$dir" enter --words 'fixture backend accounting' 2>&1) \
+    || fail "fixture entry failed: $out"
+  spend=$(contract_in "$dir" field spend_max_concurrent_workers) \
+    || fail 'fixture entry did not record its spend cap'
+  [ "$spend" = 4 ] || fail "windowless fixture records raised the default spend cap to $spend: $out"
+  pass 'return fixture entry uses backend accounting to exclude windowless workers'
+}
+
 # Quiet is attended: retained detail is data, and historical blockers stay open.
 test_quiet_exit_retains_detail_without_away_gate() {
   local dir out archive rc
@@ -1442,8 +2032,9 @@ test_quiet_archive_and_presentation_interruptions() {
   grep -qx 'crash-order detail' "$dir/home/state/.subsuper-escalations" || fail 'pre-archive buffer lost'
   [ ! -e "$dir/home/state/.quiet-exit-receipt" ] || fail 'receipt preceded archive'
   rm "$dir/home/state/.subsuper-digests"
-  # A closed consumer interrupts presentation AFTER receipt persistence on macOS too.
-  FM_HOME="$dir/home" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
+  # Invoke Bash directly: a Rust-based env shebang launcher can reopen closed
+  # stdout as /dev/null before Bash starts, defeating the failure injection.
+  FM_HOME="$dir/home" "$BASH" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
   rc=$?
   [ "$rc" -ne 0 ] || fail 'presentation failure reported success'
   [ -f "$dir/home/state/.quiet-exit-receipt" ] || fail 'presentation failure lost receipt'
@@ -1462,7 +2053,7 @@ test_quiet_reentry_refuses_unfinished_exit() {
     FM_HOME="$dir/home" FM_AFK_MODE=quiet "$dir/bin/fm-afk-contract.sh" enter >/dev/null
     printf 'quiet\n%s\n' "$(date +%s)" > "$dir/home/state/.afk"
     printf 'first session detail\n' > "$dir/home/state/.subsuper-escalations"
-    FM_HOME="$dir/home" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
+    FM_HOME="$dir/home" "$BASH" "$dir/bin/fm-afk-return.sh" begin >&- 2> "$dir/presentation.err"
     rc=$?
     [ "$rc" -ne 0 ] || fail 'interrupted presentation reported success'
     [ -f "$dir/home/state/.quiet-exit-pending" ] || fail 'interruption lost pending exit'
@@ -1532,6 +2123,13 @@ test_quiet_receipt_never_bypasses_away_or_legacy_gate() {
   pass 'quiet receipt does not reinterpret legacy gates, bypass, or deadlock later real away gates'
 }
 
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit "$?"
+fi
+
+test_return_preserves_receipted_output_after_late_failure
+test_fixture_entry_excludes_windowless_workers
 test_quiet_exit_retains_detail_without_away_gate
 test_quiet_receipt_failure_preserves_original_buffer
 test_quiet_archive_and_presentation_interruptions
@@ -1549,7 +2147,16 @@ test_check_retries_recorded_terminal_teardown
 test_unreadable_superseded_archive_keeps_return_gated
 test_missing_final_archive_keeps_retained_contract_gated
 test_return_brief_composes_from_record_store_and_held_set
+test_retained_record_from_entry_still_gates_until_recovered
+test_retained_records_gate_after_launch_rollback
+test_return_recovers_interrupted_entry_handoff
+test_reentry_takes_fresh_health_and_engine_snapshots
+test_return_brief_lists_carried_items_and_records_a_wake_under_the_posture
+test_return_brief_lists_carried_from_live_record_when_stop_does_not_archive
+test_unreadable_or_malformed_retained_sidecar_keeps_catchup_gated
 test_return_brief_lists_landed_work_awaiting_cleanup
+test_return_brief_lists_open_human_only_steps
+test_return_brief_names_unclosed_postmortem_machines
 test_return_brief_points_at_the_drain_on_a_host_home_only
 test_return_brief_all_silent_window_does_not_point_at_drain
 test_return_keeps_catchup_gated_when_the_drain_cannot_record_outcomes

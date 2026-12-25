@@ -8,7 +8,8 @@ metadata:
 
 # Validation supervision
 
-For a no-mistakes ship, trigger validation on the same worker after its implementation commit, using the harness invocation owned by `harness-adapters`.
+For a no-mistakes ship, the worker starts validation itself right after its implementation commit, announced by a `working:` handoff line under its Definition of done, so firstmate sends no go.
+Steer it to start validation, using the harness invocation owned by `harness-adapters`, only when it has not started: it stopped after committing, or an older brief's pre-validation `done:` handoff is waiting with no run attributed to the task.
 The task worker that starts a no-mistakes run drives the pipeline and owns every `no-mistakes axi run` and `no-mistakes axi respond` call through the next gate or outcome.
 For a named PR check outside that worker-owned run, firstmate arms the check watch and the paused worker does not poll; `process-event-sources` owns its lifecycle and historical-result revalidation.
 Firstmate never invokes `no-mistakes axi respond` for a crew-owned run.
@@ -27,6 +28,7 @@ Outside that supersession sequence, `bin/fm-pr-resync.sh <task-id> <worktree> <b
 An ask-user finding returns as `needs-decision`; firstmate loads `ask-user-authority` and either decides or escalates per that skill.
 Send the same worker one exact decision naming the decision key, step, action, affected finding IDs, instructions where needed, and exact response command, passing `--resolve-key` so the worker's open decision record closes at answer time.
 Cover every finding the gate holds in that one response command - your decision on the ask-user IDs plus the worker's choice for every other finding from its snapshot's `other:` line, through `--findings` and `--ignore` - so one fix round settles them all.
+Include `--instructions` (or `--instructions-file`) reinforcing `bin/fm-dod-lib.sh`'s fix-round rule: name each finding's root cause before fixing, search the whole change for every instance of that root cause, fix all of them in the same round, and list the fixed instances in the round report.
 Relay a captain's answer in the captain's words and append those words to the brief's `## Captain's intent` as AGENTS.md section 7 requires, so this worker or any replacement carries it into a later run's `--intent`.
 Require the matching `resolved` event, forbid `--yes`, and require the worker to process every synchronous return until completion or a genuinely new escalation.
 Resume fleet supervision immediately after the decision lands.
@@ -35,3 +37,7 @@ Judge validation by the resolved state line from [`bin/fm-crew-state.sh`](../../
 Workers parked at approval or fix-review must follow the active gate help.
 A worker hand-editing, committing, aborting, or restarting during an active validation run duplicates pipeline ownership outside the supersession sequence above; steer it back to the gate response flow.
 The worker reports the PR when CI first becomes green rather than waiting for merge monitoring to finish.
+
+When a covered merge review blocks the PR, steer the fix round with the open finding ids from `bin/fm-merge-review.sh findings <PR url> --head <full-sha>`, so the worker and the next round's reviewers name the same findings.
+Require the worker in that steer to follow `bin/fm-dod-lib.sh`'s fix-round rule: name each finding's root cause before fixing, search the whole change for every instance of that root cause, fix all of them in that same round rather than only the flagged line, and list the fixed instances in its round report.
+From the third review round, `ask-user-authority` "Third same-theme review round" owns what each finding state requires.

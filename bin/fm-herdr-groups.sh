@@ -215,7 +215,7 @@ resolve_state() {
   STATE_LABEL=running
   STATE_RANK=3
   load_status_libs || return 0
-  line=$(status_current_line "$STATE/$1.status" "$2" 2>/dev/null) || line=
+  line=$(status_current_line "$STATE/$1.status" "$2" worker 2>/dev/null) || line=
   verb=$(status_line_verb "$line" 2>/dev/null) || verb=
   case "$verb" in
     needs-decision|"${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}")
@@ -350,16 +350,22 @@ changed_tokens() {
 }
 
 agent_view() { # <session> set|clear
-  local session=$1 action=$2 socket helper
+  local session=$1 action=$2 socket
   socket=$(fm_backend_herdr_presentation_session_socket_path "$session") || {
     warn "could not resolve the socket for session $session; agents view not ${action}"
     return 1
   }
-  helper=${FM_HERDR_GROUPS_AGENT_VIEW:-$SCRIPT_DIR/backends/herdr-agent-view.py}
-  "$helper" "$socket" "$action" >/dev/null 2>&1 || {
-    warn "agents view $action failed for session $session"
-    return 1
-  }
+  if [ -n "${FM_HERDR_GROUPS_AGENT_VIEW:-}" ]; then
+    "$FM_HERDR_GROUPS_AGENT_VIEW" "$socket" "$action" >/dev/null 2>&1 || {
+      warn "agents view $action failed for session $session"
+      return 1
+    }
+  else
+    python3 -I "$SCRIPT_DIR/backends/herdr-agent-view.py" "$socket" "$action" >/dev/null 2>&1 || {
+      warn "agents view $action failed for session $session"
+      return 1
+    }
+  fi
 }
 
 cmd_sync() {

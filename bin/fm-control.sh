@@ -6,6 +6,7 @@
 #        fm-control.sh <task-id> exit
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>] [--account <entry>]
+#                                         [--provider-failover]
 #                                         (--note <text> | --note-file <path>)
 #
 # Why this exists, and how it differs from fm-send.sh. bin/fm-send.sh is the
@@ -112,7 +113,9 @@
 #              agent stops. Under a declared config/claude-accounts list, a
 #              Claude ship or scout keeps the account its record names, and
 #              only an explicit --account <entry> moves it to another
-#              declared one, checked here the same way.
+#              declared one, checked here the same way. A secondmate accepts
+#              --account only with --provider-failover, for that launch only;
+#              its pin file is never edited, so a later relaunch re-reads it.
 #              A replacement omp secondmate likewise passes its per-secondmate
 #              omp profile pin (bin/fm-omp-profile-lib.sh) before the old agent
 #              stops.
@@ -123,9 +126,22 @@
 #              destroying the endpoint without typing Enter, so the replacement
 #              can rebind. A pane-text usage-limit verdict is refused; that
 #              classifier is not live-verified, and the endpoint is not closed.
+#              --provider-failover (bin/fm-failover.sh, with --harness or
+#              --account) is the one exception: the task is leaving a provider
+#              that refused it, so any usage-limit screen is closed the same
+#              way, by destroying the endpoint without typing into the picker.
 #              Moving a Claude task onto another harness is refused when
 #              bin/fm-quota-reroute.sh claude-tooling reports a signal, and
 #              when that check cannot complete; there is no override.
+#              The launch quota floor (bin/fm-quota-floor-lib.sh) also checks
+#              the replacement's account here before the old agent stops: when
+#              under 15% of its weekly or 5-hour window, it refuses and names
+#              the reroute whenever an eligible account passes the floor (or has
+#              greater remaining runway above 0%), or when exhausted (0%); when
+#              all candidates are below 15% and the target has the greatest
+#              remaining above 0%, it dispatches with disclosure rather than
+#              blocking. A tooled Claude task reroutes with --account <entry>,
+#              which is not a harness change.
 #              A backlog item that cannot take a replacement worker also
 #              refuses before the old agent stops; a held In-flight item is
 #              admitted and keeps its hold (bin/fm-backlog-transition-lib.sh
@@ -163,6 +179,12 @@
 #              (bin/fm-spawn.sh <id> --secondmate), which the caller runs next.
 #              An explicit --harness or --model is a quota or operator replace
 #              and rebinds through --relaunch.
+#
+# Every verb exits 5 when another lifecycle action already holds the task's
+# lock, state/.control-<id>.lock, 6 when the supervision lease guard refuses
+# (bin/fm-lease-lib.sh), and 7 when FM_CONTROL_REQUIRE_RECORD's token check
+# fails; all three refusals come before anything reaches the agent, so a
+# caller may treat them as proof that nothing was sent.
 #
 # Teardown and discard are NOT verbs here and never will be. `exit` stops an
 # agent and preserves everything else; removing a worktree, killing an
@@ -215,6 +237,24 @@
 #                               evidence under the lifecycle lock when set.
 #   FM_CONTROL_LAUNCH_WAIT       dead->alive wait after a relaunch (90)
 #   FM_CONTROL_EXIT_RETRIES      Enter retries for the exit command (3)
+#   FM_CONTROL_EXPECTED_SPAWN_GEN  internal callers may require the task's
+#                                recorded spawn_gen to still match this value;
+#                                checked under the per-task lifecycle lock
+#                                after the record is read, so a worker
+#                                relaunched since the caller selected it is
+#                                refused rather than acted on. Unset or empty
+#                                does not change ordinary control calls.
+#                                It applies to every verb (load relief binds
+#                                interrupts with it); the relaunch-only
+#                                FM_CONTROL_EXPECT_SPAWN_GEN above is separate.
+#   FM_CONTROL_REQUIRE_RECORD, FM_CONTROL_REQUIRE_TOKEN  internal callers may
+#                                require that file to still hold the line
+#                                token=<FM_CONTROL_REQUIRE_TOKEN>, checked under
+#                                the lifecycle lock; otherwise exit 7 before
+#                                anything is sent. Load relief binds each
+#                                interrupt to its own pause record this way, so
+#                                an interrupt that outlived its pass cannot
+#                                land after that record was resumed or replaced.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -262,8 +302,12 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-worktree-allocator.sh
+. "$SCRIPT_DIR/fm-worktree-allocator.sh"
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
+# shellcheck source=bin/fm-quota-floor-lib.sh
+. "$SCRIPT_DIR/fm-quota-floor-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
@@ -303,6 +347,8 @@ relaunch_meta_lock() {
   RELAUNCH_META_LOCK_HELD=1
 }
 
+SPAWN_TASK_SET_LOCK_HELD=0
+SPAWN_TASK_SET_LOCK=
 control_cleanup() {
   local status=$?
   # The metadata lock is not re-entrant. Drop a leftover hold before rollback
@@ -312,6 +358,7 @@ control_cleanup() {
      && declare -F relaunch_rollback >/dev/null 2>&1; then
     relaunch_rollback || true
   fi
+  fm_spawn_release_task_set || true
   # Remove the dialog file while the lock is still held: once it is released,
   # the next lifecycle command for this task writes the same path.
   if [ -n "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
@@ -362,6 +409,7 @@ EFFORT_SET=0
 ACCOUNT_SET=0
 NOTE=
 NOTE_SET=0
+PROVIDER_FAILOVER=0
 control_want_value=
 for control_arg in "$@"; do
   if [ -n "$control_want_value" ]; then
@@ -395,6 +443,7 @@ for control_arg in "$@"; do
     --note) control_want_value=note ;;
     --note=*) NOTE=${control_arg#--note=}; NOTE_SET=1 ;;
     --note-file) control_want_value=note_file ;;
+    --provider-failover) PROVIDER_FAILOVER=1 ;;
     --note-file=*)
       [ -f "${control_arg#--note-file=}" ] || die "--note-file '${control_arg#--note-file=}' is not a readable file"
       NOTE=$(cat "${control_arg#--note-file=}")
@@ -411,7 +460,10 @@ fi
 if [ "$VERB" != relaunch ]; then
   [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$NOTE_SET" = 0 ] \
     || die "--harness, --model, --effort, --account, and --note apply to 'relaunch' only"
+  [ "$PROVIDER_FAILOVER" = 0 ] || die "--provider-failover applies to 'relaunch' only"
 fi
+[ "$PROVIDER_FAILOVER" = 0 ] || [ "$HARNESS_SET" = 1 ] || [ "$ACCOUNT_SET" = 1 ] \
+  || die "--provider-failover needs --harness or --account, the runtime the task moves to"
 [ "$ACCOUNT_SET" = 0 ] || [ -n "$NEW_ACCOUNT" ] || die "--account requires a non-empty value"
 [ "$HARNESS_SET" = 0 ] || [ -n "$NEW_HARNESS" ] || die "--harness requires a non-empty value"
 [ "$MODEL_SET" = 0 ] || [ -n "$NEW_MODEL" ] || die "--model requires a non-empty value"
@@ -439,7 +491,7 @@ fm_lease_guard "$ID" "lifecycle control (fm-control)"
 CONTROL_LOCK="$STATE/.control-$ID.lock"
 trap control_cleanup EXIT
 fm_lock_try_acquire "$CONTROL_LOCK" \
-  || die "another lifecycle action is already running for task $ID"
+  || { echo "error: another lifecycle action is already running for task $ID" >&2; exit 5; }
 CONTROL_LOCK_HELD=1
 # do_exit runs in a command substitution. That subshell does not run this
 # EXIT trap, so the parent has to hold the path the trap removes. Set it
@@ -469,6 +521,16 @@ if [ "$VERB" = relaunch ] && [ "${FM_CONTROL_EXPECT_SPAWN_GEN+x}" = x ]; then
     && [ "$(cat "$STATE/$ID.agent-exit" 2>/dev/null || true)" = "$FM_CONTROL_EXPECT_SPAWN_GEN"$'\t'0 ]; then
     die "automatic relaunch cancelled: task $ID exited cleanly with status 0"
   fi
+fi
+
+if [ -n "${FM_CONTROL_EXPECTED_SPAWN_GEN:-}" ] \
+  && [ "$(fm_meta_get "$META" spawn_gen)" != "$FM_CONTROL_EXPECTED_SPAWN_GEN" ]; then
+  die "task $ID's spawn_gen no longer matches the caller's expected generation; refusing to act on a relaunched worker"
+fi
+if [ -n "${FM_CONTROL_REQUIRE_RECORD:-}" ] \
+  && ! grep -qxF -- "token=${FM_CONTROL_REQUIRE_TOKEN:-}" "$FM_CONTROL_REQUIRE_RECORD" 2>/dev/null; then
+  echo "error: task $ID's caller record $FM_CONTROL_REQUIRE_RECORD no longer holds the caller's token; refusing to act for a record that was resumed or replaced" >&2
+  exit 7
 fi
 
 # A remotely placed secondmate records its endpoint on ANOTHER host, so every
@@ -647,8 +709,9 @@ usage_limit_screen() {
   fm_wd_usage_limit_kind "$USAGE_LIMIT_DIALOG"
 }
 
-# Close the endpoint without typing Enter. Used only on a Grok weekly-limit
-# composer during relaunch, so the replacement can rebind.
+# Close the endpoint without typing Enter. Used during relaunch on a Grok
+# weekly-limit composer, or on any usage-limit screen under
+# --provider-failover, so the replacement can rebind.
 usage_limit_relaunch_close() {
   fm_backend_kill "$BACKEND" "$T" \
     || die "task $ID is at a usage-limit screen and its endpoint could not be closed without typing Enter"
@@ -1051,13 +1114,13 @@ do_exit() {
   dialog=$USAGE_LIMIT_DIALOG
   if fm_wd_usage_limit_kind "$dialog"; then
     if [ "$VERB" = relaunch ]; then
-      if [ "$dialog" = 'Grok weekly-limit choice' ]; then
+      if [ "$dialog" = 'Grok weekly-limit choice' ] || [ "$PROVIDER_FAILOVER" = 1 ]; then
         usage_limit_relaunch_close
         return 0
       fi
       die "task $ID is at a usage-limit screen that is not live-verified; refusing to close the endpoint or type Enter. Queue until reset."
     fi
-    if [ "$dialog" = 'Grok weekly-limit choice' ]; then
+    if [ "$dialog" = 'Grok weekly-limit choice' ] || [ "$PROVIDER_FAILOVER" = 1 ]; then
       die "task $ID is at a usage-limit screen; refusing to type Enter into it. Relaunch onto another runtime instead."
     fi
     die "task $ID is at a usage-limit screen; refusing to type Enter into it. Queue until reset."
@@ -1096,13 +1159,13 @@ do_exit() {
   dialog=$USAGE_LIMIT_DIALOG
   if fm_wd_usage_limit_kind "$dialog"; then
     if [ "$VERB" = relaunch ]; then
-      if [ "$dialog" = 'Grok weekly-limit choice' ]; then
+      if [ "$dialog" = 'Grok weekly-limit choice' ] || [ "$PROVIDER_FAILOVER" = 1 ]; then
         usage_limit_relaunch_close
         return 0
       fi
       die "task $ID is at a usage-limit screen that is not live-verified; refusing to close the endpoint or type Enter. Queue until reset."
     fi
-    if [ "$dialog" = 'Grok weekly-limit choice' ]; then
+    if [ "$dialog" = 'Grok weekly-limit choice' ] || [ "$PROVIDER_FAILOVER" = 1 ]; then
       die "task $ID is at a usage-limit screen; refusing to type Enter into it. Relaunch onto another runtime instead."
     fi
     die "task $ID is at a usage-limit screen; refusing to type Enter into it. Queue until reset."
@@ -1236,8 +1299,10 @@ relaunch_record_changed_beyond_tx() {
   local now was branch_line='^control_relaunch_tx='
   # The relaunch token step also writes a branch correction, so it is ours too.
   [ -z "$RELAUNCH_BRANCH_TO" ] || branch_line='^branch='
-  now=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e "$branch_line" "$META" 2>/dev/null || true)
-  was=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e "$branch_line" "$META_PRIOR" 2>/dev/null || true)
+  now=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' \
+    -e "$branch_line" "$META" 2>/dev/null || true)
+  was=$(grep -v -e '^control_relaunch_tx=' -e '^busy_gen=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' \
+    -e "$branch_line" "$META_PRIOR" 2>/dev/null || true)
   [ "$now" != "$was" ]
 }
 
@@ -1281,10 +1346,14 @@ clear_owned_relaunch_tx() {
   relaunch_meta_unlock
 }
 
+# Put the checkpoint copy of the prior record back. A live record that changed
+# beyond this transaction is a cooperating writer's and is left as found. A
+# live record that is gone is not such an edit: nothing is there to keep, and a
+# task with no record has no recovery identity, so the copy is restored.
 restore_relaunch_prior_record() {
   [ -f "$META_PRIOR" ] || return 0
   relaunch_meta_lock || return 1
-  if relaunch_record_changed_beyond_tx; then
+  if { [ -e "$META" ] || [ -L "$META" ]; } && relaunch_record_changed_beyond_tx; then
     relaunch_meta_unlock
     return 0
   fi
@@ -1374,7 +1443,7 @@ relaunch_rollback() {
       if [ "$RELAUNCH_AGENT_CONFIRMED" = 1 ]; then
         journal_write "failed:$RELAUNCH_PHASE" "rollback=none-new-agent-confirmed" || true
         echo "error: $ID's replacement is running on $TARGET_HARNESS, but transaction completion could not be persisted; its published record was retained for reconciliation" >&2
-      elif [ "$RELAUNCH_META_PUBLISHED" = 1 ]; then
+      elif [ "$RELAUNCH_META_PUBLISHED" = 1 ] && [ -f "$META" ]; then
         # The launch owner published the new incarnation's record. Leaving it
         # in place is the honest state: the task is now recorded on the new
         # harness with no agent confirmed, which is exactly what recovery
@@ -1383,8 +1452,18 @@ relaunch_rollback() {
         # restore_relaunch_prior_record keeps those by skipping the checkpoint copy.
         journal_write "failed:$RELAUNCH_PHASE" "rollback=none-new-record-kept" || true
         echo "error: $ID was relaunched on $TARGET_HARNESS but no running agent could be confirmed; its work is preserved at $WT" >&2
+      elif [ "$RELAUNCH_META_PUBLISHED" = 1 ]; then
+        # The published record is gone, so there is no new record to keep. The
+        # journal names what is on disk, read back, never what was published.
+        if restore_relaunch_prior_record && [ -f "$META" ]; then
+          journal_write "failed:$RELAUNCH_PHASE" "rollback=prior-record-restored-new-record-missing" || true
+          echo "error: $ID was relaunched on $TARGET_HARNESS but its new durable record is gone and no running agent could be confirmed; the prior record was restored so the task can still be recovered, and its work is preserved at $WT" >&2
+        else
+          journal_write "failed:$RELAUNCH_PHASE" "rollback=prior-record-restore-failed" || true
+          echo "error: $ID was relaunched on $TARGET_HARNESS but its new durable record is gone, no running agent could be confirmed, and the prior record could not be restored; its checkpoint copy is $META_PRIOR and its work is preserved at $WT" >&2
+        fi
       else
-        if restore_relaunch_prior_record; then
+        if restore_relaunch_prior_record && [ -f "$META" ]; then
           journal_write "failed:$RELAUNCH_PHASE" "rollback=prior-record-kept" || true
         else
           journal_write "failed:$RELAUNCH_PHASE" "rollback=prior-record-restore-failed" || true
@@ -1451,6 +1530,7 @@ resolve_relaunch_profile() {
   # is only reached after the old agent has been stopped. Asking the same
   # capability table here keeps that refusal on the pre-stop side of the
   # transaction, where nothing has changed yet.
+  fm_control_droid_secondmate_admit "$BACKEND" "$KIND" "$TARGET_HARNESS" "$(fm_meta_get "$META" home)" || exit 1
   fm_control_harness_supports_kind "$TARGET_HARNESS" "$KIND" \
     || die "'$TARGET_HARNESS' is not verified to run a $KIND task, so relaunching $ID onto it would stop the running agent for a launch that must be refused; choose an adapter verified for this kind"
   # Moving off Claude is refused when any Claude-specific tooling signal is
@@ -1529,12 +1609,23 @@ resolve_relaunch_profile() {
     fm_hermes_gateway_check "$hermes_home" "$hermes_profile" || return 1
   fi
   # Under a declared Claude account list, the replacement stays on the
-  # account the task records unless --account explicitly moves it.
+  # account the task records unless --account explicitly moves it. A
+  # secondmate runs on its own pin, so only a provider failover moves it to a
+  # declared entry, for this launch only and without editing that pin.
   [ "$KIND" != secondmate ] || account_mate=$ID
+  [ "$KIND" != secondmate ] || [ "$ACCOUNT_SET" = 0 ] || [ "$PROVIDER_FAILOVER" = 1 ] \
+    || die "--account moves secondmate $ID off its own config/secondmate-accounts/$ID/claude-account pin only with --provider-failover"
   TARGET_ACCOUNT=$(fm_worker_account_relaunch_request "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$PRIOR_HARNESS" "$(fm_meta_get "$META" account)" "$NEW_ACCOUNT" "$account_mate") || return 1
-  fm_worker_account_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
-    "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$TARGET_ACCOUNT" >/dev/null || return 1
+  local account_pick account_root
+  account_pick=$(fm_worker_account_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
+    "$account_model" "$TARGET_HARNESS" "" "$account_mate" "$TARGET_ACCOUNT") || return 1
+  # The launch owner applies the quota floor too; asking here keeps a refused
+  # account from stopping the running agent first.
+  account_root=${account_pick#*$'\t'}
+  account_root=${account_root%%$'\t'*}
+  fm_quota_floor_check "$TARGET_HARNESS" "${account_pick%%$'\t'*}" "$account_root" \
+    "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$KIND" "$ID" || return 1
   fm_omp_profile_select "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     "$account_mate" >/dev/null || return 1
   # Likewise polytoken's launch profile and wiring refusals
@@ -1603,6 +1694,14 @@ safe_checkpoint() {
   CHECKPOINT_LINES=()
   [ -n "$WT" ] || die "task $ID has no recorded worktree; refusing to relaunch without a recorded local copy to preserve"
   [ -d "$WT" ] || die "task $ID's recorded worktree $WT is missing; refusing to relaunch and lose track of its work"
+  if [ "$(fm_meta_get "$META" worktree_allocator)" = worktrunk ] ||
+    fm_worktrunk_managed_path "$WT"; then
+    local allocator_project
+    allocator_project=$(fm_meta_get "$META" project)
+    [ "$KIND" != secondmate ] || allocator_project=$FM_ROOT
+    fm_worktrunk_require_owner "$allocator_project" "$WT" "$ID" "$FM_HOME" ||
+      die "cannot verify Worktrunk ownership for $ID at $WT; refusing to relaunch"
+  fi
   if [ "$KIND" != secondmate ] && { [ "$PRIOR_HARNESS" = agy ] || [ "$TARGET_HARNESS" = agy ]; } &&
     fm_treehouse_pool_slot "$(fm_meta_get "$META" project)" "$WT"; then
     fm_treehouse_require_agy_custody || exit 1
@@ -1721,6 +1820,9 @@ do_relaunch() {
   local exit_result state note_line spawn_rc spawn_err spawn_msg
   local -a spawn_args
 
+  if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
+    die "task $ID has pending cleanup; rerun teardown before relaunching it"
+  fi
   require_state_verified_backend relaunch
   fm_control_backend_relaunch_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, where a thread keeps its conversation and a new turn or provider change continues the same agent, so no fresh replacement can be launched into its endpoint; 'interrupt' ends its turn, and a fresh task needs a teardown and a new dispatch"
@@ -1794,6 +1896,7 @@ do_relaunch() {
     fi
   fi
   relaunch_branch_check
+  fm_spawn_check_away_cap "$STATE" "$ID" "$KIND" 1
   safe_checkpoint
   [ -z "$RELAUNCH_BRANCH_TO" ] || CHECKPOINT_LINES+=("branch_correction=$RELAUNCH_BRANCH_FROM->$RELAUNCH_BRANCH_TO")
   cp -p "$META" "$META_PRIOR" || die "could not preserve task $ID's durable record before relaunching"
@@ -1815,11 +1918,12 @@ do_relaunch() {
     || die "could not lock task $ID's durable record before recording relaunch token $RELAUNCH_TX"
   cp -p "$META" "$META.tx" || die "could not stage relaunch token $RELAUNCH_TX for task $ID"
   {
+    # The stopped agent's Droid delivery binding cannot describe its replacement.
     if [ -n "$RELAUNCH_BRANCH_TO" ]; then
-      grep -v -e '^control_relaunch_tx=' -e '^branch=' "$META" || true
+      grep -v -e '^control_relaunch_tx=' -e '^branch=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' "$META" || true
       printf 'branch=%s\n' "$RELAUNCH_BRANCH_TO"
     else
-      grep -v '^control_relaunch_tx=' "$META" || true
+      grep -v -e '^control_relaunch_tx=' -e '^orca_wake_incarnation=' -e '^orca_wake_process=' "$META" || true
     fi
     printf 'control_relaunch_tx=%s\n' "$RELAUNCH_TX"
   } > "$META.tx" || die "could not stage relaunch token $RELAUNCH_TX for task $ID"
@@ -1829,12 +1933,14 @@ do_relaunch() {
   [ "$TARGET_MODEL" = default ] || spawn_args+=(--model "$TARGET_MODEL")
   [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
   [ -z "$TARGET_ACCOUNT" ] || spawn_args+=(--account "$TARGET_ACCOUNT")
+  [ "$PROVIDER_FAILOVER" = 0 ] || spawn_args+=(--provider-failover)
   spawn_err=$(mktemp "${TMPDIR:-/tmp}/fm-control-spawn.XXXXXX") || die "could not record spawn output for task $ID"
   spawn_rc=0
   # A same-pin secondmate relaunch (restart, liveness) must not mint a
-  # replacement window through --relaunch. Quota and an operator replace name
-  # --harness or --model, and only those pass the token spawn requires.
-  if [ "$KIND" = secondmate ] && [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ]; then
+  # replacement window through --relaunch. Quota, provider failover, and an
+  # operator replace name --harness, --model, or --provider-failover, and only
+  # those pass the token spawn requires.
+  if [ "$KIND" = secondmate ] && [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$PROVIDER_FAILOVER" = 0 ]; then
     "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null 2>"$spawn_err" || spawn_rc=$?
   else
     FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" \
@@ -1890,6 +1996,13 @@ do_relaunch() {
 
   journal_write complete "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
   RELAUNCH_ACTIVE=0
+  # A confirmed second-mate relaunch is what an open handoff relaunch request
+  # asked for (bin/fm-handoff-relaunch.sh owns the request and its close). A
+  # close that cannot be written is reported by that script and never fails a
+  # relaunch that already succeeded.
+  [ "$KIND" != secondmate ] \
+    || FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-handoff-relaunch.sh" close "$ID" 'bin/fm-control.sh relaunch' \
+    || true
   echo "relaunched $ID harness=$TARGET_HARNESS from=$PRIOR_RECORDED_HARNESS model=$TARGET_MODEL effort=$TARGET_EFFORT backend=$BACKEND endpoint=$T worktree=$WT"
 }
 
@@ -1914,7 +2027,7 @@ case "$VERB" in
     load_usage_limit_dialog
     dialog=$USAGE_LIMIT_DIALOG
     if fm_wd_usage_limit_kind "$dialog"; then
-      if [ "$dialog" = 'Grok weekly-limit choice' ]; then
+      if [ "$dialog" = 'Grok weekly-limit choice' ] || [ "$PROVIDER_FAILOVER" = 1 ]; then
         die "task $ID is at a usage-limit screen; refusing to send a lifecycle key into it. Relaunch onto another runtime instead."
       fi
       die "task $ID is at a usage-limit screen; refusing to send a lifecycle key into it. Queue until reset."

@@ -77,42 +77,6 @@ wait_live() {
   return 0
 }
 
-# Wait until <pid>'s watcher has completed a whole poll cycle, or exited first.
-# A fixed wait_live budget only proves the process is still ALIVE: fm-watch.sh
-# does bounded startup work (the recovery-marker snapshot, lock acquisition)
-# before its first stale scan, so on a loaded
-# machine a short fixed budget can reap a round before the cycle it asserts on
-# ever ran - and then every "no wake, no marker" assertion passes vacuously
-# while every "marker written" assertion fails spuriously.
-# The liveness beacon is touched at the TOP of every poll, so this drops any
-# beacon left by an earlier round, waits for THIS watcher to write a fresh one
-# (some poll's top), then waits for that one to advance (the next poll's top) -
-# and the whole cycle in between is what the caller's assertions describe.
-# 0 if the watcher is still alive after a completed cycle, 1 if it exited.
-wait_poll_cycle() {  # <state> <pid> [limit-ticks]
-  local state=$1 pid=$2 limit=${3:-300} beat first now i=0
-  beat="$state/.last-watcher-beat"
-  rm -f "$beat"
-  first=""
-  while [ "$i" -lt "$limit" ]; do
-    kill -0 "$pid" 2>/dev/null || return 1
-    first=$(file_mtime "$beat")
-    [ -n "$first" ] && break
-    sleep 0.1
-    i=$((i + 1))
-  done
-  while [ "$i" -lt "$limit" ]; do
-    kill -0 "$pid" 2>/dev/null || return 1
-    now=$(file_mtime "$beat")
-    if [ -n "$now" ] && [ "$now" != "$first" ]; then
-      return 0
-    fi
-    sleep 0.1
-    i=$((i + 1))
-  done
-  return 1
-}
-
 # Every wait_for_exit budget in this file is 100 ticks (10s), not because any
 # watcher takes that long to decide, but because fm-watch.sh does bounded
 # startup work before its first poll: a tighter budget reaps the process while
@@ -3272,7 +3236,7 @@ test_live_paused_until_controls_recheck_time() {
 # Run one watcher round against a lane whose pane is already stably stale at the
 # recorded hash - the population wedge_timer_check owns. FM_STALE_ESCALATE_SECS=1
 # puts every round at the threshold, so a round either escalates or is deferred;
-# the real 240s default only changes how long that takes.
+# the real 300s default only changes how long that takes.
 # <mode> `exit` requires a queued wake; `absorb` requires three complete cycles
 # without one at the threshold. Returns 1 when it does the other.
 # The endpoint this lane's window resolves to is a live grok agent unless a case
@@ -7066,6 +7030,22 @@ test_afk_declared_pause_on_a_worker_gate_rings_only_the_worker() {
   grep -F 'no-mistakes axi status' "$state/afk-parked.inbox/001.msg" >/dev/null \
     || fail "the steering record does not point at the run's status"
   pass "away mode points a paused worker at a gate it can answer without waking anyone else"
+}
+
+test_load_relief_pause_on_a_parked_run_is_not_rung() {
+  local dir state out pid
+  dir=$(afk_parked_fixture afk-parked-load-relief); state="$dir/state"; out="$dir/watch.out"
+  printf 'paused [key=load-relief] [at=1]: load relief: load 40 at or over ceiling 20 for 300s; interrupted in place, work preserved, resumes when load falls\n' >> "$state/afk-parked.status"
+  printf '%s' "$(seen_sig "$state/afk-parked.status")" > "$state/.seen-afk-parked_status"
+  afk_parked_watch "$dir" "$PARKED_GATE_WORKER"
+  pid=$!
+  if ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid"; then
+    reap "$pid"; fail "the watcher did not keep polling a load-relief pause on a parked run: $(cat "$out")"
+  fi
+  [ "$(afk_parked_records "$dir")" = 0 ] \
+    || { reap "$pid"; fail "a worker paused by load relief was rung to answer its parked gate while load stayed high"; }
+  reap "$pid"
+  pass "a load-relief pause on a parked run is left to load relief, and its worker is not rung to answer the gate"
 }
 
 test_afk_declared_pause_on_an_executing_run_stays_handed_off_once() {

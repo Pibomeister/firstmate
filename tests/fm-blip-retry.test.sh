@@ -6,6 +6,8 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=bin/fm-blip-retry-lib.sh
 . "$ROOT/bin/fm-blip-retry-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$ROOT/bin/fm-timeout-lib.sh"
 
 BLIP_ROOT=$(fm_test_tmproot fm-blip-retry)
 mkdir -p "$BLIP_ROOT"
@@ -498,6 +500,108 @@ test_orca_remove_does_not_retry_a_connect_blip() {
   pass "an Orca worktree removal does not retry a connect blip"
 }
 
+# Run one fm_blip_retry call in a fresh shell with its own TMPDIR, stopped from
+# outside after <seconds> the way a bounded caller stops it.
+blip_bounded() { # <seconds> <command...>
+  local secs=$1
+  shift
+  BLIP_TMP="$BLIP_ROOT/tmp-$RANDOM$RANDOM"
+  mkdir -p "$BLIP_TMP"
+  BLIP_RC=0
+  # shellcheck disable=SC2016 # The child shell expands its own arguments.
+  TMPDIR="$BLIP_TMP" FM_BLIP_RETRY_MAX_OUTPUT_BYTES=4096 fm_run_timed "$secs" \
+    bash -c '. "$1/bin/fm-blip-retry-lib.sh"; shift; fm_blip_retry "$@"' _ "$ROOT" "$@" \
+    >"$BLIP_OUT" 2>"$BLIP_ERR" || BLIP_RC=$?
+}
+
+blip_leftovers() {
+  find "$BLIP_TMP" -mindepth 1 -name 'fm-blip-retry.*' | wc -l | tr -d '[:space:]'
+}
+
+test_runaway_output_is_stopped_at_the_cap() {
+  local stream
+  for stream in 'exec yes x' 'exec yes x >&2'; do
+    blip_reset
+    blip_bounded 30 bash -c "$stream"
+    [ "$BLIP_RC" -ne 0 ] && [ "$BLIP_RC" -ne 124 ] \
+      || fail "runaway output ($stream) was not stopped by the cap: rc=$BLIP_RC"
+    [ ! -s "$BLIP_OUT" ] || fail "truncated output ($stream) was passed on as a result"
+    assert_contains "$(cat "$BLIP_ERR")" 'exceeded the 4096-byte cap' "the cap was not reported ($stream)"
+    [ "$(wc -c < "$BLIP_ERR" | tr -d '[:space:]')" -lt 1000 ] || fail "the report carried the runaway output"
+    assert_equals 0 "$(blip_leftovers)" "a capped call left its folder ($stream)"
+  done
+  pass "output past the cap stops the command and is reported, not returned"
+}
+
+test_output_within_the_cap_is_returned_whole() {
+  blip_reset
+  blip_bounded 30 bash -c 'head -c 4096 /dev/zero | tr "\0" a; printf note >&2'
+  assert_equals 0 "$BLIP_RC" "output at the cap was refused"
+  assert_equals 4096 "$(wc -c < "$BLIP_OUT" | tr -d '[:space:]')" "stdout at the cap was changed"
+  assert_equals note "$(cat "$BLIP_ERR")" "stderr was changed"
+  assert_equals 0 "$(blip_leftovers)" "a successful call left its folder"
+  blip_bounded 30 bash -c 'exit 7'
+  assert_equals 7 "$BLIP_RC" "the command's own exit status was lost"
+  assert_equals 0 "$(blip_leftovers)" "a failed call left its folder"
+  pass "output within the cap and the exit status pass through unchanged"
+}
+
+# Start a call that sits in a long command, in its own process group, and leave
+# its group id in BLIP_PGID once the folder exists.
+blip_start_long_call() { # [calling script]
+  local i=0 script=${1:-'fm_blip_retry sleep 60'}
+  BLIP_TMP="$BLIP_ROOT/tmp-$RANDOM$RANDOM"
+  mkdir -p "$BLIP_TMP"
+  set -m
+  TMPDIR="$BLIP_TMP" bash -c '. "$1/bin/fm-blip-retry-lib.sh"; eval "$2"' _ "$ROOT" "$script" \
+    >"$BLIP_OUT" 2>"$BLIP_ERR" &
+  BLIP_PGID=$!
+  set +m
+  while [ "$(blip_leftovers)" != 1 ]; do
+    i=$((i + 1))
+    [ "$i" -le 100 ] || fail "the long call made no folder"
+    sleep 0.1
+  done
+}
+
+test_a_stopped_call_removes_its_folder() {
+  blip_reset
+  blip_start_long_call
+  kill -TERM -- "-$BLIP_PGID"
+  wait "$BLIP_PGID" 2>/dev/null || true
+  sleep 1
+  assert_equals 0 "$(blip_leftovers)" "a call stopped with TERM left its folder"
+  pass "a call stopped with TERM removes its folder"
+}
+
+test_an_interrupt_also_stops_the_calling_script() {
+  local rc=0
+  blip_reset
+  blip_start_long_call 'fm_blip_retry sleep 5 || true; echo carried-on'
+  sleep 0.5
+  kill -INT -- "-$BLIP_PGID"
+  wait "$BLIP_PGID" 2>/dev/null || rc=$?
+  assert_equals 130 "$rc" "an interrupted caller did not end on the interrupt"
+  [ ! -s "$BLIP_OUT" ] || fail "the caller carried on after an interrupt: $(cat "$BLIP_OUT")"
+  assert_equals 0 "$(blip_leftovers)" "an interrupted call left its folder"
+  pass "an interrupt removes the folder and still stops the calling script"
+}
+
+test_a_killed_calls_folder_is_removed_by_the_next_call() {
+  local live
+  blip_reset
+  blip_start_long_call
+  kill -KILL -- "-$BLIP_PGID"
+  wait "$BLIP_PGID" 2>/dev/null || true
+  live="$BLIP_TMP/fm-blip-retry.$$.live"
+  mkdir "$live"
+  BLIP_FAILS=0
+  TMPDIR="$BLIP_TMP" fm_blip_retry blip_stub >"$BLIP_OUT" 2>"$BLIP_ERR" || fail "the next call failed"
+  [ -d "$live" ] || fail "a running shell's folder was removed"
+  assert_equals 1 "$(blip_leftovers)" "a killed call's folder survived the next call"
+  pass "the next call removes a killed call's folder and keeps a running shell's"
+}
+
 fm_test_run \
   test_transient_failures_retry_until_success \
   test_budget_reports_the_failing_attempt_once \
@@ -520,4 +624,9 @@ fm_test_run \
   test_orca_reads_retry_a_timed_out_reply \
   test_orca_capture_gives_up_within_the_short_read_budget \
   test_orca_draft_present_holds_within_the_short_read_budget \
-  test_orca_remove_does_not_retry_a_connect_blip
+  test_orca_remove_does_not_retry_a_connect_blip \
+  test_runaway_output_is_stopped_at_the_cap \
+  test_output_within_the_cap_is_returned_whole \
+  test_a_stopped_call_removes_its_folder \
+  test_an_interrupt_also_stops_the_calling_script \
+  test_a_killed_calls_folder_is_removed_by_the_next_call

@@ -854,7 +854,7 @@ test_seed_marker_clean_when_gitignored() {
 # is still untracked-and-unignored, and the fix itself only arrives by fast-forward.
 # The marker-tolerant ff-skip (ignore_seed_marker=yes) bridges the gap for
 # linked-worktree homes, which bootstrap/spawn fast-forward from the primary's local HEAD.
-# Standalone-clone homes converge through /updatefirstmate's origin fetch instead.
+# A standalone .git clone imports that same commit on the local sweep; the S-series tests own that path.
 # Once advanced, the now-ignored marker reads clean with no hand intervention.
 test_seed_marker_converges_existing_home() {
   local w c0 base
@@ -1321,12 +1321,14 @@ remote_nudge_bootstrap() {  # <w> -> bootstrap output
   local w=$1 fakebin
   fakebin=$(make_remote_leg_ssh_stub "$w")
   fm_fake_exit0 "$fakebin" gh treehouse tmux node
+  # Keep the nudge fixture's config list empty.
+  # Whitespace overrides the library's default list without declaring any items.
   PATH="$fakebin:$BASE_PATH" \
     FM_HOME="$w/home" FM_ROOT_OVERRIDE="$w/main" \
     FM_BOOTSTRAP_NETWORK=only \
     FM_SSH_BIN="$fakebin/fake-ssh" FM_REMOTE_CODE_ROOT="$w/coderoot" \
     FM_TEST_REPO_ROOT="$ROOT" \
-    FM_INHERITABLE_CONFIG='' FM_FAKE_TREEHOUSE_LEASE_HELP=1 FM_SEND_SETTLE=0 \
+    FM_INHERITABLE_CONFIG=' ' FM_FAKE_TREEHOUSE_LEASE_HELP=1 FM_SEND_SETTLE=0 \
     "$ROOT/bin/fm-bootstrap.sh" 2>&1
 }
 
@@ -1425,6 +1427,331 @@ test_remote_launch_does_not_retarget_host_copy() {
   pass "R9 a remote launch leaves the home on the parent's commit while an ordinary spawn follows its own checkout"
 }
 
+# --- S1: standalone .git clone converges during local-HEAD sweep with no origin ---
+add_sm_standalone() {
+  local w=$1 id=$2 commit=$3 detached=${4:-no}
+  git clone -q "$w/main" "$w/$id"
+  git -C "$w/$id" remote remove origin
+  if [ "$detached" = yes ]; then
+    git -C "$w/$id" checkout -q --detach "$commit"
+  else
+    git -C "$w/$id" checkout -q main
+    git -C "$w/$id" reset -q --hard "$commit"
+  fi
+  printf '%s\n' "$id" > "$w/$id/.fm-secondmate-home"
+  {
+    printf 'window=firstmate:fm-%s\n' "$id"
+    printf 'kind=secondmate\n'
+    printf 'harness=codex\n'
+    printf 'home=%s/%s\n' "$w" "$id"
+  } > "$w/home/state/$id.meta"
+}
+
+test_standalone_clone_detection() {
+  local w c1 base out
+  w=$(new_world standalone-detect)
+  c1=$(head_of "$w/main")
+  add_sm_worktree "$w" linked "$c1"
+  add_sm_standalone "$w" full "$c1"
+  cp -R "$w/full" "$w/sym"
+  rm -rf "$w/sym/.git"
+  ln -s "$w/full/.git" "$w/sym/.git"
+  printf 'sym\n' > "$w/sym/.fm-secondmate-home"
+
+  # A symlinked .git home must never trigger local standalone import on the
+  # local-HEAD sync path, while a real standalone .git clone and a linked
+  # worktree both advance cleanly.
+  bump_primary "$w" instr
+  base=$(primary_head_commit "$w/main")
+  FM_ROOT="$w/main" FM_HOME="$w/home" FM_STATE_OVERRIDE="$w/home/state"
+  FF_SEEN_HOMES=""
+  process_secondmate sym "$w/sym" "firstmate:fm-sym" "$base" yes >"$w/sym.out"
+  out=$(cat "$w/sym.out")
+  assert_contains "$out" "secondmate sym: skipped: $base does not exist" \
+    "symlinked .git home must not import through symlinked .git"
+  [ "$(head_of "$w/full")" = "$c1" ] || fail "symlinked .git skip moved target repo HEAD"
+
+  FF_SEEN_HOMES=""
+  process_secondmate linked "$w/linked" "firstmate:fm-linked" "$base" yes >"$w/linked.out"
+  [ "$(head_of "$w/linked")" = "$base" ] || fail "linked worktree did not advance to primary HEAD"
+
+  FF_SEEN_HOMES=""
+  process_secondmate full "$w/full" "firstmate:fm-full" "$base" yes >"$w/full.out"
+  [ "$(head_of "$w/full")" = "$base" ] || fail "real standalone .git clone did not advance to primary HEAD"
+  pass "S1 standalone sync refuses symlinked .git while advancing linked worktrees and standalone .git clones"
+}
+
+test_standalone_clone_converges_in_local_sweep() {
+  local w c1 base out
+  w=$(new_world standalone-sweep)
+  c1=$(head_of "$w/main")
+  add_sm_worktree "$w" sm-linked "$c1"
+  add_sm_standalone "$w" sm-main "$c1" no
+  add_sm_standalone "$w" sm-detached "$c1" yes
+  bump_primary "$w" instr
+  base=$(primary_head_commit "$w/main")
+
+  git -C "$w/sm-main" cat-file -e "$base^{commit}" 2>/dev/null \
+    && fail "precondition: standalone main clone should not hold the new primary commit yet"
+  git -C "$w/sm-detached" cat-file -e "$base^{commit}" 2>/dev/null \
+    && fail "precondition: standalone detached clone should not hold the new primary commit yet"
+
+  FM_ROOT="$w/main" FM_HOME="$w/home" FM_STATE_OVERRIDE="$w/home/state"
+  FF_NUDGE_WINDOWS=""
+  FF_SEEN_HOMES=""
+  sweep_live_secondmate_metas "$w/home/state" "$base" yes >"$w/sweep1.out"
+  out=$(cat "$w/sweep1.out")
+
+  assert_contains "$out" "secondmate sm-linked: updated " "linked worktree still advances"
+  assert_contains "$out" "secondmate sm-main: updated " "standalone clone on main advances locally"
+  assert_contains "$out" "secondmate sm-detached: updated " "standalone detached clone advances locally"
+  [ "$(head_of "$w/sm-linked")" = "$base" ] || fail "linked worktree not at primary HEAD"
+  [ "$(head_of "$w/sm-main")" = "$base" ] || fail "standalone main clone not at primary HEAD"
+  [ "$(head_of "$w/sm-detached")" = "$base" ] || fail "standalone detached clone not at primary HEAD"
+  [ "$(git -C "$w/sm-main" symbolic-ref --short HEAD 2>/dev/null)" = "main" ] \
+    || fail "standalone clone on main left its default branch"
+  git -C "$w/sm-detached" symbolic-ref -q HEAD >/dev/null \
+    && fail "standalone detached clone stopped being detached"
+  assert_contains "$FF_NUDGE_WINDOWS" "fm-sm-main" "updated standalone clone is queued for instruction nudge"
+  assert_contains "$FF_NUDGE_WINDOWS" "fm-sm-detached" "updated detached standalone clone is queued for instruction nudge"
+
+  # Second sweep is an already-current no-op with zero nudges.
+  FF_NUDGE_WINDOWS=""
+  FF_SEEN_HOMES=""
+  sweep_live_secondmate_metas "$w/home/state" "$base" yes >"$w/sweep2.out"
+  out=$(cat "$w/sweep2.out")
+  assert_contains "$out" "secondmate sm-main: already current" "standalone main clone converges to already current"
+  assert_contains "$out" "secondmate sm-detached: already current" "standalone detached clone converges to already current"
+  [ -z "$FF_NUDGE_WINDOWS" ] || fail "already-current standalone sweep must not nudge, got '$FF_NUDGE_WINDOWS'"
+  pass "S2 standalone .git clones (on main or detached, with no origin) converge in local-HEAD sweep"
+}
+
+test_standalone_clone_guards_preserve_unlanded_work() {
+  local w c1 base before fakebin log real_git out marker
+  w=$(new_world standalone-guards)
+  c1=$(head_of "$w/main")
+
+  # Dirty tracked edit
+  add_sm_standalone "$w" sm-dirty "$c1" no
+  printf 'local edit\n' >> "$w/sm-dirty/AGENTS.md"
+  # Dirty untracked non-ignored file
+  add_sm_standalone "$w" sm-untracked "$c1" no
+  printf 'scratch\n' > "$w/sm-untracked/UNLANDED.md"
+  # Feature branch
+  add_sm_standalone "$w" sm-branch "$c1" no
+  git -C "$w/sm-branch" checkout -q -b feature/wip
+  printf 'wip\n' >> "$w/sm-branch/README.md"
+  git -C "$w/sm-branch" add README.md
+  git -C "$w/sm-branch" commit -qm wip
+  before=$(head_of "$w/sm-branch")
+
+  bump_primary "$w" instr
+  base=$(primary_head_commit "$w/main")
+
+  # Wrap git to prove dirty and feature-branch standalone clones do not even fetch.
+  fakebin="$w/fakebin"
+  log="$w/fetch.log"
+  real_git=$(command -v git)
+  mkdir -p "$fakebin"
+  cat > "$fakebin/git" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [ "\$a" = fetch ]; then printf '%s\n' "\$*" >> '$log'; fi
+done
+exec '$real_git' "\$@"
+SH
+  chmod +x "$fakebin/git"
+
+  FM_ROOT="$w/main" FM_HOME="$w/home" FM_STATE_OVERRIDE="$w/home/state"
+  FF_NUDGE_WINDOWS=""
+  FF_SEEN_HOMES=""
+  out=$(PATH="$fakebin:$BASE_PATH" sweep_live_secondmate_metas "$w/home/state" "$base" yes)
+
+  assert_contains "$out" "secondmate sm-dirty: skipped: dirty working tree" "dirty tracked standalone clone is skipped"
+  assert_contains "$out" "secondmate sm-untracked: skipped: dirty working tree" "untracked non-ignored standalone clone is skipped"
+  assert_contains "$out" "secondmate sm-branch: skipped: on feature/wip, expected main" "feature-branch standalone clone is skipped"
+  [ ! -f "$log" ] || fail "dirty or feature-branch standalone clones must not run git fetch: $(cat "$log")"
+  [ "$(head_of "$w/sm-dirty")" = "$c1" ] || fail "dirty standalone clone HEAD moved"
+  grep -q 'local edit' "$w/sm-dirty/AGENTS.md" || fail "dirty standalone edit was discarded"
+  [ -f "$w/sm-untracked/UNLANDED.md" ] || fail "untracked file in standalone clone was discarded"
+  [ "$(head_of "$w/sm-branch")" = "$before" ] || fail "feature-branch standalone clone HEAD moved"
+
+  # Diverged standalone clone: unique commit preserved, FETCH_HEAD untouched, and
+  # durable reconcile marker written.
+  add_sm_standalone "$w" sm-diverged "$c1" no
+  printf 'unique local commit\n' > "$w/sm-diverged/UNIQUE.md"
+  git -C "$w/sm-diverged" add UNIQUE.md
+  git -C "$w/sm-diverged" commit -qm unique-work
+  before=$(head_of "$w/sm-diverged")
+  rm -f "$w/sm-diverged/.git/FETCH_HEAD"
+  FF_SEEN_HOMES=""
+  out=$(process_secondmate sm-diverged "$w/sm-diverged" "firstmate:fm-sm-diverged" "$base" yes)
+  assert_contains "$out" "secondmate sm-diverged: skipped: diverged from $base; reconciliation required" \
+    "diverged standalone clone is skipped with actionable reconciliation record"
+  [ "$(head_of "$w/sm-diverged")" = "$before" ] || fail "diverged standalone clone HEAD moved"
+  assert_absent "$w/sm-diverged/.git/FETCH_HEAD" \
+    "diverged standalone clone must not write FETCH_HEAD during object import"
+  marker="$w/home/state/.secondmate-update-reconcile/sm-diverged.pending"
+  assert_present "$marker" "diverged standalone clone did not leave a durable reconciliation record"
+
+  # Squash-merged redundant divergence on a standalone clone heals cleanly and clears its marker.
+  printf 'unique local commit\n' > "$w/main/UNIQUE.md"
+  git -C "$w/main" add UNIQUE.md
+  git -C "$w/main" commit -qm squash-unique-work
+  base=$(primary_head_commit "$w/main")
+  FF_SEEN_HOMES=""
+  out=$(process_secondmate sm-diverged "$w/sm-diverged" "firstmate:fm-sm-diverged" "$base" yes)
+  assert_contains "$out" "secondmate sm-diverged: reconciled redundant divergence" \
+    "squash-merged standalone clone did not reconcile"
+  [ "$(head_of "$w/sm-diverged")" = "$base" ] || fail "reconciled standalone clone not at primary HEAD"
+  assert_absent "$marker" "reconciled standalone clone left its divergence marker behind"
+  pass "S3 standalone .git clone guards preserve dirty, untracked, feature-branch, and diverged work and heal redundant divergence"
+}
+
+test_bootstrap_and_spawn_converge_standalone_clone() {
+  local w c1 c2 fakebin spawnbin out err before
+  w=$(new_world standalone-boot-spawn)
+  c1=$(head_of "$w/main")
+  add_sm_standalone "$w" sm-boot "$c1" no
+  bump_primary "$w" instr
+  c2=$(head_of "$w/main")
+
+  fakebin=$(make_fake_toolchain "$w")
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$w/home" FM_ROOT_OVERRIDE="$w/main" \
+    FM_SEND_SETTLE=0 "$ROOT/bin/fm-bootstrap.sh" 2>/dev/null)
+
+  [ "$(head_of "$w/sm-boot")" = "$c2" ] \
+    || fail "bootstrap did not converge standalone .git clone to primary HEAD (out: $out)"
+  assert_not_contains "$out" "SECONDMATE_SYNC: secondmate sm-boot: skipped:" \
+    "bootstrap emitted a skip for a clean standalone clone (out: $out)"
+  assert_contains "$out" "BOOTSTRAP_INFO: nudged fm-sm-boot with" \
+    "bootstrap did not nudge a converged standalone clone after an instruction change"
+
+  # Pre-launch sync via fm-spawn.sh --secondmate advances a clean standalone clone.
+  git clone -q "$w/main" "$w/sm-spawn"
+  git -C "$w/sm-spawn" remote remove origin
+  git -C "$w/sm-spawn" checkout -q main
+  git -C "$w/sm-spawn" reset -q --hard "$c1"
+  printf 'sm-spawn\n' > "$w/sm-spawn/.fm-secondmate-home"
+  mkdir -p "$w/sm-spawn/data"
+  printf 'charter\n' > "$w/sm-spawn/data/charter.md"
+
+  spawnbin="$w/spawnbin"
+  mkdir -p "$spawnbin"
+  cat > "$spawnbin/tmux" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$spawnbin/tmux"
+
+  PATH="$spawnbin:$BASE_PATH" TMUX='' \
+    FM_ROOT_OVERRIDE="$w/main" FM_HOME="$w/home" \
+    FM_STATE_OVERRIDE="$w/home/state" FM_DATA_OVERRIDE="$w/home/data" \
+    FM_PROJECTS_OVERRIDE="$w/home/projects" FM_CONFIG_OVERRIDE="$w/home/config" \
+    FM_SPAWN_NO_GUARD=1 \
+    "$ROOT/bin/fm-spawn.sh" sm-spawn "$w/sm-spawn" codex --secondmate >/dev/null 2>&1 || true
+
+  [ "$(head_of "$w/sm-spawn")" = "$c2" ] \
+    || fail "fm-spawn.sh --secondmate did not converge standalone .git clone before launch"
+
+  # Dirty standalone clone still warns and launches unchanged.
+  git -C "$w/sm-spawn" reset -q --hard "$c1"
+  printf 'unsaved\n' >> "$w/sm-spawn/AGENTS.md"
+  before=$(head_of "$w/sm-spawn")
+  err="$w/spawn-dirty.err"
+  PATH="$spawnbin:$BASE_PATH" TMUX='' \
+    FM_ROOT_OVERRIDE="$w/main" FM_HOME="$w/home" \
+    FM_STATE_OVERRIDE="$w/home/state" FM_DATA_OVERRIDE="$w/home/data" \
+    FM_PROJECTS_OVERRIDE="$w/home/projects" FM_CONFIG_OVERRIDE="$w/home/config" \
+    FM_SPAWN_NO_GUARD=1 \
+    "$ROOT/bin/fm-spawn.sh" sm-spawn "$w/sm-spawn" codex --secondmate >/dev/null 2>"$err" || true
+
+  assert_contains "$(cat "$err")" "warning: secondmate sm-spawn sync skipped before launch: dirty working tree" \
+    "dirty standalone clone spawn did not warn cleanly"
+  [ "$(head_of "$w/sm-spawn")" = "$before" ] || fail "dirty standalone clone HEAD moved on spawn"
+  grep -q 'unsaved' "$w/sm-spawn/AGENTS.md" || fail "dirty standalone clone edit was discarded on spawn"
+  pass "S4 bootstrap and fm-spawn.sh --secondmate converge clean standalone .git clones and preserve dirty ones"
+}
+
+test_standalone_clone_security_and_edge_hardening() {
+  local w c1 base out
+  w=$(new_world standalone-hardening)
+  c1=$(head_of "$w/main")
+  add_sm_standalone "$w" sm-sec "$c1" no
+  bump_primary "$w" instr
+  base=$(primary_head_commit "$w/main")
+
+  # Refspec injection and flag-like targets must be rejected without writing refs.
+  if import_local_commit "$w/sm-sec" "$w/main" "$base:refs/heads/injected" >/dev/null 2>&1; then
+    fail "import_local_commit accepted a refspec with ':'"
+  fi
+  if git -C "$w/sm-sec" show-ref --verify --quiet refs/heads/injected; then
+    fail "import_local_commit wrote refs/heads/injected"
+  fi
+  if import_local_commit "$w/sm-sec" "$w/main" "--all" >/dev/null 2>&1; then
+    fail "import_local_commit accepted a flag-like commit argument"
+  fi
+
+  # status.showUntrackedFiles=no must not blind the dirty working tree guard.
+  git -C "$w/sm-sec" config status.showUntrackedFiles no
+  printf 'hidden untracked\n' > "$w/sm-sec/UNLANDED.md"
+  FM_ROOT="$w/main" FM_HOME="$w/home" FM_STATE_OVERRIDE="$w/home/state"
+  FF_SEEN_HOMES=""
+  out=$(process_secondmate sm-sec "$w/sm-sec" "firstmate:fm-sm-sec" "$base" yes)
+  assert_contains "$out" "secondmate sm-sec: skipped: dirty working tree" \
+    "status.showUntrackedFiles=no must not bypass dirty guard (out: $out)"
+  [ "$(head_of "$w/sm-sec")" = "$c1" ] || fail "untracked clone moved under status.showUntrackedFiles=no"
+  rm -f "$w/sm-sec/UNLANDED.md"
+  git -C "$w/sm-sec" config --unset status.showUntrackedFiles
+
+  # Relative local path with '/' before ':' (no leading ./ or ../) is classified as local, not scp-style network URL.
+  if ! origin_matches_import_source "$w" "remotes/a:b.git" "$w/main" "$w/remotes/a:b.git"; then
+    fail "origin_matches_import_source failed to treat relative path with '/' before ':' as local"
+  fi
+  if origin_matches_import_source "$w/sm-sec" "file://" "$w/main" "$w/sm-sec"; then
+    fail "origin_matches_import_source accepted empty file:// URL"
+  fi
+
+  # Concurrent worktree dirtiness introduced during a local import fetch must still skip.
+  local real_git racebin
+  real_git=$(command -v git)
+  racebin="$w/racebin"
+  mkdir -p "$racebin"
+  cat > "$racebin/git" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [ "\$a" = fetch ]; then
+    printf 'concurrent edit\n' > '$w/sm-sec/CONCURRENT.md'
+    break
+  fi
+done
+exec '$real_git' "\$@"
+SH
+  chmod +x "$racebin/git"
+  FF_SEEN_HOMES=""
+  out=$(PATH="$racebin:$BASE_PATH" process_secondmate sm-sec "$w/sm-sec" "firstmate:fm-sm-sec" "$base" yes)
+  assert_contains "$out" "secondmate sm-sec: skipped: dirty working tree" \
+    "concurrent dirtiness during import fetch was not caught by post-fetch re-check (out: $out)"
+  [ "$(head_of "$w/sm-sec")" = "$c1" ] || fail "standalone clone moved despite concurrent edit during import fetch"
+  rm -f "$w/sm-sec/CONCURRENT.md"
+
+  # Origin-less detached standalone clone with no local default branch falls back to import source default.
+  add_sm_standalone "$w" sm-bare-det "$c1" yes
+  git -C "$w/sm-bare-det" branch -D main >/dev/null 2>&1
+  git init -q --bare "$w/origin.git"
+  git -C "$w/main" remote add origin "$w/origin.git"
+  git -C "$w/main" push -q -u origin main
+  FETCHED=""
+  FF_IMPORT_SRC_CACHED=""
+  fetch_once "$w/main"
+  FF_SEEN_HOMES=""
+  out=$(process_secondmate sm-bare-det "$w/sm-bare-det" "firstmate:fm-sm-bare-det" origin yes)
+  assert_contains "$out" "secondmate sm-bare-det: updated " \
+    "origin-less detached standalone clone without local main did not converge under base_mode=origin (out: $out)"
+  [ "$(head_of "$w/sm-bare-det")" = "$base" ] || fail "origin-less detached clone did not reach origin/main"
+  pass "S5 standalone clone hardening rejects refspec injection, enforces untracked guard, and handles colon paths + branchless detached origin reuse"
+}
+
 test_ff_updated
 test_ff_current
 test_ff_dirty
@@ -1458,5 +1785,10 @@ test_bootstrap_syncs_remote_home_to_primary_commit
 test_bootstrap_reports_outdated_host_actionably
 test_bootstrap_nudges_remote_home_only_when_owed
 test_remote_launch_does_not_retarget_host_copy
+test_standalone_clone_detection
+test_standalone_clone_converges_in_local_sweep
+test_standalone_clone_guards_preserve_unlanded_work
+test_bootstrap_and_spawn_converge_standalone_clone
+test_standalone_clone_security_and_edge_hardening
 
 echo "# all fm-secondmate-sync tests passed"
