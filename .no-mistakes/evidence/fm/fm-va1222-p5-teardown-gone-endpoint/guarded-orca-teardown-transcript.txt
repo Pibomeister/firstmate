@@ -1,0 +1,162 @@
+=== scenario: recorded-terminal-already-gone-selector_not_found  (env: FM_ORCA_GONE=1 FM_ORCA_GONE_CODE=selector_not_found)
+--- bin/fm-teardown.sh exit: 0
+--- stdout:
+    teardown: 0 Orca terminal(s) closed across 2 environment(s) for task task-x1
+    teardown task-x1 complete (window term-task-x1, worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-recorded-terminal-already-gone-selector_not_found/wt)
+    Backlog: task-x1 just finished (this home keeps no markdown backlog at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-recorded-terminal-already-gone-selector_not_found/data/backlog.md). Update /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-recorded-terminal-already-gone-selector_not_found/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+--- stderr:
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    ●  WATCHER DOWN - SUPERVISION IS OFF
+    ●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 3s ago).
+    ●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+    ●  down 1s.
+    ●  This is a supervision warning only; the guarded operation WILL still run.
+    ●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+--- orca CLI calls (fake Orca boundary log):
+    worktree show --worktree id:wt-task-x1::/orca/wt-task-x1 --json
+    terminal close --terminal term-task-x1 --json
+    environment list --json
+    terminal list --limit 100000 --json
+    terminal list --environment env-remote --limit 100000 --json
+    worktree rm --worktree id:wt-task-x1::/orca/wt-task-x1 --json
+--- task metadata present: no
+--- worktree present: no
+
+=== scenario: recorded-terminal-already-gone-terminal_handle_stale  (env: FM_ORCA_GONE=1 FM_ORCA_GONE_CODE=terminal_handle_stale)
+--- bin/fm-teardown.sh exit: 0
+--- stdout:
+    teardown: 0 Orca terminal(s) closed across 2 environment(s) for task task-x1
+    teardown task-x1 complete (window term-task-x1, worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-recorded-terminal-already-gone-terminal_handle_stale/wt)
+    Backlog: task-x1 just finished (this home keeps no markdown backlog at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-recorded-terminal-already-gone-terminal_handle_stale/data/backlog.md). Update /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-recorded-terminal-already-gone-terminal_handle_stale/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+--- stderr:
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    ●  WATCHER DOWN - SUPERVISION IS OFF
+    ●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 4s ago).
+    ●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+    ●  down 1s.
+    ●  This is a supervision warning only; the guarded operation WILL still run.
+    ●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+--- orca CLI calls (fake Orca boundary log):
+    worktree show --worktree id:wt-task-x1::/orca/wt-task-x1 --json
+    terminal close --terminal term-task-x1 --json
+    environment list --json
+    terminal list --limit 100000 --json
+    terminal list --environment env-remote --limit 100000 --json
+    worktree rm --worktree id:wt-task-x1::/orca/wt-task-x1 --json
+--- task metadata present: no
+--- worktree present: no
+
+=== scenario: local-extra-terminal-close-unconfirmed  (env: FM_ORCA_FAIL_HANDLE=term-local-extra)
+--- bin/fm-teardown.sh exit: 0
+--- stdout:
+    teardown task-x1 complete (window term-task-x1, worktree /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-local-extra-terminal-close-unconfirmed/wt)
+    Backlog: task-x1 just finished (this home keeps no markdown backlog at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-local-extra-terminal-close-unconfirmed/data/backlog.md). Update /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-local-extra-terminal-close-unconfirmed/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+--- stderr:
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    ●  WATCHER DOWN - SUPERVISION IS OFF
+    ●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 3s ago).
+    ●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+    ●  down 1s.
+    ●  This is a supervision warning only; the guarded operation WILL still run.
+    ●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    warning: 1 Orca terminal(s) on other environments match task task-x1's worktree path; left to that host's own cleanup
+    warning: local Orca terminal closure unconfirmed for task task-x1; Orca's non-forced removal decides (closed=1 environments=2 remote_matched=1; close candidates: local:[ term-local-extra] env-remote:[term-task-x1 ]; unconfirmed_remote=0)
+--- orca CLI calls (fake Orca boundary log):
+    worktree show --worktree id:wt-task-x1::/orca/wt-task-x1 --json
+    terminal close --terminal term-task-x1 --json
+    environment list --json
+    terminal list --limit 100000 --json
+    terminal show --terminal term-local-extra --json
+    terminal close --terminal term-local-extra --json
+    terminal list --limit 100000 --json
+    terminal list --environment env-remote --limit 100000 --json
+    terminal close --terminal term-task-x1 --environment env-remote --json
+    terminal list --environment env-remote --limit 100000 --json
+    worktree rm --worktree id:wt-task-x1::/orca/wt-task-x1 --json
+--- task metadata present: no
+--- worktree present: no
+
+=== scenario: recorded-terminal-close-fails-other-reason  (env: FM_ORCA_FAIL_HANDLE=term-task-x1)
+--- bin/fm-teardown.sh exit: 1
+--- stdout:
+--- stderr:
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    ●  WATCHER DOWN - SUPERVISION IS OFF
+    ●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 3s ago).
+    ●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+    ●  down 1s.
+    ●  This is a supervision warning only; the guarded operation WILL still run.
+    ●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    error: the orca endpoint term-task-x1 for task-x1 could not be closed, so it may still be live.
+    error: stopping this cleanup without removing the task's records, so the record naming term-task-x1 is still here to reconcile from.
+    error: if this task carries a backlog transition, session start keeps its pending close unreplayed and the record in place until a teardown rerun verifies cleanup.
+--- orca CLI calls (fake Orca boundary log):
+    worktree show --worktree id:wt-task-x1::/orca/wt-task-x1 --json
+    terminal close --terminal term-task-x1 --json
+--- task metadata present: yes
+--- worktree present: yes
+
+=== scenario: remote-recorded-terminal-close-unconfirmed  (env: FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1)
+--- bin/fm-teardown.sh exit: 1
+--- stdout:
+--- stderr:
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    ●  WATCHER DOWN - SUPERVISION IS OFF
+    ●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 3s ago).
+    ●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+    ●  down 1s.
+    ●  This is a supervision warning only; the guarded operation WILL still run.
+    ●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    warning: 1 Orca terminal(s) on other environments match task task-x1's worktree path; left to that host's own cleanup
+    error: the orca endpoint worktree:/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-remote-recorded-terminal-close-unconfirmed/wt for task-x1 could not be closed, so it may still be live.
+    error: stopping this cleanup without removing the task's records, so the record naming worktree:/private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-remote-recorded-terminal-close-unconfirmed/wt is still here to reconcile from.
+    error: if this task carries a backlog transition, session start keeps its pending close unreplayed and the record in place until a teardown rerun verifies cleanup.
+--- orca CLI calls (fake Orca boundary log):
+    worktree show --worktree id:wt-task-x1::/orca/wt-task-x1 --json
+    terminal close --terminal term-task-x1 --json
+    environment list --json
+    terminal list --limit 100000 --json
+    terminal show --terminal term-local-extra --json
+    terminal close --terminal term-local-extra --json
+    terminal list --limit 100000 --json
+    terminal list --environment env-remote --limit 100000 --json
+    terminal close --terminal term-task-x1 --environment env-remote --json
+    terminal list --environment env-remote --limit 100000 --json
+--- task metadata present: yes
+--- worktree present: yes
+
+=== scenario: orca-nonforced-removal-refuses-busy  (env: FM_ORCA_FAIL_HANDLE=term-local-extra FM_ORCA_REMOVE_RESULT=busy)
+--- bin/fm-teardown.sh exit: 1
+--- stdout:
+--- stderr:
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    ●  WATCHER DOWN - SUPERVISION IS OFF
+    ●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 3s ago).
+    ●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+    ●  down 1s.
+    ●  This is a supervision warning only; the guarded operation WILL still run.
+    ●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+    ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    warning: 1 Orca terminal(s) on other environments match task task-x1's worktree path; left to that host's own cleanup
+    warning: local Orca terminal closure unconfirmed for task task-x1; Orca's non-forced removal decides (closed=1 environments=2 remote_matched=1; close candidates: local:[ term-local-extra] env-remote:[term-task-x1 ]; unconfirmed_remote=0)
+    REFUSED: Orca worktree removal failed for task task-x1 at /private/var/folders/93/6w1bxqxn2yb92mt6rmt5zbzw0000gn/T/fm-teardown-tests.eulhPx/demo-orca-nonforced-removal-refuses-busy/wt: live terminal prevents removal; preserving metadata for worktree wt-task-x1::/orca/wt-task-x1 and recorded terminal term-task-x1.
+--- orca CLI calls (fake Orca boundary log):
+    worktree show --worktree id:wt-task-x1::/orca/wt-task-x1 --json
+    terminal close --terminal term-task-x1 --json
+    environment list --json
+    terminal list --limit 100000 --json
+    terminal show --terminal term-local-extra --json
+    terminal close --terminal term-local-extra --json
+    terminal list --limit 100000 --json
+    terminal list --environment env-remote --limit 100000 --json
+    terminal close --terminal term-task-x1 --environment env-remote --json
+    terminal list --environment env-remote --limit 100000 --json
+    worktree rm --worktree id:wt-task-x1::/orca/wt-task-x1 --json
+--- task metadata present: yes
+--- worktree present: yes
+

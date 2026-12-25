@@ -1,0 +1,14 @@
+fm-test-queue: ticket 4698, position 2: waiting behind 1 earlier ticket(s)
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+fm-test-queue: ticket 4698 served
+ok - Orca card hooks: exact argv, caller state override, and each event/backend/id guard
+ok - Orca card helper: requests exactly five seconds independently of caller wall-clock latency
+ok - Orca card pr hang elapsed=5.893727749586105s (required <15s)
+ok - Orca card merge hang elapsed=5.165184710174799s (required <15s)
+ok - Orca card local hang elapsed=5.329996310174465s (required <15s)
+ok - Orca card failures: caller results persist, JSON error and command failure warn once, hangs return under 7s
+not ok - scout branch merged teardown failed: fm-captain-hold: compatible tasks-axi is required
+REFUSED: scout task card has not passed the captain-call completion gate.
+Inventory its report and any visual review through bin/fm-captain-hold.sh before teardown.: expected exit 0, got 1
+exit=1

@@ -1,0 +1,21 @@
+ok - Orca selector_not_found with an absent recorded path completes teardown record cleanup
+ok - Orca teardown resumes a removed worktree whose recorded PR head merged
+ok - TERM after Orca worktree removal releases teardown locks and preserves retry records
+ok - Orca selector_not_found with a present recorded path refuses and retains records
+ok - other Orca removal errors produce a visible refusal and retain records
+ok - Orca teardown closes local and recorded remote terminals, leaves path-only remote matches, and reports the count
+ok - guarded Orca cleanup completes for gone terminals and unconfirmed local sweeps, and refuses a failed recorded close
+ok - guarded teardown retains the endpoint and task record when Orca refuses worktree removal
+ok - guarded Orca teardown scrubs a reported scout's scratch without force and keeps the report gate
+ok - guarded Orca teardown scrubs a landed ship's tolerated untracked paths without force
+ok - guarded Orca teardown refuses and keeps the copy and record when a remote close stays unconfirmed
+ok - guarded Orca teardown refuses to scrub a scout copy inside another repository
+ok - guarded Orca teardown never detaches or deletes a branch in an enclosing repository
+ok - Orca teardown refuses and keeps the worktree when a swept terminal will not close
+ok - malformed phases cannot prove worktree removal
+ok - release leaves stale plain progress untouched when header creation fails
+ok - plain teardown resumes an Orca cleanup its own interrupted run left after removing the worktree
+ok - a progress record from another incarnation never lets plain teardown skip the missing-worktree refusal
+ok - Orca teardown refuses and keeps the worktree when the post-close listing fails
+ok - Orca teardown still refuses an unverified close when a paired environment also cannot be listed
+exit=0

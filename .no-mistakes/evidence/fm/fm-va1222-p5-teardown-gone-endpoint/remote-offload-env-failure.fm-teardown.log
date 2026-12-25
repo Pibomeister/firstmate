@@ -1,0 +1,49 @@
+fm-test-queue: syncing snapshot delta to hetzner-test
+fm-test-queue: offloading to hetzner-test (verified snapshot of {run-worktree})
+ok - teardown leaves opencode's busy plugin in the returned pool worktree as on main
+ok - hidden untracked work is refused before return while a clean control returns
+ok - content fallback distinguishes unavailable Git proof, containment, conflicts, and unlanded content
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - orca/reap-refusal: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-orca-reap-refusal/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - orca/tracked: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-orca-tracked/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - orca/untracked: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-orca-untracked/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - orca/commit: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-orca-commit/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - orca/clean: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-orca-clean/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - orca/force: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-orca-force/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - orca/scout: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-orca-scout/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - tmux/reap-refusal: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-tmux-reap-refusal/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - tmux/tracked: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-tmux-tracked/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - tmux/untracked: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-tmux-untracked/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - tmux/commit: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-tmux-commit/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - tmux/clean: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-tmux-clean/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - tmux/force: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-tmux-force/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+tests/fm-teardown.test.sh: line 1392: tasks-axi: command not found
+tests/fm-teardown.test.sh: line 1394: tasks-axi: command not found
+not ok - tmux/scout: did not reach the reaper: error: task task-x1 cannot be torn down because its backlog data directory is inaccessible: /tmp/fm-teardown-tests.DSN0nq/post-reap-tmux-scout/data (automatic backlog transitions require tasks-axi 0.2.6 or newer with the required update and mv features)
+not ok - 14 post-reap boundary cases failed
+exit=1
