@@ -406,7 +406,7 @@ test_fixture_template_cache_isolates_mutations() (
   ambient=$(git -C "$dir/ambient" rev-parse HEAD)
   fm_git_init_commit "$dir/plain"
   cache=
-  for candidate in "$FM_TEST_TMPDIR/fm-git-fixture-template" /tmp/fm-git-fixture-template; do
+  for candidate in "$FM_TEST_TMPDIR/fm-git-fixture-template-$(id -u)" "/tmp/fm-git-fixture-template-$(id -u)"; do
     if [ -f "$candidate/ready" ]; then
       cache=$candidate
       break
@@ -489,7 +489,7 @@ test_fixture_template_identity_stays_canonical() (
     GIT_COMMITTER_NAME=fmtest GIT_COMMITTER_EMAIL=fmtest@example.invalid \
     GIT_AUTHOR_DATE='2020-01-01T00:00:00Z' GIT_COMMITTER_DATE='2020-01-01T00:00:00Z'
   fm_git_init_commit "$dir/seeded" || fail "seeding under a caller identity failed"
-  cache=$dir/fm-git-fixture-template
+  cache=$dir/fm-git-fixture-template-$(id -u)
   [ -f "$cache/ready" ] || fail "caller-identity seed did not publish a private template"
   [ "$(cat "$dir/seeded/README.md")" = '# fixture' ] \
     || fail "caller-identity seed did not use the template"
@@ -534,6 +534,105 @@ test_fixture_template_identity_stays_canonical() (
   [ "$(git -C "$cache/repo" rev-parse 'HEAD^{tree}')" = "$tree" ] \
     || fail "rebuilding the template changed its tree"
   pass "fixture template keeps the canonical identity and rebuilds a poisoned cache"
+)
+
+# Caller Git configuration overrides must neither contaminate a cold shared
+# template nor be bypassed when a warm template is already cached.
+test_fixture_template_respects_caller_git_overrides() (
+  local dir cache tpl cfg fakehome
+  dir=$(mktemp -d /tmp/fm-fixture-git-cfg.XXXXXX) || fail "could not create a private fixture cache dir"
+  trap 'rm -rf "$dir"' EXIT
+  FM_TEST_TMPDIR=$dir
+  unset FM_GIT_FIXTURE_TEMPLATE
+  cache=$dir/fm-git-fixture-template-$(id -u)
+  tpl=$dir/custom-template
+  mkdir -p "$tpl/hooks"
+  printf 'custom\n' > "$tpl/hooks/custom-marker"
+  cfg=$dir/custom.gitconfig
+  printf '[init]\n\ttemplateDir = %s\n' "$tpl" > "$cfg"
+  fakehome=$dir/fakehome
+  mkdir -p "$fakehome"
+  cp "$cfg" "$fakehome/.gitconfig"
+
+  GIT_CONFIG_GLOBAL="$cfg" fm_git_init_commit "$dir/cold-override" \
+    || fail "cold fixture init with GIT_CONFIG_GLOBAL failed"
+  assert_present "$dir/cold-override/.git/hooks/custom-marker" \
+    "cold fixture init bypassed caller GIT_CONFIG_GLOBAL init.templateDir"
+  assert_absent "$cache/ready" \
+    "caller GIT_CONFIG_GLOBAL seeded the shared fixture template"
+
+  fm_git_init_commit "$dir/warm" || fail "normal warm-up fixture init failed"
+  assert_present "$cache/ready" "normal fixture init did not publish the UID-scoped template"
+  assert_absent "$cache/repo/.git/hooks/custom-marker" \
+    "shared fixture template inherited caller init.templateDir"
+  [ "$(cat "$dir/warm/README.md")" = '# fixture' ] \
+    || fail "normal fixture init did not reuse the template"
+
+  GIT_CONFIG_GLOBAL="$cfg" fm_git_init_commit "$dir/warm-global" \
+    || fail "warm fixture init with GIT_CONFIG_GLOBAL failed"
+  assert_present "$dir/warm-global/.git/hooks/custom-marker" \
+    "warm cache bypassed caller GIT_CONFIG_GLOBAL init.templateDir"
+
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.templateDir GIT_CONFIG_VALUE_0="$tpl" \
+    fm_git_init_commit "$dir/warm-count" \
+    || fail "warm fixture init with GIT_CONFIG_COUNT failed"
+  assert_present "$dir/warm-count/.git/hooks/custom-marker" \
+    "warm cache bypassed caller GIT_CONFIG_COUNT init.templateDir"
+
+  GIT_TEMPLATE_DIR="$tpl" fm_git_init_commit "$dir/warm-tpldir" \
+    || fail "warm fixture init with GIT_TEMPLATE_DIR failed"
+  assert_present "$dir/warm-tpldir/.git/hooks/custom-marker" \
+    "warm cache bypassed caller GIT_TEMPLATE_DIR"
+
+  (
+    unset GIT_CONFIG_GLOBAL
+    HOME="$fakehome" fm_git_init_commit "$dir/warm-unset-global"
+  ) || fail "warm fixture init with unset GIT_CONFIG_GLOBAL failed"
+  assert_present "$dir/warm-unset-global/.git/hooks/custom-marker" \
+    "warm cache bypassed HOME/.gitconfig when GIT_CONFIG_GLOBAL was unset"
+
+  fm_git_init_commit "$dir/after" || fail "post-override normal fixture init failed"
+  [ "$(cat "$dir/after/README.md")" = '# fixture' ] \
+    || fail "post-override normal fixture did not reuse the clean template"
+  assert_absent "$dir/after/.git/hooks/custom-marker" \
+    "clean fixture inherited caller override from warm cache"
+  pass "fixture template neither leaks nor bypasses caller Git config overrides"
+)
+
+# A symlinked or non-writable UID-scoped cache base must be refused and fall
+# back directly without following the symlink or spinning on lock creation.
+test_fixture_template_rejects_unsafe_cache_base_fast() (
+  local dir cache start end
+  dir=$(mktemp -d /tmp/fm-fixture-unsafe-base.XXXXXX) || fail "could not create a private fixture cache dir"
+  trap 'chmod -R u+rwx "$dir" 2>/dev/null || true; rm -rf "$dir"' EXIT
+  FM_TEST_TMPDIR=$dir
+  unset FM_GIT_FIXTURE_TEMPLATE
+  cache=$dir/fm-git-fixture-template-$(id -u)
+
+  mkdir -p "$dir/target"
+  ln -s "$dir/target" "$cache"
+  start=$(date +%s)
+  fm_git_init_commit "$dir/via-symlink" || fail "fixture init failed when cache base was a symlink"
+  end=$(date +%s)
+  [ "$(cat "$dir/via-symlink/README.md")" = '# via-symlink' ] \
+    || fail "symlinked cache base was used instead of falling back to direct init"
+  assert_absent "$dir/target/ready" "symlinked cache base was populated"
+  [ $((end - start)) -lt 5 ] || fail "symlinked cache base stalled for $((end - start))s"
+
+  rm -f "$cache"
+  if [ "$(id -u)" -ne 0 ]; then
+    mkdir -p "$cache"
+    chmod 0500 "$cache"
+    start=$(date +%s)
+    fm_git_init_commit "$dir/via-ro" || fail "fixture init failed when cache base was non-writable"
+    end=$(date +%s)
+    chmod 0700 "$cache"
+    [ "$(cat "$dir/via-ro/README.md")" = '# via-ro' ] \
+      || fail "non-writable cache base did not fall back to direct init"
+    assert_absent "$cache/ready" "non-writable cache base somehow published a template"
+    [ $((end - start)) -lt 5 ] || fail "non-writable cache base spun for $((end - start))s"
+  fi
+  pass "fixture template refuses symlinked or non-writable cache bases without spinning"
 )
 
 # The descent walk is bounded to eight levels and only reads the process table.
@@ -630,6 +729,8 @@ test_git_config_isolation || fail "Git fixture config isolation"
 test_inherited_git_location_isolation || fail "Git fixture location isolation"
 test_fixture_template_cache_isolates_mutations || fail "fixture template cache isolation"
 test_fixture_template_identity_stays_canonical || fail "fixture template identity"
+test_fixture_template_respects_caller_git_overrides || fail "fixture template Git config overrides"
+test_fixture_template_rejects_unsafe_cache_base_fast || fail "fixture template unsafe cache base"
 test_descent_path_is_bounded_and_does_not_reap || fail "bounded descent walk"
 test_agent_standin_survives_a_multicall_sleep || fail "agent stand-in multicall case"
 test_touch_epoch_preserves_repeated_dst_hour
