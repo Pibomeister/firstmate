@@ -976,20 +976,30 @@ fm_git_identity() {
 # init.defaultBranch, so a fixture that names main resolves the same on a
 # developer machine and on a runner that still defaults to master.
 #
-# An empty destination is cloned from a lazy template outside every checkout:
-# APFS clonefile when that copy works, and a plain archive copy otherwise (or
-# when FM_GIT_FIXTURE_COPY=portable). That clone's committed README heading is
-# the stable line "# fixture", which is what lets the copy reuse one tree. The
-# template commit stays Firstmate Tests <tests@example.invalid> even when the
-# seeder has GIT_AUTHOR_* or GIT_COMMITTER_* set, and a cache whose author or
-# committer name or email is not that identity is rebuilt. A caller whose name
-# or email differs still wins on its own clone, by rewriting only the commit,
-# and that commit records the caller's dates. A matching name and email keeps
-# the template commit, including its dates. A destination that already holds
-# files takes the direct init path instead, and its README heading stays the
-# directory name, because a template copy would delete those files. The
-# template, sibling fixtures, and any live checkout are never written by the
-# copy.
+# An empty destination is cloned from a lazy UID-scoped template outside every
+# checkout (fm-git-fixture-template-$(id -u)): APFS clonefile when that copy
+# works, and a plain archive copy otherwise (or when
+# FM_GIT_FIXTURE_COPY=portable). That clone's committed README heading is the
+# stable line "# fixture", which is what lets the copy reuse one tree. Seeding
+# isolates Git config and location variables and pins the template commit to
+# Firstmate Tests <tests@example.invalid> even when the seeder has GIT_AUTHOR_*
+# or GIT_COMMITTER_* set, and a cache whose author or committer name or email is
+# not that identity is rebuilt. A caller whose name or email differs still wins
+# on its own clone, by rewriting only the commit, and that commit records the
+# caller's dates. A matching name and email keeps the template commit, including
+# its dates.
+#
+# The direct init path runs instead - keeping the directory name as the README
+# heading - when the destination already holds files (a template copy would
+# delete them), when the caller overrides isolated Git config, template, or
+# repository-location variables (anything other than GIT_CONFIG_NOSYSTEM=1 and
+# GIT_CONFIG_GLOBAL=/dev/null, or any of GIT_CONFIG_SYSTEM, GIT_CONFIG_COUNT,
+# GIT_CONFIG_PARAMETERS, GIT_TEMPLATE_DIR, GIT_DIR, GIT_WORK_TREE,
+# GIT_INDEX_FILE, or GIT_COMMON_DIR set), when the cache base is unsafe or
+# unavailable (symlink, not caller-owned, or not writable, failing fast without
+# spinning on locks), or when the template requires a porcelain commit (gpgsign
+# or executable commit hooks). The template, sibling fixtures, and any live
+# checkout are never written by the copy.
 FM_GIT_FIXTURE_RECIPE=v2
 
 fm_git_init_commit_direct() {
