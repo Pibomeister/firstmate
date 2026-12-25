@@ -452,9 +452,9 @@ fm_backend_orca_worktree_confirmed_gone() {  # <worktree-id> <recorded-worktree-
 
 # fm_backend_orca_remove_worktree removes a task worktree through Orca. It
 # passes `--force` unless the third argument is `--no-force`, which leaves
-# Orca's own refusals in force: a live terminal or agent session, or a dirty
-# tree, then fails the removal instead of being overridden. Neither form
-# passes `--delete-branch`.
+# Orca's own refusals in force: a dirty tree, or a stopped terminal whose
+# exit Orca cannot prove, then fails the removal instead of being
+# overridden. Neither form passes `--delete-branch`.
 fm_backend_orca_remove_worktree() {  # <worktree-id> [recorded-worktree-path] [--no-force]
   local worktree_id=${1:-} worktree_path=${2:-} out orca_rc=0 json_error='' json_rc=0 error_code='' path_inspection path_state path_error err_file
   local -a force_args=(--force)
@@ -799,6 +799,21 @@ fm_backend_orca_kill() {  # <terminal-id>
   fm_orca_cli terminal close --terminal "$1" --json >/dev/null 2>&1 || true
 }
 
+# Plain teardown needs the close result even when no worktree remains to sweep.
+# selector_not_found and terminal_handle_stale both mean Orca no longer
+# recognizes the handle, so the terminal is already gone.
+fm_backend_orca_close_recorded() {  # <terminal-id>
+  local out rc=0
+  out=$(fm_orca_cli terminal close --terminal "$1" --json 2>/dev/null) || rc=$?
+  if [ "$rc" = 0 ] && printf '%s' "$out" | fm_backend_orca_json_ok 2>/dev/null; then
+    return 0
+  fi
+  case "$(printf '%s' "$out" | fm_backend_orca_error_code)" in
+    selector_not_found|terminal_handle_stale) return 0 ;;
+  esac
+  return 1
+}
+
 # fm_backend_orca_close_worktree_terminals: close every Orca terminal whose
 # worktree path is <path> on the local Orca, and count matching terminals on
 # every saved paired Orca environment (`orca environment list`). On a paired
@@ -823,23 +838,35 @@ fm_backend_orca_kill() {  # <terminal-id>
 # is still listed after its close or its session could not be proved dead;
 # exit 2 when an environment or terminal list could not be read completely,
 # so the caller can warn that the counts are a floor; exit 3 when the
-# post-close re-list itself could not be read, so the caller must refuse
-# rather than report a close it never verified.
-fm_backend_orca_close_worktree_terminals() {  # <worktree-path> [recorded-terminal-handle]
+# post-close re-list itself could not be read. A close failure (1 or 3)
+# outranks an incomplete read (2) in the exit code, so a caller that needs
+# the incomplete read must read it from --details rather than the code.
+# With --details, include the candidate handles and their environments on an
+# unconfirmed sweep, plus unconfirmed_remote=1 when an unconfirmed close was on
+# another environment, a terminal was hosted on another execution host, or a
+# paired environment could not be read at all.
+fm_backend_orca_close_worktree_terminals() {  # <worktree-path> [recorded-terminal-handle] [--details]
   fm_backend_orca_tool_check || return 2
   command -v node >/dev/null 2>&1 || return 2
-  local target=$1 recorded=${2:-} envs env list closed=0 env_count=0 remote_matched=0 rc=0 matches handles proves h relist remaining
+  local target=$1 recorded=${2:-} envs env list closed=0 env_count=0 remote_matched=0 rc=0 matches handles remote_handles proves h relist remaining
   local -a env_args
+  local candidates='' unconfirmed_remote=0 read_rc=0 close_rc=0
   envs=$(orca environment list --json 2>/dev/null | node -e '
 let d; try { d = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
 if (!d || d.ok === false || !d.result || !Array.isArray(d.result.environments)) process.exit(1);
-for (const e of d.result.environments) if (e && typeof e.id === "string" && e.id) console.log(e.id);') || { envs=; rc=2; }
+for (const e of d.result.environments) if (e && typeof e.id === "string" && e.id) console.log(e.id);') || { envs=; read_rc=2; unconfirmed_remote=1; }
   while IFS= read -r env; do
     [ -n "$env" ] || continue
     env_count=$((env_count + 1))
     env_args=()
     [ "$env" = local ] || env_args=(--environment "$env")
-    list=$(orca terminal list ${env_args[@]+"${env_args[@]}"} --limit 100000 --json 2>/dev/null) || { [ "$rc" != 0 ] || rc=2; continue; }
+    list=$(orca terminal list ${env_args[@]+"${env_args[@]}"} --limit 100000 --json 2>/dev/null) || {
+      read_rc=2
+      if [ "$env" != local ]; then
+        unconfirmed_remote=1
+      fi
+      continue
+    }
     # shellcheck disable=SC2016  # Single quotes are deliberate: ${...} belongs to the Node snippet.
     matches=$(printf '%s' "$list" | node -e '
 const fs = require("fs");
@@ -852,9 +879,19 @@ for (const t of d.result.terminals) {
   const remote = env !== "local" || (t.executionHostId || "local") !== "local";
   if (!remote) console.log(`prove ${t.handle}`);
   else console.log(recorded && t.handle === recorded ? `close ${t.handle}` : `match ${t.handle}`);
-}' "$target" "$env" "$recorded") || { [ "$rc" != 0 ] || rc=2; continue; }
+}' "$target" "$env" "$recorded") || {
+      read_rc=2
+      if [ "$env" != local ]; then
+        unconfirmed_remote=1
+      fi
+      continue
+    }
     handles=$(printf '%s\n' "$matches" | sed -n 's/^close //p')
+    remote_handles=$handles
     proves=$(printf '%s\n' "$matches" | sed -n 's/^prove //p')
+    if [ "${3:-}" = --details ] && [ -n "$handles$proves" ]; then
+      candidates="$candidates $env:[${handles//$'\n'/,} ${proves//$'\n'/,}]"
+    fi
     remote_matched=$((remote_matched + $(printf '%s\n' "$matches" | grep -c '^match ')))
     if [ -n "$proves" ]; then
       # Only a session proved dead or missing is this task's to close; any
@@ -864,7 +901,7 @@ for (const t of d.result.terminals) {
         case "$(fm_backend_orca_agent_state "$h")" in
           dead|missing) handles="$handles
 $h" ;;
-          *) rc=1 ;;
+          *) [ "$close_rc" = 3 ] || close_rc=1 ;;
         esac
       done <<EOF
 $proves
@@ -878,7 +915,13 @@ EOF
     done <<EOF
 $handles
 EOF
-    relist=$(orca terminal list ${env_args[@]+"${env_args[@]}"} --limit 100000 --json 2>/dev/null) || { rc=3; continue; }
+    relist=$(orca terminal list ${env_args[@]+"${env_args[@]}"} --limit 100000 --json 2>/dev/null) || {
+      close_rc=3
+      if [ "$env" != local ] || [ -n "$remote_handles" ]; then
+        unconfirmed_remote=1
+      fi
+      continue
+    }
     remaining=$(printf '%s' "$relist" | WANTED_HANDLES="$handles" node -e '
 const fs = require("fs");
 let d; try { d = JSON.parse(fs.readFileSync(0, "utf8")); } catch (_) { process.exit(1); }
@@ -886,14 +929,32 @@ if (!d || d.ok === false || !d.result || !Array.isArray(d.result.terminals) || d
 const wanted = new Set(String(process.env.WANTED_HANDLES || "").split("\n").filter(Boolean));
 let n = 0;
 for (const t of d.result.terminals) if (t && wanted.has(t.handle)) n++;
-process.stdout.write(String(n) + "\n");') || { rc=3; continue; }
+process.stdout.write(String(n) + "\n");') || {
+      close_rc=3
+      if [ "$env" != local ] || [ -n "$remote_handles" ]; then
+        unconfirmed_remote=1
+      fi
+      continue
+    }
     closed=$((closed + $(printf '%s\n' "$handles" | grep -c .) - remaining))
-    [ "$remaining" -eq 0 ] || rc=1
+    if [ "$remaining" -ne 0 ]; then
+      [ "$close_rc" = 3 ] || close_rc=1
+      if [ "$env" != local ] || [ -n "$remote_handles" ]; then
+        unconfirmed_remote=1
+      fi
+    fi
   done <<EOF
 local
 $envs
 EOF
+  if [ "$close_rc" != 0 ]; then rc=$close_rc; elif [ "$read_rc" != 0 ]; then rc=2; else rc=0; fi
   printf 'closed=%s environments=%s remote_matched=%s\n' "$closed" "$env_count" "$remote_matched"
+  if [ "$rc" != 0 ]; then
+    [ -z "$candidates" ] || printf 'close candidates:%s\n' "$candidates"
+    if [ "${3:-}" = --details ]; then
+      printf 'unconfirmed_remote=%s\n' "$unconfirmed_remote"
+    fi
+  fi
   return "$rc"
 }
 

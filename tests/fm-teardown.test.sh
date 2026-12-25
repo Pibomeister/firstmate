@@ -792,7 +792,9 @@ test_orca_other_remove_error_is_visible_and_retains_records() {
 # lists drop that handle, fails a close for any handle named in
 # FM_ORCA_FAIL_HANDLE, fails every paired-environment list when
 # FM_ORCA_REMOTE_LIST_FAIL=1, and removes the worktree directory on
-# `worktree rm`.
+# `worktree rm`. With FM_ORCA_REMOVE_GIT_CHECKS=1 that removal first
+# refuses a dirty or untracked copy when called without --force, as real
+# Orca's Git checks do.
 configure_orca_sweep_case() {  # <case-dir> [mode]
   local case_dir=$1
   configure_orca_teardown_case "$case_dir" "${2:-local-only}"
@@ -807,6 +809,10 @@ case "${1:-} ${2:-}" in
   "terminal show")
     printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","ptyId":"","worktreePath":"%s","exitCause":{"kind":"exited"}}}}\n' "$4" "${FM_ORCA_RECORDED_PATH:?}" ;;
   "terminal list")
+    if [ "${FM_ORCA_GONE:-0}" = 1 ]; then
+      printf '{"ok":true,"result":{"terminals":[]}}\n'
+      exit 0
+    fi
     closed_file="$FM_ORCA_SWEEP_LOG.closed"
     touch "$closed_file"
     if [ "${FM_ORCA_RELIST_FAIL:-0}" = 1 ]; then
@@ -829,18 +835,297 @@ case "${1:-} ${2:-}" in
         printf '{"ok":true,"result":{"terminals":[%s]}}\n' "$local_terms" ;;
     esac ;;
   "terminal close")
+    if [ "${FM_ORCA_GONE:-0}" = 1 ]; then
+      printf '{"ok":false,"error":{"code":"%s"}}\n' "${FM_ORCA_GONE_CODE:-selector_not_found}"
+      exit 1
+    fi
+    case "$*" in *--environment*)
+      case "$*" in *"${FM_ORCA_FAIL_REMOTE_HANDLE:-__none__}"*) printf '{"ok":false,"error":{"code":"x","message":"remote close failed"}}\n'; exit 1 ;; esac ;;
+    esac
     case "$*" in *"${FM_ORCA_FAIL_HANDLE:-__none__}"*) printf '{"ok":false,"error":{"code":"x","message":"close failed"}}\n'; exit 1 ;; esac
     env=local
     [ "${5:-}" != --environment ] || env=$6
     printf '%s %s\n' "$env" "$4" >> "$FM_ORCA_SWEEP_LOG.closed"
     printf '{"ok":true,"result":{}}\n' ;;
   "worktree rm")
+    if [ "${FM_ORCA_REMOVE_RESULT:-}" = busy ]; then
+      printf '{"ok":false,"error":{"code":"busy","message":"live terminal prevents removal"}}\n'
+      exit 1
+    fi
+    if [ "${FM_ORCA_REMOVE_GIT_CHECKS:-0}" = 1 ]; then
+      case "$*" in
+        *--force*) ;;
+        *)
+          dirt=$(git -C "$FM_ORCA_RECORDED_PATH" status --porcelain --untracked-files=all 2>/dev/null || true)
+          if [ -n "$dirt" ]; then
+            printf '{"ok":false,"error":{"code":"dirty_worktree","message":"worktree has uncommitted or untracked files"}}\n'
+            exit 1
+          fi
+          ;;
+      esac
+    fi
     rm -rf "$FM_ORCA_RECORDED_PATH"
     printf '{"ok":true,"result":{}}\n' ;;
   *) printf 'unexpected Orca command: %s\n' "$*" >&2; exit 2 ;;
 esac
 SH
   chmod +x "$case_dir/fakebin/orca"
+}
+
+test_orca_guarded_endpoint_cleanup() {
+  local case_dir rc scenario work gone gonecode failed relist
+  for scenario in gone stale failed extra relist; do
+    gone=0 gonecode='' failed='' relist=0
+    case "$scenario" in
+      gone) gone=1 ;;
+      stale) gone=1; gonecode=terminal_handle_stale ;;
+      failed) failed=term-task-x1 ;;
+      extra) failed=term-local-extra ;;
+      relist) relist=1 ;;
+    esac
+    for work in landed dirty untracked unpushed; do
+      case "$scenario:$work" in extra:landed|relist:landed|gone:*|stale:*|failed:*) ;; *) continue ;; esac
+      case_dir=$(make_case "orca-$scenario-$work")
+      add_lsof_no_holder "$case_dir"
+      configure_orca_sweep_case "$case_dir"
+      wt_commit_file "$case_dir" tracked original
+      [ "$work" = unpushed ] || land_shippable_commit "$case_dir"
+      case "$work" in
+        dirty) echo edit >> "$case_dir/wt/tracked" ;;
+        untracked) touch "$case_dir/wt/new" ;;
+      esac
+      rc=0
+      FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+        FM_ORCA_GONE=$gone FM_ORCA_GONE_CODE="${gonecode:-selector_not_found}" \
+        FM_ORCA_FAIL_HANDLE=$failed FM_ORCA_RELIST_FAIL=$relist \
+        run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+      if [ "$work" != landed ]; then
+        [ "$rc" -ne 0 ] && [ -f "$case_dir/state/task-x1.meta" ] && [ -d "$case_dir/wt" ] \
+          || fail "$scenario: teardown did not preserve $work work"
+        ! grep -Eq 'terminal close|worktree rm' "$case_dir/orca.log" || fail "$work reached cleanup"
+        continue
+      fi
+      if [ "$scenario" = failed ]; then
+        [ "$rc" -ne 0 ] && [ -f "$case_dir/state/task-x1.meta" ] && [ -d "$case_dir/wt" ] \
+          || fail "failed: a recorded close failure did not refuse with the copy intact"
+        assert_grep "could not be closed, so it may still be live" "$case_dir/stderr" \
+          "failed: recorded close refusal missing"
+        assert_grep "terminal close" "$case_dir/orca.log" "failed: recorded close not attempted"
+        ! grep -q 'worktree rm' "$case_dir/orca.log" \
+          || fail "failed: removal attempted after the recorded close failed"
+        continue
+      fi
+      expect_code 0 "$rc" "$scenario: $(cat "$case_dir/stderr")"
+      assert_absent "$case_dir/wt" "$scenario: landed copy remains"
+      assert_absent "$case_dir/state/task-x1.meta" "$scenario: task remains"
+      ! grep -q -- '--force' "$case_dir/orca.log" || fail "$scenario: forced removal"
+      if [ "$gone" = 1 ]; then
+        assert_no_grep "closure unconfirmed" "$case_dir/stderr" "gone terminal reported unconfirmed"
+      else
+        assert_grep "local Orca terminal closure unconfirmed" "$case_dir/stderr" \
+          "$scenario: missing close warning"
+      fi
+    done
+  done
+  pass "guarded Orca cleanup completes for gone terminals and unconfirmed local sweeps, and refuses a failed recorded close"
+}
+
+test_orca_guarded_removal_refusal_retains_endpoint() {
+  local case_dir rc=0 refusal meta_before
+  case_dir=$(make_case orca-guarded-busy)
+  add_lsof_no_holder "$case_dir"
+  configure_orca_sweep_case "$case_dir"
+  wt_commit_file "$case_dir" tracked original
+  land_shippable_commit "$case_dir"
+  meta_before=$(cat "$case_dir/state/task-x1.meta")
+
+  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    FM_ORCA_FAIL_HANDLE=term-local-extra FM_ORCA_REMOVE_RESULT=busy \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 1 "$rc" "teardown must honor Orca's live terminal refusal"
+  assert_grep "local Orca terminal closure unconfirmed" "$case_dir/stderr" \
+    "missing unconfirmed sweep warning"
+  assert_grep "worktree rm" "$case_dir/orca.log" "teardown stopped before guarded removal"
+  assert_no_grep "--force" "$case_dir/orca.log" "teardown forced removal"
+  refusal=$(grep -F "REFUSED: Orca worktree removal failed" "$case_dir/stderr" || true)
+  assert_contains "$refusal" "live terminal prevents removal" "missing Orca refusal reason"
+  assert_contains "$refusal" "term-task-x1" "refusal omitted the retained endpoint"
+  [ -d "$case_dir/wt" ] || fail "refused worktree was removed"
+  [ "$(cat "$case_dir/state/task-x1.meta")" = "$meta_before" ] || fail "refusal changed task metadata"
+  pass "guarded teardown retains the endpoint and task record when Orca refuses worktree removal"
+}
+
+test_orca_guarded_scout_scratch_removed_without_force() {
+  local case_dir rc scratch
+  for scratch in tracked untracked; do
+    case_dir=$(make_case "orca-guarded-scout-$scratch")
+    add_lsof_no_holder "$case_dir"
+    configure_orca_sweep_case "$case_dir"
+    sed 's/^kind=ship$/kind=scout/' "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
+    mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
+    prepare_scout_teardown "$case_dir"
+    wt_commit_file "$case_dir" tracked original
+    case "$scratch" in
+      tracked) echo scratch-edit >> "$case_dir/wt/tracked" ;;
+      untracked) touch "$case_dir/wt/scratch-new" ;;
+    esac
+    rc=0
+    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+      FM_ORCA_REMOVE_GIT_CHECKS=1 \
+      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 0 "$rc" "scout $scratch scratch: $(cat "$case_dir/stderr")"
+    assert_absent "$case_dir/wt" "scout $scratch scratch: copy remains"
+    assert_absent "$case_dir/state/task-x1.meta" "scout $scratch scratch: task remains"
+    assert_present "$case_dir/data/task-x1/report.md" "scout $scratch scratch: report removed"
+    assert_grep "worktree rm" "$case_dir/orca.log" "scout $scratch scratch: no Orca removal"
+    assert_no_grep "--force" "$case_dir/orca.log" "scout $scratch scratch: forced removal"
+  done
+
+  # Without its report the same scratch copy still refuses before any
+  # removal: scrubbing never becomes a way around the report gate.
+  case_dir=$(make_case orca-guarded-scout-no-report)
+  add_lsof_no_holder "$case_dir"
+  configure_orca_sweep_case "$case_dir"
+  sed 's/^kind=ship$/kind=scout/' "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
+  mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
+  wt_commit_file "$case_dir" tracked original
+  echo scratch-edit >> "$case_dir/wt/tracked"
+  rc=0
+  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    FM_ORCA_REMOVE_GIT_CHECKS=1 \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  [ "$rc" -ne 0 ] || fail "scout without report: teardown proceeded"
+  assert_grep "REFUSED: scout task task-x1 has no report" "$case_dir/stderr" \
+    "scout without report: report gate missing"
+  assert_present "$case_dir/state/task-x1.meta" "scout without report: task removed"
+  [ -d "$case_dir/wt" ] || fail "scout without report: copy removed"
+  assert_grep "scratch-edit" "$case_dir/wt/tracked" "scout without report: scratch scrubbed"
+  if grep -q "worktree rm" "$case_dir/orca.log" 2>/dev/null; then
+    fail "scout without report: Orca removal attempted"
+  fi
+  pass "guarded Orca teardown scrubs a reported scout's scratch without force and keeps the report gate"
+}
+
+test_orca_guarded_ship_tolerated_untracked_removed_without_force() {
+  local case_dir rc=0
+  case_dir=$(make_case orca-guarded-ship-tolerated)
+  add_lsof_no_holder "$case_dir"
+  configure_orca_sweep_case "$case_dir"
+  mkdir -p "$case_dir/wt/.claude"
+  wt_commit_file "$case_dir" .claude/kept.txt tracked-under-claude
+  land_shippable_commit "$case_dir"
+  touch "$case_dir/wt/.claude/stray.txt" "$case_dir/wt/.fm-grok-turnend"
+
+  FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    FM_ORCA_REMOVE_GIT_CHECKS=1 \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "landed ship with tolerated untracked paths: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/wt" "landed ship with tolerated untracked paths: copy remains"
+  assert_absent "$case_dir/state/task-x1.meta" "landed ship with tolerated untracked paths: task remains"
+  assert_grep "worktree rm" "$case_dir/orca.log" "landed ship: no Orca removal"
+  assert_no_grep "--force" "$case_dir/orca.log" "landed ship: forced removal"
+  pass "guarded Orca teardown scrubs a landed ship's tolerated untracked paths without force"
+}
+
+test_orca_guarded_remote_unconfirmed_refuses() {
+  local case_dir rc meta_before kind
+  for kind in ship scout; do
+    case_dir=$(make_case "orca-guarded-remote-unconfirmed-$kind")
+    add_lsof_no_holder "$case_dir"
+    configure_orca_sweep_case "$case_dir"
+    wt_commit_file "$case_dir" tracked original
+    if [ "$kind" = scout ]; then
+      sed 's/^kind=ship$/kind=scout/' "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
+      mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
+      prepare_scout_teardown "$case_dir"
+    else
+      land_shippable_commit "$case_dir"
+    fi
+    meta_before=$(cat "$case_dir/state/task-x1.meta")
+    rc=0
+    FM_ORCA_RECORDED_PATH="$case_dir/wt" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+      FM_ORCA_FAIL_REMOTE_HANDLE=term-task-x1 \
+      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+    expect_code 1 "$rc" "remote unconfirmed $kind: $(cat "$case_dir/stderr")"
+    assert_grep "could not be closed, so it may still be live" "$case_dir/stderr" \
+      "remote unconfirmed $kind: refusal missing"
+    [ -d "$case_dir/wt" ] || fail "remote unconfirmed $kind: local copy removed"
+    [ "$(cat "$case_dir/state/task-x1.meta")" = "$meta_before" ] \
+      || fail "remote unconfirmed $kind: task metadata changed"
+    assert_no_grep "worktree rm" "$case_dir/orca.log" "remote unconfirmed $kind: removal attempted"
+  done
+  pass "guarded Orca teardown refuses and keeps the copy and record when a remote close stays unconfirmed"
+}
+
+test_orca_guarded_scout_scrub_refuses_inside_another_repository() {
+  local case_dir rc=0 outer copy
+  case_dir=$(make_case orca-guarded-scout-enclosed)
+  add_lsof_no_holder "$case_dir"
+  configure_orca_sweep_case "$case_dir"
+  outer="$case_dir/outer"
+  copy="$outer/copy"
+  mkdir -p "$copy"
+  git init -q "$outer"
+  printf 'outer original\n' > "$outer/tracked"
+  git -C "$outer" add tracked
+  git -C "$outer" -c user.email=t@t -c user.name=t commit -q -m "outer base"
+  printf 'outer unsaved edit\n' >> "$outer/tracked"
+  printf 'scratch\n' > "$copy/scratch.txt"
+  sed "s|^worktree=.*|worktree=$copy|; s/^kind=ship$/kind=scout/" \
+    "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
+  mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
+  prepare_scout_teardown "$case_dir"
+
+  FM_ORCA_RECORDED_PATH="$copy" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  [ "$rc" -ne 0 ] || fail "enclosed scout: teardown scrubbed inside another repository"
+  assert_grep "refusing to scrub" "$case_dir/stderr" "enclosed scout: scrub refusal missing"
+  assert_grep "outer unsaved edit" "$outer/tracked" "enclosed scout: enclosing edit was discarded"
+  assert_present "$case_dir/state/task-x1.meta" "enclosed scout: task removed"
+  [ -d "$copy" ] || fail "enclosed scout: copy removed"
+  if grep -q "worktree rm" "$case_dir/orca.log" 2>/dev/null; then
+    fail "enclosed scout: Orca removal attempted after the scrub refusal"
+  fi
+  pass "guarded Orca teardown refuses to scrub a scout copy inside another repository"
+}
+
+# Before the scrub guard can refuse, the detach step runs git in the copy.
+# In a copy that lost its .git inside another repository, that detach and
+# branch delete would act on the enclosing repository. They must not run
+# unless the copy is its own worktree top level.
+test_orca_guarded_detach_refuses_inside_another_repository() {
+  local case_dir rc=0 outer copy
+  case_dir=$(make_case orca-guarded-detach-enclosed)
+  add_lsof_no_holder "$case_dir"
+  configure_orca_sweep_case "$case_dir"
+  outer="$case_dir/outer"
+  copy="$outer/copy"
+  mkdir -p "$copy"
+  git init -q -b mywork "$outer"
+  printf 'outer original\n' > "$outer/tracked"
+  git -C "$outer" add tracked
+  git -C "$outer" -c user.email=t@t -c user.name=t commit -q -m "outer base"
+  printf 'outer unsaved edit\n' >> "$outer/tracked"
+  printf 'scratch\n' > "$copy/scratch.txt"
+  sed "s|^worktree=.*|worktree=$copy|; s/^kind=ship$/kind=scout/" \
+    "$case_dir/state/task-x1.meta" > "$case_dir/meta-new"
+  mv "$case_dir/meta-new" "$case_dir/state/task-x1.meta"
+  prepare_scout_teardown "$case_dir"
+  FM_ORCA_RECORDED_PATH="$copy" FM_ORCA_SWEEP_LOG="$case_dir/orca.log" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  [ "$rc" -ne 0 ] || fail "enclosed detach: teardown proceeded inside another repository"
+  assert_grep "outer unsaved edit" "$outer/tracked" "enclosed detach: enclosing edit was discarded"
+  [ "$(git -C "$outer" rev-parse --abbrev-ref HEAD)" = mywork ] \
+    || fail "enclosed detach: teardown detached the enclosing repository's HEAD"
+  git -C "$outer" show-ref --verify -q refs/heads/mywork \
+    || fail "enclosed detach: teardown deleted the enclosing repository's branch"
+  assert_present "$case_dir/state/task-x1.meta" "enclosed detach: task removed"
+  [ -d "$copy" ] || fail "enclosed detach: copy removed"
+  pass "guarded Orca teardown never detaches or deletes a branch in an enclosing repository"
 }
 
 test_orca_teardown_sweeps_task_terminals_on_every_environment() {
@@ -7406,6 +7691,13 @@ test_orca_term_after_removal_releases_locks
 test_orca_selector_not_found_with_present_path_refuses_and_retains_records
 test_orca_other_remove_error_is_visible_and_retains_records
 test_orca_teardown_sweeps_task_terminals_on_every_environment
+test_orca_guarded_endpoint_cleanup
+test_orca_guarded_removal_refusal_retains_endpoint
+test_orca_guarded_scout_scratch_removed_without_force
+test_orca_guarded_ship_tolerated_untracked_removed_without_force
+test_orca_guarded_remote_unconfirmed_refuses
+test_orca_guarded_scout_scrub_refuses_inside_another_repository
+test_orca_guarded_detach_refuses_inside_another_repository
 test_orca_teardown_refuses_when_a_swept_terminal_will_not_close
 test_orca_rejects_malformed_progress
 test_orca_release_preserves_stale_progress

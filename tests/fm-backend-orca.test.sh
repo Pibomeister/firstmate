@@ -909,6 +909,48 @@ SH
   pass "fm_backend_orca_close_worktree_terminals: a failed close refuses and unreadable lists are distinct"
 }
 
+test_close_worktree_terminals_details_marks_unreadable_remote() {
+  orca_case sweep-details-unreadable
+  local wt="$CASE_DIR/wt" fb2="$CASE_DIR/sweepbin" out status
+  mkdir -p "$wt" "$fb2"
+  cat > "$fb2/orca" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "environment list") printf '{"ok":true,"result":{"environments":[{"id":"env-broken"}]}}\n' ;;
+  "terminal list")
+    case "$*" in *--environment*) exit 1 ;; esac
+    printf '{"ok":true,"result":{"terminals":[{"handle":"term-fail","worktreePath":"%s"}]}}\n' "${FM_SWEEP_WT:?}" ;;
+  "terminal show")
+    printf '{"ok":true,"result":{"terminal":{"handle":"%s","connected":false,"writable":false,"executionHostId":"local","ptyId":"","worktreePath":"%s","exitCause":{"kind":"exited"}}}}\n' "$4" "${FM_SWEEP_WT:?}" ;;
+  "terminal close") exit 1 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fb2/orca"
+  out=$( PATH="$fb2:$PATH" FM_SWEEP_WT="$wt" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_close_worktree_terminals "$1" term-fail --details' "$ROOT" "$wt" 2>&1 )
+  status=$?
+  [ "$status" -eq 1 ] || fail "a failed close should still exit 1 beside an unreadable environment, got $status: $out"
+  assert_contains "$out" "unconfirmed_remote=1" \
+    "the unreadable paired environment was hidden behind the failed close: $out"
+  cat > "$fb2/orca" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "environment list") exit 1 ;;
+  "terminal list") printf '{"ok":true,"result":{"terminals":[]}}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fb2/orca"
+  out=$( PATH="$fb2:$PATH" FM_SWEEP_WT="$wt" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_close_worktree_terminals "$1" term-fail --details' "$ROOT" "$wt" 2>&1 )
+  status=$?
+  [ "$status" -eq 2 ] || fail "an unreadable environment list should exit 2, got $status: $out"
+  assert_contains "$out" "unconfirmed_remote=1" \
+    "an unreadable environment list was not marked remote-unproven: $out"
+  pass "fm_backend_orca_close_worktree_terminals: --details names a remote read an exit-1 close would otherwise hide"
+}
+
 test_close_worktree_terminals_keeps_a_live_local_session() {
   orca_case sweep-live
   local wt="$CASE_DIR/wt" fb2="$CASE_DIR/sweepbin" out status live_pid
@@ -1546,6 +1588,11 @@ test_scout_teardown_removes_orca_worktree_via_helper() {
   state="$TMP_ROOT/teardown-state"
   config="$TMP_ROOT/teardown-config"
   fm_git_worktree "$proj" "$wt" "fm/$id"
+  printf 'original\n' > "$wt/scratch-tracked"
+  git -C "$wt" add scratch-tracked
+  git -C "$wt" -c user.email=t@t -c user.name=t commit -q -m "scratch base"
+  printf 'scratch edit\n' >> "$wt/scratch-tracked"
+  printf 'scratch new\n' > "$wt/scratch-untracked"
   mkdir -p "$data/$id" "$state" "$config"
   printf 'report\n' > "$data/$id/report.md"
   touch "$state/.last-watcher-beat"
@@ -1566,8 +1613,10 @@ test_scout_teardown_removes_orca_worktree_via_helper() {
   expect_code 0 "$rc" "Orca scout teardown should succeed once report exists"$'\n'"$out"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-teardown'$'\x1f''--json' \
     "teardown did not close the recorded Orca terminal"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-teardown::/orca/wt-teardown'$'\x1f''--force'$'\x1f''--json' \
+  assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-teardown::/orca/wt-teardown'$'\x1f''--json' \
     "teardown did not remove the Orca worktree through orca worktree rm"
+  [ -z "$(git -C "$wt" status --porcelain --untracked-files=all)" ] \
+    || fail "reported scout scratch was not scrubbed before the non-forced Orca removal"
   assert_absent "$state/$id.meta" "teardown should remove task metadata"
   pass "fm-teardown.sh backend=orca: scout report gate then helper-backed worktree removal"
 }
@@ -1638,7 +1687,7 @@ test_teardown_removes_orca_worktree_when_path_missing() {
   expect_code 0 "$rc" "Orca teardown should release helpers even when the path is absent"$'\n'"$out"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-missing-path'$'\x1f''--json' \
     "teardown did not close the recorded Orca terminal when the path was absent"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-missing-path::/orca/wt-missing-path'$'\x1f''--force'$'\x1f''--json' \
+  assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-missing-path::/orca/wt-missing-path'$'\x1f''--json' \
     "teardown did not remove the recorded Orca worktree when the path was absent"
   assert_absent "$state/$id.meta" "successful helper cleanup should remove task metadata"
   pass "fm-teardown.sh backend=orca: releases terminal/worktree when path is absent"
@@ -1765,7 +1814,7 @@ test_ship_teardown_removes_orca_worktree_when_id_path_matches() {
     "teardown did not resolve the Orca worktree id before removal"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-ship-match'$'\x1f''--json' \
     "teardown did not close the matched Orca terminal"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-ship-match::/orca/wt-ship-match'$'\x1f''--force'$'\x1f''--json' \
+  assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-ship-match::/orca/wt-ship-match'$'\x1f''--json' \
     "teardown did not remove the matched Orca worktree"
   assert_absent "$state/$id.meta" "successful matched teardown should remove task metadata"
   pass "fm-teardown.sh backend=orca: ship teardown requires a matching Orca id path"
@@ -3302,6 +3351,7 @@ test_kill_is_best_effort_close
 test_close_worktree_terminals_counts_across_environments
 test_close_worktree_terminals_closes_a_recorded_handle_hosted_elsewhere
 test_close_worktree_terminals_refuses_a_failed_close
+test_close_worktree_terminals_details_marks_unreadable_remote
 test_close_worktree_terminals_keeps_a_live_local_session
 test_close_worktree_terminals_refuses_an_unreadable_relist
 test_kill_refuses_when_the_orca_cli_is_absent

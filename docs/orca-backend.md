@@ -59,9 +59,6 @@ PR registration moves Orca cards to `in-review`; successful PR merge recording o
 `bin/fm-orca-card.sh` bounds each best-effort update to five seconds plus termination grace and warns on failure without changing the caller's outcome; a hung merge-time update can stall the watcher for that bounded interval.
 Spawn records the initial Orca-created branch, including the recorded base branch in abort-recovery metadata, and attempts guarded cleanup after removing the Orca worktree.
 Teardown detaches the task worktree and uses the same guarded cleanup for the recorded Orca-created branch, even when that branch was checked out; a distinct worker branch keeps its existing teardown behavior.
-Before removing the worktree, teardown also closes every other Orca terminal in it that this machine hosts once that terminal's session is proved dead or missing, and counts matches on every saved paired environment and on any other execution host the local list names, where it closes only the task's recorded terminal handle, proved by a re-list rather than by a local session read.
-A remote terminal matched by path alone is counted, left to that host's own cleanup, and reported with a warning.
-`bin/fm-teardown.sh`'s header owns the refusal and warning rules.
 The guard retains invalid, default, recorded-base, and observed checked-out or rebasing branches, and keeps uncontained work with a warning.
 It removes the exact recorded branch tip only when a remote-tracking ref contains that tip, verifying that ref and the tip atomically with the delete; task or project `HEAD` and local branches never count as proof, so unpushed work is retained and an unresolved default or failed proof also retains the branch and warns.
 A deletion through this proof leaves any `branch.<name>.*` config behind; that residue is harmless and intentionally not removed.
@@ -94,7 +91,14 @@ A scout still requires its report and completed decision inventory.
 A ship still refuses dirty or unlanded work.
 Before releasing an existing worktree, cleanup resolves the recorded Orca worktree id and verifies its path matches the recorded worktree path.
 A missing, unreadable, or mismatched identity preserves metadata and stops rather than deleting anything.
-After those checks, Firstmate closes the exact terminal and releases the exact worktree with Orca's worktree command.
+After those checks, plain teardown tries to close the recorded terminal and treats a missing terminal as already closed.
+Any other recorded-close failure stops cleanup with the task metadata intact.
+If the sweep of the copy's other terminals leaves only local terminals unconfirmed, Firstmate warns and lets worktree removal without force decide.
+If a close leaves a terminal on another environment unconfirmed, cleanup stops with the task metadata intact, so close that terminal on its environment and rerun.
+If a paired environment cannot be read, cleanup warns that the terminal count is a floor and continues to worktree removal without force.
+Before that removal, plain teardown scrubs the content its own checks classify as disposable - a reported scout's scratch edits and untracked files, and a ship's untracked `.claude/` and turn-end paths - so the non-forced removal is not refused for that content.
+If Orca still refuses removal, for example because it cannot prove a stopped terminal exited, Firstmate keeps the task metadata.
+The [teardown script header](../bin/fm-teardown.sh) covers local and remote terminal ownership and refusal rules.
 If that removal returns `selector_not_found`, cleanup treats the worktree as already removed only when the recorded path is confirmed absent.
 An omitted recorded path, an existing path (including a dangling symlink), or a path lookup error refuses that recovery; other Orca removal errors also stop cleanup.
 The same removal rule applies to forced secondmate child cleanup and spawn abort cleanup; `bin/backends/orca.sh` owns the implementation and `tests/fm-backend-orca.test.sh` pins the boundary.
@@ -102,9 +106,9 @@ It never raw-deletes an Orca worktree.
 If cleanup stops after Orca removes a ship's worktree, rerun plain teardown without `--force`.
 The [teardown script header](../bin/fm-teardown.sh) explains when `state/<id>.teardown-progress` or forge confirmation allows cleanup to resume.
 A close the CLI never attempted, because `orca` is not on the path, stops cleanup with the metadata intact even under `--force`: removing those records would leave nothing on disk naming a terminal that may still be live.
-Reinstall the CLI and rerun; [`verification/runtime-backends.md`](verification/runtime-backends.md) "Endpoint close" owns what this arm can and cannot prove about its own close.
+Restore the CLI on `PATH` and rerun teardown.
 
-A guarded release, `bin/fm-teardown.sh <id> --release`, is the no-force path for a ship or scout whose worker already exited.
+A guarded release, `bin/fm-teardown.sh <id> --release`, preserves the branch of a ship or scout whose worker already exited.
 It stops, kills, and closes nothing, so it runs only once the recorded terminal is proved gone and no process works in the worktree.
 `bin/fm-control.sh <id> exit` stops a running agent but keeps its terminal open.
 A terminal left with only an idle shell reads as stopped but still open, and its shell still works in the worktree.
@@ -176,6 +180,7 @@ tests/fm-daemon.test.sh
 tests/fm-backend.test.sh
 tests/fm-bootstrap.test.sh
 tests/fm-teardown-endpoint-safety.test.sh
+tests/fm-teardown.test.sh
 ```
 
 [`verification/runtime-backends.md`](verification/runtime-backends.md#orca) records the real readiness and response-shape smoke.
