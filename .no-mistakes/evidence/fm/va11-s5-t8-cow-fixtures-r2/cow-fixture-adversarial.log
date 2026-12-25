@@ -1,0 +1,12 @@
+=== 1. Non-empty destination preserves existing files & uses direct init ===
+PASS: non-empty dir preserved keep.txt and used direct init (# existing-repo)
+=== 2. Hostile XDG_CONFIG_HOME does not break fm-test-fixtures.test.sh ===
+PASS: fm-test-fixtures.test.sh passed under hostile XDG_CONFIG_HOME (gpgsign=true + nonexistent gpg + custom templateDir)
+=== 2b. Additional Git env overrides (GIT_CONFIG_NOSYSTEM=0, GIT_CONFIG_PARAMETERS) ===
+PASS: GIT_CONFIG_PARAMETERS and GIT_CONFIG_NOSYSTEM=0 respected on cold & warm cache
+=== 3. cp -cR failure suppresses stderr and falls back cleanly to cp -a ===
+PASS: cp -cR failure produced 0 bytes on stderr and succeeded via cp -a fallback
+=== 3b. Symlinked lock dir inside cache base fails fast ===
+PASS: symlinked cache/lock rejected in 0s and fell back to direct init
+=== 4. 8-way concurrent cold-cache race ===
+PASS: 8 concurrent cold-cache workers converged on template dc91e1dd13be7657ab7800c094b816e0011a5da7 with isolated clones

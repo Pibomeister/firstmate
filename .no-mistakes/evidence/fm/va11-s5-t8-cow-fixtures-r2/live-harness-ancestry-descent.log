@@ -1,0 +1,4 @@
+harness=claude version=[2.1.356 (Claude Code)] pane_pid=201 verdicts=[comm claude]
+PASS: live claude identified at comm strength via ancestry-descent
+harness=codex version=[codex-cli 0.179.0] pane_pid=390 verdicts=[comm codex]
+PASS: live codex identified at comm strength via ancestry-descent

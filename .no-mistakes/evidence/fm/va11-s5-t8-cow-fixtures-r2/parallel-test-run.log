@@ -1,0 +1,45 @@
+fm-test-run: inside a served test-queue ticket: lowering --jobs 4 to 2 inner scripts per slot
+FM_TEST_BEGIN 2026-12-25T23:45:13Z tests/fm-test-isolation-proof.test.sh family=pure-contract-unit expected_gate_skip=none
+ok - unknown candidate pools are refused
+ok - family pool JSON scopes jobs admission to proven concurrency
+ok - candidate --list is non-empty, sorted, unique, and real
+ok - serial classes remain excluded from the parallel candidate set
+ok - audited fake-backend and stub-network extras are candidates
+ok - exclusion list documents serial reasons
+ok - isolation-proof contract test is family-mapped
+ok - parallel shards consume the proven-isolated set only
+ok - fixture repositories pin their initial branch to main
+FM_TEST_END 2026-12-25T23:45:17Z tests/fm-test-isolation-proof.test.sh exit=0 duration_ms=3861 gate_skip=false timed_out=false
+FM_TEST_BEGIN 2026-12-25T23:45:17Z tests/fm-test-fixtures.test.sh family=standalone expected_gate_skip=none
+FM_TEST_BEGIN 2026-12-25T23:45:17Z tests/fm-test-fixture-cleanup.test.sh family=standalone expected_gate_skip=none
+ok - fm_test_tmproot cleans up its fixture root on normal exit
+ok - fm_test_tmproot cleans up its fixture root on SIGTERM
+ok - the cleanup registry cannot be injected through path precreation
+ok - failed fixture registration rolls back the new root
+ok - the orphan sweep reaps only old fixtures without a live owner
+ok - the orphan sweep reaps read-only package fixtures
+ok - test registries and fixture roots stay out of a git worktree TMPDIR
+ok - fm_test_cleanup stops an orphaned poller that names its fixture root
+FM_TEST_END 2026-12-25T23:45:21Z tests/fm-test-fixture-cleanup.test.sh exit=0 duration_ms=3615 gate_skip=false timed_out=false
+ok - runner and shared helpers isolate host Git config and preserve explicit config and outside commits
+ok - shared helpers and runner keep fixture Git off an inherited repository location
+ok - fixture template clones stay isolated from the template, siblings, and live trees
+ok - fixture template keeps the canonical identity and rebuilds a poisoned cache
+ok - fixture template neither leaks nor bypasses caller Git config overrides
+ok - fixture template refuses symlinked or non-writable cache bases without spinning
+ok - descent walk stays inside eight levels, honors eligible leaves, and does not reap
+ok - agent stand-in: a multicall sleep is refused, and the compiled stand-in survives a harness name
+ok - fm_touch_epoch preserves both epochs in the repeated DST hour
+ok - fake no-mistakes --version is the shared constant and overridable
+ok - init/doctor no-mistakes stub touches markers and refuses other verbs
+ok - fake gh authenticates and fake gh-axi reports the shared version
+ok - spawn fakebin answers pane path, logs -l payloads, and installs extra tools
+ok - send stubs log typed text and fake ssh records argv with a controllable exit
+ok - spawn-home layout writes harness pin, beat, and brief
+FM_TEST_END 2026-12-25T23:45:35Z tests/fm-test-fixtures.test.sh exit=0 duration_ms=18399 gate_skip=false timed_out=false
+FM_TEST_SUMMARY total=3 failed=0 skipped_gate=0 timed_out=0 duration_ms=22727
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=1 duration_ms=3861 failed=0 timed_out=0
+FM_TEST_SUMMARY_FAMILY family=standalone count=2 duration_ms=22014 failed=0 timed_out=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-test-fixtures.test.sh duration_ms=18399
+FM_TEST_SLOWEST rank=2 script=tests/fm-test-isolation-proof.test.sh duration_ms=3861
+FM_TEST_SLOWEST rank=3 script=tests/fm-test-fixture-cleanup.test.sh duration_ms=3615

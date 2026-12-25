@@ -1,0 +1,11 @@
+=== Case A: Shim -> native codex reaches comm strength ===
+  top=[args codex] descent=[comm codex;args codex]
+PASS: descent reaches comm codex from args-only shim
+=== Case B: Sibling .claude/mcp branch excluded from descent ===
+  sibling_mcp=[args claude] descent=[comm codex;args codex]
+PASS: sibling foreign MCP branch excluded
+=== Case C: Equal-depth tie prefers comm-strength leaf in BOTH spawn orders ===
+  order=mcp-first mcp=[args claude] native=[comm codex] descent=[comm codex;args codex]
+PASS: mcp-first tie-break selected comm codex over args claude
+  order=native-first mcp=[args claude] native=[comm codex] descent=[comm codex;args codex]
+PASS: native-first tie-break selected comm codex over args claude

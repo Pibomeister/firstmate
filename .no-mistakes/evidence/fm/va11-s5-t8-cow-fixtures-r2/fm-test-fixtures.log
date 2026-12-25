@@ -1,0 +1,15 @@
+ok - runner and shared helpers isolate host Git config and preserve explicit config and outside commits
+ok - shared helpers and runner keep fixture Git off an inherited repository location
+ok - fixture template clones stay isolated from the template, siblings, and live trees
+ok - fixture template keeps the canonical identity and rebuilds a poisoned cache
+ok - fixture template neither leaks nor bypasses caller Git config overrides
+ok - fixture template refuses symlinked or non-writable cache bases without spinning
+ok - descent walk stays inside eight levels, honors eligible leaves, and does not reap
+ok - agent stand-in: a multicall sleep is refused, and the compiled stand-in survives a harness name
+ok - fm_touch_epoch preserves both epochs in the repeated DST hour
+ok - fake no-mistakes --version is the shared constant and overridable
+ok - init/doctor no-mistakes stub touches markers and refuses other verbs
+ok - fake gh authenticates and fake gh-axi reports the shared version
+ok - spawn fakebin answers pane path, logs -l payloads, and installs extra tools
+ok - send stubs log typed text and fake ssh records argv with a controllable exit
+ok - spawn-home layout writes harness pin, beat, and brief
