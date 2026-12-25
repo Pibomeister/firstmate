@@ -586,7 +586,8 @@ test_fixture_template_respects_caller_git_overrides() (
 
   (
     unset GIT_CONFIG_GLOBAL
-    HOME="$fakehome" fm_git_init_commit "$dir/warm-unset-global"
+    HOME="$fakehome" XDG_CONFIG_HOME="$fakehome/.config" \
+      fm_git_init_commit "$dir/warm-unset-global"
   ) || fail "warm fixture init with unset GIT_CONFIG_GLOBAL failed"
   assert_present "$dir/warm-unset-global/.git/hooks/custom-marker" \
     "warm cache bypassed HOME/.gitconfig when GIT_CONFIG_GLOBAL was unset"
