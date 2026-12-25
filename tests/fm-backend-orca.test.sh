@@ -909,10 +909,6 @@ SH
   pass "fm_backend_orca_close_worktree_terminals: a failed close refuses and unreadable lists are distinct"
 }
 
-# With --details, a refused local close (exit 1) must not hide that a paired
-# environment could not be read: the remote read stays unproven and named,
-# so a caller preserving warnings can tell a local failure from a remote
-# one. An unreadable environment list is likewise remote-unproven.
 test_close_worktree_terminals_details_marks_unreadable_remote() {
   orca_case sweep-details-unreadable
   local wt="$CASE_DIR/wt" fb2="$CASE_DIR/sweepbin" out status

@@ -873,7 +873,7 @@ SH
 }
 
 test_orca_guarded_endpoint_cleanup() {
-  local case_dir rc scenario work gone gonecode failed relist record
+  local case_dir rc scenario work gone gonecode failed relist
   for scenario in gone stale failed extra relist; do
     gone=0 gonecode='' failed='' relist=0
     case "$scenario" in

@@ -94,7 +94,8 @@ A missing, unreadable, or mismatched identity preserves metadata and stops rathe
 After those checks, plain teardown tries to close the recorded terminal and treats a missing terminal as already closed.
 Any other recorded-close failure stops cleanup with the task metadata intact.
 If the sweep of the copy's other terminals leaves only local terminals unconfirmed, Firstmate warns and lets worktree removal without force decide.
-If it leaves a terminal on another environment unconfirmed, cleanup stops with the task metadata intact, so close that terminal on its environment and rerun.
+If a close leaves a terminal on another environment unconfirmed, cleanup stops with the task metadata intact, so close that terminal on its environment and rerun.
+If a paired environment cannot be read, cleanup warns that the terminal count is a floor and continues to worktree removal without force.
 Before that removal, plain teardown scrubs the content its own checks classify as disposable - a reported scout's scratch edits and untracked files, and a ship's untracked `.claude/` and turn-end paths - so the non-forced removal is not refused for that content.
 If Orca still refuses removal, for example because it cannot prove a stopped terminal exited, Firstmate keeps the task metadata.
 The [teardown script header](../bin/fm-teardown.sh) covers local and remote terminal ownership and refusal rules.
