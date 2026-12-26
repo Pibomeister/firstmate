@@ -455,58 +455,78 @@ harness_ancestry() {  # [<pid>]
 # <root> itself, deepest first. Optional <eligible-leaf-pid> values restrict which
 # descendants may be chosen as that deepest one; with none given every descendant
 # is eligible. Bounded to the same eight levels harness_ancestry climbs, so a deep
-# or pathological tree cannot make this walk unbounded.
+# or pathological tree cannot make this walk unbounded. Parent and child ids come
+# from one snapshot of the process table; this walk never signals a process.
 process_descent_path() {  # <root> [<eligible-leaf-pid>...]
-  local root=${1:-$$} eligible any hit pairs frontier next pid child parent verdict
-  local parents='' depth=0 best best_depth=0 best_strength='' hops=0
+  local root=${1:-$$} eligible any hit pairs tree depth child parent verdict
+  local parents='' best best_depth=0 best_strength='' hops=0 pid
   case "$root" in '' | *[!0-9]*) return 0 ;; esac
   shift 2>/dev/null || true
   eligible=" ${*+$*} "
   any=0
   [ "$#" -eq 0 ] && any=1
   pairs=$(ps -eo pid=,ppid= 2>/dev/null) || { printf '%s\n' "$root"; return 0; }
+  # One pass builds the same breadth-first order the per-frontier scan used:
+  # parents in the order they were discovered, children in ps order, stopping
+  # after eight levels. Eligibility and the comm-strength tie stay here so the
+  # chosen leaf still depends on harness_process_verdict, not on awk.
+  tree=$(printf '%s\n' "$pairs" | awk -v root="$root" -v maxdepth=8 '
+    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $1 != $2 {
+      n[$2]++
+      kids[$2, n[$2]] = $1
+    }
+    END {
+      qn = 1
+      q[1] = root
+      depth_of[root] = 0
+      head = 1
+      while (head <= qn) {
+        pid = q[head]
+        head++
+        d = depth_of[pid]
+        if (d >= maxdepth) continue
+        for (i = 1; i <= n[pid]; i++) {
+          child = kids[pid, i]
+          qn++
+          q[qn] = child
+          depth_of[child] = d + 1
+          print d + 1, child, pid
+        }
+      }
+    }
+  ') || { printf '%s\n' "$root"; return 0; }
   best=$root
-  frontier=$root
-  while [ -n "$frontier" ] && [ "$depth" -lt 8 ]; do
-    next=
-    for pid in $frontier; do
-      while read -r child parent; do
-        [ "$parent" = "$pid" ] || continue
-        [ "$child" != "$pid" ] || continue
-        parents="$parents $child:$pid"
-        next="$next $child"
-        if [ "$any" = 1 ]; then
-          hit=1
-        else
-          case "$eligible" in
-            *" $child "*) hit=1 ;;
-            *) hit=0 ;;
-          esac
-        fi
-        if [ "$hit" = 1 ]; then
-          verdict=$(harness_process_verdict "$child")
-          if [ $((depth + 1)) -gt "$best_depth" ]; then
-            best=$child
-            best_depth=$((depth + 1))
-            best_strength=${verdict%% *}
-          # At equal depth, prefer the leaf whose own executable reaches comm
-          # strength. Otherwise an earlier MCP interpreter carrying a foreign
-          # harness path can hide a native harness sibling purely through ps
-          # ordering. This repairs the chosen path's comm-strength guarantee;
-          # args-strength foreign verdicts remain excluded from cross-checking.
-          elif [ $((depth + 1)) -eq "$best_depth" ] \
-            && [ "$best_strength" != comm ] && [ "${verdict%% *}" = comm ]; then
-            best=$child
-            best_strength='comm'
-          fi
-        fi
-      done <<EOF
-$pairs
+  while read -r depth child parent; do
+    [ -n "${child:-}" ] || continue
+    parents="$parents $child:$parent"
+    if [ "$any" = 1 ]; then
+      hit=1
+    else
+      case "$eligible" in
+        *" $child "*) hit=1 ;;
+        *) hit=0 ;;
+      esac
+    fi
+    if [ "$hit" = 1 ]; then
+      verdict=$(harness_process_verdict "$child")
+      if [ "$depth" -gt "$best_depth" ]; then
+        best=$child
+        best_depth=$depth
+        best_strength=${verdict%% *}
+      # At equal depth, prefer the leaf whose own executable reaches comm
+      # strength. Otherwise an earlier MCP interpreter carrying a foreign
+      # harness path can hide a native harness sibling purely through ps
+      # ordering. This repairs the chosen path's comm-strength guarantee;
+      # args-strength foreign verdicts remain excluded from cross-checking.
+      elif [ "$depth" -eq "$best_depth" ] \
+        && [ "$best_strength" != comm ] && [ "${verdict%% *}" = comm ]; then
+        best=$child
+        best_strength='comm'
+      fi
+    fi
+  done <<EOF
+$tree
 EOF
-    done
-    frontier=$next
-    depth=$((depth + 1))
-  done
 
   pid=$best
   while [ -n "$pid" ] && [ "$hops" -le 8 ]; do
