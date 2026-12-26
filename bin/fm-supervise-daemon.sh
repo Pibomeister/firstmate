@@ -97,6 +97,9 @@
 #                                   thread id, or an Orca terminal handle; which
 #                                   one it's read as is decided by
 #                                   FM_SUPERVISOR_BACKEND (below), independently.
+#                                   Both are re-bound at runtime from a live,
+#                                   anchor-verified state/.lock-session (see
+#                                   supervisor_target_refresh_from_lock_session).
 #          FM_SUPERVISOR_BACKEND    supervisor endpoint BACKEND
 #                                   (tmux|herdr|rex|t3code|orca; override;
 #                                   otherwise resolved by
