@@ -1,0 +1,13 @@
+=== Running new tests against BASE commit bin/fm-pr-check.sh (expect RED) ===
+[test_offhost_record_without_worktree_reads_github_pr_head @ base] exit=1
+not ok - off-host record without worktree failed fm-pr-check (exit 1): error: named head cannot be verified: worktree missing
+[test_missing_worktree_record_reads_github_pr_head @ base] exit=1
+not ok - record with missing worktree directory failed fm-pr-check (exit 1): error: named head cannot be verified: worktree missing
+
+=== Running new tests against TARGET commit bin/fm-pr-check.sh (expect GREEN) ===
+[test_offhost_record_without_worktree_reads_github_pr_head @ target] exit=0
+ok - fm-pr-check reads GitHub pr_head without a worktree= field and passes DoD and merge verification
+[test_missing_worktree_record_reads_github_pr_head @ target] exit=0
+ok - fm-pr-check reads GitHub pr_head when the worktree directory is missing and passes DoD and merge verification
+[test_worktree_less_record_fails_closed_when_github_head_unreadable_or_invalid @ target] exit=0
+ok - fm-pr-check fails closed without forging pr_head when gh pr view fails or returns an invalid SHA

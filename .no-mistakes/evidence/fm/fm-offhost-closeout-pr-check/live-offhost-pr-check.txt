@@ -1,0 +1,50 @@
+=== Oracle ===
+PR_URL=https://github.com/Pibomeister/firstmate/pull/559
+ORACLE_HEAD=5480128a9b284145ab89bb6263b237a7c71f9162
+
+=== 1. Red-before-green: base commit (3530b6f9) on record with no worktree ===
+base exit=1
+base output: /var/folders/5j/q16483ld6fv3rh5nqjdg40d40000gn/T//fm-live-offhost.oThCkq/base-bin/fm-pr-check.sh: line 253: /var/folders/5j/q16483ld6fv3rh5nqjdg40d40000gn/T/fm-live-offhost.oThCkq/bin/fm-guard.sh: No such file or directory
+error: named head cannot be verified: worktree missing
+PASS: base commit fails closed (red) on worktree-less record
+
+=== 2. Target commit (b84f957c) with real gh on record with no worktree ===
+target output: ●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  2 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  down 0s.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+armed: state/task-live-nowt.check.sh
+recorded meta:
+window=firstmate:fm-task-live-nowt
+endpoint_task_id=task-live-nowt
+project=/var/folders/5j/q16483ld6fv3rh5nqjdg40d40000gn/T//fm-live-offhost.oThCkq/project
+kind=ship
+mode=no-mistakes
+pr=https://github.com/Pibomeister/firstmate/pull/559
+pr_head=5480128a9b284145ab89bb6263b237a7c71f9162
+fm_dod_accept_ship_done exit=0 (output='')
+PASS: target commit reads real GitHub pr_head without worktree=, arms poll, and passes DoD
+
+=== 3. Target commit (b84f957c) with real gh on missing worktree directory ===
+target output: WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 4s) - full banner already printed this episode.
+armed: state/task-live-missing-wt.check.sh
+PASS: target commit reads real GitHub pr_head with missing worktree dir, arms poll, and passes DoD
+
+=== 4. Adversarial: mode=direct-PR without worktree still fails closed with real valid PR head ===
+direct-PR exit=1
+direct-PR output: WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 8s) - full banner already printed this episode.
+error: named head cannot be verified: worktree missing
+PASS: mode=direct-PR without worktree refuses without writing pr_head or arming poll
+
+=== 5. Live scan on off-host record with no worktree ===
+scan output: ''
+PASS: fm-pr-check.sh scan records pr= and pr_head= for worktree-less off-host task
+
+=== 6. Regression: record with existing worktree directory ===
+with-worktree output: WARNING: watcher still down (same stale episode; last beat: never, grace 300s; down 16s) - full banner already printed this episode.
+armed: state/task-with-wt.check.sh
+PASS: existing worktree record still reads real GitHub pr_head and arms poll
