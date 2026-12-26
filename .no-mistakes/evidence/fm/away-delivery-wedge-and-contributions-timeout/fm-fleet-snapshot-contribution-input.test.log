@@ -1,0 +1,3 @@
+ok - contribution-input propagates a failing jq assembly as a non-zero exit
+ok - contribution-input succeeds with zero tasks when the state directory does not exist
+ok - contribution-input resolves home merge authority once across many metas with a large afk contract

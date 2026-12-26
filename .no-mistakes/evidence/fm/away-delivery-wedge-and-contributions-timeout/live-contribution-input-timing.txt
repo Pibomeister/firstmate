@@ -1,0 +1,8 @@
+base 549f3ef2: rc=0 elapsed=2.52s tasks=25 merge_authority=["away"]
+target 09020a86: rc=0 elapsed=0.24s tasks=25 merge_authority=["away"]
+target validate rc=0 .046230294s
+base validate rc=0 .080257270s
+fm-afk-contract: record /tmp/fmhome.Wkbetu/state/.afk-contract has an invalid words block: the line after the stored words is neither a stored line nor a section this record version ends the block at: corrupt-line
+target validate on damaged contract rc=1
+fm-afk-contract: record /tmp/fmhome.Wkbetu/state/.afk-contract has an invalid words block: the line after the stored words is neither a stored line nor a section this record version ends the block at: corrupt-line
+base validate on damaged contract rc=1

@@ -1,0 +1,22 @@
+== 1. stale busy predecessor, no replacement lock-session
+rc=1
+INJECT_LAST_FAILURE=deferred: supervisor pane busy (agent mid-turn; backend=tmux target=old:0.0 source=rendered:claude)
+== 2. adversarial: lock-session for a different home worktree
+target=old:0.0
+== 3. adversarial: lock pid dead
+target=old:0.0
+== 4. live replacement lock-session for this home -> captain:0.0
+rc=0 INJECT_LAST_FAILURE=
+target=captain:0.0
+-- daemon.log:
+[2026-12-26T16:08:11-0600] inject deferred: supervisor pane busy (agent mid-turn; backend=tmux target=old:0.0 source=rendered:claude)
+[2026-12-26T16:08:11-0600] supervisor target refreshed from state/.lock-session: tmux:old:0.0 -> tmux:captain:0.0 (anchor_pid=902899)
+-- captain pane:
+some earlier output
+──────────────────────────────
+❯
+──────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)
+-- received by replacement pane:
+: Firstmate operational input waiting: read '/tmp/fmlive.WP76D8/state/operational-inbox/1798322891-bc7991a2b9dfb65f.msg' and handle its contents as Firstmate operational input.
+

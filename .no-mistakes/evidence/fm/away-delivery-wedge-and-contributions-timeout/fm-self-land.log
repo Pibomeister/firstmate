@@ -1,0 +1,24 @@
+fm-test-queue: ticket 351, position 1: load 18.77 is not below 16
+fm-test-queue: ticket 351, position 1: load 16.27 is not below 16
+fm-test-queue: ticket 351 served
+1..32
+ok - lands only an allowlisted repository at the approved exact head
+ok - refuses every repository the grant does not name
+ok - refuses a landing with missing review evidence or no review file
+ok - refuses a diff that touches the merge gates or the workflows
+ok - reads the file list of the base commit and the head that merge
+ok - refuses every landing while the stop file exists
+ok - refuses a pull request that is held for the captain, under any task id
+ok - refuses a second merge while one is in flight for the repository
+ok - trips the breaker on a red base and stays tripped until it is reset
+not ok - pending-armed: a record with no merge sent must not block: self-land: dropped the pending record for https://github.com/example/repo/pull/375: its run ended before a merge was sent
+tests/fm-self-land.test.sh: line 391: 743763 Killed                     FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" FM_TEST_CASE_DIR="$case_dir" FM_TEST_MERGE_SHA="$MERGE_SHA" FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=0 HOME="$case_dir/user-home" PATH="$case_dir/fakebin:$PATH" "$SELF_LAND" "$@": expected exit 0, got 137
+bin/fm-test-queue.sh: line 1127: 561880 Killed                     ( local child_pid siblings; child_pid=${BASHPID:-$(exec sh -c 'printf "%s" "$PPID"')} || exit 125; lock_acquire "$child_pid"; ticket_read "$MY_TICKET" || die "cannot read ticket $n"; T_CHILD_PID=$child_pid; T_CHILD_START=$(pid_start "$child_pid"); if [ -n "$HOLDER_START" ] && [ -n "$T_PGID" ] && siblings=$(group_walk siblings "$HOLDER_PID"); then
+    T_HOLDER_PID=$HOLDER_PID; T_HOLDER_START=$HOLDER_START; T_SIBLINGS=$(printf '%s' "$siblings" | tr '\n' ' ');
+fi; ticket_write "$MY_TICKET" || die "cannot record child for ticket $n"; lock_release; export FM_TEST_QUEUE_HELD=$MY_TICKET; if [ -n "$REMOTE_HOST" ]; then
+    remote_exec "$@"; exit $?;
+fi; command_exec "$@" )
+bin/fm-test-queue.sh: line 848: 745211 Killed                     ( locked_here=0; if [ "$HAVE_LOCK" != 1 ] && [ "$(cat "$LOCK/owner" 2> /dev/null)" != "$LOCK_TOKEN" ]; then
+    lock_acquire; locked_here=1;
+fi; rm -f "$MY_TICKET"; [ ! -s "$SPOOL/alarms" ] || alarm_sync_locked prune; [ "$locked_here" = 0 ] || lock_cleanup )
+exit=137

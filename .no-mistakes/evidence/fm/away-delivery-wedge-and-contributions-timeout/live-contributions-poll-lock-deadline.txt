@@ -1,0 +1,3 @@
+home has 25 PR metas and a ~35KB away contract; observation lock held by a live pid for 60s; FM_CHECK_TIMEOUT=10
+base 549f3ef2: rc=124 elapsed=40.0s output=Terminated                 sleep 0.1
+target 09020a86: rc=0 elapsed=6.4s output=<none>
