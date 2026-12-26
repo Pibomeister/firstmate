@@ -991,15 +991,18 @@ fm_git_identity() {
 #
 # The direct init path runs instead - keeping the directory name as the README
 # heading - when the destination already holds files (a template copy would
-# delete them), when the caller overrides isolated Git config, template, or
-# repository-location variables (anything other than GIT_CONFIG_NOSYSTEM=1 and
-# GIT_CONFIG_GLOBAL=/dev/null, or any of GIT_CONFIG_SYSTEM, GIT_CONFIG_COUNT,
-# GIT_CONFIG_PARAMETERS, GIT_TEMPLATE_DIR, GIT_DIR, GIT_WORK_TREE,
-# GIT_INDEX_FILE, or GIT_COMMON_DIR set), when the cache base is unsafe or
-# unavailable (symlink, not caller-owned, or not writable, failing fast without
-# spinning on locks), or when the template requires a porcelain commit (gpgsign
-# or executable commit hooks). The template, sibling fixtures, and any live
-# checkout are never written by the copy.
+# delete them), when the caller overrides isolated Git config, template,
+# repository-location, or init/storage/format variables (anything other than
+# GIT_CONFIG_NOSYSTEM=1 and GIT_CONFIG_GLOBAL=/dev/null, or any of
+# GIT_CONFIG_SYSTEM, GIT_CONFIG_COUNT, GIT_CONFIG_PARAMETERS, GIT_TEMPLATE_DIR,
+# GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_COMMON_DIR, GIT_DEFAULT_HASH,
+# GIT_DEFAULT_REF_FORMAT, GIT_OBJECT_DIRECTORY,
+# GIT_ALTERNATE_OBJECT_DIRECTORIES, GIT_INDEX_VERSION, or GIT_QUARANTINE_PATH
+# set), when the cache base is unsafe or unavailable (symlink, not caller-owned,
+# or not writable, failing fast without spinning on locks), or when the template
+# requires a porcelain commit (gpgsign or executable commit hooks). The
+# template, sibling fixtures, and any live checkout are never written by the
+# copy.
 FM_GIT_FIXTURE_RECIPE=v2
 
 fm_git_init_commit_direct() {
