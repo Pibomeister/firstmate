@@ -1,0 +1,18 @@
+=== SCENARIO 1: CoW cache lifecycle, stderr suppression, non-empty preservation, repo escape ===
+OK: UID-scoped template seeded (bd759a69ace8bd84c93f583b77b5a0f4bc0037c2) with empty stderr
+OK: cp -cR failure fell back cleanly to cp -a with empty stderr
+OK: non-empty directory preserved existing files via direct init
+OK: inside-git-repo FM_TEST_TMPDIR escaped cache base to /tmp/fm-git-fixture-template-501
+=== SCENARIO 3 (extra overrides): GIT_ALTERNATE_OBJECT_DIRECTORIES, GIT_QUARANTINE_PATH, GIT_CONFIG_PARAMETERS, GIT_CONFIG_SYSTEM ===
+OK: GIT_QUARANTINE_PATH bypassed warm cache and hit Git quarantine guard (fatal: ref updates forbidden inside quarantine environment)
+OK: all additional git init/config overrides bypassed warm cache and left template clean
+=== SCENARIO 4: Symlink lock refusal, stale lock recovery, parallel concurrent seeding ===
+OK: symlinked lock refused fast (0s) via direct init
+OK: stale >30s lock recovered and template published
+OK: 6 concurrent cold callers converged cleanly on template SHA cf4e41562b3b0256955020b49727a38e9055b5aa
+=== SCENARIO 5: Real bin/fm-harness.sh ancestry-descent equal-depth comm-strength tie-break ===
+OK (mcp-first): ancestry-descent chose "comm codex
+comm agy" over equal-depth "args claude"
+OK (native-first): ancestry-descent chose "comm codex
+comm agy" over equal-depth "args claude"
+ALL LIVE SCENARIOS PASSED

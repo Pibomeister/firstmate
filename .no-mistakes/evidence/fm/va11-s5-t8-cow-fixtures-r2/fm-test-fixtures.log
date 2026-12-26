@@ -3,6 +3,8 @@ ok - shared helpers and runner keep fixture Git off an inherited repository loca
 ok - fixture template clones stay isolated from the template, siblings, and live trees
 ok - fixture template keeps the canonical identity and rebuilds a poisoned cache
 ok - fixture template neither leaks nor bypasses caller Git config overrides
+skip: installed git (git version 2.39.3 (Apple Git-146)) does not support GIT_DEFAULT_REF_FORMAT=reftable
+ok - fixture template bypasses cache for git init storage and format env overrides
 ok - fixture template refuses symlinked or non-writable cache bases without spinning
 ok - descent walk stays inside eight levels, honors eligible leaves, and does not reap
 ok - agent stand-in: a multicall sleep is refused, and the compiled stand-in survives a harness name
