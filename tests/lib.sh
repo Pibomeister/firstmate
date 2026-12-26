@@ -1144,6 +1144,7 @@ fm_git_fixture_caller_has_git_overrides() {
   [ "${GIT_CONFIG_NOSYSTEM:-}" != 1 ] && return 0
   [ "${GIT_CONFIG_GLOBAL:-}" != /dev/null ] && return 0
   [ -n "${GIT_CONFIG_SYSTEM:-}${GIT_CONFIG_COUNT:-}${GIT_CONFIG_PARAMETERS:-}${GIT_TEMPLATE_DIR:-}${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_COMMON_DIR:-}" ] && return 0
+  [ -n "${GIT_DEFAULT_HASH:-}${GIT_DEFAULT_REF_FORMAT:-}${GIT_OBJECT_DIRECTORY:-}${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}${GIT_INDEX_VERSION:-}${GIT_QUARANTINE_PATH:-}" ] && return 0
   return 1
 }
 

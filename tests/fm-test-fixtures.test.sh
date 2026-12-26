@@ -600,6 +600,68 @@ test_fixture_template_respects_caller_git_overrides() (
   pass "fixture template neither leaks nor bypasses caller Git config overrides"
 )
 
+# Caller Git init/storage environment overrides must bypass a warm template
+# cache so format, ref-backend, object-directory, and index-version requests
+# take effect without contaminating the shared template.
+test_fixture_template_bypasses_git_init_env_overrides() (
+  local dir cache warm_sha sha256_head ext_objs obj_head warm_idx idx4_hdr
+  dir=$(mktemp -d /tmp/fm-fixture-init-env.XXXXXX) || fail "could not create a private fixture cache dir"
+  trap 'rm -rf "$dir"' EXIT
+  FM_TEST_TMPDIR=$dir
+  unset FM_GIT_FIXTURE_TEMPLATE
+  cache=$dir/fm-git-fixture-template-$(id -u)
+
+  fm_git_init_commit "$dir/warm" || fail "warm-up fixture init failed"
+  assert_present "$cache/ready" "warm-up fixture init did not publish the template cache"
+  warm_sha=$(git -C "$dir/warm" rev-parse HEAD)
+  assert_equals 40 "${#warm_sha}" "warm-up fixture did not use default 40-char SHA-1 object ids"
+  warm_idx=$(od -An -tx1 -N8 "$dir/warm/.git/index" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')
+  assert_not_equals '44 49 52 43 00 00 00 04' "$warm_idx" "warm-up template already used index version 4"
+
+  GIT_DEFAULT_HASH=sha256 fm_git_init_commit "$dir/warm-sha256" \
+    || fail "warm fixture init with GIT_DEFAULT_HASH=sha256 failed"
+  sha256_head=$(git -C "$dir/warm-sha256" rev-parse HEAD)
+  assert_equals 64 "${#sha256_head}" "warm cache bypassed GIT_DEFAULT_HASH=sha256"
+  assert_equals sha256 "$(git -C "$dir/warm-sha256" rev-parse --show-object-format)" \
+    "warm cache fixture did not record sha256 object format"
+
+  ext_objs="$dir/ext-objects"
+  mkdir -p "$ext_objs"
+  GIT_OBJECT_DIRECTORY="$ext_objs" fm_git_init_commit "$dir/warm-objdir" \
+    || fail "warm fixture init with GIT_OBJECT_DIRECTORY failed"
+  obj_head=$(GIT_OBJECT_DIRECTORY="$ext_objs" git -C "$dir/warm-objdir" rev-parse HEAD)
+  assert_equals commit "$(GIT_OBJECT_DIRECTORY="$ext_objs" git -C "$dir/warm-objdir" cat-file -t "$obj_head")" \
+    "warm cache bypassed GIT_OBJECT_DIRECTORY"
+  assert_present "$ext_objs/${obj_head:0:2}/${obj_head:2}" \
+    "GIT_OBJECT_DIRECTORY did not store the initial commit object"
+  assert_absent "$dir/warm-objdir/.git/objects/${obj_head:0:2}/${obj_head:2}" \
+    "warm cache copied template objects into .git/objects despite GIT_OBJECT_DIRECTORY"
+
+  GIT_INDEX_VERSION=4 fm_git_init_commit "$dir/warm-idx4" \
+    || fail "warm fixture init with GIT_INDEX_VERSION=4 failed"
+  idx4_hdr=$(od -An -tx1 -N8 "$dir/warm-idx4/.git/index" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')
+  assert_equals '44 49 52 43 00 00 00 04' "$idx4_hdr" \
+    "warm cache bypassed GIT_INDEX_VERSION=4"
+
+  if git init --bare --quiet --ref-format=reftable "$dir/probe-reftable.git" >/dev/null 2>&1; then
+    GIT_DEFAULT_REF_FORMAT=reftable fm_git_init_commit "$dir/warm-reftable" \
+      || fail "warm fixture init with GIT_DEFAULT_REF_FORMAT=reftable failed"
+    assert_equals reftable "$(git -C "$dir/warm-reftable" rev-parse --show-ref-format)" \
+      "warm cache bypassed GIT_DEFAULT_REF_FORMAT=reftable"
+    assert_present "$dir/warm-reftable/.git/reftable" \
+      "GIT_DEFAULT_REF_FORMAT=reftable did not create .git/reftable"
+  else
+    echo "skip: installed git ($(git --version)) does not support GIT_DEFAULT_REF_FORMAT=reftable"
+  fi
+
+  fm_git_init_commit "$dir/after" || fail "post-override normal fixture init failed"
+  assert_equals "$warm_sha" "$(git -C "$dir/after" rev-parse HEAD)" \
+    "post-override normal fixture did not reuse the clean warm template"
+  assert_equals '# fixture' "$(cat "$dir/after/README.md")" \
+    "post-override normal fixture did not keep the template README"
+  pass "fixture template bypasses cache for git init storage and format env overrides"
+)
+
 # A symlinked or non-writable UID-scoped cache base must be refused and fall
 # back directly without following the symlink or spinning on lock creation.
 test_fixture_template_rejects_unsafe_cache_base_fast() (
@@ -731,6 +793,7 @@ test_inherited_git_location_isolation || fail "Git fixture location isolation"
 test_fixture_template_cache_isolates_mutations || fail "fixture template cache isolation"
 test_fixture_template_identity_stays_canonical || fail "fixture template identity"
 test_fixture_template_respects_caller_git_overrides || fail "fixture template Git config overrides"
+test_fixture_template_bypasses_git_init_env_overrides || fail "fixture template Git init env overrides"
 test_fixture_template_rejects_unsafe_cache_base_fast || fail "fixture template unsafe cache base"
 test_descent_path_is_bounded_and_does_not_reap || fail "bounded descent walk"
 test_agent_standin_survives_a_multicall_sleep || fail "agent stand-in multicall case"
