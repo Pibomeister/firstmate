@@ -853,6 +853,10 @@ pane_is_busy() {  # <target> [backend]
   return 1
 }
 
+_supervisor_target_exists_on_socket() {  # <socket> <backend> <target>
+  fm_address_tmux_socket "$1" && fm_backend_target_exists "$2" "$3"
+}
+
 # Re-bind the supervisor endpoint to state/.lock-session when the home's live
 # primary session has moved to a different supported endpoint (for example after
 # a handoff or usage-limit replacement while an older native daemon outlived its
@@ -927,9 +931,9 @@ supervisor_target_refresh_from_lock_session() {  # <state>
     return 0
   fi
   if [ "$lock_backend" = tmux ] && [ -n "$lock_socket" ]; then
-    ( fm_address_tmux_socket "$lock_socket" && fm_backend_target_exists "$lock_backend" "$lock_target" ) || return 0
+    fm_run_timed_fn "$DAEMON_PROBE_BUDGET" _supervisor_target_exists_on_socket "$lock_socket" "$lock_backend" "$lock_target" >/dev/null 2>&1 || return 0
   else
-    fm_backend_target_exists "$lock_backend" "$lock_target" || return 0
+    fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_target_exists "$lock_backend" "$lock_target" >/dev/null 2>&1 || return 0
   fi
   FM_SUPERVISOR_BACKEND=$lock_backend
   FM_SUPERVISOR_TARGET=$lock_target
@@ -2429,6 +2433,12 @@ fm_super_main() {
 
   local rc reason
   while true; do
+    # Re-bind before the pane-gone guard so a closed predecessor terminal yields
+    # to a live replacement session recorded in state/.lock-session instead of
+    # backing off forever before housekeeping can run.
+    supervisor_target_refresh_from_lock_session "$STATE"
+    BACKEND="$FM_SUPERVISOR_BACKEND"
+    TARGET="$FM_SUPERVISOR_TARGET"
     # --- pane-gone guard (preserved) ---------------------------------------
     # With the #29 watcher's enqueue-before-suppress, a wake is no longer
     # swallowed by running the watcher with no injection target. We still back
@@ -2436,7 +2446,11 @@ fm_super_main() {
     # has nowhere to go, and firstmate itself is the consumer of escalations.
     # Catch-up signals persist in state/*.status and flow on the next run, so
     # this delays rather than loses work.
-    fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_target_exists "$BACKEND" "$TARGET"
+    if [ "$BACKEND" = tmux ] && [ -n "${FM_SUPERVISOR_TMUX_SOCKET:-}" ]; then
+      fm_run_timed_fn "$DAEMON_PROBE_BUDGET" _supervisor_target_exists_on_socket "$FM_SUPERVISOR_TMUX_SOCKET" "$BACKEND" "$TARGET"
+    else
+      fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_target_exists "$BACKEND" "$TARGET"
+    fi
     probe_rc=$?
     if fm_timed_out "$probe_rc"; then
       log "warn: supervisor target '$TARGET' did not answer within ${DAEMON_PROBE_BUDGET}s; checking the watcher anyway"
