@@ -225,6 +225,11 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # (bin/fm-afk-launch.sh) so the captain-pane resolution has exactly one owner.
 # shellcheck source=bin/fm-supervisor-target-lib.sh
 . "$FM_DAEMON_DIR/fm-supervisor-target-lib.sh"
+# Session-lock anchor verification (fm_session_lock_anchor_instance_matches),
+# used to re-bind the supervisor endpoint when state/.lock-session moves to a
+# live replacement primary session.
+# shellcheck source=bin/fm-session-lock-lib.sh
+. "$FM_DAEMON_DIR/fm-session-lock-lib.sh"
 
 # The single owner of semantic busy state for recorded tasks
 # (fm_busy_classify).
@@ -267,6 +272,10 @@ WATCHER_STOP_GRACE_SECS=5
 WEDGE_ALARM_LAST_EPOCH=0
 # Why the latest delivery attempt did not land; the wedge alarm reports it.
 INJECT_LAST_FAILURE=
+# Which busy check fired in the most recent pane_is_busy call (diagnostics).
+PANE_BUSY_SOURCE=
+# Optional tmux socket recorded when re-binding from state/.lock-session.
+FM_SUPERVISOR_TMUX_SOCKET=${FM_SUPERVISOR_TMUX_SOCKET:-}
 # 1 once the latest delivery attempt reached the submit primitive.
 INJECT_SUBMIT_ATTEMPTED=0
 # The latest submit's verdict and the exact text it submitted.
@@ -812,28 +821,121 @@ fm_daemon_primary_harness() {
 }
 
 pane_is_busy() {  # <target> [backend]
-  local target=$1 backend=${2:-tmux} native tail40 harness
+  local target=$1 backend=${2:-tmux} native tail40 harness t3_probe
+  PANE_BUSY_SOURCE=
   # T3 has no rendered busy fallback, so require positive proof that the
   # thread is settled and not waiting on a pending request, which the busy
   # table reads as idle.
   if [ "$backend" = t3code ]; then
-    fm_backend_source t3code || return 0
-    case "$(fm_backend_t3code_probe "$target")" in
+    fm_backend_source t3code || { PANE_BUSY_SOURCE="t3code:adapter-unavailable"; return 0; }
+    t3_probe=$(fm_backend_t3code_probe "$target")
+    case "$t3_probe" in
       idle|ready|interrupted) return 1 ;;
     esac
+    PANE_BUSY_SOURCE="t3code:${t3_probe:-unknown}"
     return 0
   fi
   if [ "$backend" = orca ] && fm_backend_source orca && fm_backend_orca_turn_running "$target"; then
+    PANE_BUSY_SOURCE="orca-turn-running"
     return 0
   fi
   harness=$(fm_daemon_primary_harness)
   native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)
   case "$native" in
-    busy) return 0 ;;
+    busy) PANE_BUSY_SOURCE="native:$backend"; return 0 ;;
   esac
   tail40=$(fm_backend_capture "$backend" "$target" 40 2>/dev/null) || return 1
-  printf '%s' "$tail40" | grep -v '^[[:space:]]*$' | tail -12 \
-    | fm_busy_lines_match "$harness"
+  if printf '%s' "$tail40" | grep -v '^[[:space:]]*$' | tail -12 \
+    | fm_busy_lines_match "$harness"; then
+    PANE_BUSY_SOURCE="rendered:${harness:-default}"
+    return 0
+  fi
+  return 1
+}
+
+# Re-bind the supervisor endpoint to state/.lock-session when the home's live
+# primary session has moved to a different supported endpoint (for example after
+# a handoff or usage-limit replacement while an older native daemon outlived its
+# predecessor). Fails closed: missing or symlinked lock files, a dead or
+# mismatched anchor instance, a different home worktree, an unsupported backend,
+# an illegal token, or an unreachable replacement target all leave the current
+# FM_SUPERVISOR_BACKEND and FM_SUPERVISOR_TARGET intact.
+supervisor_target_refresh_from_lock_session() {  # <state>
+  local state=$1 lock="$1/.lock" side="$1/.lock-session"
+  local lock_pid anchor_pid lock_backend lock_target lock_worktree lock_socket
+  local home_phys side_phys line cur_backend cur_target cur_socket
+  local seen_anchor=0 seen_backend=0 seen_target=0 seen_worktree=0 seen_socket=0
+  [ -f "$lock" ] && [ ! -L "$lock" ] && [ -r "$lock" ] || return 0
+  [ -f "$side" ] && [ ! -L "$side" ] && [ -r "$side" ] || return 0
+  IFS= read -r lock_pid < "$lock" 2>/dev/null || return 0
+  case "$lock_pid" in ''|0|1|*[!0-9]*) return 0 ;; esac
+  kill -0 "$lock_pid" 2>/dev/null || return 0
+  fm_session_lock_anchor_instance_matches "$state" || return 0
+  anchor_pid=
+  lock_backend=
+  lock_target=
+  lock_worktree=
+  lock_socket=
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *$'\r'*) return 0 ;;
+      anchor_pid=*)
+        [ "$seen_anchor" -eq 0 ] || return 0
+        seen_anchor=1
+        anchor_pid=${line#anchor_pid=}
+        ;;
+      backend=*)
+        [ "$seen_backend" -eq 0 ] || return 0
+        seen_backend=1
+        lock_backend=${line#backend=}
+        ;;
+      terminal=*)
+        [ "$seen_target" -eq 0 ] || return 0
+        seen_target=1
+        lock_target=${line#terminal=}
+        ;;
+      worktree=*)
+        [ "$seen_worktree" -eq 0 ] || return 0
+        seen_worktree=1
+        lock_worktree=${line#worktree=}
+        ;;
+      tmux_socket=*)
+        [ "$seen_socket" -eq 0 ] || return 0
+        seen_socket=1
+        lock_socket=${line#tmux_socket=}
+        ;;
+    esac
+  done < "$side"
+  [ "$anchor_pid" = "$lock_pid" ] || return 0
+  [ -n "$lock_worktree" ] || return 0
+  home_phys=$(cd -P -- "${FM_HOME:-}" 2>/dev/null && pwd -P) || return 0
+  side_phys=$(cd -P -- "$lock_worktree" 2>/dev/null && pwd -P) || return 0
+  [ "$side_phys" = "$home_phys" ] || return 0
+  case "$lock_backend" in ''|unknown|*[!A-Za-z0-9_-]*) return 0 ;; esac
+  fm_backend_list_contains "$FM_SUPERVISOR_SUPPORTED_BACKENDS" "$lock_backend" || return 0
+  case "$lock_target" in ''|unknown|-*|*[!A-Za-z0-9_.:%-]*) return 0 ;; esac
+  if [ "$lock_backend" = tmux ] && [ -n "$lock_socket" ]; then
+    fm_tmux_socket_token_ok "$lock_socket" || return 0
+  else
+    lock_socket=
+  fi
+  cur_backend="${FM_SUPERVISOR_BACKEND:-$FM_SUPERVISOR_BACKEND_DEFAULT}"
+  cur_target="${FM_SUPERVISOR_TARGET:-$FM_SUPERVISOR_TARGET_DEFAULT}"
+  cur_socket="${FM_SUPERVISOR_TMUX_SOCKET:-}"
+  if [ "$lock_backend" = "$cur_backend" ] && [ "$lock_target" = "$cur_target" ] \
+    && [ "$lock_socket" = "$cur_socket" ]; then
+    return 0
+  fi
+  if [ "$lock_backend" = tmux ] && [ -n "$lock_socket" ]; then
+    ( fm_address_tmux_socket "$lock_socket" && fm_backend_target_exists "$lock_backend" "$lock_target" ) || return 0
+  else
+    fm_backend_target_exists "$lock_backend" "$lock_target" || return 0
+  fi
+  FM_SUPERVISOR_BACKEND=$lock_backend
+  FM_SUPERVISOR_TARGET=$lock_target
+  FM_SUPERVISOR_TMUX_SOCKET=$lock_socket
+  log "supervisor target refreshed from state/.lock-session: ${cur_backend}:${cur_target} -> ${lock_backend}:${lock_target} (anchor_pid=$anchor_pid)"
+  return 0
 }
 
 # pane_input_pending dispatches through fm_backend_composer_state and treats
@@ -1131,6 +1233,7 @@ escalate_flush() {  # <state>
     log "inject skipped: $INJECT_LAST_FAILURE"
     return 1
   fi
+  supervisor_target_refresh_from_lock_session "$state"
   if [ -f "$buf.frozen" ]; then
     escalate_flush_frozen "$state" "$buf" || return 1
     [ -s "$buf" ] || return 0
@@ -1206,7 +1309,11 @@ inject_wedge_alarm() {  # <state> <age-seconds>
   # the primary, backend-independent signal, so a non-tmux backend just skips
   # this cosmetic extra rather than attempting an unsupported call.
   if [ "$backend" = tmux ]; then
-    tmux display-message -t "$target" "fm: away-mode escalations WEDGED ${age}s — see $marker" 2>/dev/null || true
+    if [ -n "${FM_SUPERVISOR_TMUX_SOCKET:-}" ]; then
+      ( fm_address_tmux_socket "$FM_SUPERVISOR_TMUX_SOCKET" && tmux display-message -t "$target" "fm: away-mode escalations WEDGED ${age}s — see $marker" ) 2>/dev/null || true
+    else
+      tmux display-message -t "$target" "fm: away-mode escalations WEDGED ${age}s — see $marker" 2>/dev/null || true
+    fi
   fi
   # Backend-independent active alert. Unlike the tmux flash above (skipped on
   # every non-tmux backend), this can reach the captain even when every endpoint and
@@ -1649,16 +1756,42 @@ inject_msg() {  # <message> [state] [exact] [request-id]
     body=$msg
     msg=$encoded
   fi
+  supervisor_target_refresh_from_lock_session "$state"
   target="${FM_SUPERVISOR_TARGET:-$FM_SUPERVISOR_TARGET_DEFAULT}"
   # Dispatch through bin/fm-backend.sh so each supervisor pane or T3 thread is checked by
   # its backend. Falls back to tmux when unset (sourced/test contexts that never
   # ran fm_super_main's startup discovery), matching this function's default.
   backend="${FM_SUPERVISOR_BACKEND:-tmux}"
+  if [ "$backend" = tmux ] && [ -n "${FM_SUPERVISOR_TMUX_SOCKET:-}" ]; then
+    local _prev_tmux_set=0 _prev_tmux='' _rc=0
+    if [ "${TMUX+x}" = x ]; then
+      _prev_tmux_set=1
+      _prev_tmux=$TMUX
+    fi
+    if fm_address_tmux_socket "$FM_SUPERVISOR_TMUX_SOCKET"; then
+      _inject_msg_dispatch "$msg" "$state" "$exact" "$request_id" "$body" "$target" "$backend" || _rc=$?
+    else
+      INJECT_LAST_FAILURE="invalid supervisor tmux socket $FM_SUPERVISOR_TMUX_SOCKET"
+      _rc=1
+    fi
+    if [ "$_prev_tmux_set" -eq 1 ]; then
+      export TMUX="$_prev_tmux"
+    else
+      unset TMUX
+    fi
+    return "$_rc"
+  fi
+  _inject_msg_dispatch "$msg" "$state" "$exact" "$request_id" "$body" "$target" "$backend"
+}
+
+_inject_msg_dispatch() {  # <msg> <state> <exact> <request-id> <body> <target> <backend>
+  local msg=$1 state=$2 exact=$3 request_id=$4 body=$5 target=$6 backend=$7
+  local retries sleep_s verdict composer reason bytes errf err=''
   fm_backend_target_exists "$backend" "$target" \
     || { INJECT_LAST_FAILURE="supervisor target $target not found on $backend"; return 1; }
   # (3) Busy-guard: never inject into an in-use supervisor endpoint.
   if pane_is_busy "$target" "$backend"; then
-    INJECT_LAST_FAILURE="deferred: supervisor pane busy (agent mid-turn)"
+    INJECT_LAST_FAILURE="deferred: supervisor pane busy (agent mid-turn; backend=$backend target=$target source=${PANE_BUSY_SOURCE:-unknown})"
     log "inject $INJECT_LAST_FAILURE"
     return 1
   fi

@@ -4543,7 +4543,135 @@ test_dialog_name_joins_unseen_status_escalation() {
   pass "a dialog name joins the escalation of an unseen status"
 }
 
+test_inject_msg_refreshes_stale_target_from_lock_session() {
+  local dir state fakebin anchor_start
+  dir=$(make_supercase lock-session-refresh)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  printf '%s' "$ORCA_IDLE_SCREEN" | jq -Rs '{ok:true,result:{terminal:{tail:split("\n")}}}' > "$dir/screen.json"
+  cat > "$fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >> "$FM_FAKE_ORCA_DIR/calls"
+case "${4:-}" in
+  term_old)
+    case "${1:-} ${2:-}" in
+      'terminal read') cat "$FM_FAKE_ORCA_DIR/screen.json" ;;
+      'terminal wait') printf '{"ok":false,"error":{"code":"timeout"}}\n'; exit 1 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  term_captain)
+    case "${1:-} ${2:-}" in
+      'terminal read') cat "$FM_FAKE_ORCA_DIR/screen.json" ;;
+      'terminal wait') printf '{"ok":true,"result":{"wait":{"condition":"tui-idle","satisfied":true}}}\n' ;;
+      'terminal send')
+        [ "${5:-}" != --text ] || [ -z "${6:-}" ] || printf '%s\n' "$6" >> "$FM_FAKE_ORCA_DIR/sent.log"
+        printf '{"ok":true,"result":{}}\n'
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  *)
+    printf '{"ok":false,"error":{"code":"terminal_not_found"}}\n'
+    exit 1
+    ;;
+esac
+SH
+  chmod +x "$fakebin/orca"
+  afk_enter "$state"
+
+  # Without a replacement state/.lock-session, the stale busy terminal defers and
+  # names its backend, target, and busy source in INJECT_LAST_FAILURE.
+  if PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" FM_DAEMON_PRIMARY_HARNESS=claude \
+    FM_SUPERVISOR_BACKEND=orca FM_SUPERVISOR_TARGET=term_old FM_INJECT_CONFIRM_SLEEP=0 \
+    inject_msg "stale-target check" "$state"; then
+    fail "inject_msg should defer on a busy stale target without a lock-session update"
+  fi
+  assert_contains "$INJECT_LAST_FAILURE" "backend=orca target=term_old source=orca-turn-running" \
+    "busy deferral must name the backend, target, and busy source"
+
+  # Once the live primary session publishes state/.lock and state/.lock-session
+  # pointing to term_captain for this home, inject_msg re-binds and delivers.
+  anchor_start=$(fm_session_process_start "$$") || fail "could not read test process start time"
+  printf '%s\n' "$$" > "$state/.lock"
+  printf 'session-replacement-1\nanchor_pid=%s\nanchor_start=%s\nbackend=orca\nterminal=term_captain\nworktree=%s\n' \
+    "$$" "$anchor_start" "$dir" > "$state/.lock-session"
+  FM_SUPERVISOR_BACKEND=orca
+  FM_SUPERVISOR_TARGET=term_old
+  FM_SUPERVISOR_TMUX_SOCKET=''
+  PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" FM_DAEMON_PRIMARY_HARNESS=claude \
+    FM_INJECT_CONFIRM_SLEEP=0 LOG="$dir/daemon.log" \
+    inject_msg "delivered after replacement" "$state" \
+    || fail "inject_msg should refresh to term_captain and deliver: ${INJECT_LAST_FAILURE:-}"
+  [ "$FM_SUPERVISOR_TARGET" = term_captain ] \
+    || fail "FM_SUPERVISOR_TARGET was not updated to term_captain: $FM_SUPERVISOR_TARGET"
+  delivered_digest "$dir/sent.log" | grep -F 'delivered after replacement' >/dev/null \
+    || fail "the digest did not reach the replacement Orca terminal"
+  grep -F 'supervisor target refreshed from state/.lock-session: orca:term_old -> orca:term_captain' "$dir/daemon.log" >/dev/null \
+    || fail "target refresh was not logged: $(cat "$dir/daemon.log" 2>/dev/null)"
+  pass "inject_msg refreshes a stale supervisor target from a live state/.lock-session and logs busy diagnostics"
+}
+
+test_supervisor_target_refresh_fails_closed_on_invalid_lock_session() {
+  local dir other state fakebin anchor_start
+  dir=$(make_supercase lock-session-fail-closed)
+  other=$(make_supercase lock-session-other-home)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  printf '%s' "$ORCA_IDLE_SCREEN" | jq -Rs '{ok:true,result:{terminal:{tail:split("\n")}}}' > "$dir/screen.json"
+  cat > "$fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+set -u
+[ "${4:-}" = term_captain ] || { printf '{"ok":false,"error":{"code":"terminal_not_found"}}\n'; exit 1; }
+case "${1:-} ${2:-}" in
+  'terminal read') cat "$FM_FAKE_ORCA_DIR/screen.json" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/orca"
+  anchor_start=$(fm_session_process_start "$$") || fail "could not read test process start time"
+  printf '%s\n' "$$" > "$state/.lock"
+
+  # 1. Wrong worktree must not re-bind.
+  printf 'sid-1\nanchor_pid=%s\nanchor_start=%s\nbackend=orca\nterminal=term_captain\nworktree=%s\n' \
+    "$$" "$anchor_start" "$other" > "$state/.lock-session"
+  FM_SUPERVISOR_BACKEND=orca FM_SUPERVISOR_TARGET=term_old FM_SUPERVISOR_TMUX_SOCKET=''
+  PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"
+  [ "$FM_SUPERVISOR_TARGET" = term_old ] || fail "mismatched worktree must not re-bind target"
+
+  # 2. Mismatched anchor_start must not re-bind.
+  printf 'sid-2\nanchor_pid=%s\nanchor_start=1.000000\nbackend=orca\nterminal=term_captain\nworktree=%s\n' \
+    "$$" "$dir" > "$state/.lock-session"
+  PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"
+  [ "$FM_SUPERVISOR_TARGET" = term_old ] || fail "mismatched anchor_start must not re-bind target"
+
+  # 3. Unreachable target must not re-bind.
+  printf 'sid-3\nanchor_pid=%s\nanchor_start=%s\nbackend=orca\nterminal=term_gone\nworktree=%s\n' \
+    "$$" "$anchor_start" "$dir" > "$state/.lock-session"
+  PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"
+  [ "$FM_SUPERVISOR_TARGET" = term_old ] || fail "unreachable replacement terminal must not re-bind target"
+
+  # 4. Unsupported backend must not re-bind.
+  printf 'sid-4\nanchor_pid=%s\nanchor_start=%s\nbackend=zellij\nterminal=term_captain\nworktree=%s\n' \
+    "$$" "$anchor_start" "$dir" > "$state/.lock-session"
+  PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"
+  [ "$FM_SUPERVISOR_TARGET" = term_old ] || fail "unsupported backend must not re-bind target"
+
+  # 5. Symlinked .lock-session must not re-bind.
+  printf 'sid-5\nanchor_pid=%s\nanchor_start=%s\nbackend=orca\nterminal=term_captain\nworktree=%s\n' \
+    "$$" "$anchor_start" "$dir" > "$dir/real-sidecar"
+  rm -f "$state/.lock-session"
+  ln -s "$dir/real-sidecar" "$state/.lock-session"
+  PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"
+  [ "$FM_SUPERVISOR_TARGET" = term_old ] || fail "symlinked .lock-session must not re-bind target"
+
+  pass "supervisor_target_refresh_from_lock_session fails closed on invalid, mismatched, or unreachable sidecars"
+}
+
 test_dialog_name_survives_away_self_handle
 test_seen_terminal_dialog_stale_clears_like_a_plain_stale
 test_dialog_name_joins_unseen_status_escalation
 test_dialog_name_after_demand_deep_inspection_still_escalates
+test_inject_msg_refreshes_stale_target_from_lock_session
+test_supervisor_target_refresh_fails_closed_on_invalid_lock_session

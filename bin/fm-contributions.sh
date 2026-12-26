@@ -67,7 +67,9 @@
 # 1..25). A configured value rides the generated check shim into watcher runs
 # and is cut down to the watcher's own per-check bound (FM_CHECK_TIMEOUT,
 # default 30, read from the poll's environment because the watcher runs it as
-# a direct child) with a three-second margin. Every read, including one retry,
+# a direct child) with a three-second margin anchored to process start, so
+# lock waits and pre-forge inventory time count against that check bound instead
+# of pushing the run past the watcher's timeout. Every read, including one retry,
 # is capped at five seconds. A first attempt killed at that bound or deadline is
 # budget refusal; a killed retry retains the genuine failure that caused it.
 # HTTP 5xx, 429, secondary-rate-limit 403, connection, DNS and TLS failures are
@@ -220,6 +222,8 @@ review_bots() { # config/contribution-review-bots -> JSON array of logins
 }
 [ "$BUDGET_CAP" -ge 1 ] || BUDGET_CAP=1
 [ "$BUDGET" -le "$BUDGET_CAP" ] || BUDGET=$BUDGET_CAP
+POLL_START_EPOCH=$(date +%s)
+WALL_DEADLINE=$((POLL_START_EPOCH + BUDGET_CAP))
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-contributions.XXXXXX")
 LOCK_HELD=0
 cleanup() {
@@ -336,7 +340,12 @@ read_saved() {
   fi
 }
 
-get_input() {
+get_input() { # [max-flight-wait]
+  local wait=${1:-} rc=0
+  if [ -n "$wait" ]; then
+    FM_SNAPSHOT_FLIGHT_WAIT="$wait" "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input > "$TMP/input.json" || rc=$?
+    return "$rc"
+  fi
   "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input > "$TMP/input.json"
 }
 
@@ -353,7 +362,8 @@ project() {
     | . + (if $all == "--all" then {rows:$rows} else {} end)'
 }
 
-acquire() {
+acquire() { # [max-wait-seconds]
+  local max_wait=${1:-}
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || fail 'state directory unavailable'
   [ -d "$DATA" ] && [ ! -L "$DATA" ] || fail 'data directory unavailable'
   # Keep the wake library's source-time state initialization off read-only paths.
@@ -361,7 +371,11 @@ acquire() {
   FM_WAKE_QUEUE_LOCK="$STATE/.wake-queue.lock"
   # shellcheck source=bin/fm-wake-lib.sh
   . "$SCRIPT_DIR/fm-wake-lib.sh"
-  fm_lock_acquire_wait "$STATE/.contributions.lock" || fail 'observation lock unavailable'
+  if [ -n "$max_wait" ]; then
+    fm_lock_acquire_wait_max "$STATE/.contributions.lock" "$max_wait" || return 75
+  else
+    fm_lock_acquire_wait "$STATE/.contributions.lock" || fail 'observation lock unavailable'
+  fi
   LOCK_HELD=1
 }
 
@@ -670,10 +684,19 @@ clear_unsupported_errors() {
 }
 
 poll() {
-  local task url old kind error observed why
+  local task url old kind error observed why now lock_wait flight_wait input_rc=0
   local -a row
-  acquire
-  get_input
+  lock_wait=$((WALL_DEADLINE - $(date +%s)))
+  [ "$lock_wait" -gt 0 ] || return 0
+  acquire "$lock_wait" || return 0
+  flight_wait=$((WALL_DEADLINE - $(date +%s)))
+  [ "$flight_wait" -gt 0 ] || return 0
+  get_input "$flight_wait" || input_rc=$?
+  if [ "$input_rc" -eq 75 ]; then
+    return 0
+  elif [ "$input_rc" -ne 0 ]; then
+    return "$input_rc"
+  fi
   read_saved
   [ "$ERRORS" -eq 0 ] || printf 'contributions: %s unreadable durable record(s)\n' "$ERRORS"
   clear_unsupported_errors
@@ -701,7 +724,9 @@ poll() {
   jq -Rnr --argjson bucket "$((EPOCH / 300))" '
     [inputs] | if length == 0 then . else ($bucket % length) as $offset | .[$offset:] + .[:$offset] end
     | .[]' < "$TMP/live.tsv" > "$TMP/known.tsv"
-  DEADLINE=$(( $(date +%s) + BUDGET ))
+  now=$(date +%s)
+  DEADLINE=$((now + BUDGET))
+  [ "$DEADLINE" -le "$WALL_DEADLINE" ] || DEADLINE=$WALL_DEADLINE
   OBSERVATION_RESERVE=$((BUDGET < 15 ? BUDGET : 15))
   while IFS=$'\t' read -r -a row; do
     [ $((DEADLINE - $(date +%s))) -ge "$OBSERVATION_RESERVE" ] || break

@@ -78,5 +78,44 @@ test_contribution_input_without_state_dir() {
   pass "contribution-input succeeds with zero tasks when the state directory does not exist"
 }
 
+test_contribution_input_resolves_large_afk_contract_across_many_metas() {
+  local home i out status started elapsed words_file
+  home=$(make_home large-afk-contract)
+  write_backlog "$home"
+  for i in $(seq 1 25); do
+    printf 'kind=ship\npr=https://github.com/o/r/pull/%s\n' "$i" > "$home/state/task-$i.meta"
+  done
+  words_file="$home/words.txt"
+  python3 -c 'print(("away directive line with operational details for regression testing\n") * 500, end="")' > "$words_file"
+  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --words-file "$words_file" >/dev/null \
+    || fail "could not seed large away contract"
+
+  started=$(date +%s)
+  out=$(FM_HOME="$home" "$SNAPSHOT" --contribution-input 2>&1)
+  status=$?
+  elapsed=$(( $(date +%s) - started ))
+  [ "$status" -eq 0 ] || fail "contribution-input failed with large away contract: $out"
+  printf '%s' "$out" | jq -e '(.tasks | length) == 25 and all(.tasks[]; .merge_authority == "away")' >/dev/null \
+    || fail "expected 25 tasks with merge_authority=away: $out"
+  [ "$elapsed" -le 5 ] || fail "contribution-input with 25 metas and 35KB contract took ${elapsed}s (>5s)"
+
+  # Quiet contract resolves attended for every task.
+  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" archive >/dev/null || fail "could not archive away contract"
+  FM_HOME="$home" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter --words "quiet posture" >/dev/null \
+    || fail "could not seed quiet contract"
+  out=$(FM_HOME="$home" "$SNAPSHOT" --contribution-input 2>&1) || fail "contribution-input failed on quiet contract"
+  printf '%s' "$out" | jq -e '(.tasks | length) == 25 and all(.tasks[]; .merge_authority == "attended")' >/dev/null \
+    || fail "expected 25 tasks with merge_authority=attended on quiet contract"
+
+  # Damaged contract fails closed to unknown for every task.
+  printf 'corrupt-line\n' >> "$home/state/.afk-contract"
+  out=$(FM_HOME="$home" "$SNAPSHOT" --contribution-input 2>&1) || fail "contribution-input failed on damaged contract"
+  printf '%s' "$out" | jq -e '(.tasks | length) == 25 and all(.tasks[]; .merge_authority == "unknown")' >/dev/null \
+    || fail "expected 25 tasks with merge_authority=unknown on damaged contract"
+
+  pass "contribution-input resolves home merge authority once across many metas with a large afk contract"
+}
+
 test_contribution_input_propagates_jq_failure
 test_contribution_input_without_state_dir
+test_contribution_input_resolves_large_afk_contract_across_many_metas

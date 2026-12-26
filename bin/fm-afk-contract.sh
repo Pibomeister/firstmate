@@ -470,9 +470,14 @@ fm_afk_contract_write_atomic() {  # <path> (content on stdin)
 # --- record reading (the only parser) --------------------------------------
 
 fm_afk_contract_read_field() {  # <path> <name>
-  local path=$1 name=$2
+  local path=$1 prefix="$2: " line
   [ -f "$path" ] || return 1
-  sed -n "s/^${name}: //p" "$path" | head -1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      '  '*) continue ;;
+      "$prefix"*) printf '%s\n' "${line#"$prefix"}"; return 0 ;;
+    esac
+  done < "$path"
 }
 
 # The words block runs from its header to the end of a version 2 record, and in a
@@ -518,38 +523,75 @@ fm_afk_contract_read_words() {  # <path>
 # scalar fields and words block are present. Refuses rather than guessing at a
 # foreign schema. A version 1 record's clause and grant sections are ignored.
 fm_afk_contract_validate() {  # <path>
-  local path=$1 version entered entered_epoch expected reach announced spend words_header confirmed
+  local path=$1 line version='' entered='' entered_epoch='' expected='' reach='' announced='' spend='' mode='' carried_blockers='' words_header='' confirmed='' confirmed_epoch=''
+  local seen_version=0 seen_entered=0 seen_entered_epoch=0 seen_expected=0 seen_reach=0 seen_announced=0 seen_spend=0 seen_mode=0 seen_carried_blockers=0 seen_words=0 seen_confirmed=0 seen_confirmed_epoch=0 has_carried=0
   [ -f "$path" ] || return 1
-  version=$(fm_afk_contract_read_field "$path" version)
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      '  '*) continue ;;
+      'version: '*)
+        [ "$seen_version" -eq 0 ] || continue
+        seen_version=1; version=${line#'version: '} ;;
+      'entered: '*)
+        [ "$seen_entered" -eq 0 ] || continue
+        seen_entered=1; entered=${line#'entered: '} ;;
+      'entered_epoch: '*)
+        [ "$seen_entered_epoch" -eq 0 ] || continue
+        seen_entered_epoch=1; entered_epoch=${line#'entered_epoch: '} ;;
+      'expected_return: '*)
+        [ "$seen_expected" -eq 0 ] || continue
+        seen_expected=1; expected=${line#'expected_return: '} ;;
+      'reach_channels: '*)
+        [ "$seen_reach" -eq 0 ] || continue
+        seen_reach=1; reach=${line#'reach_channels: '} ;;
+      'reach_announced: '*)
+        [ "$seen_announced" -eq 0 ] || continue
+        seen_announced=1; announced=${line#'reach_announced: '} ;;
+      'spend_max_concurrent_workers: '*)
+        [ "$seen_spend" -eq 0 ] || continue
+        seen_spend=1; spend=${line#'spend_max_concurrent_workers: '} ;;
+      'mode: '*)
+        [ "$seen_mode" -eq 0 ] || continue
+        seen_mode=1; mode=${line#'mode: '} ;;
+      'carried_blockers: '*)
+        [ "$seen_carried_blockers" -eq 0 ] || continue
+        seen_carried_blockers=1; carried_blockers=${line#'carried_blockers: '} ;;
+      'carried: '*)
+        has_carried=1 ;;
+      'words: '*)
+        [ "$seen_words" -eq 0 ] || continue
+        seen_words=1; words_header=$line ;;
+      'confirmed: '*)
+        [ "$seen_confirmed" -eq 0 ] || continue
+        seen_confirmed=1; confirmed=${line#'confirmed: '} ;;
+      'confirmed_epoch: '*)
+        [ "$seen_confirmed_epoch" -eq 0 ] || continue
+        seen_confirmed_epoch=1; confirmed_epoch=${line#'confirmed_epoch: '} ;;
+    esac
+  done < "$path"
   case " $FM_AFK_CONTRACT_READABLE_VERSIONS " in
     *" $version "*) ;;
     *)
       fm_afk_contract_log "record $path carries version '${version:-none}', expected one of ${FM_AFK_CONTRACT_READABLE_VERSIONS// /, }; refusing to read it"
       return 1 ;;
   esac
-  entered=$(fm_afk_contract_read_field "$path" entered)
   fm_afk_contract_validate_iso "$entered" || { fm_afk_contract_log "record $path has no valid entered time"; return 1; }
-  entered_epoch=$(fm_afk_contract_read_field "$path" entered_epoch)
   case "$entered_epoch" in ''|*[!0-9]*) fm_afk_contract_log "record $path has no entered_epoch"; return 1 ;; esac
-  expected=$(fm_afk_contract_read_field "$path" expected_return)
   [ "$expected" = - ] || fm_afk_contract_validate_iso "$expected" || { fm_afk_contract_log "record $path has no valid expected_return"; return 1; }
-  reach=$(fm_afk_contract_read_field "$path" reach_channels)
   [ "$reach" = none ] || { fm_afk_contract_log "record $path has no valid reach_channels"; return 1; }
-  announced=$(fm_afk_contract_read_field "$path" reach_announced)
   [ -n "$announced" ] || { fm_afk_contract_log "record $path has no reach announcement"; return 1; }
-  spend=$(fm_afk_contract_read_field "$path" spend_max_concurrent_workers)
   case "$spend" in ''|*[!0-9]*|0) fm_afk_contract_log "record $path has no valid spend cap"; return 1 ;; esac
-  case "$(fm_afk_contract_read_field "$path" mode)" in
+  case "$mode" in
     ''|quiet) ;;
     *) fm_afk_contract_log "record $path has an invalid mode"; return 1 ;;
   esac
-  fm_afk_contract_read_carried "$path" >/dev/null || return 1
-  words_header=$(sed -n '/^words: /{p;q;}' "$path")
+  if [ -n "$carried_blockers" ] || [ "$has_carried" -eq 1 ]; then
+    fm_afk_contract_read_carried "$path" >/dev/null || return 1
+  fi
   case "$words_header" in 'words: -'|'words: |'|'words: |-') ;; *) fm_afk_contract_log "record $path has no valid words field"; return 1 ;; esac
   fm_afk_contract_read_words "$path" >/dev/null || return 1
-  confirmed=$(fm_afk_contract_read_field "$path" confirmed)
   fm_afk_contract_validate_iso "$confirmed" || { fm_afk_contract_log "record $path has no valid confirmed time"; return 1; }
-  case "$(fm_afk_contract_read_field "$path" confirmed_epoch)" in
+  case "$confirmed_epoch" in
     ''|*[!0-9]*) fm_afk_contract_log "record $path has no confirmed_epoch"; return 1 ;;
   esac
 }
