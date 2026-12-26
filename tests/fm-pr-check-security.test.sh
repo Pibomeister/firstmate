@@ -195,7 +195,17 @@ case " $* " in
   *" api repos/"*)
     printf '%s\n' '{"permissions":{"push":false}}'
     ;;
-  *" headRefOid "*) printf '%s\n' "${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}" ;;
+  *" headRefOid "*)
+    case "${FM_TEST_GH_HEAD_FAIL:-0}" in
+      0) ;;
+      stdout)
+        printf '%s\n' "${FM_TEST_GH_HEAD-0123456789abcdef0123456789abcdef01234567}"
+        exit 1
+        ;;
+      *) exit 1 ;;
+    esac
+    printf '%s\n' "${FM_TEST_GH_HEAD-0123456789abcdef0123456789abcdef01234567}"
+    ;;
   *" state "*)
     [ "${FM_TEST_GH_FAIL:-0}" = 0 ] || exit 1
     [ -z "${FM_TEST_GH_STATE_STARTED:-}" ] || : > "$FM_TEST_GH_STATE_STARTED"
@@ -766,6 +776,257 @@ test_direct_pr_unpushed_commit_refuses_registration() {
     || fail "direct-PR refusal did not name the unpushed commit: $(cat "$dir/stderr")"
   [ ! -e "$dir/home/state/task-a.check.sh" ] || fail "direct-PR unpushed commit still armed a poll"
   pass "fm-pr-check refuses a direct-PR registration while a later commit is only in the copy"
+}
+
+# An off-host adopted record with pr=<url> and no worktree= field still reads
+# the GitHub PR head directly via gh pr view <url> --json headRefOid so pr_head=
+# is populated and both fm_dod_accept_ship_done and fm-pr-merge succeed.
+test_offhost_record_without_worktree_reads_github_pr_head() {
+  local dir state meta url expected dod_out dod_rc rc
+  dir=$(make_case offhost-no-worktree)
+  state="$dir/home/state"
+  meta="$state/task-offhost.meta"
+  url=https://github.com/o/r/pull/561
+  expected=deadbeefcafefeed0000000000000000deadbeef
+  mkdir -p "$dir/nongit"
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-offhost" \
+    "endpoint_task_id=task-offhost" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url"
+
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD=$expected run_check_entry "$dir" task-offhost "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "off-host record without worktree failed fm-pr-check (exit $rc): $(cat "$dir/stderr")"
+  grep -qxF "pr=$url" "$meta" || fail "off-host record lost pr= metadata"
+  grep -qxF "pr_head=$expected" "$meta" || fail "off-host record without worktree did not record pr_head=$expected"
+  fm_pr_poll_artifacts_valid "$state" task-offhost "$POLL" \
+    || fail "off-host record without worktree did not arm a valid poll"
+  grep -qxF "pr view $url --json headRefOid -q .headRefOid" "$dir/gh.log" \
+    || fail "off-host record did not read headRefOid through gh pr view"
+
+  set +e
+  dod_out=$(bash -c '
+    . "$1/bin/fm-dod-lib.sh"
+    fm_dod_accept_ship_done ship no-mistakes "" "$2" "$3" "$4" task-offhost "$5"
+  ' _ "$ROOT" "$dir/project" "done: PR $url checks green" "$state" "$meta" 2>&1)
+  dod_rc=$?
+  set -e
+  [ "$dod_rc" -eq 0 ] || fail "fm_dod_accept_ship_done refused off-host record with pr_head (exit $dod_rc): $dod_out"
+
+  : > "$dir/gh.log"
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD=$expected run_merge_entry "$dir" task-offhost "$url"
+  ) > "$dir/merge.out" 2> "$dir/merge.err"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "fm-pr-merge refused off-host record without worktree (exit $rc): $(cat "$dir/merge.err")"
+  grep -qxF "pr_head=$expected" "$meta" || fail "fm-pr-merge dropped pr_head on off-host record"
+  grep -qxF "pr merge 561 --repo o/r --match-head-commit $expected --squash" "$dir/gh.log" \
+    || fail "fm-pr-merge did not bind the verified GitHub PR head on off-host record"
+  pass "fm-pr-check reads GitHub pr_head without a worktree= field and passes DoD and merge verification"
+}
+
+# A task record whose worktree= directory is missing behaves the same as one
+# with no worktree= field: gh pr view reads headRefOid directly without cd.
+test_missing_worktree_record_reads_github_pr_head() {
+  local dir state meta url expected missing_wt dod_out dod_rc rc
+  dir=$(make_case missing-worktree-dir)
+  state="$dir/home/state"
+  meta="$state/task-missing-wt.meta"
+  missing_wt="$dir/deleted-wt"
+  url=https://github.com/o/r/pull/562
+  expected=cafefeeddeadbeef1111111111111111cafefeed
+  mkdir -p "$dir/nongit"
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  [ ! -e "$missing_wt" ] || fail "fixture missing worktree unexpectedly exists"
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-missing-wt" \
+    "endpoint_task_id=task-missing-wt" \
+    "worktree=$missing_wt" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url"
+
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD=$expected run_check_entry "$dir" task-missing-wt "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "record with missing worktree directory failed fm-pr-check (exit $rc): $(cat "$dir/stderr")"
+  grep -qxF "pr=$url" "$meta" || fail "missing-worktree record lost pr= metadata"
+  grep -qxF "pr_head=$expected" "$meta" || fail "missing-worktree record did not record pr_head=$expected"
+  fm_pr_poll_artifacts_valid "$state" task-missing-wt "$POLL" \
+    || fail "missing-worktree record did not arm a valid poll"
+  grep -qxF "pr view $url --json headRefOid -q .headRefOid" "$dir/gh.log" \
+    || fail "missing-worktree record did not read headRefOid through gh pr view"
+
+  set +e
+  dod_out=$(bash -c '
+    . "$1/bin/fm-dod-lib.sh"
+    fm_dod_accept_ship_done ship no-mistakes "$2" "$3" "$4" "$5" task-missing-wt "$6"
+  ' _ "$ROOT" "$missing_wt" "$dir/project" "done: PR $url checks green" "$state" "$meta" 2>&1)
+  dod_rc=$?
+  set -e
+  [ "$dod_rc" -eq 0 ] || fail "fm_dod_accept_ship_done refused missing-worktree record with pr_head (exit $dod_rc): $dod_out"
+
+  : > "$dir/gh.log"
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD=$expected run_merge_entry "$dir" task-missing-wt "$url"
+  ) > "$dir/merge.out" 2> "$dir/merge.err"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "fm-pr-merge refused missing-worktree record (exit $rc): $(cat "$dir/merge.err")"
+  grep -qxF "pr_head=$expected" "$meta" || fail "fm-pr-merge dropped pr_head on missing-worktree record"
+  grep -qxF "pr merge 562 --repo o/r --match-head-commit $expected --squash" "$dir/gh.log" \
+    || fail "fm-pr-merge did not bind the verified GitHub PR head on missing-worktree record"
+  pass "fm-pr-check reads GitHub pr_head when the worktree directory is missing and passes DoD and merge verification"
+}
+
+# Negative controls: when gh pr view fails or returns empty or invalid SHA on a
+# worktree-less or missing-worktree record, fm-pr-check fails closed without
+# forging pr_head, and DoD and fm-pr-merge still refuse.
+test_worktree_less_record_fails_closed_when_github_head_unreadable_or_invalid() {
+  local dir state meta url valid_sha bad rc dod_out dod_rc
+  dir=$(make_case offhost-fail-closed)
+  state="$dir/home/state"
+  meta="$state/task-fail.meta"
+  url=https://github.com/o/r/pull/563
+  valid_sha=0123456789abcdef0123456789abcdef01234567
+  mkdir -p "$dir/nongit"
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-fail" \
+    "endpoint_task_id=task-fail" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url"
+  cp "$meta" "$dir/meta.before"
+
+  # 1. gh pr view exits non-zero (silent failure).
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD_FAIL=1 run_check_entry "$dir" task-fail "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "gh pr view failure on worktree-less record was accepted"
+  grep -Fq "named head cannot be verified: worktree missing" "$dir/stderr" \
+    || fail "gh failure refusal did not report missing worktree: $(cat "$dir/stderr")"
+  cmp -s "$dir/meta.before" "$meta" || fail "gh failure mutated task metadata"
+  ! grep -q '^pr_head=' "$meta" || fail "gh failure forged pr_head"
+  [ ! -e "$state/task-fail.check.sh" ] || fail "gh failure armed a poll"
+
+  # 2. gh pr view prints a valid SHA to stdout but still exits non-zero.
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD_FAIL=stdout FM_TEST_GH_HEAD=$valid_sha run_check_entry "$dir" task-fail "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "failing gh pr view that echoed a SHA was accepted"
+  cmp -s "$dir/meta.before" "$meta" || fail "failing gh pr view with stdout mutated metadata"
+  ! grep -q '^pr_head=' "$meta" || fail "failing gh pr view with stdout forged pr_head"
+  [ ! -e "$state/task-fail.check.sh" ] || fail "failing gh pr view with stdout armed a poll"
+
+  # 3. gh pr view succeeds but returns empty or invalid SHA strings.
+  for bad in \
+    '' \
+    'deadbeef' \
+    'not-a-valid-sha' \
+    '0123456789ABCDEF0123456789ABCDEF01234567' \
+    '0123456789abcdef0123456789abcdef0123456' \
+    '0123456789abcdef0123456789abcdef012345678' \
+    $'0123456789abcdef0123456789abcdef01234567\nwindow=injected'; do
+    set +e
+    (
+      cd "$dir/nongit" || exit 1
+      FM_TEST_GH_HEAD=$bad run_check_entry "$dir" task-fail "$url"
+    ) > "$dir/stdout" 2> "$dir/stderr"
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "invalid gh head '$bad' on worktree-less record was accepted"
+    grep -Fq "named head cannot be verified: worktree missing" "$dir/stderr" \
+      || fail "invalid gh head refusal did not report missing worktree: $(cat "$dir/stderr")"
+    cmp -s "$dir/meta.before" "$meta" || fail "invalid gh head '$bad' mutated task metadata"
+    ! grep -q '^pr_head=' "$meta" || fail "invalid gh head '$bad' forged pr_head"
+    [ ! -e "$state/task-fail.check.sh" ] || fail "invalid gh head '$bad' armed a poll"
+  done
+
+  # 4. Missing worktree directory also fails closed on empty SHA.
+  meta="$state/task-fail-missing-wt.meta"
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-fail-missing-wt" \
+    "endpoint_task_id=task-fail-missing-wt" \
+    "worktree=$dir/deleted-wt" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url"
+  cp "$meta" "$dir/meta-missing.before"
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD='' run_check_entry "$dir" task-fail-missing-wt "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "empty gh head on missing-worktree record was accepted"
+  cmp -s "$dir/meta-missing.before" "$meta" || fail "empty gh head on missing-worktree record mutated metadata"
+  ! grep -q '^pr_head=' "$meta" || fail "empty gh head on missing-worktree record forged pr_head"
+  [ ! -e "$state/task-fail-missing-wt.check.sh" ] || fail "empty gh head on missing-worktree record armed a poll"
+
+  # 5. fm_dod_accept_ship_done and fm-pr-merge still fail closed without pr_head.
+  meta="$state/task-fail.meta"
+  set +e
+  dod_out=$(bash -c '
+    . "$1/bin/fm-dod-lib.sh"
+    fm_dod_accept_ship_done ship no-mistakes "" "$2" "$3" "$4" task-fail "$5"
+  ' _ "$ROOT" "$dir/project" "done: PR $url checks green" "$state" "$meta" 2>&1)
+  dod_rc=$?
+  set -e
+  [ "$dod_rc" -eq 1 ] || fail "fm_dod_accept_ship_done accepted worktree-less record without pr_head (exit $dod_rc)"
+  case "$dod_out" in
+    *"named head cannot be verified: worktree missing"*) ;;
+    *) fail "fm_dod_accept_ship_done refusal did not report missing worktree: $dod_out" ;;
+  esac
+
+  : > "$dir/gh.log"
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD_FAIL=1 FM_TEST_GH_HEAD=$valid_sha run_merge_entry "$dir" task-fail "$url"
+  ) > "$dir/merge.out" 2> "$dir/merge.err"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "fm-pr-merge accepted worktree-less record when gh pr view head failed"
+  grep -Fq "named head cannot be verified: worktree missing" "$dir/merge.err" \
+    || fail "fm-pr-merge refusal did not report missing worktree: $(cat "$dir/merge.err")"
+  ! grep -q '^pr_head=' "$meta" || fail "refused fm-pr-merge forged pr_head"
+  ! grep -q '^pr merge ' "$dir/gh.log" || fail "refused fm-pr-merge still invoked gh pr merge"
+  pass "fm-pr-check fails closed without forging pr_head when gh pr view fails or returns an invalid SHA"
 }
 
 # A PR a task reported in a done line is recorded by the scan whatever the rest
@@ -4156,6 +4417,9 @@ test_draft_pull_request_is_not_armed
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_direct_pr_unpushed_commit_refuses_registration
+test_offhost_record_without_worktree_reads_github_pr_head
+test_missing_worktree_record_reads_github_pr_head
+test_worktree_less_record_fails_closed_when_github_head_unreadable_or_invalid
 test_scan_records_a_pr_reported_in_a_done_line
 test_scan_reports_a_refusal_once_and_retries
 test_scan_retries_refused_task_behind_a_hanging_registration
