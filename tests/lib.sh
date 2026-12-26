@@ -975,13 +975,257 @@ fm_git_identity() {
 # called. The initial branch is pinned rather than inherited from
 # init.defaultBranch, so a fixture that names main resolves the same on a
 # developer machine and on a runner that still defaults to master.
+#
+# An empty destination is cloned from a lazy UID-scoped template outside every
+# checkout (fm-git-fixture-template-$(id -u)): APFS clonefile when that copy
+# works, and a plain archive copy otherwise (or when
+# FM_GIT_FIXTURE_COPY=portable). That clone's committed README heading is the
+# stable line "# fixture", which is what lets the copy reuse one tree. Seeding
+# isolates Git config and location variables and pins the template commit to
+# Firstmate Tests <tests@example.invalid> even when the seeder has GIT_AUTHOR_*
+# or GIT_COMMITTER_* set, and a cache whose author or committer name or email is
+# not that identity is rebuilt. A caller whose name or email differs still wins
+# on its own clone, by rewriting only the commit, and that commit records the
+# caller's dates. A matching name and email keeps the template commit, including
+# its dates.
+#
+# The direct init path runs instead - keeping the directory name as the README
+# heading - when the destination already holds files (a template copy would
+# delete them), when the caller overrides isolated Git config, template,
+# repository-location, or init/storage/format variables (anything other than
+# GIT_CONFIG_NOSYSTEM=1 and GIT_CONFIG_GLOBAL=/dev/null, or any of
+# GIT_CONFIG_SYSTEM, GIT_CONFIG_COUNT, GIT_CONFIG_PARAMETERS, GIT_TEMPLATE_DIR,
+# GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_COMMON_DIR, GIT_DEFAULT_HASH,
+# GIT_DEFAULT_REF_FORMAT, GIT_OBJECT_DIRECTORY,
+# GIT_ALTERNATE_OBJECT_DIRECTORIES, GIT_INDEX_VERSION, or GIT_QUARANTINE_PATH
+# set), when the cache base is unsafe or unavailable (symlink, not caller-owned,
+# or not writable, failing fast without spinning on locks), or when the template
+# requires a porcelain commit (gpgsign or executable commit hooks). The
+# template, sibling fixtures, and any live checkout are never written by the
+# copy.
+FM_GIT_FIXTURE_RECIPE=v2
+
+fm_git_init_commit_direct() {
+  local dir=$1 name
+  mkdir -p "$dir" || return 1
+  git -C "$dir" init -q -b main || return 1
+  name=$(basename -- "$dir")
+  printf '# %s\n' "$name" > "$dir/README.md" || return 1
+  git -C "$dir" add README.md || return 1
+  git -C "$dir" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qm initial
+}
+
+fm_git_fixture_cache_base() {
+  local uid base
+  uid=$(id -u)
+  base=$FM_TEST_TMPDIR/fm-git-fixture-template-$uid
+  if env -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
+    -u GIT_TEMPLATE_DIR -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -C "$FM_TEST_TMPDIR" rev-parse --show-toplevel >/dev/null 2>&1; then
+    base=/tmp/fm-git-fixture-template-$uid
+  fi
+  printf '%s\n' "$base"
+}
+
+fm_git_fixture_base_ok() {  # <base>
+  local base=$1
+  [ -d "$base" ] && [ ! -L "$base" ] && [ -O "$base" ] && [ -w "$base" ]
+}
+
+fm_git_fixture_template_ok() {  # <repo>
+  local repo=$1 base ready sha ready_sha ident
+  base=$(dirname -- "$repo")
+  fm_git_fixture_base_ok "$base" || return 1
+  [ -d "$repo" ] && [ ! -L "$repo" ] && [ -O "$repo" ] || return 1
+  ready=$base/ready
+  [ -f "$ready" ] && [ ! -L "$ready" ] && [ -O "$ready" ] || return 1
+  [ -f "$base/recipe" ] && [ ! -L "$base/recipe" ] && [ -O "$base/recipe" ] || return 1
+  [ -f "$base/readme" ] && [ ! -L "$base/readme" ] && [ -O "$base/readme" ] || return 1
+  [ "$(cat "$base/recipe")" = "$FM_GIT_FIXTURE_RECIPE" ] || return 1
+  [ -f "$repo/.git/refs/heads/main" ] && [ -f "$repo/README.md" ] || return 1
+  sha=$(<"$repo/.git/refs/heads/main")
+  ready_sha=$(<"$ready")
+  sha=${sha//[[:space:]]/}
+  ready_sha=${ready_sha//[[:space:]]/}
+  [ -n "$sha" ] && [ "$sha" = "$ready_sha" ] || return 1
+  cmp -s "$repo/README.md" "$base/readme" || return 1
+  ident=$(env -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
+    -u GIT_TEMPLATE_DIR -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -C "$repo" log -1 --format='%an|%ae|%cn|%ce') || return 1
+  [ "$ident" = 'Firstmate Tests|tests@example.invalid|Firstmate Tests|tests@example.invalid' ]
+}
+
+fm_git_fixture_seed_repo() {  # <dest>
+  unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE \
+    GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+    GIT_TEMPLATE_DIR GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+  GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_CONFIG_NOSYSTEM=1 \
+    GIT_AUTHOR_NAME='Firstmate Tests' \
+    GIT_AUTHOR_EMAIL='tests@example.invalid' \
+    GIT_COMMITTER_NAME='Firstmate Tests' \
+    GIT_COMMITTER_EMAIL='tests@example.invalid' \
+    fm_git_init_commit_direct "$1"
+}
+
+fm_git_fixture_ensure_template() {
+  local base repo now mtime
+  if [ -n "${FM_GIT_FIXTURE_TEMPLATE:-}" ] && fm_git_fixture_template_ok "$FM_GIT_FIXTURE_TEMPLATE"; then
+    return 0
+  fi
+  FM_GIT_FIXTURE_TEMPLATE=
+  base=$(fm_git_fixture_cache_base)
+  repo=$base/repo
+  if fm_git_fixture_template_ok "$repo"; then
+    FM_GIT_FIXTURE_TEMPLATE=$repo
+    return 0
+  fi
+  if [ -L "$base" ]; then
+    return 1
+  fi
+  mkdir -p "$base" 2>/dev/null || return 1
+  fm_git_fixture_base_ok "$base" || return 1
+  if [ -L "$base/lock" ]; then
+    return 1
+  fi
+  if [ -d "$base/lock" ]; then
+    now=$(date +%s)
+    mtime=$(stat -c %Y "$base/lock" 2>/dev/null || stat -f %m "$base/lock" 2>/dev/null || printf '0')
+    if [ $((now - mtime)) -gt 30 ]; then
+      rmdir "$base/lock" 2>/dev/null || true
+    fi
+  fi
+  if mkdir "$base/lock" 2>/dev/null; then
+    if ! fm_git_fixture_template_ok "$repo"; then
+      rm -rf "$base/work" "$repo"
+      mkdir -p "$base/work" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
+      if ! ( fm_git_fixture_seed_repo "$base/work/fixture" ); then
+        rm -rf "$base/work"
+        rmdir "$base/lock" 2>/dev/null || true
+        return 1
+      fi
+      mv "$base/work/fixture" "$repo" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
+      rmdir "$base/work" 2>/dev/null || true
+      cp "$repo/README.md" "$base/readme" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
+      printf '%s\n' "$FM_GIT_FIXTURE_RECIPE" > "$base/recipe" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
+      cp "$repo/.git/refs/heads/main" "$base/ready" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
+    fi
+    rmdir "$base/lock" 2>/dev/null || true
+  else
+    local i=0
+    while [ "$i" -lt 200 ]; do
+      if fm_git_fixture_template_ok "$repo"; then
+        break
+      fi
+      fm_git_fixture_base_ok "$base" || return 1
+      sleep 0.05
+      i=$((i + 1))
+    done
+  fi
+  fm_git_fixture_template_ok "$repo" || return 1
+  FM_GIT_FIXTURE_TEMPLATE=$repo
+}
+
+fm_git_fixture_dir_nonempty() {  # <dir>
+  [ -n "$(find "$1" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]
+}
+
+fm_git_fixture_copy() {  # <template> <staging>
+  local template=$1 staging=$2
+  if [ "${FM_GIT_FIXTURE_COPY:-}" != portable ] && [ "$(uname -s)" = Darwin ]; then
+    if cp -cR "$template/." "$staging/" 2>/dev/null; then
+      return 0
+    fi
+    find "$staging" -mindepth 1 -delete 2>/dev/null || true
+  fi
+  cp -a "$template/." "$staging/"
+}
+
+fm_git_fixture_caller_has_git_overrides() {
+  [ "${GIT_CONFIG_NOSYSTEM:-}" != 1 ] && return 0
+  [ "${GIT_CONFIG_GLOBAL:-}" != /dev/null ] && return 0
+  [ -n "${GIT_CONFIG_SYSTEM:-}${GIT_CONFIG_COUNT:-}${GIT_CONFIG_PARAMETERS:-}${GIT_TEMPLATE_DIR:-}${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_COMMON_DIR:-}" ] && return 0
+  [ -n "${GIT_DEFAULT_HASH:-}${GIT_DEFAULT_REF_FORMAT:-}${GIT_OBJECT_DIRECTORY:-}${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}${GIT_INDEX_VERSION:-}${GIT_QUARANTINE_PATH:-}" ] && return 0
+  return 1
+}
+
+fm_git_fixture_needs_porcelain_commit() {  # <repo>
+  local hook
+  if grep -E -q '^[[:space:]]*gpgsign[[:space:]]*=[[:space:]]*true' "$1/.git/config" 2>/dev/null; then
+    return 0
+  fi
+  for hook in "$1"/.git/hooks/pre-commit "$1"/.git/hooks/prepare-commit-msg \
+    "$1"/.git/hooks/commit-msg "$1"/.git/hooks/post-commit; do
+    [ -f "$hook" ] && [ -x "$hook" ] && return 0
+  done
+  return 1
+}
+
+# True when a fresh commit would record the same author and committer name and
+# email the template was built with. A different name or email needs a new
+# commit object; the tree stays the template's. Dates alone do not.
+fm_git_fixture_identity_is_template() {
+  local author_name author_email committer_name committer_email
+  author_name=${GIT_AUTHOR_NAME-Firstmate Tests}
+  author_email=${GIT_AUTHOR_EMAIL-tests@example.invalid}
+  committer_name=${GIT_COMMITTER_NAME-Firstmate Tests}
+  committer_email=${GIT_COMMITTER_EMAIL-tests@example.invalid}
+  [ "$author_name" = "Firstmate Tests" ] && [ "$author_email" = "tests@example.invalid" ] \
+    && [ "$committer_name" = "Firstmate Tests" ] && [ "$committer_email" = "tests@example.invalid" ]
+}
+
+fm_git_fixture_rewrite_identity() {  # <repo>
+  local dir=$1 tree commit
+  tree=$(git -C "$dir" rev-parse 'HEAD^{tree}') || return 1
+  commit=$(git -C "$dir" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' \
+    commit-tree "$tree" -m initial) || return 1
+  git -C "$dir" update-ref refs/heads/main "$commit"
+}
+
+fm_git_init_commit_from_template() {  # <empty-dir>
+  local dir=$1 parent staging
+  if fm_git_fixture_caller_has_git_overrides; then
+    return 1
+  fi
+  fm_git_fixture_ensure_template || return 1
+  if fm_git_fixture_needs_porcelain_commit "$FM_GIT_FIXTURE_TEMPLATE"; then
+    return 1
+  fi
+  parent=$(dirname -- "$dir")
+  staging=$(mktemp -d "$parent/.fm-git-fixture.XXXXXX") || return 1
+  if ! fm_git_fixture_copy "$FM_GIT_FIXTURE_TEMPLATE" "$staging"; then
+    rm -rf "$staging"
+    return 1
+  fi
+  if ! fm_git_fixture_identity_is_template; then
+    if ! fm_git_fixture_rewrite_identity "$staging"; then
+      rm -rf "$staging"
+      return 1
+    fi
+  fi
+  if ! rmdir "$dir"; then
+    rm -rf "$staging"
+    return 1
+  fi
+  if ! mv "$staging" "$dir"; then
+    mkdir -p "$dir"
+    rm -rf "$staging"
+    return 1
+  fi
+}
+
 fm_git_init_commit() {
   local dir=$1
-  mkdir -p "$dir"
-  git -C "$dir" init -q -b main
-  printf '# %s\n' "$(basename "$dir")" > "$dir/README.md"
-  git -C "$dir" add README.md
-  git -C "$dir" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qm initial
+  mkdir -p "$dir" || return 1
+  if fm_git_fixture_dir_nonempty "$dir"; then
+    fm_git_init_commit_direct "$dir"
+    return
+  fi
+  if ! fm_git_init_commit_from_template "$dir"; then
+    fm_git_init_commit_direct "$dir"
+  fi
 }
 
 # fm_git_add_origin <repo> <bare>: clone <repo> bare into <bare> and register it
