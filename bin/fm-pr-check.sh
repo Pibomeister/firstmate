@@ -270,9 +270,16 @@ fi
 # authoritative.
 WT=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
 PR_HEAD=
-if [ "$PROVIDER" = github ] && [ -n "$WT" ] && [ -d "$WT" ] && command -v gh >/dev/null 2>&1; then
-  if REMOTE_HEAD=$(cd "$WT" && gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null) \
+if [ "$PROVIDER" = github ] && command -v gh >/dev/null 2>&1; then
+  if [ -n "$WT" ] && [ -d "$WT" ]; then
+    if REMOTE_HEAD=$(cd "$WT" && gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null) \
+      && fm_pr_head_valid "$REMOTE_HEAD"; then
+      PR_HEAD=$REMOTE_HEAD
+    fi
+  elif REMOTE_HEAD=$(gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null) \
     && fm_pr_head_valid "$REMOTE_HEAD"; then
+    # A full GitHub PR URL needs no local worktree, so an adopted off-host
+    # record or one whose worktree directory is missing still populates pr_head.
     PR_HEAD=$REMOTE_HEAD
   fi
 fi
