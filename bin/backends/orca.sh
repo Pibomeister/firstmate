@@ -259,7 +259,7 @@ const proven = {
   invalid_argument: 1
 };
 const code = data && data.ok === false && data.error && data.error.code;
-process.exit(typeof code === "string" && proven[code] ? 0 : 1);
+process.exit(typeof code === "string" && Object.prototype.hasOwnProperty.call(proven, code) ? 0 : 1);
 '
 }
 
@@ -359,8 +359,8 @@ fm_backend_orca_run_json() {
 }
 
 # Classify one mutation reply for a caller that must not tear down work when
-# delivery is unproven. 0 delivered (boolean ok true), 1 proven refusal,
-# 2 any other reply.
+# delivery is unproven. 0 delivered (exit 0 with boolean ok true), 1 proven
+# refusal, 2 any other reply.
 fm_backend_orca_run_json_outcome() {
   local out rc=0
   out=$(fm_backend_orca_blip_mutation "$@") || rc=$?
@@ -823,9 +823,9 @@ fm_backend_orca_send_key() {  # <terminal-id> <key> [expected-label]
   esac
 }
 
-# Launch Enter needs the three-way outcome: only boolean ok true is delivered,
-# only a proven refusal code is a refusal, and every other reply is unproven
-# because the pane may already have received Enter.
+# Launch Enter needs the three-way outcome: only exit 0 with boolean ok true
+# is delivered, only a proven refusal code is a refusal, and every other reply
+# is unproven because the pane may already have received Enter.
 fm_backend_orca_send_enter_outcome() {  # <terminal-id>
   local terminal=$1
   fm_backend_orca_tool_check || return 1

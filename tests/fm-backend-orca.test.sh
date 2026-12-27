@@ -797,6 +797,56 @@ test_send_key_enter_and_interrupt() {
   pass "fm_backend_orca_send_key: Enter maps to enter without text, C-c maps to interrupt"
 }
 
+test_send_enter_outcome_classifies_delivery_refusal_and_unproven() {
+  local idx=0 status code body rc_exit pair
+  orca_case send-enter-outcome
+  # Positive delivery requires exit 0 and boolean ok true.
+  idx=$((idx + 1))
+  printf '{"ok":true,"result":{"send":{"accepted":true}}}\n' > "$RESP/$idx.out"
+  status=0
+  PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_enter_outcome term-123' "$ROOT" >/dev/null 2>&1 || status=$?
+  expect_code 0 "$status" "boolean ok:true with exit 0 must classify as delivered (0)"
+
+  # Only allowlisted refusal codes classify as proven refusals (1).
+  for code in send_failed terminal_not_writable invalid_argument; do
+    idx=$((idx + 1))
+    printf '{"ok":false,"error":{"code":"%s","message":"refused"}}\n' "$code" > "$RESP/$idx.out"
+    printf '1\n' > "$RESP/$idx.exit"
+    status=0
+    PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+      bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_enter_outcome term-123' "$ROOT" >/dev/null 2>&1 || status=$?
+    expect_code 1 "$status" "allowlisted refusal code '$code' must classify as refused (1)"
+  done
+
+  # Non-allowlisted ok:false codes (including timeout, runtime_unavailable, and
+  # Object.prototype property names) must classify as unproven (2).
+  for code in timeout runtime_unavailable worktree_dirty toString constructor __proto__; do
+    idx=$((idx + 1))
+    printf '{"ok":false,"error":{"code":"%s","message":"not a proven refusal"}}\n' "$code" > "$RESP/$idx.out"
+    printf '1\n' > "$RESP/$idx.exit"
+    status=0
+    PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+      bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_enter_outcome term-123' "$ROOT" >/dev/null 2>&1 || status=$?
+    expect_code 2 "$status" "non-allowlisted refusal code '$code' must classify as unproven (2)"
+  done
+
+  # Exit-0 bodies without boolean ok:true, malformed JSON, and non-zero ok:true
+  # must all classify as unproven (2).
+  for pair in '0:' '0:{}' '0:{"ok":"true"}' '0:{"ok":1}' '0:{not-json' '1:{"ok":true}'; do
+    rc_exit=${pair%%:*}
+    body=${pair#*:}
+    idx=$((idx + 1))
+    printf '%s' "$body" > "$RESP/$idx.out"
+    printf '%s\n' "$rc_exit" > "$RESP/$idx.exit"
+    status=0
+    PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+      bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_enter_outcome term-123' "$ROOT" >/dev/null 2>&1 || status=$?
+    expect_code 2 "$status" "exit=$rc_exit body='$body' must classify as unproven (2)"
+  done
+  pass "fm_backend_orca_send_enter_outcome: distinguishes boolean ok:true, allowlisted refusals, and unproven replies"
+}
+
 test_send_key_refuses_unknown_key() {
   local out status
   orca_case send-key-unknown
@@ -3572,6 +3622,7 @@ test_send_helpers_quote_dash_leading_and_empty_text
 test_send_text_submit_reports_send_failed
 test_send_helpers_reject_orca_error_json
 test_send_key_enter_and_interrupt
+test_send_enter_outcome_classifies_delivery_refusal_and_unproven
 test_send_key_refuses_unknown_key
 test_kill_is_best_effort_close
 test_close_worktree_terminals_counts_across_environments
