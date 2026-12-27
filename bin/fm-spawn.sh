@@ -609,12 +609,14 @@
 #   errexit pane still exits if spawn reclaims the file in the instant between
 #   the pane's existence check and its source). Before launch Enter resolves on
 #   a fresh Orca worktree spawn, a clearly failed launch send (including an
-#   ok:false refusal on Enter) or an interrupt that arrives before Enter is sent
-#   removes the file and runs abort cleanup (closing the terminal, removing the
-#   worktree, and rolling back the task record). A launch Enter whose reply is
-#   lost or malformed is unproven, so spawn reports failure while keeping the
-#   worktree, terminal, and task record (moving a tracked fresh backlog item to
-#   In flight so it stays paired). HUP, INT or TERM that arrives during launch
+#   Enter reply with a proven refusal code) or an interrupt that arrives before
+#   Enter is sent removes the file and runs abort cleanup (closing the terminal,
+#   removing the worktree, and rolling back the task record). A launch Enter is
+#   delivered only on boolean ok true; any other reply, including timeout,
+#   runtime_unavailable, empty output, {}, or a string-valued ok, is unproven,
+#   so spawn reports failure while keeping the worktree, terminal, and task
+#   record (moving a tracked fresh backlog item to In flight so it stays paired).
+#   HUP, INT or TERM that arrives during launch
 #   Enter is deferred until Enter resolves; once Enter lands or is unproven,
 #   honoring that signal exits immediately with the signal status and lets abort
 #   cleanup reclaim the file without waiting 30 seconds while keeping the

@@ -188,6 +188,37 @@ process.exit(t?.writable === false ? 0 : 1);
           ;;
       esac
     fi
+    if [ -n "${FM_TEST_ORCA_ENTER_REPLY:-}" ] && ! orca_send_text "$@" >/dev/null; then
+      case " $* " in
+        *" --enter "*)
+          case "$FM_TEST_ORCA_ENTER_REPLY" in
+            timeout)
+              printf '{"ok":false,"error":{"code":"timeout","message":"launch Enter timed out"}}\n'
+              exit 1
+              ;;
+            runtime_unavailable)
+              printf '{"ok":false,"error":{"code":"runtime_unavailable","message":"Orca runtime unavailable"}}\n'
+              exit 1
+              ;;
+            empty)
+              exit 0
+              ;;
+            emptyobj)
+              printf '{}\n'
+              exit 0
+              ;;
+            stringok)
+              printf '{"ok":"true"}\n'
+              exit 0
+              ;;
+            unknown)
+              printf '{"ok":false,"error":{"code":"worktree_dirty","message":"not a send refusal"}}\n'
+              exit 1
+              ;;
+          esac
+          ;;
+      esac
+    fi
     # FM_TEST_ORCA_CONSUME acts as the pane: it captures the staged file and its
     # mode, then unlinks it as the real launch line does, optionally after a delay.
     if [ "${FM_TEST_ORCA_CONSUME:-0}" = 1 ]; then
@@ -1707,8 +1738,8 @@ SH
 # A lost or malformed launch-Enter reply can mean the pane already received
 # Enter, so abort cleanup must not close the terminal or remove the worktree.
 test_orca_unproven_launch_enter_keeps_worktree() {
-  local kind id case_dir home fb out status
-  for kind in lost malformed; do
+  local kind id case_dir home fb out status reply
+  for kind in lost malformed timeout runtime_unavailable empty emptyobj stringok unknown; do
     id="orca-env-enter-$kind"
     case_dir="$TMP_ROOT/$id"
     home="$case_dir/home"
@@ -1729,6 +1760,11 @@ EOF
     fb=$(make_orca_fakebin "$case_dir")
     printf '#!/bin/sh\necho "GH_TOKEN=synthetic-unproven-token"\n' > "$fb/tmux"
     chmod +x "$fb/tmux"
+    reply=
+    case "$kind" in
+      lost|malformed) ;;
+      *) reply=$kind ;;
+    esac
     out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
       FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
       FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
@@ -1736,6 +1772,7 @@ EOF
       FM_TEST_ORCA_LOG="$case_dir/terminal.log" \
       FM_TEST_ORCA_ENTER_LOST="$([ "$kind" = lost ] && echo 1 || echo 0)" \
       FM_TEST_ORCA_ENTER_MALFORMED="$([ "$kind" = malformed ] && echo 1 || echo 0)" \
+      FM_TEST_ORCA_ENTER_REPLY="$reply" \
       FM_ORCA_LAUNCH_CONSUME_POLLS=2 \
       PATH="$fb:$PATH" "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca \
       --harness "touch '$case_dir/worker-ran'" 2>&1)

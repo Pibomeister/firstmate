@@ -110,6 +110,43 @@ if [ "${FM_ORCA_MALFORMED_LAUNCH_ENTER:-0}" = 1 ] && [ "${1:-}" = terminal ] && 
     exit 0
   fi
 fi
+if [ -n "${FM_ORCA_LAUNCH_ENTER_REPLY:-}" ] && [ "${1:-}" = terminal ] && [ "${2:-}" = send ]; then
+  _has_enter=0
+  _has_text=0
+  for _a in "$@"; do
+    [ "$_a" = --enter ] && _has_enter=1
+    case "$_a" in
+      --text|--text=*) _has_text=1 ;;
+    esac
+  done
+  if [ "$_has_enter" = 1 ] && [ "$_has_text" = 0 ]; then
+    case "$FM_ORCA_LAUNCH_ENTER_REPLY" in
+      timeout)
+        printf '{"ok":false,"error":{"code":"timeout","message":"launch Enter timed out"}}\n'
+        exit 1
+        ;;
+      runtime_unavailable)
+        printf '{"ok":false,"error":{"code":"runtime_unavailable","message":"Orca runtime unavailable"}}\n'
+        exit 1
+        ;;
+      empty)
+        exit 0
+        ;;
+      emptyobj)
+        printf '{}\n'
+        exit 0
+        ;;
+      stringok)
+        printf '{"ok":"true"}\n'
+        exit 0
+        ;;
+      unknown)
+        printf '{"ok":false,"error":{"code":"worktree_dirty","message":"not a send refusal"}}\n'
+        exit 1
+        ;;
+    esac
+  fi
+fi
 if [ -n "${FM_ORCA_DROID_EVENT_STATE:-}" ] && [ "${1:-}" = terminal ] && [ "${2:-}" = send ]; then
   for arg in "$@"; do
     if [ "$arg" = --enter ]; then
@@ -145,7 +182,23 @@ if [ "${1:-}" = status ] && [ "${FM_ORCA_STATUS_RESPONSE:-ready}" != sequence ];
 fi
 n=$next
 echo "$n" > "$COUNT_FILE"
-[ -f "$RESP/$n.out" ] && cat "$RESP/$n.out"
+if [ -f "$RESP/$n.out" ]; then
+  cat "$RESP/$n.out"
+else
+  _has_enter=0
+  _has_text=0
+  if [ "${1:-}" = terminal ] && [ "${2:-}" = send ]; then
+    for _a in "$@"; do
+      [ "$_a" = --enter ] && _has_enter=1
+      case "$_a" in
+        --text|--text=*) _has_text=1 ;;
+      esac
+    done
+  fi
+  if [ "$_has_enter" = 1 ] && [ "$_has_text" = 0 ]; then
+    printf '{"ok":true}\n'
+  fi
+fi
 if [ -f "$RESP/$n.exit" ]; then
   exit "$(cat "$RESP/$n.exit")"
 fi
@@ -1608,8 +1661,8 @@ test_spawn_cleans_orca_resources_when_launch_enter_fails() {
 }
 
 test_spawn_preserves_orca_resources_when_launch_enter_reply_is_unproven() {
-  local kind id proj wt data state config out status
-  for kind in lost malformed; do
+  local kind id proj wt data state config out status reply
+  for kind in lost malformed timeout runtime_unavailable empty emptyobj stringok unknown; do
     id="orcalaunchenter${kind}z4"
     proj="$TMP_ROOT/launch-enter-$kind-project"
     wt="$TMP_ROOT/launch-enter-$kind-wt"
@@ -1625,9 +1678,15 @@ test_spawn_preserves_orca_resources_when_launch_enter_reply_is_unproven() {
     printf '{"ok":true,"result":{"repo":{"id":"repo-launch-enter-%s"}}}\n' "$kind" > "$RESP/2.out"
     printf '{"ok":true,"result":{"worktree":{"id":"wt-launch-enter-%s::/orca/wt-launch-enter-%s","path":"%s"},"terminal":{"handle":"term-launch-enter-%s"}}}\n' \
       "$kind" "$kind" "$wt" "$kind" > "$RESP/3.out"
+    reply=
+    case "$kind" in
+      lost|malformed) ;;
+      *) reply=$kind ;;
+    esac
     out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
       FM_ORCA_LOST_LAUNCH_ENTER="$([ "$kind" = lost ] && echo 1 || echo 0)" \
       FM_ORCA_MALFORMED_LAUNCH_ENTER="$([ "$kind" = malformed ] && echo 1 || echo 0)" \
+      FM_ORCA_LAUNCH_ENTER_REPLY="$reply" \
       FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
       FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
       "$ROOT/bin/fm-spawn.sh" "$id" "$proj" claude --mode no-mistakes --yolo off --backend orca 2>&1 )
@@ -2709,11 +2768,6 @@ SH
   pass 'Orca branch cleanup deletes a contained branch but retains default, base, unresolved-default, checked-out, unlisted, unresolved-common-dir, locally-contained-only, rebasing, invalid and concurrently changed refs'
 }
 
-test_card_lifecycle_sites_and_guards
-test_card_requests_five_second_timeout
-test_card_failures_preserve_caller_results
-test_teardown_deletes_only_safe_recorded_orca_branch
-test_orca_branch_cleanup_protects_refs_and_races
 # --- Recovery-grade agent state and endpoint absence --------------------------
 #
 # These cases pin the classifier's logic with real processes standing in for an
@@ -3484,6 +3538,11 @@ if [ -n "${FM_TEST_ONLY:-}" ]; then
   exit 0
 fi
 
+test_card_lifecycle_sites_and_guards
+test_card_requests_five_second_timeout
+test_card_failures_preserve_caller_results
+test_teardown_deletes_only_safe_recorded_orca_branch
+test_orca_branch_cleanup_protects_refs_and_races
 test_capture_reads_terminal_tail_json
 test_capture_falls_back_to_text_fields
 test_capture_fails_on_orca_error_json

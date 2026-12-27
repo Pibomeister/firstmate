@@ -239,8 +239,9 @@ if (data.ok === false) {
 '
 }
 
-# Exit 0 only when Orca returned a JSON body with ok:false. A lost or
-# malformed reply is not a refusal: the mutation may already have landed.
+# Exit 0 only when Orca returned ok:false with a proven send-refusal code.
+# timeout, runtime_unavailable, and any other reply are not refusals: the
+# mutation may already have landed.
 fm_backend_orca_json_refused() {
   node -e '
 const fs = require("fs");
@@ -252,7 +253,30 @@ try {
 } catch (_) {
   process.exit(1);
 }
-process.exit(data && data.ok === false ? 0 : 1);
+const proven = {
+  send_failed: 1,
+  terminal_not_writable: 1,
+  invalid_argument: 1
+};
+const code = data && data.ok === false && data.error && data.error.code;
+process.exit(typeof code === "string" && proven[code] ? 0 : 1);
+'
+}
+
+# Exit 0 only when the reply is JSON with boolean ok true. Empty output, {},
+# a string-valued ok, and any other body are not delivery evidence.
+fm_backend_orca_json_delivered() {
+  node -e '
+const fs = require("fs");
+const input = fs.readFileSync(0, "utf8").trim();
+if (!input) process.exit(1);
+let data;
+try {
+  data = JSON.parse(input);
+} catch (_) {
+  process.exit(1);
+}
+process.exit(data && data.ok === true ? 0 : 1);
 '
 }
 
@@ -335,14 +359,15 @@ fm_backend_orca_run_json() {
 }
 
 # Classify one mutation reply for a caller that must not tear down work when
-# delivery is unproven. 0 delivered, 1 Orca refused, 2 lost or malformed.
+# delivery is unproven. 0 delivered (boolean ok true), 1 proven refusal,
+# 2 any other reply.
 fm_backend_orca_run_json_outcome() {
   local out rc=0
   out=$(fm_backend_orca_blip_mutation "$@") || rc=$?
   if printf '%s' "$out" | fm_backend_orca_json_refused; then
     return 1
   fi
-  if [ "$rc" -eq 0 ] && printf '%s' "$out" | fm_backend_orca_json_ok >/dev/null 2>&1; then
+  if [ "$rc" -eq 0 ] && printf '%s' "$out" | fm_backend_orca_json_delivered >/dev/null 2>&1; then
     return 0
   fi
   return 2
@@ -798,8 +823,9 @@ fm_backend_orca_send_key() {  # <terminal-id> <key> [expected-label]
   esac
 }
 
-# Launch Enter needs the three-way outcome: a lost or malformed reply can mean
-# the pane already received Enter, so spawn must not treat that as a refusal.
+# Launch Enter needs the three-way outcome: only boolean ok true is delivered,
+# only a proven refusal code is a refusal, and every other reply is unproven
+# because the pane may already have received Enter.
 fm_backend_orca_send_enter_outcome() {  # <terminal-id>
   local terminal=$1
   fm_backend_orca_tool_check || return 1
