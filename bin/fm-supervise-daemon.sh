@@ -922,6 +922,26 @@ _supervisor_target_exists_on_socket() {  # <socket> <backend> <target>
 # (with SUPERVISOR_TARGET_REFRESH_ERROR set) so callers defer delivery.
 # Endpoint liveness is verified on every call, including unchanged bindings, and
 # tmux targets are pinned to an immutable %<pane-id> on their recorded socket.
+_supervisor_lock_pid_alive() {  # <lock-pid>
+  if fm_win_untag_pid "$1" >/dev/null; then
+    fm_session_pid_alive "$1"
+  else
+    kill -0 "$1" 2>/dev/null
+  fi
+}
+
+# True when state/.lock and state/.lock-session still match <lock-snap> and
+# <side-snap> byte for byte (<lock-present> 1), or are still both absent (0).
+_supervisor_lock_files_unchanged() {  # <state> <lock-present> <lock-snap> <side-snap>
+  local lock="$1/.lock" side="$1/.lock-session"
+  if [ "$2" -eq 1 ]; then
+    [ -f "$lock" ] && [ ! -L "$lock" ] && printf '%s' "$3" | cmp -s - "$lock" 2>/dev/null \
+      && [ -f "$side" ] && [ ! -L "$side" ] && printf '%s' "$4" | cmp -s - "$side" 2>/dev/null
+  else
+    [ ! -e "$lock" ] && [ ! -L "$lock" ] && [ ! -e "$side" ] && [ ! -L "$side" ]
+  fi
+}
+
 SUPERVISOR_TARGET_REFRESH_ERROR=
 SUPERVISOR_BOUND_ANCHOR=
 SUPERVISOR_BOUND_STATE=
@@ -938,7 +958,7 @@ supervisor_target_refresh_from_lock_session() {  # <state>
   # When no session lock files exist and no anchor was ever proven for this
   # state dir, allow lockless unit contexts to keep their configured endpoint.
   if [ ! -e "$lock" ] && [ ! -L "$lock" ] && [ ! -e "$side" ] && [ ! -L "$side" ] \
-    && [ "${SUPERVISOR_BOUND_STATE:-}" != "$state" ]; then
+    && { [ -z "${SUPERVISOR_BOUND_ANCHOR:-}" ] || [ "${SUPERVISOR_BOUND_STATE:-}" != "$state" ]; }; then
     SUPERVISOR_LOCK_SNAPSHOT_LOCK=
     SUPERVISOR_LOCK_SNAPSHOT_SIDE=
     SUPERVISOR_LOCK_SNAPSHOT_PRESENT=0
@@ -957,13 +977,11 @@ supervisor_target_refresh_from_lock_session() {  # <state>
     SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock has unexpected trailing data"
     return 1
   fi
-  case "$lock_pid" in
-    ''|0|1|*[!0-9]*)
-      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock has invalid pid '${lock_pid:-empty}'"
-      return 1
-      ;;
-  esac
-  if ! kill -0 "$lock_pid" 2>/dev/null; then
+  if ! fm_session_pid_valid "$lock_pid" || [ "$lock_pid" = 0 ] || [ "$lock_pid" = 1 ]; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock has invalid pid '${lock_pid:-empty}'"
+    return 1
+  fi
+  if ! _supervisor_lock_pid_alive "$lock_pid"; then
     SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock pid $lock_pid is not live"
     return 1
   fi
@@ -1069,13 +1087,12 @@ supervisor_target_refresh_from_lock_session() {  # <state>
 
   # Re-verify lock and sidecar stability after probing so a handoff during the
   # probe cannot credit a stale binding.
-  if [ ! -f "$lock" ] || [ -L "$lock" ] || ! printf '%s' "$lock_raw" | cmp -s - "$lock" 2>/dev/null \
-    || [ ! -f "$side" ] || [ -L "$side" ] || ! printf '%s' "$side_raw" | cmp -s - "$side" 2>/dev/null; then
+  if ! _supervisor_lock_files_unchanged "$state" 1 "$lock_raw" "$side_raw"; then
     SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock or state/.lock-session changed during verification"
     return 1
   fi
   current_start=$(fm_session_process_start "$anchor_pid" 2>/dev/null) || current_start=
-  if ! kill -0 "$anchor_pid" 2>/dev/null || [ "$current_start" != "$anchor_start" ]; then
+  if ! _supervisor_lock_pid_alive "$anchor_pid" || [ "$current_start" != "$anchor_start" ]; then
     SUPERVISOR_TARGET_REFRESH_ERROR="deferred: anchor pid $anchor_pid changed during verification"
     return 1
   fi
@@ -1106,15 +1123,8 @@ supervisor_target_refresh_from_lock_session() {  # <state>
 #     and immutable %<pane-id> match).
 _supervisor_verify_before_key_send() {  # <state> <backend> <target> <socket> <lock-present> <lock-snap> <side-snap> <stage>
   local state=$1 backend=$2 target=$3 socket=$4 lock_present=$5 lock_snap=$6 side_snap=$7 stage=$8
-  local lock="$state/.lock" side="$state/.lock-session" live_pane mutated=0
-  if [ "$lock_present" -eq 1 ]; then
-    if [ ! -f "$lock" ] || [ -L "$lock" ] || ! printf '%s' "$lock_snap" | cmp -s - "$lock" 2>/dev/null \
-      || [ ! -f "$side" ] || [ -L "$side" ] || ! printf '%s' "$side_snap" | cmp -s - "$side" 2>/dev/null; then
-      mutated=1
-    fi
-  elif [ -e "$lock" ] || [ -L "$lock" ] || [ -e "$side" ] || [ -L "$side" ]; then
-    mutated=1
-  fi
+  local live_pane mutated=0
+  _supervisor_lock_files_unchanged "$state" "$lock_present" "$lock_snap" "$side_snap" || mutated=1
   if ! supervisor_target_refresh_from_lock_session "$state"; then
     INJECT_LAST_FAILURE="${SUPERVISOR_TARGET_REFRESH_ERROR:-deferred: live state/.lock-session supersedes supervisor endpoint before $stage}"
     log "inject $INJECT_LAST_FAILURE"
@@ -2684,15 +2694,26 @@ fm_super_main() {
     WATCHER_PID=$!
   }
 
-  local rc reason
+  local rc reason refresh_ok=1 refresh_last=0 refresh_now
   while true; do
     # Re-bind before the pane-gone guard so a closed predecessor terminal yields
     # to a live replacement session recorded in state/.lock-session instead of
-    # backing off forever before housekeeping can run.
-    if ! supervisor_target_refresh_from_lock_session "$STATE"; then
-      log "warn: ${SUPERVISOR_TARGET_REFRESH_ERROR:-live state/.lock-session supersedes supervisor target}; backing off ${INJECT_FAIL_SLEEP}s, will retry"
-      sleep "$INJECT_FAIL_SLEEP"
-      continue
+    # backing off forever before housekeeping can run. The full verification
+    # runs when the lock files change or once per housekeeping tick; every
+    # delivery path re-verifies before any key send. While verification refuses,
+    # the watcher and housekeeping keep running so deferred deliveries still
+    # reach the wedge alarm.
+    refresh_now=$(_now)
+    if [ $((refresh_now - refresh_last)) -ge "${FM_HOUSEKEEPING_TICK:-$HOUSEKEEPING_TICK_DEFAULT}" ] \
+      || { [ "$refresh_ok" -eq 1 ] && ! _supervisor_lock_files_unchanged "$STATE" "$SUPERVISOR_LOCK_SNAPSHOT_PRESENT" \
+        "$SUPERVISOR_LOCK_SNAPSHOT_LOCK" "$SUPERVISOR_LOCK_SNAPSHOT_SIDE"; }; then
+      refresh_last=$refresh_now
+      if supervisor_target_refresh_from_lock_session "$STATE"; then
+        refresh_ok=1
+      else
+        refresh_ok=0
+        log "warn: ${SUPERVISOR_TARGET_REFRESH_ERROR:-live state/.lock-session supersedes supervisor target}; deliveries deferred, will retry"
+      fi
     fi
     BACKEND="$FM_SUPERVISOR_BACKEND"
     TARGET="$FM_SUPERVISOR_TARGET"
@@ -2703,7 +2724,9 @@ fm_super_main() {
     # has nowhere to go, and firstmate itself is the consumer of escalations.
     # Catch-up signals persist in state/*.status and flow on the next run, so
     # this delays rather than loses work.
-    if [ "$BACKEND" = tmux ] && [ -n "${FM_SUPERVISOR_TMUX_SOCKET:-}" ]; then
+    if [ "$refresh_ok" -ne 1 ]; then
+      probe_rc=0
+    elif [ "$BACKEND" = tmux ] && [ -n "${FM_SUPERVISOR_TMUX_SOCKET:-}" ]; then
       fm_run_timed_fn "$DAEMON_PROBE_BUDGET" _supervisor_target_exists_on_socket "$FM_SUPERVISOR_TMUX_SOCKET" "$BACKEND" "$TARGET"
     else
       fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_target_exists "$BACKEND" "$TARGET"

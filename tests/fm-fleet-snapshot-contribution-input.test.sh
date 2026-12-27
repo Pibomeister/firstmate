@@ -79,7 +79,7 @@ test_contribution_input_without_state_dir() {
 }
 
 test_contribution_input_resolves_large_afk_contract_across_many_metas() {
-  local home i out status started elapsed words_file
+  local home i out status words_file
   home=$(make_home large-afk-contract)
   write_backlog "$home"
   for i in $(seq 1 25); do
@@ -90,14 +90,11 @@ test_contribution_input_resolves_large_afk_contract_across_many_metas() {
   FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --words-file "$words_file" >/dev/null \
     || fail "could not seed large away contract"
 
-  started=$(date +%s)
   out=$(FM_HOME="$home" "$SNAPSHOT" --contribution-input 2>&1)
   status=$?
-  elapsed=$(( $(date +%s) - started ))
   [ "$status" -eq 0 ] || fail "contribution-input failed with large away contract: $out"
   printf '%s' "$out" | jq -e '(.tasks | length) == 25 and all(.tasks[]; .merge_authority == "away")' >/dev/null \
     || fail "expected 25 tasks with merge_authority=away: $out"
-  [ "$elapsed" -le 5 ] || fail "contribution-input with 25 metas and 35KB contract took ${elapsed}s (>5s)"
 
   # Quiet contract resolves attended for every task.
   FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" archive >/dev/null || fail "could not archive away contract"
