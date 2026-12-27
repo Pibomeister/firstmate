@@ -1861,6 +1861,230 @@ EOF
   done
 }
 
+test_orca_kept_record_transitions_tracked_backlog_to_in_flight() {
+  local real_axi mode id case_dir home fb out status section pid i staged
+  real_axi=$(command -v tasks-axi) || { pass "skipped Orca backlog pairing case (tasks-axi is not installed)"; return 0; }
+  for mode in unproven unrun deferred refused; do
+    id="orca-backlog-$mode"
+    case_dir="$TMP_ROOT/$id"
+    home="$case_dir/home"
+    mkdir -p "$home/data/$id" "$home/state" "$home/config" "$home/projects"
+    touch "$home/state/.last-watcher-beat"
+    printf 'scoped-source\n' > "$home/config/launch-env-tmux-session"
+    printf 'GH_TOKEN\n' > "$home/config/launch-env-allowlist"
+    printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' > "$home/data/backlog.md"
+    printf 'backend = "markdown"\n\n[markdown]\npath = "data/backlog.md"\n' > "$home/.tasks.toml"
+    "$real_axi" add "$id" "item for $id" --kind ship --file "$home/data/backlog.md" >/dev/null
+    fm_git_init_commit "$case_dir/project"
+    cat > "$home/data/$id/brief.md" <<EOF
+# Task
+## Captain's intent
+Verify tracked backlog pairing for $mode on Orca.
+
+## Firstmate spec
+Keep record and backlog state paired across launch Enter outcomes.
+EOF
+    fb=$(make_orca_fakebin "$case_dir")
+    printf '#!/bin/sh\necho "GH_TOKEN=synthetic-backlog-token"\n' > "$fb/tmux"
+    chmod +x "$fb/tmux"
+    if [ "$mode" = deferred ]; then
+      FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+        FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+        FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+        FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" \
+        FM_TEST_ORCA_LOG="$case_dir/terminal.log" \
+        FM_TEST_ORCA_HOLD_ENTER=1 \
+        PATH="$fb:$PATH" python3 -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+        "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca \
+        --harness "touch '$case_dir/worker-ran'" > "$case_dir/spawn.log" 2>&1 &
+      pid=$!
+      for ((i = 0; i < 300; i++)); do
+        [ ! -e "$case_dir/enter-delivered" ] || break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      if [ ! -e "$case_dir/enter-delivered" ] || ! kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null
+        touch "$case_dir/release"
+        wait "$pid"
+        fail "$mode: spawn did not wait on launch Enter: $(cat "$case_dir/spawn.log")"
+      fi
+      kill -TERM "$pid"
+      sleep 0.2
+      touch "$case_dir/release"
+      wait "$pid"
+      status=$?
+      out=$(cat "$case_dir/spawn.log")
+      expect_code 143 "$status" "$mode: deferred TERM must exit 143: $out"
+    else
+      out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+        FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+        FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+        FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" \
+        FM_TEST_ORCA_LOG="$case_dir/terminal.log" \
+        FM_TEST_ORCA_ENTER_LOST="$([ "$mode" = unproven ] && echo 1 || echo 0)" \
+        FM_TEST_ORCA_ENTER_FAIL="$([ "$mode" = refused ] && echo 1 || echo 0)" \
+        FM_ORCA_LAUNCH_CONSUME_POLLS=1 \
+        PATH="$fb:$PATH" "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca \
+        --harness "touch '$case_dir/worker-ran'" 2>&1)
+      status=$?
+      expect_code 1 "$status" "$mode: spawn must fail: $out"
+    fi
+    staged=$(sed -n "s/^[^']*'\([^']*\/launch\.[^'\/]*\.sh\)'.*$/\1/p" "$case_dir/terminal.log" | tail -1)
+    [ -z "$staged" ] || [ ! -e "$staged" ] || fail "$mode: staged launch file remained on disk: $staged"
+    section=$(awk -v id="$id" '/^## /{sec=$0; next} index($0, id){print sec; exit}' "$home/data/backlog.md")
+    if [ "$mode" = refused ]; then
+      [ ! -e "$home/state/$id.meta" ] || fail "$mode: refused Enter should roll back task record"
+      [ ! -d "$case_dir/orca-worktrees/fm-$id" ] || fail "$mode: refused Enter should remove worktree"
+      [ -e "$case_dir/terminal-closed" ] || fail "$mode: refused Enter should close terminal"
+      [ "$section" = "## Queued" ] || fail "$mode: rolled-back record must leave backlog Queued, got '$section'"$'\n'"$(cat "$home/data/backlog.md")"
+    else
+      [ -e "$home/state/$id.meta" ] || fail "$mode: kept Orca spawn must preserve task record"
+      [ -d "$case_dir/orca-worktrees/fm-$id" ] || fail "$mode: kept Orca spawn must preserve worktree"
+      [ ! -e "$case_dir/terminal-closed" ] || fail "$mode: kept Orca spawn must keep terminal open"
+      [ "$section" = "## In flight" ] || fail "$mode: kept task record must transition backlog to In flight, got '$section'"$'\n'"$(cat "$home/data/backlog.md")"
+    fi
+    pass "Orca $mode keeps record and tracked backlog state paired ($section)"
+  done
+}
+
+test_orca_unproven_launch_enter_honors_deferred_signal_immediately() {
+  local kind sig id case_dir home fb pid status staged i want
+  for kind in lost malformed; do
+    for sig in TERM HUP INT; do
+      id="orca-unproven-sig-$kind-$sig"
+      case_dir="$TMP_ROOT/$id"
+      home="$case_dir/home"
+      mkdir -p "$home/data/$id" "$home/state" "$home/config" "$home/projects"
+      touch "$home/state/.last-watcher-beat"
+      printf 'manual\n' > "$home/config/backlog-backend"
+      printf 'scoped-source\n' > "$home/config/launch-env-tmux-session"
+      printf 'GH_TOKEN\n' > "$home/config/launch-env-allowlist"
+      fm_git_init_commit "$case_dir/project"
+      cat > "$home/data/$id/brief.md" <<EOF
+# Task
+## Captain's intent
+Verify deferred signal handling on an unproven Orca launch Enter.
+
+## Firstmate spec
+Honor a deferred signal immediately after unproven Enter without polling.
+EOF
+      fb=$(make_orca_fakebin "$case_dir")
+      printf '#!/bin/sh\necho "GH_TOKEN=synthetic-unproven-sig-token"\n' > "$fb/tmux"
+      cat > "$fb/sleep" <<SH
+#!/bin/sh
+[ "\$1" != 0.2 ] || touch '$case_dir/consume-polled'
+exec /bin/sleep "\$@"
+SH
+      chmod +x "$fb/tmux" "$fb/sleep"
+      FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+        FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+        FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+        FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" \
+        FM_TEST_ORCA_LOG="$case_dir/terminal.log" \
+        FM_TEST_ORCA_HOLD_ENTER=1 \
+        FM_TEST_ORCA_ENTER_LOST="$([ "$kind" = lost ] && echo 1 || echo 0)" \
+        FM_TEST_ORCA_ENTER_MALFORMED="$([ "$kind" = malformed ] && echo 1 || echo 0)" \
+        FM_ORCA_LAUNCH_CONSUME_POLLS=5 \
+        PATH="$fb:$PATH" python3 -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+        "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca \
+        --harness "touch '$case_dir/worker-ran'" > "$case_dir/spawn.log" 2>&1 &
+      pid=$!
+      for ((i = 0; i < 300; i++)); do
+        [ ! -e "$case_dir/enter-delivered" ] || break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      staged=
+      [ ! -f "$case_dir/terminal.log" ] || staged=$(sed -n "s/^[^']*'\([^']*\/launch\.[^'\/]*\.sh\)'.*$/\1/p" "$case_dir/terminal.log" | tail -1)
+      if [ ! -e "$case_dir/enter-delivered" ] || ! kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null
+        touch "$case_dir/release"
+        wait "$pid"
+        fail "$kind/$sig: spawn did not wait on launch Enter: $(cat "$case_dir/spawn.log")"
+      fi
+      kill -"$sig" "$pid"
+      sleep 0.2
+      if ! kill -0 "$pid" 2>/dev/null; then
+        touch "$case_dir/release"
+        wait "$pid"
+        fail "$kind/$sig: spawn exited before unproven launch Enter resolved: $(cat "$case_dir/spawn.log")"
+      fi
+      touch "$case_dir/release"
+      wait "$pid"
+      status=$?
+      case "$sig" in TERM) want=143 ;; HUP) want=129 ;; INT) want=130 ;; esac
+      expect_code "$want" "$status" "$kind/$sig: unproven Enter with deferred $sig must exit $want: $(cat "$case_dir/spawn.log")"
+      [ ! -e "$case_dir/consume-polled" ] || fail "$kind/$sig: unproven Enter polled for launch consumption instead of honoring deferred $sig"
+      [ -n "$staged" ] || fail "$kind/$sig: Orca did not receive the staged launch path"
+      [ ! -e "$staged" ] || fail "$kind/$sig: deferred-signal exit left credentials in $staged"
+      [ ! -e "$case_dir/terminal-closed" ] || fail "$kind/$sig: unproven Enter closed the Orca terminal"
+      [ -d "$case_dir/orca-worktrees/fm-$id" ] || fail "$kind/$sig: unproven Enter removed the Orca worktree"
+      [ -e "$home/state/$id.meta" ] || fail "$kind/$sig: unproven Enter rolled back the published task record"
+      assert_contains "$(cat "$case_dir/spawn.log")" "unproven" "$kind/$sig: output must report unproven Enter delivery"
+      pass "an Orca spawn with $kind Enter and deferred $sig exits $want without consume polling"
+    done
+  done
+}
+
+test_orca_unproven_enter_keeps_deferred_trap_until_disarm() {
+  local id=orca-trap-window case_dir home fb out status staged
+  case_dir="$TMP_ROOT/$id"
+  home="$case_dir/home"
+  mkdir -p "$home/data/$id" "$home/state" "$home/config" "$home/projects"
+  touch "$home/state/.last-watcher-beat"
+  printf 'manual\n' > "$home/config/backlog-backend"
+  printf 'scoped-source\n' > "$home/config/launch-env-tmux-session"
+  printf 'GH_TOKEN\n' > "$home/config/launch-env-allowlist"
+  fm_git_init_commit "$case_dir/project"
+  cat > "$home/data/$id/brief.md" <<EOF
+# Task
+## Captain's intent
+Verify deferred signal traps remain armed across unproven Enter handling.
+
+## Firstmate spec
+Ensure a signal arriving during unproven Enter classification is deferred until disarm and reporting complete.
+EOF
+  fb=$(make_orca_fakebin "$case_dir")
+  printf '#!/bin/sh\necho "GH_TOKEN=synthetic-trap-window-token"\n' > "$fb/tmux"
+  cat > "$fb/date" <<SH
+#!/bin/sh
+if [ -f '$case_dir/terminal-send.log' ] && sed -n '/\\/launch\\./,\$p' '$case_dir/terminal-send.log' | sed 1d | grep -q -- '--enter' && [ ! -e '$case_dir/signaled' ]; then
+  touch '$case_dir/signaled'
+  kill -TERM "\$(cat '$case_dir/spawn.pid')" 2>/dev/null || true
+fi
+exec /bin/date "\$@"
+SH
+  cat > "$fb/sleep" <<SH
+#!/bin/sh
+[ "\$1" != 0.2 ] || touch '$case_dir/consume-polled'
+exec /bin/sleep "\$@"
+SH
+  chmod +x "$fb/tmux" "$fb/date" "$fb/sleep"
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" \
+    FM_TEST_ORCA_LOG="$case_dir/terminal.log" \
+    FM_TEST_ORCA_ENTER_LOST=1 \
+    FM_ORCA_LAUNCH_CONSUME_POLLS=5 \
+    PATH="$fb:$PATH" python3 -c 'import os,signal,sys; open(sys.argv[1],"w").write(str(os.getpid())); signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[2], sys.argv[2:])' \
+    "$case_dir/spawn.pid" "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca \
+    --harness "touch '$case_dir/worker-ran'" 2>&1)
+  status=$?
+  [ -e "$case_dir/signaled" ] || fail "test probe did not deliver TERM during unproven Enter reporting: $out"
+  expect_code 143 "$status" "TERM during unproven Enter reporting must exit 143 once deferred trap is honored: $out"
+  assert_contains "$out" "unproven" "deferred trap must remain armed until unproven Enter reporting completes: $out"
+  assert_contains "$(cat "$home/state/$id.status" 2>/dev/null)" "unproven" "deferred trap must allow unproven Enter status line to be written"
+  [ ! -e "$case_dir/consume-polled" ] || fail "signal deferred during unproven Enter reporting must exit before consume polling"
+  staged=$(sed -n "s/^[^']*'\([^']*\/launch\.[^'\/]*\.sh\)'.*$/\1/p" "$case_dir/terminal.log" | tail -1)
+  [ -n "$staged" ] && [ ! -e "$staged" ] || fail "staged launch file was not reclaimed: $staged"
+  [ ! -e "$case_dir/terminal-closed" ] || fail "signal during unproven Enter reporting closed the Orca terminal"
+  [ -d "$case_dir/orca-worktrees/fm-$id" ] || fail "signal during unproven Enter reporting removed the Orca worktree"
+  [ -e "$home/state/$id.meta" ] || fail "signal during unproven Enter reporting rolled back the published task record"
+  pass "an Orca spawn keeps deferred traps armed through unproven Enter disarm and reporting"
+}
+
 # The spawn owns the credential-bearing file from the moment it publishes it, so
 # an interrupt before the launch command is sent must still remove it. A fake
 # sleep holds the spawn in the pause right after publishing.
@@ -2306,6 +2530,9 @@ test_orca_interrupted_spawn_reclaims_launch_file
 test_orca_unproven_launch_enter_keeps_worktree
 test_orca_source_clear_launch_enter_fail_cleans_up
 test_orca_interrupted_spawn_during_launch_enter_keeps_worktree
+test_orca_kept_record_transitions_tracked_backlog_to_in_flight
+test_orca_unproven_launch_enter_honors_deferred_signal_immediately
+test_orca_unproven_enter_keeps_deferred_trap_until_disarm
 test_orca_interrupted_spawn_before_send_removes_launch_file
 test_orca_launch_file_delete_failure_keeps_terminal
 test_orca_pane_wins_launch_file_race_at_deadline

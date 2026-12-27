@@ -2011,6 +2011,7 @@ spawn_remote_secondmate() {
 
 BACKEND=
 ORCA_ABORT_CLEANUP=0
+ORCA_KEEP_PUBLISHED_RECORD=0
 SPAWN_ORCA_ENTER_DEFERRED_SIGNAL=
 ORCA_REBIND_ABORT_CLOSE=0
 ORCA_WORKTREE_ID=
@@ -2344,7 +2345,14 @@ spawn_abort_cleanup() {
     fm_lock_release "$SPAWN_TASK_LOCK" || true
   fi
   if [ "$SPAWN_FRESH_COMMIT_PENDING" = 1 ]; then
-    if ! spawn_fresh_commit_rollback; then
+    if [ "$ORCA_KEEP_PUBLISHED_RECORD" = 1 ]; then
+      SPAWN_FRESH_COMMIT_PENDING=0
+      if [ "$RELAUNCH" -eq 0 ] && [ "${BACKLOG_TRANSITION:-0}" = 1 ] &&
+        declare -F spawn_commit_backlog_transition >/dev/null &&
+        ! spawn_commit_backlog_transition; then
+        echo "warning: the kept record's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR), so its row still reads Queued while its record stays - reconcile the record and its backlog item by hand" >&2
+      fi
+    elif ! spawn_fresh_commit_rollback; then
       status=1
     fi
   fi
@@ -10221,7 +10229,7 @@ else
   }
   spawn_orca_keep_unproven_launch() {
     ORCA_ABORT_CLEANUP=0
-    SPAWN_FRESH_COMMIT_PENDING=0
+    ORCA_KEEP_PUBLISHED_RECORD=1
     spawn_report_failure "launch Enter delivery to Orca terminal $T is unproven"
   }
   # Orca source mode: the pane unlinks the credential-bearing file as it starts
@@ -10296,26 +10304,25 @@ else
     # classified: Enter may already have started the worker.
     spawn_orca_defer_launch_enter_signals
     fm_backend_orca_send_enter_outcome "$T" || spawn_orca_enter_outcome=$?
-    spawn_restore_post_enter_signal_traps
   elif ! spawn_send_key "$T" Enter; then
     spawn_orca_enter_outcome=1
   fi
   if [ "$spawn_orca_enter_outcome" -eq 2 ]; then
     spawn_orca_keep_unproven_launch
+    spawn_restore_post_enter_signal_traps
+    spawn_orca_honor_enter_deferred_signal
     if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
       spawn_orca_wait_launch_consumed
-      trap - HUP INT TERM
+      [ "${HARNESS:-}" = agy ] || trap - HUP INT TERM
     fi
-    spawn_orca_honor_enter_deferred_signal
     exit 1
   fi
   if [ "$spawn_orca_enter_outcome" -ne 0 ]; then
     if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
       rm -f -- "$LAUNCH_FILE" 2>/dev/null || true
     fi
-    if [ -n "${SPAWN_ORCA_ENTER_DEFERRED_SIGNAL:-}" ]; then
-      spawn_orca_honor_enter_deferred_signal
-    fi
+    [ "$BACKEND" != orca ] || spawn_restore_post_enter_signal_traps
+    spawn_orca_honor_enter_deferred_signal
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
     exit 1
   fi
@@ -10323,9 +10330,10 @@ else
   # that may already be running. Abort cleanup stayed armed until this point.
   if [ "$BACKEND" = orca ]; then
     ORCA_ABORT_CLEANUP=0
-    SPAWN_FRESH_COMMIT_PENDING=0
+    ORCA_KEEP_PUBLISHED_RECORD=1
+    spawn_restore_post_enter_signal_traps
+    spawn_orca_honor_enter_deferred_signal
   fi
-  spawn_orca_honor_enter_deferred_signal
   if [ "$BACKEND" = tmux ] && [ "$RELAUNCH" -eq 1 ]; then
     [ -z "$TMUX_RELAUNCH_PRIOR_META_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_META_TMP"
     [ -z "$TMUX_RELAUNCH_PRIOR_STOP_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_STOP_TMP"
@@ -10334,7 +10342,7 @@ else
   fi
   if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
     spawn_orca_wait_launch_consumed
-    trap - HUP INT TERM
+    [ "${HARNESS:-}" = agy ] || trap - HUP INT TERM
   fi
 fi
 if [ "$HARNESS" = hermes ] && [ "$RAW_LAUNCH" -eq 0 ]; then
@@ -10516,6 +10524,7 @@ else
   fi
 fi
 if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
+  ORCA_KEEP_PUBLISHED_RECORD=0
   if [ "$RELAUNCH" -eq 0 ]; then
     if [ "$HARNESS" = agy ] || [ -n "$SPAWN_WORKTRUNK_PATH" ]; then
       SPAWN_FRESH_COMMIT_PENDING=0
