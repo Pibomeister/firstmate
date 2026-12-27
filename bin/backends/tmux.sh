@@ -1248,7 +1248,9 @@ EOF
 # Adapter-owned tmux endpoint membership. Every comparison is literal and
 # session-scoped where the target names a session, so tmux never gets a chance
 # to satisfy the predicate through its prefix, pattern, or active-window
-# fallbacks.
+# fallbacks. A pane target whose pane tmux retains as dead (`pane_dead=1`,
+# e.g. under remain-on-exit) counts as absent, because nothing can receive
+# delivered text there.
 fm_backend_tmux_target_exists() {  # <target>
   local target=${1:-} session selector windows base pane_index window_id
   [ -n "$target" ] || return 1
