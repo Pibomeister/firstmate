@@ -1,0 +1,17 @@
+$ fm-afk-contract.sh enter --words "watch the fleet"
+rc=0
+$ validate (clean)
+rc=0
+$ validate (after injecting NUL into version key)
+fm-afk-contract: record /tmp/tmp.Knf0iSccS0/state/.afk-contract contains NUL bytes
+rc=1
+$ field version
+rc=1
+--- base commit behaviour ---
+$ BASE validate
+/tmp/tmp.Knf0iSccS0/base.sh: line 183: /tmp/tmp.Knf0iSccS0/fm-classify-lib.sh: No such file or directory
+fm-afk-contract: record /tmp/tmp.Knf0iSccS0/state/.afk-contract carries version 'none', expected one of 1, 2; refusing to read it
+rc=1
+$ BASE field version
+/tmp/tmp.Knf0iSccS0/base.sh: line 183: /tmp/tmp.Knf0iSccS0/fm-classify-lib.sh: No such file or directory
+rc=0

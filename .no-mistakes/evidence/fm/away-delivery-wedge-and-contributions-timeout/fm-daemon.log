@@ -178,4 +178,7 @@ ok - a dialog name joins the escalation of an unseen status
 ok - a dialog name after demand-deep-inspection still escalates, and a declared wait still pauses
 ok - inject_msg refreshes a stale supervisor target from a live state/.lock-session and logs busy diagnostics
 ok - supervisor_target_refresh_from_lock_session fails closed on invalid, mismatched, or unreachable sidecars
-exit=0
+ok - live replacement sidecar blocks delivery to idle predecessor and rejects socketless tmux
+ok - dead tmux panes are rejected and session ownership is re-checked before submit
+ok - inject_msg exact retry succeeds under set -u without unbound body expansion
+ok - an unusable sidecar from the bound session keeps the current binding; a replacement's still defers

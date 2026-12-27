@@ -1,4 +1,3 @@
-fm-test-queue: ticket 353, position 3: waiting behind 2 earlier ticket(s)
-fm-test-queue: ticket 353, position 2: waiting behind 1 earlier ticket(s)
-fm-test-queue: ticket 353, position 1: all 2 slot(s) busy
-exit=137
+ok - contribution-input propagates a failing jq assembly as a non-zero exit
+ok - contribution-input succeeds with zero tasks when the state directory does not exist
+ok - contribution-input resolves home merge authority once across many metas with a large afk contract

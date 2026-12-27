@@ -1,0 +1,4 @@
+fm-afk-contract exit=0 25s
+fm-fleet-snapshot-contribution-input exit=0 2s
+fm-contributions exit=0 256s
+fm-daemon exit=0 67s

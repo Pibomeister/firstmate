@@ -1,6 +1,3 @@
-fm-test-queue: ticket 352, position 2: waiting behind 1 earlier ticket(s)
-fm-test-queue: ticket 352, position 1: all 2 slot(s) busy
-fm-test-queue: ticket 352 served
 ok - only required-captain contributions are rows; other actors are counted
 ok - replaced-head verdict is stale and cannot create a captain requirement
 ok - unchecked ownership is disclosed and cannot prove silence
@@ -45,7 +42,7 @@ ok - two transient failures wake once and name the failed read in the record
 ok - an HTTP 404 is reported without retrying
 ok - real gh error shapes drive the intended retry decision and keep their error
 ok - a URL never inherits the previous URL read diagnostic
-jq: error (at /tmp/fm-contributions.hQIAZD/after.json:1): null (null) cannot be matched, as it is not a string
+jq: error (at /tmp/fm-contributions.mplTjc/after.json:1): null (null) cannot be matched, as it is not a string
 ok - a URL owned by two tasks is observed once and every owner receives the result
 ok - a merged or closed contribution settles once, is not re-read, and never wakes again
 ok - a late owner inherits a terminal observation without a forge read or wake
@@ -58,9 +55,24 @@ ok - records beyond one read batch are all read
 ok - a later URL waits when fewer than fifteen seconds remain for its observation
 ok - eight 3-second PR reads complete fresh within one 20-second poll cycle
 ok - a read killed at the five-second bound is budget refusal and stays silent
-not ok - poll failed after an unmeasured first URL
-bin/fm-test-queue.sh: line 1127: 623407 Killed                     ( local child_pid siblings; child_pid=${BASHPID:-$(exec sh -c 'printf "%s" "$PPID"')} || exit 125; lock_acquire "$child_pid"; ticket_read "$MY_TICKET" || die "cannot read ticket $n"; T_CHILD_PID=$child_pid; T_CHILD_START=$(pid_start "$child_pid"); if [ -n "$HOLDER_START" ] && [ -n "$T_PGID" ] && siblings=$(group_walk siblings "$HOLDER_PID"); then
-    T_HOLDER_PID=$HOLDER_PID; T_HOLDER_START=$HOLDER_START; T_SIBLINGS=$(printf '%s' "$siblings" | tr '\n' ' ');
-fi; ticket_write "$MY_TICKET" || die "cannot record child for ticket $n"; lock_release; export FM_TEST_QUEUE_HELD=$MY_TICKET; if [ -n "$REMOTE_HOST" ]; then
-    remote_exec "$@"; exit $?;
-fi; command_exec "$@" )
+ok - rotation preserves timed-out records and refreshes every slow PR on successive cycles
+ok - the effective budget is cut down to the watcher per-check bound with margin
+ok - generated checks enforce configured and inherited budgets at runtime
+ok - a genuinely unavailable forge records an error and wakes once per failure episode
+ok - a late owner does not restart a shared forge failure episode
+ok - retire stops the unavailable check, leaves rotation and restores complete coverage
+ok - a late owner settled beside a retired final record stays unretired and known
+ok - retire is idempotent and refuses non-captain, unknown, malformed and signal-bearing pairs
+ok - an acknowledged unanswered thread under a hold is raised again after a day, daily, until the author replies
+ok - a resolved thread with no reply counts as answered
+ok - only inline threads and reviews requesting changes with text, no author reply, resolution or later verdict are tracked as unanswered
+ok - the reply age is a validated seconds setting
+ok - a closed pull request stops raising its threads
+ok - the unanswered re-raise and the review-thread read stay off unless a reply age is configured
+ok - arm copies a configured reply age into the generated check
+ok - a many-review PR stores only classified review fields and stays readable
+ok - poll anchors its deadline to process start so slow pre-forge work cannot push past FM_CHECK_TIMEOUT
+ok - poll bounds its observation lock wait inside FM_CHECK_TIMEOUT and exits cleanly on contention
+ok - poll does not starve observations when capped budget equals reserve and setup ticks 1s
+ok - poll hard-bounds unpublished-pid lock waits inside FM_CHECK_TIMEOUT
+ok - poll stops post-snapshot inventory and settlement work once WALL_DEADLINE expires

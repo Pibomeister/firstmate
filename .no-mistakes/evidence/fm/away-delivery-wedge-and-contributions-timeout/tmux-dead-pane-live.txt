@@ -1,0 +1,5 @@
+%0 exists=yes
+%1 exists=no
+s1:0.1 exists=no
+s1:0.0 exists=yes
+BASE: dead %1 exists=yes
