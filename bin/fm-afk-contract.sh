@@ -396,11 +396,16 @@ fm_afk_contract_merge_carried() {  # <earlier-rows> <later-rows>
     END { for (i = 1; i <= n; i++) print rows[i] }'
 }
 
+fm_afk_contract_has_no_nul() {  # <path>
+  [ -r "$1" ] && [ "$(LC_ALL=C tr -cd '\000' < "$1" | wc -c)" -eq 0 ]
+}
+
 # Print a record's carried rows; refuse a malformed carried section rather
 # than returning it truncated.
 fm_afk_contract_read_carried() {  # <path>
   local path=$1 count
   [ -f "$path" ] || return 1
+  fm_afk_contract_has_no_nul "$path" || { fm_afk_contract_log "record $path contains NUL bytes"; return 1; }
   count=$(fm_afk_contract_read_field "$path" carried_blockers)
   case "$count" in
     '') ! grep -q '^carried: ' "$path" || { fm_afk_contract_log "record $path has carried items with no carried_blockers count"; return 1; } ;;
@@ -472,6 +477,7 @@ fm_afk_contract_write_atomic() {  # <path> (content on stdin)
 fm_afk_contract_read_field() {  # <path> <name>
   local path=$1 prefix="$2: " line
   [ -f "$path" ] || return 1
+  fm_afk_contract_has_no_nul "$path" || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       '  '*) continue ;;
@@ -487,6 +493,7 @@ fm_afk_contract_read_field() {  # <path> <name>
 fm_afk_contract_read_words() {  # <path>
   local path=$1 version
   [ -f "$path" ] || return 1
+  fm_afk_contract_has_no_nul "$path" || { fm_afk_contract_log "record $path contains NUL bytes"; return 1; }
   version=$(fm_afk_contract_read_field "$path" version)
   awk -v record="$path" -v version="$version" '
     function die(reason) {
@@ -526,6 +533,7 @@ fm_afk_contract_validate() {  # <path>
   local path=$1 line version='' entered='' entered_epoch='' expected='' reach='' announced='' spend='' mode='' carried_blockers='' words_header='' confirmed='' confirmed_epoch=''
   local seen_version=0 seen_entered=0 seen_entered_epoch=0 seen_expected=0 seen_reach=0 seen_announced=0 seen_spend=0 seen_mode=0 seen_carried_blockers=0 seen_words=0 seen_confirmed=0 seen_confirmed_epoch=0 has_carried=0
   [ -f "$path" ] || return 1
+  fm_afk_contract_has_no_nul "$path" || { fm_afk_contract_log "record $path contains NUL bytes"; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       '  '*) continue ;;

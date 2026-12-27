@@ -343,7 +343,8 @@ read_saved() {
 get_input() { # [max-flight-wait]
   local wait=${1:-} rc=0
   if [ -n "$wait" ]; then
-    FM_SNAPSHOT_FLIGHT_WAIT="$wait" "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input > "$TMP/input.json" || rc=$?
+    fm_run_timed "$wait" env FM_SNAPSHOT_FLIGHT_WAIT="$wait" \
+      "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input > "$TMP/input.json" || rc=$?
     return "$rc"
   fi
   "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input > "$TMP/input.json"
@@ -363,7 +364,7 @@ project() {
 }
 
 acquire() { # [max-wait-seconds]
-  local max_wait=${1:-}
+  local max_wait=${1:-} rc=0
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || fail 'state directory unavailable'
   [ -d "$DATA" ] && [ ! -L "$DATA" ] || fail 'data directory unavailable'
   # Keep the wake library's source-time state initialization off read-only paths.
@@ -372,7 +373,12 @@ acquire() { # [max-wait-seconds]
   # shellcheck source=bin/fm-wake-lib.sh
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   if [ -n "$max_wait" ]; then
-    fm_lock_acquire_wait_max "$STATE/.contributions.lock" "$max_wait" || return 75
+    fm_lock_acquire_wait_bounded "$STATE/.contributions.lock" "$max_wait" || rc=$?
+    if [ "$rc" -eq 124 ]; then
+      return 75
+    elif [ "$rc" -ne 0 ]; then
+      fail 'observation lock unavailable'
+    fi
   else
     fm_lock_acquire_wait "$STATE/.contributions.lock" || fail 'observation lock unavailable'
   fi
@@ -652,6 +658,7 @@ settle_final() { # canonical-url task... : copy the URL's final observation to e
       and (.observation.state | IN("merged","closed")))] as $final
     | $final | sort_by([.retired != null, .error != null]) | first' > "$TMP/final.json"
   for task in "$@"; do
+    [ -z "${POLL_WALL_DEADLINE:-}" ] || [ "$(date +%s)" -lt "$POLL_WALL_DEADLINE" ] || return 0
     fm_pr_task_id_valid "$task" || { printf 'contributions: invalid durable task id\n'; continue; }
     jq -n --slurpfile saved "$TMP/saved.json" --arg task "$task" --arg url "$url" '
       [$saved[0][] | select(.task == $task) | .records[] | select(.url == $url)] | first' > "$TMP/old.json"
@@ -673,6 +680,7 @@ settle_final() { # canonical-url task... : copy the URL's final observation to e
 clear_unsupported_errors() {
   local task url
   while IFS=$'\t' read -r task url; do
+    [ -z "${POLL_WALL_DEADLINE:-}" ] || [ "$(date +%s)" -lt "$POLL_WALL_DEADLINE" ] || return 0
     fm_pr_task_id_valid "$task" || { printf 'contributions: invalid durable task id\n'; continue; }
     jq -n --slurpfile saved "$TMP/saved.json" --arg task "$task" --arg url "$url" '
       $saved[0][] | select(.task == $task) | .records[] | select(.url == $url)
@@ -684,22 +692,31 @@ clear_unsupported_errors() {
 }
 
 poll() {
-  local task url old kind error observed why now lock_wait flight_wait input_rc=0
+  local task url old kind error observed why now lock_wait flight_wait acq_rc=0 input_rc=0 first_reserve required_reserve first_url=1
   local -a row
+  POLL_WALL_DEADLINE=$WALL_DEADLINE
   lock_wait=$((WALL_DEADLINE - $(date +%s)))
   [ "$lock_wait" -gt 0 ] || return 0
-  acquire "$lock_wait" || return 0
+  acquire "$lock_wait" || acq_rc=$?
+  if [ "$acq_rc" -eq 75 ]; then
+    return 0
+  elif [ "$acq_rc" -ne 0 ]; then
+    return "$acq_rc"
+  fi
   flight_wait=$((WALL_DEADLINE - $(date +%s)))
   [ "$flight_wait" -gt 0 ] || return 0
   get_input "$flight_wait" || input_rc=$?
-  if [ "$input_rc" -eq 75 ]; then
+  if [ "$input_rc" -eq 75 ] || [ "$input_rc" -eq 124 ]; then
     return 0
   elif [ "$input_rc" -ne 0 ]; then
     return "$input_rc"
   fi
+  [ "$(date +%s)" -lt "$WALL_DEADLINE" ] || return 0
   read_saved
   [ "$ERRORS" -eq 0 ] || printf 'contributions: %s unreadable durable record(s)\n' "$ERRORS"
+  [ "$(date +%s)" -lt "$WALL_DEADLINE" ] || return 0
   clear_unsupported_errors
+  [ "$(date +%s)" -lt "$WALL_DEADLINE" ] || return 0
   # Only supported URLs enter final settlement and the forge-read rotation.
   # One line per distinct URL: its settlement, the URL, then every owning task.
   # A contribution with a final observation is not re-read for any owner; it
@@ -717,10 +734,14 @@ poll() {
     [ "${#row[@]}" -ge 3 ] || continue
     case "${row[0]}" in
       settled) ;;
-      final) settle_final "${row[@]:1}" ;;
+      final)
+        [ "$(date +%s)" -lt "$WALL_DEADLINE" ] || return 0
+        settle_final "${row[@]:1}"
+        ;;
       *) (IFS=$'\t'; printf '%s\n' "${row[*]:1}") >> "$TMP/live.tsv" ;;
     esac
   done < "$TMP/known.tsv"
+  [ "$(date +%s)" -lt "$WALL_DEADLINE" ] || return 0
   jq -Rnr --argjson bucket "$((EPOCH / 300))" '
     [inputs] | if length == 0 then . else ($bucket % length) as $offset | .[$offset:] + .[:$offset] end
     | .[]' < "$TMP/live.tsv" > "$TMP/known.tsv"
@@ -728,8 +749,18 @@ poll() {
   DEADLINE=$((now + BUDGET))
   [ "$DEADLINE" -le "$WALL_DEADLINE" ] || DEADLINE=$WALL_DEADLINE
   OBSERVATION_RESERVE=$((BUDGET < 15 ? BUDGET : 15))
+  if [ "$BUDGET_CAP" -le "$OBSERVATION_RESERVE" ]; then
+    first_reserve=1
+  else
+    first_reserve=$OBSERVATION_RESERVE
+  fi
   while IFS=$'\t' read -r -a row; do
-    [ $((DEADLINE - $(date +%s))) -ge "$OBSERVATION_RESERVE" ] || break
+    required_reserve=$OBSERVATION_RESERVE
+    if [ "$first_url" -eq 1 ]; then
+      required_reserve=$first_reserve
+      first_url=0
+    fi
+    [ $((DEADLINE - $(date +%s))) -ge "$required_reserve" ] || break
     url=${row[0]}
     observed=0
     observe "$url" || observed=$?

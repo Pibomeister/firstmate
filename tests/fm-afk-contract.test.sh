@@ -1000,6 +1000,46 @@ test_carried_section_refuses_truncated_or_empty_task_rows() {
   pass "validate and read_carried refuse a truncated carried section and an empty task"
 }
 
+test_validate_and_read_field_refuse_nul_bytes() {
+  local home record out rc=0
+  home=$(make_home nul-bytes)
+  contract "$home" enter --words 'watch the fleet' >/dev/null 2>&1 || fail "nul fixture entry failed"
+  record="$home/state/.afk-contract"
+  python3 -c '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+raw = p.read_bytes().replace(b"version: 2\n", b"ver\x00sion: 2\n", 1)
+p.write_bytes(raw)
+' "$record"
+  set +e
+  out=$(contract "$home" validate 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "validate accepted a record with an embedded NUL byte in version key: $out"
+  set +e
+  out=$(contract "$home" field version 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] && [ -z "$out" ] || fail "field version accepted a NUL-corrupted key (rc=$rc out=$out)"
+
+  # Also check a NUL byte injected into a mode line on an otherwise valid record.
+  home=$(make_home nul-mode)
+  contract "$home" enter --words 'watch the fleet' >/dev/null 2>&1 || fail "nul-mode fixture entry failed"
+  record="$home/state/.afk-contract"
+  python3 -c '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+raw = p.read_bytes().replace(b"words: |-\n", b"mo\x00de: quiet\nwords: |-\n", 1)
+p.write_bytes(raw)
+' "$record"
+  set +e
+  out=$(contract "$home" validate 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "validate accepted a record with a NUL-corrupted mode line: $out"
+  pass "validate and read_field refuse records containing NUL bytes"
+}
+
 test_enter_records_carried_items_and_plain_entry_has_none
 test_readback_renders_words_verbatim_with_the_record_scalars
 test_words_preserve_final_newline_shape
@@ -1026,3 +1066,4 @@ test_record_changes_refuse_while_a_reader_holds_the_lock
 test_quiet_record_reads_as_a_present_captain_holding_nothing
 test_away_entry_over_quiet_mode_becomes_away_and_quiet_never_masks_away
 test_carried_section_refuses_truncated_or_empty_task_rows
+test_validate_and_read_field_refuse_nul_bytes

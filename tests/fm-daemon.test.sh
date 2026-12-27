@@ -4646,16 +4646,20 @@ SH
   PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"
   [ "$FM_SUPERVISOR_TARGET" = term_old ] || fail "mismatched anchor_start must not re-bind target"
 
-  # 3. Unreachable target must not re-bind.
+  # 3. Unreachable target must not re-bind and must refuse predecessor delivery.
   printf 'sid-3\nanchor_pid=%s\nanchor_start=%s\nbackend=orca\nterminal=term_gone\nworktree=%s\n' \
     "$$" "$anchor_start" "$dir" > "$state/.lock-session"
-  PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"
+  if PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"; then
+    fail "unreachable replacement terminal must return non-zero to refuse predecessor delivery"
+  fi
   [ "$FM_SUPERVISOR_TARGET" = term_old ] || fail "unreachable replacement terminal must not re-bind target"
 
-  # 4. Unsupported backend must not re-bind.
+  # 4. Unsupported backend must not re-bind and must refuse predecessor delivery.
   printf 'sid-4\nanchor_pid=%s\nanchor_start=%s\nbackend=zellij\nterminal=term_captain\nworktree=%s\n' \
     "$$" "$anchor_start" "$dir" > "$state/.lock-session"
-  PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"
+  if PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"; then
+    fail "unsupported backend replacement must return non-zero to refuse predecessor delivery"
+  fi
   [ "$FM_SUPERVISOR_TARGET" = term_old ] || fail "unsupported backend must not re-bind target"
 
   # 5. Symlinked .lock-session must not re-bind.
@@ -4666,7 +4670,183 @@ SH
   PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"
   [ "$FM_SUPERVISOR_TARGET" = term_old ] || fail "symlinked .lock-session must not re-bind target"
 
+  # 6. Missing anchor_start must not re-bind (cannot prove against PID recycling).
+  rm -f "$state/.lock-session"
+  printf 'sid-6\nanchor_pid=%s\nbackend=orca\nterminal=term_captain\nworktree=%s\n' \
+    "$$" "$dir" > "$state/.lock-session"
+  PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"
+  [ "$FM_SUPERVISOR_TARGET" = term_old ] || fail "missing anchor_start must not re-bind target"
+
   pass "supervisor_target_refresh_from_lock_session fails closed on invalid, mismatched, or unreachable sidecars"
+}
+
+test_superseded_session_blocks_delivery_to_idle_predecessor_and_socketless_tmux() {
+  local dir state fakebin anchor_start
+  dir=$(make_supercase superseded-blocks-predecessor)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  printf '%s' "$ORCA_IDLE_SCREEN" | jq -Rs '{ok:true,result:{terminal:{tail:split("\n")}}}' > "$dir/screen.json"
+  cat > "$fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${4:-}" in
+  term_old)
+    case "${1:-} ${2:-}" in
+      'terminal read') cat "$FM_FAKE_ORCA_DIR/screen.json" ;;
+      'terminal wait') printf '{"ok":true,"result":{"wait":{"condition":"tui-idle","satisfied":true}}}\n' ;;
+      'terminal send')
+        printf '%s\n' "$*" >> "$FM_FAKE_ORCA_DIR/sent-old.log"
+        printf '{"ok":true,"result":{}}\n'
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  *)
+    printf '{"ok":false,"error":{"code":"terminal_not_found"}}\n'
+    exit 1
+    ;;
+esac
+SH
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+  list-panes) printf '%%0\n' ;;
+  display-message) printf '0\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/orca" "$fakebin/tmux"
+  afk_enter "$state"
+  anchor_start=$(fm_session_process_start "$$") || fail "could not read test process start time"
+  printf '%s\n' "$$" > "$state/.lock"
+
+  # 1. Live replacement names unreachable term_gone: must refuse delivery to idle term_old.
+  printf 'sid-rep-gone\nanchor_pid=%s\nanchor_start=%s\nbackend=orca\nterminal=term_gone\nworktree=%s\n' \
+    "$$" "$anchor_start" "$dir" > "$state/.lock-session"
+  FM_SUPERVISOR_BACKEND=orca FM_SUPERVISOR_TARGET=term_old FM_SUPERVISOR_TMUX_SOCKET=''
+  if PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" FM_DAEMON_PRIMARY_HARNESS=claude \
+    FM_INJECT_CONFIRM_SLEEP=0 inject_msg "do not send to predecessor" "$state"; then
+    fail "inject_msg delivered to idle predecessor after live .lock-session superseded it"
+  fi
+  [ ! -e "$dir/sent-old.log" ] || fail "superseded predecessor received bytes: $(cat "$dir/sent-old.log")"
+
+  # 2. Live replacement names socketless tmux %0: must neither re-bind nor deliver to idle term_old.
+  printf 'sid-rep-tmux-nosock\nanchor_pid=%s\nanchor_start=%s\nbackend=tmux\nterminal=%%0\nworktree=%s\n' \
+    "$$" "$anchor_start" "$dir" > "$state/.lock-session"
+  FM_SUPERVISOR_BACKEND=orca FM_SUPERVISOR_TARGET=term_old FM_SUPERVISOR_TMUX_SOCKET=''
+  if PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" FM_DAEMON_PRIMARY_HARNESS=claude \
+    FM_INJECT_CONFIRM_SLEEP=0 inject_msg "do not trust socketless tmux" "$state"; then
+    fail "inject_msg succeeded with a socketless tmux replacement"
+  fi
+  [ "$FM_SUPERVISOR_BACKEND" = orca ] && [ "$FM_SUPERVISOR_TARGET" = term_old ] \
+    || fail "socketless tmux replacement must not re-bind target (got ${FM_SUPERVISOR_BACKEND}:${FM_SUPERVISOR_TARGET})"
+  [ ! -e "$dir/sent-old.log" ] || fail "socketless tmux replacement fell back to predecessor"
+  pass "live replacement sidecar blocks delivery to idle predecessor and rejects socketless tmux"
+}
+
+test_dead_tmux_pane_rejected_and_ownership_rechecked_before_submit() {
+  local dir state fakebin anchor_start
+  dir=$(make_supercase dead-tmux-and-recheck)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  printf '%s' "$ORCA_IDLE_SCREEN" | jq -Rs '{ok:true,result:{terminal:{tail:split("\n")}}}' > "$dir/screen.json"
+  # 1. Retained dead tmux pane (remain-on-exit, pane_dead=1) must be rejected.
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+  list-panes) printf '%%7 1\n' ;;
+  display-message) printf '1\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  # 2. Fake orca that rotates state/.lock-session mid-guard (during terminal read)
+  # before terminal send executes, proving the final pre-submit ownership check.
+  cat > "$fakebin/orca" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${4:-}" in
+  term_old)
+    case "${1:-} ${2:-}" in
+      'terminal read')
+        if [ -f "$FM_FAKE_ORCA_DIR/rotate-on-read" ] && [ ! -f "$FM_FAKE_ORCA_DIR/rotated" ]; then
+          : > "$FM_FAKE_ORCA_DIR/rotated"
+          cp "$FM_FAKE_ORCA_DIR/new-lock-session" "$FM_FAKE_ORCA_DIR/state/.lock-session"
+        fi
+        cat "$FM_FAKE_ORCA_DIR/screen.json"
+        ;;
+      'terminal wait') printf '{"ok":true,"result":{"wait":{"condition":"tui-idle","satisfied":true}}}\n' ;;
+      'terminal send')
+        printf '%s\n' "$*" >> "$FM_FAKE_ORCA_DIR/sent-old.log"
+        printf '{"ok":true,"result":{}}\n'
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  term_new)
+    case "${1:-} ${2:-}" in
+      'terminal read') cat "$FM_FAKE_ORCA_DIR/screen.json" ;;
+      'terminal wait') printf '{"ok":true,"result":{"wait":{"condition":"tui-idle","satisfied":true}}}\n' ;;
+      'terminal send')
+        printf '%s\n' "$*" >> "$FM_FAKE_ORCA_DIR/sent-new.log"
+        printf '{"ok":true,"result":{}}\n'
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  *)
+    printf '{"ok":false,"error":{"code":"terminal_not_found"}}\n'
+    exit 1
+    ;;
+esac
+SH
+  chmod +x "$fakebin/tmux" "$fakebin/orca"
+  afk_enter "$state"
+  anchor_start=$(fm_session_process_start "$$") || fail "could not read test process start time"
+  printf '%s\n' "$$" > "$state/.lock"
+
+  printf 'sid-dead-tmux\nanchor_pid=%s\nanchor_start=%s\nbackend=tmux\nterminal=%%7\ntmux_socket=/tmp/fm-test-dead-sock\nworktree=%s\n' \
+    "$$" "$anchor_start" "$dir" > "$state/.lock-session"
+  if PATH="$fakebin:$PATH" fm_backend_target_exists tmux %7; then
+    fail "fm_backend_target_exists must reject a retained dead tmux pane (pane_dead=1)"
+  fi
+  FM_SUPERVISOR_BACKEND=orca FM_SUPERVISOR_TARGET=term_old FM_SUPERVISOR_TMUX_SOCKET=''
+  if PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" supervisor_target_refresh_from_lock_session "$state"; then
+    fail "retained dead tmux pane (pane_dead=1) must be rejected"
+  fi
+  [ "$FM_SUPERVISOR_BACKEND" = orca ] && [ "$FM_SUPERVISOR_TARGET" = term_old ] \
+    || fail "retained dead tmux pane re-bound target to ${FM_SUPERVISOR_BACKEND}:${FM_SUPERVISOR_TARGET}"
+
+  # Rotate state/.lock-session from term_old to term_new while inject_msg is in guards.
+  printf 'sid-old\nanchor_pid=%s\nanchor_start=%s\nbackend=orca\nterminal=term_old\nworktree=%s\n' \
+    "$$" "$anchor_start" "$dir" > "$state/.lock-session"
+  printf 'sid-new\nanchor_pid=%s\nanchor_start=%s\nbackend=orca\nterminal=term_new\nworktree=%s\n' \
+    "$$" "$anchor_start" "$dir" > "$dir/new-lock-session"
+  : > "$dir/rotate-on-read"
+  FM_SUPERVISOR_BACKEND=orca FM_SUPERVISOR_TARGET=term_old FM_SUPERVISOR_TMUX_SOCKET=''
+  if PATH="$fakebin:$PATH" FM_FAKE_ORCA_DIR="$dir" FM_HOME="$dir" FM_DAEMON_PRIMARY_HARNESS=claude \
+    FM_INJECT_CONFIRM_SLEEP=0 inject_msg "race rotation check" "$state"; then
+    fail "inject_msg submitted to term_old after state/.lock-session rotated mid-guard"
+  fi
+  [ ! -e "$dir/sent-old.log" ] || fail "term_old received bytes after rotation: $(cat "$dir/sent-old.log")"
+  [ "$FM_SUPERVISOR_TARGET" = term_new ] || fail "target did not refresh to term_new after mid-guard rotation"
+  pass "dead tmux panes are rejected and session ownership is re-checked before submit"
+}
+
+test_inject_msg_exact_retry_succeeds_under_set_u() {
+  local rc=0
+  orca_supervisor_case inject-orca-exact "$ORCA_IDLE_SCREEN"
+  (
+    set -u
+    PATH="$ORCA_DIR/fakebin:$PATH" FM_FAKE_ORCA_DIR="$ORCA_DIR" FM_DAEMON_PRIMARY_HARNESS=claude \
+      FM_SUPERVISOR_BACKEND=orca FM_SUPERVISOR_TARGET=term_captain FM_INJECT_CONFIRM_SLEEP=0 \
+      inject_msg "frozen exact payload" "$ORCA_STATE" exact "req-exact-1"
+  ) || rc=$?
+  [ "$rc" -eq 0 ] || fail "inject_msg exact retry failed under set -u (rc=$rc)"
+  grep -F 'frozen exact payload' "$ORCA_DIR/sent.log" >/dev/null \
+    || fail "exact retry payload was not delivered"
+  pass "inject_msg exact retry succeeds under set -u without unbound body expansion"
 }
 
 test_dialog_name_survives_away_self_handle
@@ -4675,3 +4855,6 @@ test_dialog_name_joins_unseen_status_escalation
 test_dialog_name_after_demand_deep_inspection_still_escalates
 test_inject_msg_refreshes_stale_target_from_lock_session
 test_supervisor_target_refresh_fails_closed_on_invalid_lock_session
+test_superseded_session_blocks_delivery_to_idle_predecessor_and_socketless_tmux
+test_dead_tmux_pane_rejected_and_ownership_rechecked_before_submit
+test_inject_msg_exact_retry_succeeds_under_set_u
