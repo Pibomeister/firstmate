@@ -1012,13 +1012,12 @@ fm_git_identity() {
 # or include.path entries never execute; HEAD must name refs/heads/main, the
 # tree must hold only README.md in one commit, the worktree inventory must be
 # exactly .git and README.md with no .git/worktrees, and no executable hooks
-# Template locks carry an owner record (PID plus nonce): a stale lock is
-# reclaimed only when >30s old and its owner is dead or absent/malformed.
-# Reclamation is serialized per observed lock generation (inode + mtime)
-# and re-verifies generation and owner before moving the stale lock aside,
-# so competing reclaimers can never remove a live successor's lock.
-# Release atomically moves the owned lock aside while its live owner
-# record is still intact.
+# Template locks are regular files published atomically via hardlink with an
+# owner record (PID plus nonce) already written inside, so a lock is never
+# observed in an ownerless state. Acquire, release, and stale reclamation
+# (>30s with a dead, missing, or malformed owner) are serialized under a
+# kernel-managed flock on $base/.lock.gate, which the OS releases
+# automatically if any holder or reclaimer dies unexpectedly.
 # Staging copies are revalidated after the copy and published with an atomic
 # non-nesting replace, falling back to a direct init on any failure.
 FM_GIT_FIXTURE_RECIPE=v3
@@ -1216,7 +1215,6 @@ EOF
   tree_listing=$(fm_git_fixture_git "$repo" ls-tree -r --full-tree HEAD 2>/dev/null) || return 1
   expected_tree=$(printf '100644 blob %s\tREADME.md' "$blob")
   [ "$tree_listing" = "$expected_tree" ] || return 1
-  fm_git_fixture_git "$repo" cat-file -e "$blob" 2>/dev/null || return 1
   fm_git_fixture_git "$repo" cat-file blob "HEAD:README.md" 2>/dev/null | cmp -s - "$base/readme" || return 1
   status_out=$(fm_git_fixture_git "$repo" status --porcelain --untracked-files=all --ignored 2>/dev/null) || return 1
   [ -z "$status_out" ] || return 1
@@ -1240,15 +1238,6 @@ fm_git_fixture_mtime() {  # <path>
   printf '%s\n' "$mtime"
 }
 
-fm_git_fixture_inode() {  # <path>
-  local ino
-  ino=$(stat -c %i "$1" 2>/dev/null || stat -f %i "$1" 2>/dev/null || printf '')
-  case "$ino" in
-    '' | *[!0-9]*) return 1 ;;
-  esac
-  printf '%s\n' "$ino"
-}
-
 # True when the owner record at <owner-file> names a live PID.
 fm_git_fixture_owner_live() {  # <owner-file>
   local owner_content lock_pid
@@ -1263,106 +1252,257 @@ fm_git_fixture_owner_live() {  # <owner-file>
   kill -0 "$lock_pid" 2>/dev/null
 }
 
-# True when the lock owner record names a live PID on this host.
+# True when the lock owner record (regular file lock, or legacy lock/owner)
+# names a live PID on this host.
 fm_git_fixture_lock_owner_live() {  # <base>
-  fm_git_fixture_owner_live "$1/lock/owner"
+  if fm_git_fixture_file_ok "$1/lock"; then
+    fm_git_fixture_owner_live "$1/lock"
+  elif fm_git_fixture_dir_ok "$1/lock"; then
+    fm_git_fixture_owner_live "$1/lock/owner"
+  else
+    return 1
+  fi
 }
 
 fm_git_fixture_lock_token=
 
-# Acquire $base/lock. Stale reclamation (>30s with a dead, missing, or
-# malformed owner) is gated by a generation-scoped directory
-# ($base/.reclaim.<inode>.<mtime>) and re-verifies inode, mtime, and owner
-# inside that gate before atomically moving the stale lock aside, so
-# competing reclaimers can never delete a live successor's lock.
+# Run <acquire|release> on $base/lock inside a kernel-managed flock on
+# $base/.lock.gate using python3 when util-linux flock is unavailable (macOS).
+fm_git_fixture_lock_python() {  # <acquire|release> <base> <token>
+  python3 - "$1" "$2" "$3" <<'PY'
+import fcntl, os, shutil, sys, tempfile, time
+
+op, base, token = sys.argv[1], sys.argv[2], sys.argv[3]
+gate = os.path.join(base, ".lock.gate")
+lock = os.path.join(base, "lock")
+uid = os.getuid()
+
+def owner_live(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if os.path.islink(path) or st.st_uid != uid:
+        return False
+    target = os.path.join(path, "owner") if os.path.isdir(path) else path
+    try:
+        tst = os.lstat(target)
+        if os.path.islink(target) or tst.st_uid != uid:
+            return False
+        with open(target, "r", encoding="utf-8", errors="replace") as fh:
+            raw = fh.read().strip()
+    except OSError:
+        return False
+    pid_s = raw.split(":", 1)[0]
+    if not pid_s.isdigit():
+        return False
+    pid = int(pid_s)
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+try:
+    fd = os.open(gate, flags, 0o600)
+except OSError:
+    sys.exit(1)
+
+try:
+    gst = os.fstat(fd)
+    if gst.st_uid != uid:
+        sys.exit(1)
+    deadline = time.monotonic() + 5.0
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                sys.exit(1)
+            time.sleep(0.01)
+
+    if op == "release":
+        try:
+            lst = os.lstat(lock)
+            if not os.path.islink(lock) and lst.st_uid == uid and os.path.isfile(lock):
+                with open(lock, "r", encoding="utf-8", errors="replace") as fh:
+                    if fh.read().strip() == token:
+                        os.unlink(lock)
+        except OSError:
+            pass
+        sys.exit(0)
+
+    if op != "acquire":
+        sys.exit(1)
+
+    if os.path.islink(lock):
+        sys.exit(1)
+    try:
+        tmp_fd, tmp_path = tempfile.mkstemp(prefix=".lock.", dir=base)
+    except OSError:
+        sys.exit(1)
+    try:
+        os.write(tmp_fd, (token + "\n").encode("utf-8"))
+        os.close(tmp_fd)
+        tmp_fd = -1
+        try:
+            os.link(tmp_path, lock)
+            sys.exit(0)
+        except FileExistsError:
+            pass
+        try:
+            lst = os.lstat(lock)
+        except FileNotFoundError:
+            try:
+                os.link(tmp_path, lock)
+                sys.exit(0)
+            except OSError:
+                sys.exit(1)
+        if os.path.islink(lock):
+            sys.exit(1)
+        if (time.time() - lst.st_mtime) <= 30 or owner_live(lock):
+            sys.exit(1)
+        if os.path.isdir(lock):
+            trash = tempfile.mkdtemp(prefix=".stale.", dir=base)
+            try:
+                os.rename(lock, os.path.join(trash, "lock"))
+            finally:
+                shutil.rmtree(trash, ignore_errors=True)
+        else:
+            os.unlink(lock)
+        os.link(tmp_path, lock)
+        sys.exit(0)
+    except OSError:
+        sys.exit(1)
+    finally:
+        if tmp_fd >= 0:
+            try:
+                os.close(tmp_fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+finally:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+PY
+}
+
+fm_git_fixture_lock_acquire_locked() {  # <base> <token>
+  local base=$1 token=$2 tmp now mtime trash
+  [ ! -L "$base/lock" ] || return 1
+  tmp=$(mktemp "$base/.lock.XXXXXX" 2>/dev/null) || return 1
+  if ! printf '%s\n' "$token" > "$tmp" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+  if ln "$tmp" "$base/lock" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 0
+  fi
+  if [ -L "$base/lock" ]; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+  if [ -e "$base/lock" ]; then
+    mtime=$(fm_git_fixture_mtime "$base/lock")
+    now=$(date +%s)
+    if [ $((now - mtime)) -le 30 ] || fm_git_fixture_lock_owner_live "$base"; then
+      rm -f "$tmp" 2>/dev/null || true
+      return 1
+    fi
+    if [ -d "$base/lock" ]; then
+      if ! trash=$(mktemp -d "$base/.stale.XXXXXX" 2>/dev/null); then
+        rm -f "$tmp" 2>/dev/null || true
+        return 1
+      fi
+      if ! mv "$base/lock" "$trash/lock" 2>/dev/null; then
+        rm -rf "${trash:?}" 2>/dev/null || true
+        rm -f "$tmp" 2>/dev/null || true
+        return 1
+      fi
+      rm -rf "${trash:?}" 2>/dev/null || true
+    else
+      rm -f "$base/lock" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+    fi
+  fi
+  if ln "$tmp" "$base/lock" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
+  return 1
+}
+
+fm_git_fixture_lock_release_locked() {  # <base> <token>
+  local base=$1 token=$2 current=''
+  if fm_git_fixture_file_ok "$base/lock"; then
+    current=$(cat "$base/lock" 2>/dev/null) || current=''
+    if [ "$current" = "$token" ]; then
+      rm -f "$base/lock" 2>/dev/null || true
+    fi
+  fi
+  return 0
+}
+
+# Acquire $base/lock atomically (hardlink with owner record already written)
+# under a kernel-managed flock on $base/.lock.gate.
 fm_git_fixture_lock_try_acquire() {  # <base>; sets fm_git_fixture_lock_token
-  local base=$1 my_pid now mtime ino owner cur_ino cur_mtime cur_owner
-  local reclaim_dir trash
+  local base=$1 my_pid token gate
   fm_git_fixture_set_pid || return 1
   my_pid=$fm_git_fixture_pid_val
   fm_git_fixture_lock_token=
-  if [ -L "$base/lock" ]; then
+  gate=$base/.lock.gate
+  if [ -L "$base/lock" ] || [ -L "$gate" ]; then
     return 1
   fi
-  if mkdir "$base/lock" 2>/dev/null; then
-    fm_git_fixture_lock_token="$my_pid:$(date +%s).$RANDOM$RANDOM"
-    if printf '%s\n' "$fm_git_fixture_lock_token" > "$base/lock/owner" 2>/dev/null; then
+  token="$my_pid:$(date +%s).$RANDOM$RANDOM"
+  if command -v flock >/dev/null 2>&1; then
+    if (
+      flock -w 5 9 || exit 1
+      fm_git_fixture_file_ok "$gate" || exit 1
+      fm_git_fixture_lock_acquire_locked "$base" "$token"
+    ) 9>>"$gate"; then
+      fm_git_fixture_lock_token=$token
       return 0
     fi
-    fm_git_fixture_lock_token=
-    if trash=$(mktemp -d "$base/.unlock.XXXXXX" 2>/dev/null); then
-      mv "$base/lock" "$trash/lock" 2>/dev/null || true
-      rm -rf "${trash:?}" 2>/dev/null || true
-    fi
     return 1
   fi
-  [ -d "$base/lock" ] && [ ! -L "$base/lock" ] || return 1
-  ino=$(fm_git_fixture_inode "$base/lock") || return 1
-  mtime=$(fm_git_fixture_mtime "$base/lock")
-  owner=''
-  if fm_git_fixture_file_ok "$base/lock/owner"; then
-    owner=$(cat "$base/lock/owner" 2>/dev/null) || owner=''
-  fi
-  now=$(date +%s)
-  if [ $((now - mtime)) -le 30 ] || fm_git_fixture_lock_owner_live "$base"; then
-    return 1
-  fi
-  reclaim_dir=$base/.reclaim.$ino.$mtime
-  mkdir "$reclaim_dir" 2>/dev/null || return 1
-  if [ ! -d "$base/lock" ] || [ -L "$base/lock" ]; then
-    rmdir "$reclaim_dir" 2>/dev/null || true
-    return 1
-  fi
-  cur_ino=$(fm_git_fixture_inode "$base/lock" 2>/dev/null) || cur_ino=''
-  cur_mtime=$(fm_git_fixture_mtime "$base/lock")
-  cur_owner=''
-  if fm_git_fixture_file_ok "$base/lock/owner"; then
-    cur_owner=$(cat "$base/lock/owner" 2>/dev/null) || cur_owner=''
-  fi
-  now=$(date +%s)
-  if [ "$cur_ino" != "$ino" ] || [ "$cur_mtime" != "$mtime" ] \
-    || [ "$cur_owner" != "$owner" ] || [ $((now - cur_mtime)) -le 30 ] \
-    || fm_git_fixture_lock_owner_live "$base"; then
-    rmdir "$reclaim_dir" 2>/dev/null || true
-    return 1
-  fi
-  if ! trash=$(mktemp -d "$base/.stale.XXXXXX" 2>/dev/null); then
-    rmdir "$reclaim_dir" 2>/dev/null || true
-    return 1
-  fi
-  if ! mv "$base/lock" "$trash/lock" 2>/dev/null; then
-    rm -rf "${trash:?}" 2>/dev/null || true
-    rmdir "$reclaim_dir" 2>/dev/null || true
-    return 1
-  fi
-  rm -rf "${trash:?}" 2>/dev/null || true
-  if mkdir "$base/lock" 2>/dev/null; then
-    fm_git_fixture_lock_token="$my_pid:$(date +%s).$RANDOM$RANDOM"
-    if printf '%s\n' "$fm_git_fixture_lock_token" > "$base/lock/owner" 2>/dev/null; then
-      rmdir "$reclaim_dir" 2>/dev/null || true
+  if command -v python3 >/dev/null 2>&1; then
+    if fm_git_fixture_lock_python acquire "$base" "$token"; then
+      fm_git_fixture_lock_token=$token
       return 0
     fi
-    fm_git_fixture_lock_token=
-    if trash=$(mktemp -d "$base/.unlock.XXXXXX" 2>/dev/null); then
-      mv "$base/lock" "$trash/lock" 2>/dev/null || true
-      rm -rf "${trash:?}" 2>/dev/null || true
-    fi
+    return 1
   fi
-  rmdir "$reclaim_dir" 2>/dev/null || true
   return 1
 }
 
 fm_git_fixture_lock_release() {  # <base> <token>
-  local base=$1 token=$2 current='' trash
+  local base=$1 token=$2 gate
   [ -n "$token" ] || return 1
-  if fm_git_fixture_file_ok "$base/lock/owner"; then
-    current=$(cat "$base/lock/owner" 2>/dev/null) || current=''
-    if [ "$current" = "$token" ]; then
-      if trash=$(mktemp -d "$base/.unlock.XXXXXX" 2>/dev/null); then
-        mv "$base/lock" "$trash/lock" 2>/dev/null || true
-        rm -rf "${trash:?}" 2>/dev/null || true
-      fi
-    fi
+  gate=$base/.lock.gate
+  [ ! -L "$gate" ] || return 0
+  if command -v flock >/dev/null 2>&1; then
+    (
+      flock -w 5 9 || exit 1
+      fm_git_fixture_file_ok "$gate" || exit 1
+      fm_git_fixture_lock_release_locked "$base" "$token"
+    ) 9>>"$gate"
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    fm_git_fixture_lock_python release "$base" "$token" || true
   fi
   return 0
 }

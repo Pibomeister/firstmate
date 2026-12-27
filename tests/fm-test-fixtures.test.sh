@@ -929,19 +929,20 @@ test_fixture_template_stale_lock_checks_ownership() (
   [ "$(cat "$dir/live-fixture/README.md")" = '# fixture' ] \
     || fail "fixture after the live lock did not reuse the published template"
 
-  # A genuinely stale lock: dead owner PID and an old mtime.
+  # A genuinely stale lock: dead owner PID and an old mtime (both regular
+  # file lock format and legacy directory lock format).
   fm_git_fixture_seed_repo() {
     fm_test_real_seed_repo "$1"
   }
   FM_TEST_TMPDIR=$dir/stale
   unset FM_GIT_FIXTURE_TEMPLATE
   stale_cache=$dir/stale/fm-git-fixture-template-$(id -u)
-  mkdir -p "$stale_cache/lock"
+  mkdir -p "$stale_cache"
   dead_pid=999999
   while kill -0 "$dead_pid" 2>/dev/null; do
     dead_pid=$((dead_pid - 1))
   done
-  printf '%s\n' "$dead_pid" > "$stale_cache/lock/owner"
+  printf '%s:1000.1\n' "$dead_pid" > "$stale_cache/lock"
   fm_touch_epoch "$(( $(date +%s) - 120 ))" "$stale_cache/lock"
   fm_git_init_commit "$dir/stale-fixture" || fail "fixture init after a stale lock failed"
   assert_present "$stale_cache/ready" \
@@ -962,7 +963,7 @@ test_fixture_template_stale_lock_checks_ownership() (
   mkdir -p "$deadsub_cache"
   (
     fm_git_fixture_lock_try_acquire "$deadsub_cache" || exit 99
-    cat "$deadsub_cache/lock/owner" > "$dir/deadsub-owner" || exit 99
+    cat "$deadsub_cache/lock" > "$dir/deadsub-owner" || exit 99
     fm_touch_epoch "$(( $(date +%s) - 120 ))" "$deadsub_cache/lock"
     : > "$dir/deadsub-ready"
     sleep 30
@@ -975,6 +976,7 @@ test_fixture_template_stale_lock_checks_ownership() (
   done
   if [ ! -f "$dir/deadsub-ready" ]; then
     kill "$deadsub_pid" 2>/dev/null || true
+    wait "$deadsub_pid" 2>/dev/null || true
     fail "background subshell seeder did not acquire its lock"
   fi
   deadsub_owner=$(cat "$dir/deadsub-owner")
@@ -991,56 +993,107 @@ test_fixture_template_stale_lock_checks_ownership() (
   [ "$(cat "$dir/deadsub-fixture/README.md")" = '# fixture' ] \
     || fail "fixture after the dead subshell lock did not reuse the reclaimed template"
 
-  # Competing reclaimers: Reclaimer B observes the stale lock (dead PID),
-  # then before B enters reclamation a live successor A reclaims the stale
-  # lock and installs its own live lock. B must refuse to reclaim or remove
-  # A's lock, leaving A's owner intact.
+  # Competing reclaimers against a stale lock: four concurrent callers
+  # race to reclaim the same stale lock. Exactly one wins and holds the
+  # live successor lock; the other three fail without removing or
+  # overwriting the winner's owner record. All workers use bounded waits
+  # and are reaped on exit.
   mkdir -p "$dir/compete"
   FM_TEST_TMPDIR=$dir/compete
   unset FM_GIT_FIXTURE_TEMPLATE
-  local comp_cache comp_a_pid comp_b_rc comp_a_owner comp_after_owner comp_hook_fired=0
+  local comp_cache comp_pids comp_pid comp_winners comp_losers comp_win_tok comp_cur_tok comp_w
   comp_cache=$dir/compete/fm-git-fixture-template-$(id -u)
-  mkdir -p "$comp_cache/lock"
-  printf '%s:1000.1\n' "$dead_pid" > "$comp_cache/lock/owner"
+  mkdir -p "$comp_cache"
+  printf '%s:1000.1\n' "$dead_pid" > "$comp_cache/lock"
   fm_touch_epoch "$(( $(date +%s) - 120 ))" "$comp_cache/lock"
-  fm_git_fixture_lock_owner_live() {
-    if [ "$comp_hook_fired" = 0 ] && [ "$1" = "$comp_cache" ]; then
-      comp_hook_fired=1
-      # First check observes the stale dead owner; right before returning
-      # non-zero to B, spawn live successor A to reclaim and hold the lock.
-      (
-        fm_git_fixture_lock_try_acquire "$comp_cache" || exit 98
-        cat "$comp_cache/lock/owner" > "$dir/comp-a-owner" || exit 98
-        : > "$dir/comp-a-ready"
-        while [ ! -f "$dir/comp-a-release" ]; do
-          sleep 0.05
-        done
-        fm_git_fixture_lock_release "$comp_cache" "$(cat "$dir/comp-a-owner")"
-      ) &
-      comp_a_pid=$!
-      i=0
-      while [ ! -f "$dir/comp-a-ready" ] && [ "$i" -lt 100 ]; do
-        sleep 0.05
-        i=$((i + 1))
-      done
-      return 1
-    fi
-    fm_git_fixture_owner_live "$1/lock/owner"
+  comp_pids=()
+  cleanup_comp_workers() {
+    local p
+    for p in "${comp_pids[@]}"; do
+      kill "$p" 2>/dev/null || true
+    done
+    for p in "${comp_pids[@]}"; do
+      wait "$p" 2>/dev/null || true
+    done
+    rm -rf "$dir"
   }
-  comp_b_rc=0
-  fm_git_fixture_lock_try_acquire "$comp_cache" || comp_b_rc=$?
-  [ "$comp_b_rc" -ne 0 ] \
-    || fail "competing reclaimer stole a live successor's lock"
-  assert_present "$dir/comp-a-owner" "live successor A did not acquire the reclaimed lock"
-  comp_a_owner=$(cat "$dir/comp-a-owner")
-  assert_present "$comp_cache/lock/owner" \
-    "competing reclaimer deleted the live successor's lock owner"
-  comp_after_owner=$(cat "$comp_cache/lock/owner")
-  [ "$comp_after_owner" = "$comp_a_owner" ] \
-    || fail "competing reclaimer replaced live successor owner '$comp_a_owner' with '$comp_after_owner'"
-  : > "$dir/comp-a-release"
-  wait "$comp_a_pid" || fail "live successor A did not release cleanly"
-  assert_absent "$comp_cache/lock" "live successor A left lock behind after release"
+  trap cleanup_comp_workers EXIT
+  for comp_w in 1 2 3 4; do
+    (
+      if fm_git_fixture_lock_try_acquire "$comp_cache"; then
+        tok=$(cat "$comp_cache/lock" 2>/dev/null || printf '')
+        printf '%s\n' "$tok" > "$dir/comp-win-$comp_w"
+        j=0
+        while [ ! -f "$dir/comp-release" ] && [ "$j" -lt 200 ]; do
+          sleep 0.05
+          j=$((j + 1))
+        done
+        fm_git_fixture_lock_release "$comp_cache" "$tok"
+      else
+        : > "$dir/comp-lose-$comp_w"
+      fi
+    ) &
+    comp_pids+=("$!")
+  done
+  i=0
+  while [ "$i" -lt 100 ]; do
+    comp_winners=$(find "$dir" -maxdepth 1 -name 'comp-win-*' -print | wc -l | tr -d '[:space:]')
+    comp_losers=$(find "$dir" -maxdepth 1 -name 'comp-lose-*' -print | wc -l | tr -d '[:space:]')
+    [ $((comp_winners + comp_losers)) -eq 4 ] && break
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ "$comp_winners" = 1 ] \
+    || fail "expected exactly 1 winning reclaimer among 4 competitors, got '$comp_winners' (losers='$comp_losers')"
+  [ "$comp_losers" = 3 ] \
+    || fail "expected exactly 3 losing reclaimers among 4 competitors, got '$comp_losers'"
+  assert_present "$comp_cache/lock" \
+    "competing reclaimer deleted the live successor's lock"
+  comp_win_tok=$(cat "$dir"/comp-win-*)
+  comp_cur_tok=$(cat "$comp_cache/lock")
+  [ "$comp_cur_tok" = "$comp_win_tok" ] \
+    || fail "competing reclaimer altered live successor owner '$comp_win_tok' to '$comp_cur_tok'"
+  : > "$dir/comp-release"
+  for comp_pid in "${comp_pids[@]}"; do
+    wait "$comp_pid" || fail "competing reclaimer worker $comp_pid exited non-zero"
+  done
+  comp_pids=()
+  assert_absent "$comp_cache/lock" "winning reclaimer left lock behind after release"
+
+  # Recovery after a reclaimer is killed mid-reclamation while holding
+  # .lock.gate: the kernel releases the flock on process death, so the
+  # next caller still reclaims the stale lock and publishes the template.
+  mkdir -p "$dir/killed-gate"
+  FM_TEST_TMPDIR=$dir/killed-gate
+  unset FM_GIT_FIXTURE_TEMPLATE
+  local rec_cache rec_pid
+  rec_cache=$dir/killed-gate/fm-git-fixture-template-$(id -u)
+  mkdir -p "$rec_cache"
+  printf '%s:1000.1\n' "$dead_pid" > "$rec_cache/lock"
+  fm_touch_epoch "$(( $(date +%s) - 120 ))" "$rec_cache/lock"
+  if command -v flock >/dev/null 2>&1; then
+    (
+      flock 9 || exit 99
+      : > "$dir/gate-held"
+      sleep 30
+    ) 9>>"$rec_cache/.lock.gate" &
+    rec_pid=$!
+    comp_pids+=("$rec_pid")
+    i=0
+    while [ ! -f "$dir/gate-held" ] && [ "$i" -lt 100 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    [ -f "$dir/gate-held" ] || fail "gate holder did not acquire .lock.gate"
+    kill -9 "$rec_pid" 2>/dev/null || true
+    wait "$rec_pid" 2>/dev/null || true
+    comp_pids=()
+    fm_git_init_commit "$dir/after-killed-gate" || fail "fixture init after killed gate holder failed"
+    assert_present "$rec_cache/ready" \
+      "killed gate holder left a permanent reclamation gate"
+    [ "$(cat "$dir/after-killed-gate/README.md")" = '# fixture' ] \
+      || fail "fixture after killed gate holder did not reuse the published template"
+  fi
   pass "fixture template never steals a live-owned lock and reclaims a dead-owned stale lock"
 )
 
@@ -1049,7 +1102,8 @@ test_fixture_template_stale_lock_checks_ownership() (
 # and mv must never receive a nested staging directory.
 test_fixture_template_atomic_copy_and_no_nested_staging() (
   local dir cache leftover nested_leftover readme_blob ext_before ext_after
-  local FM_TEST_RACE_TARGET FM_TEST_RACE_MARKER
+  local FM_TEST_RACE_TARGET FM_TEST_RACE_MARKER FM_TEST_EVIL_HOOKS
+  local FM_TEST_EXT_COMMONDIR FM_TEST_COMMONDIR_MARKER
   dir=$(mktemp -d /tmp/fm-fixture-atomic.XXXXXX) || fail "could not create a private fixture cache dir"
   trap 'rm -rf "$dir"' EXIT
   FM_TEST_TMPDIR=$dir
@@ -1060,10 +1114,11 @@ test_fixture_template_atomic_copy_and_no_nested_staging() (
 
   # (a) Simulate a torn copy: the copied staging gains a stray file and a
   # poisoned hooks path after fm_git_fixture_copy returns.
+  FM_TEST_EVIL_HOOKS="$dir/evil-hooks"
   fm_git_fixture_copy() {
     cp -a "$1/." "$2/" || return 1
     printf 'stray\n' > "$2/stray.txt" || return 1
-    git -C "$2" config core.hooksPath "$dir/evil-hooks" || return 1
+    git -C "$2" config core.hooksPath "$FM_TEST_EVIL_HOOKS" || return 1
   }
   fm_git_init_commit "$dir/torn" || fail "fixture init with a poisoned staging copy failed"
   assert_absent "$dir/torn/stray.txt" \
@@ -1094,18 +1149,27 @@ test_fixture_template_atomic_copy_and_no_nested_staging() (
   # (a3) Simulate a staged copy poisoned with .git/commondir pointing at
   # an external copy while a caller identity rewrite is requested: the
   # staged copy must be rejected before identity rewrite can update the
-  # external repository's refs/heads/main.
+  # external repository's refs/heads/main. Use a distinct variable name
+  # so the callee's `local dir` cannot shadow the external target path.
   cp -a "$cache/repo" "$dir/ext-target" || fail "could not clone external target repo"
+  FM_TEST_EXT_COMMONDIR="$dir/ext-target/.git"
+  FM_TEST_COMMONDIR_MARKER="$dir/commondir-injected"
   ext_before=$(git -C "$dir/ext-target" rev-parse refs/heads/main) \
     || fail "could not read external target main ref"
   fm_git_fixture_copy() {
     cp -a "$1/." "$2/" || return 1
-    printf '%s\n' "$dir/ext-target/.git" > "$2/.git/commondir" || return 1
+    [ -d "$FM_TEST_EXT_COMMONDIR" ] || return 1
+    printf '%s\n' "$FM_TEST_EXT_COMMONDIR" > "$2/.git/commondir" || return 1
+    printf '%s\n' "$FM_TEST_EXT_COMMONDIR" > "$FM_TEST_COMMONDIR_MARKER" || return 1
   }
   GIT_AUTHOR_NAME=other GIT_AUTHOR_EMAIL=other@example.invalid \
     GIT_COMMITTER_NAME=other GIT_COMMITTER_EMAIL=other@example.invalid \
     fm_git_init_commit "$dir/staged-commondir" \
     || fail "fixture init with staged commondir failed"
+  assert_present "$FM_TEST_COMMONDIR_MARKER" \
+    "staged commondir injection did not run"
+  [ "$(cat "$FM_TEST_COMMONDIR_MARKER")" = "$FM_TEST_EXT_COMMONDIR" ] \
+    || fail "staged commondir pointed at '$(cat "$FM_TEST_COMMONDIR_MARKER")' instead of '$FM_TEST_EXT_COMMONDIR'"
   ext_after=$(git -C "$dir/ext-target" rev-parse refs/heads/main) \
     || fail "could not re-read external target main ref"
   [ "$ext_after" = "$ext_before" ] \
