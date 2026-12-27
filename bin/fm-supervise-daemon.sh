@@ -878,12 +878,16 @@ _supervisor_target_exists_on_socket() {  # <socket> <backend> <target>
 # this home IS proven, an unsupported backend, invalid target, socketless tmux
 # target, retained dead tmux pane, or unreachable replacement target refuses to
 # re-bind AND returns 1 (with SUPERVISOR_TARGET_REFRESH_ERROR set) so callers
-# defer instead of delivering to a superseded predecessor.
+# defer instead of delivering to a superseded predecessor. The refusal applies
+# only to a session other than the one the daemon is bound to: the first
+# verified anchor seen (bind time), or the anchor of the latest re-bind, keeps
+# its current binding when its own sidecar records an unusable endpoint.
 SUPERVISOR_TARGET_REFRESH_ERROR=
+SUPERVISOR_BOUND_ANCHOR=
 supervisor_target_refresh_from_lock_session() {  # <state>
   local state=$1 lock="$1/.lock" side="$1/.lock-session"
   local lock_pid anchor_pid anchor_start lock_backend lock_target lock_worktree lock_socket
-  local home_phys side_phys line cur_backend cur_target cur_socket
+  local home_phys side_phys line cur_backend cur_target cur_socket anchor_id refusal
   local seen_anchor=0 seen_anchor_start=0 seen_backend=0 seen_target=0 seen_worktree=0 seen_socket=0
   SUPERVISOR_TARGET_REFRESH_ERROR=
   [ -f "$lock" ] && [ ! -L "$lock" ] && [ -r "$lock" ] || return 0
@@ -943,48 +947,56 @@ supervisor_target_refresh_from_lock_session() {  # <state>
   cur_backend="${FM_SUPERVISOR_BACKEND:-$FM_SUPERVISOR_BACKEND_DEFAULT}"
   cur_target="${FM_SUPERVISOR_TARGET:-$FM_SUPERVISOR_TARGET_DEFAULT}"
   cur_socket="${FM_SUPERVISOR_TMUX_SOCKET:-}"
+  anchor_id="$anchor_pid:$anchor_start"
+  [ -n "$SUPERVISOR_BOUND_ANCHOR" ] || SUPERVISOR_BOUND_ANCHOR=$anchor_id
+  refusal=
   case "$lock_backend" in
     ''|unknown|*[!A-Za-z0-9_-]*)
-      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session names unusable supervisor backend '${lock_backend:-none}' (anchor_pid=$anchor_pid)"
-      return 1
+      refusal="names unusable supervisor backend '${lock_backend:-none}'"
       ;;
   esac
-  if ! fm_backend_list_contains "$FM_SUPERVISOR_SUPPORTED_BACKENDS" "$lock_backend"; then
-    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session names unsupported supervisor backend '$lock_backend' (anchor_pid=$anchor_pid)"
-    return 1
+  if [ -z "$refusal" ] && ! fm_backend_list_contains "$FM_SUPERVISOR_SUPPORTED_BACKENDS" "$lock_backend"; then
+    refusal="names unsupported supervisor backend '$lock_backend'"
   fi
-  case "$lock_target" in
-    ''|unknown|-*|*[!A-Za-z0-9_.:%-]*)
-      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session names unusable supervisor target '${lock_target:-none}' on $lock_backend (anchor_pid=$anchor_pid)"
-      return 1
-      ;;
-  esac
-  if [ "$lock_backend" = tmux ]; then
-    if [ -z "$lock_socket" ] || ! fm_tmux_socket_token_ok "$lock_socket"; then
-      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session names tmux target '$lock_target' without a valid tmux_socket (anchor_pid=$anchor_pid)"
-      return 1
+  if [ -z "$refusal" ]; then
+    case "$lock_target" in
+      ''|unknown|-*|*[!A-Za-z0-9_.:%-]*)
+        refusal="names unusable supervisor target '${lock_target:-none}' on $lock_backend"
+        ;;
+    esac
+  fi
+  if [ -z "$refusal" ]; then
+    if [ "$lock_backend" = tmux ]; then
+      if [ -z "$lock_socket" ] || ! fm_tmux_socket_token_ok "$lock_socket"; then
+        refusal="names tmux target '$lock_target' without a valid tmux_socket"
+      fi
+    else
+      lock_socket=
     fi
-  else
-    lock_socket=
   fi
-  if [ "$lock_backend" = "$cur_backend" ] && [ "$lock_target" = "$cur_target" ] \
+  if [ -z "$refusal" ] && [ "$lock_backend" = "$cur_backend" ] && [ "$lock_target" = "$cur_target" ] \
     && [ "$lock_socket" = "$cur_socket" ]; then
+    SUPERVISOR_BOUND_ANCHOR=$anchor_id
     return 0
   fi
-  if [ "$lock_backend" = tmux ]; then
-    if ! fm_run_timed_fn "$DAEMON_PROBE_BUDGET" _supervisor_target_exists_on_socket "$lock_socket" "$lock_backend" "$lock_target" >/dev/null 2>&1; then
-      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session supersedes ${cur_backend}:${cur_target} with unreachable or dead ${lock_backend}:${lock_target} (anchor_pid=$anchor_pid)"
-      return 1
+  if [ -z "$refusal" ]; then
+    if [ "$lock_backend" = tmux ]; then
+      if ! fm_run_timed_fn "$DAEMON_PROBE_BUDGET" _supervisor_target_exists_on_socket "$lock_socket" "$lock_backend" "$lock_target" >/dev/null 2>&1; then
+        refusal="supersedes ${cur_backend}:${cur_target} with unreachable or dead ${lock_backend}:${lock_target}"
+      fi
+    elif ! fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_target_exists "$lock_backend" "$lock_target" >/dev/null 2>&1; then
+      refusal="supersedes ${cur_backend}:${cur_target} with unreachable ${lock_backend}:${lock_target}"
     fi
-  else
-    if ! fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_target_exists "$lock_backend" "$lock_target" >/dev/null 2>&1; then
-      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session supersedes ${cur_backend}:${cur_target} with unreachable ${lock_backend}:${lock_target} (anchor_pid=$anchor_pid)"
-      return 1
-    fi
+  fi
+  if [ -n "$refusal" ]; then
+    [ "$anchor_id" = "$SUPERVISOR_BOUND_ANCHOR" ] && return 0
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session $refusal (anchor_pid=$anchor_pid)"
+    return 1
   fi
   FM_SUPERVISOR_BACKEND=$lock_backend
   FM_SUPERVISOR_TARGET=$lock_target
   FM_SUPERVISOR_TMUX_SOCKET=$lock_socket
+  SUPERVISOR_BOUND_ANCHOR=$anchor_id
   log "supervisor target refreshed from state/.lock-session: ${cur_backend}:${cur_target} -> ${lock_backend}:${lock_target} (anchor_pid=$anchor_pid)"
   return 0
 }
