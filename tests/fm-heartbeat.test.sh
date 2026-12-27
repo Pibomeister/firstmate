@@ -37,7 +37,14 @@ cat > "$FAKEBIN/tmux" <<'SH'
 [ "${FAKE_TMUX_MODE:-}" != hang ] || sleep 30
 case "${1:-}" in
   display-message) printf '%1\n' ;;
-  list-panes) [ "${FAKE_TMUX_MODE:-}" = gone ] || printf '%%1\n' ;;
+  list-panes)
+    if [ "${FAKE_TMUX_MODE:-}" != gone ]; then
+      case "$*" in
+        *pane_dead*) printf '%%1 0\n' ;;
+        *) printf '%%1\n' ;;
+      esac
+    fi
+    ;;
   capture-pane) printf 'fixture pane\n%s\n> \n' "${FAKE_PANE_TEXT:-}" ;;
 esac
 exit 0

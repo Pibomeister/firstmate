@@ -856,45 +856,117 @@ pane_is_busy() {  # <target> [backend]
   return 1
 }
 
-_supervisor_tmux_pane_alive() {  # <target>
-  [ "$(tmux display-message -p -t "$1" '#{pane_dead}' 2>/dev/null)" = 0 ]
+# Read a regular, non-symlink file into <out-var>, rejecting embedded NUL bytes,
+# CR bytes, and concurrent replacement during the read. Command substitution
+# strips NUL bytes, so cmp -s against the file on disk rejects both NUL bytes
+# and mid-read mutation in one check.
+_supervisor_read_clean_file() {  # <path> <out-var>
+  local _p=$1 _out=$2 _raw
+  [ -f "$_p" ] && [ ! -L "$_p" ] && [ -r "$_p" ] || return 1
+  { _raw=$(cat -- "$_p" 2>/dev/null; printf x); } 2>/dev/null || return 1
+  _raw=${_raw%x}
+  [ -f "$_p" ] && [ ! -L "$_p" ] || return 1
+  printf '%s' "$_raw" | cmp -s - "$_p" 2>/dev/null || return 1
+  case "$_raw" in *$'\r'*) return 1 ;; esac
+  printf -v "$_out" '%s' "$_raw"
+}
+
+# Verify a tmux target exists on the current server, resolve it to its
+# immutable %<pane-id>, and require an explicit pane_dead == 0 flag.
+_supervisor_tmux_pin_live_pane() {  # <target> <out-pane-var>
+  local _t=$1 _out=$2 _info _pid _dead
+  fm_backend_target_exists tmux "$_t" >/dev/null 2>&1 || return 1
+  _info=$(tmux display-message -p -t "$_t" '#{pane_id} #{pane_dead}' 2>/dev/null) || return 1
+  case "$_info" in
+    %[0-9]*' 0')
+      _pid=${_info%% *}
+      _dead=${_info#* }
+      case "${_pid#%}" in ''|*[!0-9]*) return 1 ;; esac
+      [ "$_dead" = 0 ] || return 1
+      printf -v "$_out" '%s' "$_pid"
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+_supervisor_tmux_pin_live_pane_print() {  # <target>
+  local _pinned
+  _supervisor_tmux_pin_live_pane "$1" _pinned || return 1
+  printf '%s\n' "$_pinned"
+}
+
+_supervisor_tmux_pin_live_pane_on_socket() {  # <socket> <target>
+  fm_address_tmux_socket "$1" || return 1
+  _supervisor_tmux_pin_live_pane_print "$2"
 }
 
 _supervisor_target_exists_on_socket() {  # <socket> <backend> <target>
   fm_address_tmux_socket "$1" || return 1
-  fm_backend_target_exists "$2" "$3" || return 1
   if [ "$2" = tmux ]; then
-    _supervisor_tmux_pane_alive "$3" || return 1
+    local _pinned
+    _supervisor_tmux_pin_live_pane "$3" _pinned
+  else
+    fm_backend_target_exists "$2" "$3"
   fi
 }
 
 # Re-bind the supervisor endpoint to state/.lock-session when the home's live
 # primary session has moved to a different supported endpoint (for example after
 # a handoff or usage-limit replacement while an older native daemon outlived its
-# predecessor). Fails closed: missing or symlinked lock files, a dead or
-# mismatched anchor instance, a missing anchor_start, or a different home
-# worktree leave the current FM_SUPERVISOR_BACKEND and FM_SUPERVISOR_TARGET
-# intact and return 0. Once a live, anchor-start-verified primary session for
-# this home IS proven, an unsupported backend, invalid target, socketless tmux
-# target, retained dead tmux pane, or unreachable replacement target refuses to
-# re-bind AND returns 1 (with SUPERVISOR_TARGET_REFRESH_ERROR set) so callers
-# defer instead of delivering to a superseded predecessor. The refusal applies
-# only to a session other than the one the daemon is bound to: the first
-# verified anchor seen (bind time), or the anchor of the latest re-bind, keeps
-# its current binding when its own sidecar records an unusable endpoint.
+# predecessor). Fails closed on any doubt: once state/.lock or
+# state/.lock-session exists (or a bound anchor was previously proven), every
+# missing, symlinked, NUL/CR-damaged, dead, mismatched, worktree-missing,
+# unsupported, socketless-tmux, dead-pane, unreachable, or unstable sidecar
+# refuses to re-bind, refuses to credit SUPERVISOR_BOUND_ANCHOR, and returns 1
+# (with SUPERVISOR_TARGET_REFRESH_ERROR set) so callers defer delivery.
+# Endpoint liveness is verified on every call, including unchanged bindings, and
+# tmux targets are pinned to an immutable %<pane-id> on their recorded socket.
 SUPERVISOR_TARGET_REFRESH_ERROR=
 SUPERVISOR_BOUND_ANCHOR=
+SUPERVISOR_BOUND_STATE=
+SUPERVISOR_LOCK_SNAPSHOT_LOCK=
+SUPERVISOR_LOCK_SNAPSHOT_SIDE=
+SUPERVISOR_LOCK_SNAPSHOT_PRESENT=0
 supervisor_target_refresh_from_lock_session() {  # <state>
   local state=$1 lock="$1/.lock" side="$1/.lock-session"
-  local lock_pid anchor_pid anchor_start lock_backend lock_target lock_worktree lock_socket
-  local home_phys side_phys line cur_backend cur_target cur_socket anchor_id refusal
+  local lock_raw side_raw lock_pid anchor_pid anchor_start current_start
+  local lock_backend lock_target lock_worktree lock_socket pinned_pane
+  local home_phys side_phys line cur_backend cur_target cur_socket
   local seen_anchor=0 seen_anchor_start=0 seen_backend=0 seen_target=0 seen_worktree=0 seen_socket=0
   SUPERVISOR_TARGET_REFRESH_ERROR=
-  [ -f "$lock" ] && [ ! -L "$lock" ] && [ -r "$lock" ] || return 0
-  [ -f "$side" ] && [ ! -L "$side" ] && [ -r "$side" ] || return 0
-  IFS= read -r lock_pid < "$lock" 2>/dev/null || return 0
-  case "$lock_pid" in ''|0|1|*[!0-9]*) return 0 ;; esac
-  kill -0 "$lock_pid" 2>/dev/null || return 0
+  # When no session lock files exist and no anchor was ever proven for this
+  # state dir, allow lockless unit contexts to keep their configured endpoint.
+  if [ ! -e "$lock" ] && [ ! -L "$lock" ] && [ ! -e "$side" ] && [ ! -L "$side" ] \
+    && [ "${SUPERVISOR_BOUND_STATE:-}" != "$state" ]; then
+    SUPERVISOR_LOCK_SNAPSHOT_LOCK=
+    SUPERVISOR_LOCK_SNAPSHOT_SIDE=
+    SUPERVISOR_LOCK_SNAPSHOT_PRESENT=0
+    return 0
+  fi
+  if ! _supervisor_read_clean_file "$lock" lock_raw; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock missing, symlinked, unreadable, or damaged"
+    return 1
+  fi
+  if ! _supervisor_read_clean_file "$side" side_raw; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock-session missing, symlinked, unreadable, or damaged"
+    return 1
+  fi
+  lock_pid=${lock_raw%%$'\n'*}
+  if [ "$lock_raw" != "$lock_pid" ] && [ "$lock_raw" != "${lock_pid}"$'\n' ]; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock has unexpected trailing data"
+    return 1
+  fi
+  case "$lock_pid" in
+    ''|0|1|*[!0-9]*)
+      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock has invalid pid '${lock_pid:-empty}'"
+      return 1
+      ;;
+  esac
+  if ! kill -0 "$lock_pid" 2>/dev/null; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock pid $lock_pid is not live"
+    return 1
+  fi
   anchor_pid=
   anchor_start=
   lock_backend=
@@ -903,101 +975,174 @@ supervisor_target_refresh_from_lock_session() {  # <state>
   lock_socket=
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
-      *$'\r'*) return 0 ;;
       anchor_pid=*)
-        [ "$seen_anchor" -eq 0 ] || return 0
+        [ "$seen_anchor" -eq 0 ] || { SUPERVISOR_TARGET_REFRESH_ERROR="deferred: duplicate anchor_pid in state/.lock-session"; return 1; }
         seen_anchor=1
         anchor_pid=${line#anchor_pid=}
         ;;
       anchor_start=*)
-        [ "$seen_anchor_start" -eq 0 ] || return 0
+        [ "$seen_anchor_start" -eq 0 ] || { SUPERVISOR_TARGET_REFRESH_ERROR="deferred: duplicate anchor_start in state/.lock-session"; return 1; }
         seen_anchor_start=1
         anchor_start=${line#anchor_start=}
         ;;
       backend=*)
-        [ "$seen_backend" -eq 0 ] || return 0
+        [ "$seen_backend" -eq 0 ] || { SUPERVISOR_TARGET_REFRESH_ERROR="deferred: duplicate backend in state/.lock-session"; return 1; }
         seen_backend=1
         lock_backend=${line#backend=}
         ;;
       terminal=*)
-        [ "$seen_target" -eq 0 ] || return 0
+        [ "$seen_target" -eq 0 ] || { SUPERVISOR_TARGET_REFRESH_ERROR="deferred: duplicate terminal in state/.lock-session"; return 1; }
         seen_target=1
         lock_target=${line#terminal=}
         ;;
       worktree=*)
-        [ "$seen_worktree" -eq 0 ] || return 0
+        [ "$seen_worktree" -eq 0 ] || { SUPERVISOR_TARGET_REFRESH_ERROR="deferred: duplicate worktree in state/.lock-session"; return 1; }
         seen_worktree=1
         lock_worktree=${line#worktree=}
         ;;
       tmux_socket=*)
-        [ "$seen_socket" -eq 0 ] || return 0
+        [ "$seen_socket" -eq 0 ] || { SUPERVISOR_TARGET_REFRESH_ERROR="deferred: duplicate tmux_socket in state/.lock-session"; return 1; }
         seen_socket=1
         lock_socket=${line#tmux_socket=}
         ;;
     esac
-  done < "$side"
-  [ "$seen_anchor" -eq 1 ] && [ "$anchor_pid" = "$lock_pid" ] || return 0
-  [ "$seen_anchor_start" -eq 1 ] && [ -n "$anchor_start" ] || return 0
-  fm_session_lock_anchor_instance_matches "$state" || return 0
-  [ -n "$lock_worktree" ] || return 0
-  home_phys=$(cd -P -- "${FM_HOME:-}" 2>/dev/null && pwd -P) || return 0
-  side_phys=$(cd -P -- "$lock_worktree" 2>/dev/null && pwd -P) || return 0
-  [ "$side_phys" = "$home_phys" ] || return 0
+  done <<< "$side_raw"
+  if [ "$seen_anchor" -ne 1 ] || [ "$anchor_pid" != "$lock_pid" ]; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock-session anchor_pid does not match state/.lock pid $lock_pid"
+    return 1
+  fi
+  if [ "$seen_anchor_start" -ne 1 ] || [ -z "$anchor_start" ]; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock-session is missing anchor_start"
+    return 1
+  fi
+  # Verify parsed anchor_pid and anchor_start directly instead of re-reading mutable files.
+  current_start=$(fm_session_process_start "$anchor_pid" 2>/dev/null) || current_start=
+  if [ -z "$current_start" ] || [ "$current_start" != "$anchor_start" ]; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock-session anchor_start does not match live pid $anchor_pid"
+    return 1
+  fi
+  if [ "$seen_worktree" -ne 1 ] || [ -z "$lock_worktree" ]; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock-session is missing worktree"
+    return 1
+  fi
+  home_phys=$(cd -P -- "${FM_HOME:-}" 2>/dev/null && pwd -P) || home_phys=
+  side_phys=$(cd -P -- "$lock_worktree" 2>/dev/null && pwd -P) || side_phys=
+  if [ -z "$home_phys" ] || [ "$side_phys" != "$home_phys" ]; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock-session worktree does not match FM_HOME"
+    return 1
+  fi
+
+  case "$lock_backend" in
+    ''|unknown|*[!A-Za-z0-9_-]*)
+      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session names unusable supervisor backend '${lock_backend:-none}' (anchor_pid=$anchor_pid)"
+      return 1
+      ;;
+  esac
+  if ! fm_backend_list_contains "$FM_SUPERVISOR_SUPPORTED_BACKENDS" "$lock_backend"; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session names unsupported supervisor backend '$lock_backend' (anchor_pid=$anchor_pid)"
+    return 1
+  fi
+  case "$lock_target" in
+    ''|unknown|-*|*[!A-Za-z0-9_.:%-]*)
+      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session names unusable supervisor target '${lock_target:-none}' on $lock_backend (anchor_pid=$anchor_pid)"
+      return 1
+      ;;
+  esac
+  if [ "$lock_backend" = tmux ]; then
+    if [ -z "$lock_socket" ] || ! fm_tmux_socket_token_ok "$lock_socket"; then
+      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session names tmux target '$lock_target' without a valid tmux_socket (anchor_pid=$anchor_pid)"
+      return 1
+    fi
+    pinned_pane=$(fm_run_timed_fn "$DAEMON_PROBE_BUDGET" _supervisor_tmux_pin_live_pane_on_socket "$lock_socket" "$lock_target" 2>/dev/null) || pinned_pane=
+    if [ -z "$pinned_pane" ]; then
+      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session tmux target '$lock_target' on socket '$lock_socket' is unreachable or dead (anchor_pid=$anchor_pid)"
+      return 1
+    fi
+    lock_target=$pinned_pane
+  else
+    lock_socket=
+    if ! fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_target_exists "$lock_backend" "$lock_target" >/dev/null 2>&1; then
+      SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session target '${lock_backend}:${lock_target}' is unreachable (anchor_pid=$anchor_pid)"
+      return 1
+    fi
+  fi
+
+  # Re-verify lock and sidecar stability after probing so a handoff during the
+  # probe cannot credit a stale binding.
+  if [ ! -f "$lock" ] || [ -L "$lock" ] || ! printf '%s' "$lock_raw" | cmp -s - "$lock" 2>/dev/null \
+    || [ ! -f "$side" ] || [ -L "$side" ] || ! printf '%s' "$side_raw" | cmp -s - "$side" 2>/dev/null; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: state/.lock or state/.lock-session changed during verification"
+    return 1
+  fi
+  current_start=$(fm_session_process_start "$anchor_pid" 2>/dev/null) || current_start=
+  if ! kill -0 "$anchor_pid" 2>/dev/null || [ "$current_start" != "$anchor_start" ]; then
+    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: anchor pid $anchor_pid changed during verification"
+    return 1
+  fi
 
   cur_backend="${FM_SUPERVISOR_BACKEND:-$FM_SUPERVISOR_BACKEND_DEFAULT}"
   cur_target="${FM_SUPERVISOR_TARGET:-$FM_SUPERVISOR_TARGET_DEFAULT}"
   cur_socket="${FM_SUPERVISOR_TMUX_SOCKET:-}"
-  anchor_id="$anchor_pid:$anchor_start"
-  [ -n "$SUPERVISOR_BOUND_ANCHOR" ] || SUPERVISOR_BOUND_ANCHOR=$anchor_id
-  refusal=
-  case "$lock_backend" in
-    ''|unknown|*[!A-Za-z0-9_-]*)
-      refusal="names unusable supervisor backend '${lock_backend:-none}'"
-      ;;
-  esac
-  if [ -z "$refusal" ] && ! fm_backend_list_contains "$FM_SUPERVISOR_SUPPORTED_BACKENDS" "$lock_backend"; then
-    refusal="names unsupported supervisor backend '$lock_backend'"
+  SUPERVISOR_BOUND_ANCHOR="$anchor_pid:$anchor_start"
+  SUPERVISOR_BOUND_STATE=$state
+  SUPERVISOR_LOCK_SNAPSHOT_LOCK=$lock_raw
+  SUPERVISOR_LOCK_SNAPSHOT_SIDE=$side_raw
+  SUPERVISOR_LOCK_SNAPSHOT_PRESENT=1
+  if [ "$lock_backend" != "$cur_backend" ] || [ "$lock_target" != "$cur_target" ] \
+    || [ "$lock_socket" != "$cur_socket" ]; then
+    FM_SUPERVISOR_BACKEND=$lock_backend
+    FM_SUPERVISOR_TARGET=$lock_target
+    FM_SUPERVISOR_TMUX_SOCKET=$lock_socket
+    log "supervisor target refreshed from state/.lock-session: ${cur_backend}:${cur_target} -> ${lock_backend}:${lock_target} (anchor_pid=$anchor_pid)"
   fi
-  if [ -z "$refusal" ]; then
-    case "$lock_target" in
-      ''|unknown|-*|*[!A-Za-z0-9_.:%-]*)
-        refusal="names unusable supervisor target '${lock_target:-none}' on $lock_backend"
-        ;;
-    esac
-  fi
-  if [ -z "$refusal" ]; then
-    if [ "$lock_backend" = tmux ]; then
-      if [ -z "$lock_socket" ] || ! fm_tmux_socket_token_ok "$lock_socket"; then
-        refusal="names tmux target '$lock_target' without a valid tmux_socket"
-      fi
-    else
-      lock_socket=
+  return 0
+}
+
+# Verify right before any key send (dialog dismissal or digest submit) that:
+#  1) state/.lock and state/.lock-session remained byte-stable since initial
+#     refresh (or remained absent in lockless unit contexts),
+#  2) ownership refresh still succeeds and keeps the exact same pinned endpoint,
+#  3) the endpoint itself is still live (including tmux explicit pane_dead == 0
+#     and immutable %<pane-id> match).
+_supervisor_verify_before_key_send() {  # <state> <backend> <target> <socket> <lock-present> <lock-snap> <side-snap> <stage>
+  local state=$1 backend=$2 target=$3 socket=$4 lock_present=$5 lock_snap=$6 side_snap=$7 stage=$8
+  local lock="$state/.lock" side="$state/.lock-session" live_pane mutated=0
+  if [ "$lock_present" -eq 1 ]; then
+    if [ ! -f "$lock" ] || [ -L "$lock" ] || ! printf '%s' "$lock_snap" | cmp -s - "$lock" 2>/dev/null \
+      || [ ! -f "$side" ] || [ -L "$side" ] || ! printf '%s' "$side_snap" | cmp -s - "$side" 2>/dev/null; then
+      mutated=1
     fi
+  elif [ -e "$lock" ] || [ -L "$lock" ] || [ -e "$side" ] || [ -L "$side" ]; then
+    mutated=1
   fi
-  if [ -z "$refusal" ] && [ "$lock_backend" = "$cur_backend" ] && [ "$lock_target" = "$cur_target" ] \
-    && [ "$lock_socket" = "$cur_socket" ]; then
-    SUPERVISOR_BOUND_ANCHOR=$anchor_id
-    return 0
-  fi
-  if [ -z "$refusal" ]; then
-    if [ "$lock_backend" = tmux ]; then
-      if ! fm_run_timed_fn "$DAEMON_PROBE_BUDGET" _supervisor_target_exists_on_socket "$lock_socket" "$lock_backend" "$lock_target" >/dev/null 2>&1; then
-        refusal="supersedes ${cur_backend}:${cur_target} with unreachable or dead ${lock_backend}:${lock_target}"
-      fi
-    elif ! fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_target_exists "$lock_backend" "$lock_target" >/dev/null 2>&1; then
-      refusal="supersedes ${cur_backend}:${cur_target} with unreachable ${lock_backend}:${lock_target}"
-    fi
-  fi
-  if [ -n "$refusal" ]; then
-    [ "$anchor_id" = "$SUPERVISOR_BOUND_ANCHOR" ] && return 0
-    SUPERVISOR_TARGET_REFRESH_ERROR="deferred: live state/.lock-session $refusal (anchor_pid=$anchor_pid)"
+  if ! supervisor_target_refresh_from_lock_session "$state"; then
+    INJECT_LAST_FAILURE="${SUPERVISOR_TARGET_REFRESH_ERROR:-deferred: live state/.lock-session supersedes supervisor endpoint before $stage}"
+    log "inject $INJECT_LAST_FAILURE"
     return 1
   fi
-  FM_SUPERVISOR_BACKEND=$lock_backend
-  FM_SUPERVISOR_TARGET=$lock_target
-  FM_SUPERVISOR_TMUX_SOCKET=$lock_socket
-  SUPERVISOR_BOUND_ANCHOR=$anchor_id
-  log "supervisor target refreshed from state/.lock-session: ${cur_backend}:${cur_target} -> ${lock_backend}:${lock_target} (anchor_pid=$anchor_pid)"
+  if [ "$mutated" -eq 1 ]; then
+    INJECT_LAST_FAILURE="deferred: state/.lock or state/.lock-session changed before $stage; retrying next cycle"
+    log "inject $INJECT_LAST_FAILURE"
+    return 1
+  fi
+  if [ "${FM_SUPERVISOR_BACKEND:-tmux}" != "$backend" ] \
+    || [ "${FM_SUPERVISOR_TARGET:-$FM_SUPERVISOR_TARGET_DEFAULT}" != "$target" ] \
+    || [ "${FM_SUPERVISOR_TMUX_SOCKET:-}" != "$socket" ]; then
+    INJECT_LAST_FAILURE="deferred: supervisor target rotated before $stage (${backend}:${target} -> ${FM_SUPERVISOR_BACKEND:-tmux}:${FM_SUPERVISOR_TARGET:-$FM_SUPERVISOR_TARGET_DEFAULT}); retrying next cycle"
+    log "inject $INJECT_LAST_FAILURE"
+    return 1
+  fi
+  if [ "$backend" = tmux ]; then
+    if ! _supervisor_tmux_pin_live_pane "$target" live_pane || [ "$live_pane" != "$target" ]; then
+      INJECT_LAST_FAILURE="deferred: supervisor tmux pane $target is dead or no longer pinned before $stage"
+      log "inject $INJECT_LAST_FAILURE"
+      return 1
+    fi
+  elif ! fm_backend_target_exists "$backend" "$target"; then
+    INJECT_LAST_FAILURE="deferred: supervisor target $target not found on $backend before $stage"
+    log "inject $INJECT_LAST_FAILURE"
+    return 1
+  fi
   return 0
 }
 
@@ -1828,21 +1973,25 @@ inject_msg() {  # <message> [state] [exact] [request-id]
     log "inject $INJECT_LAST_FAILURE"
     return 1
   fi
+  local _snap_present=$SUPERVISOR_LOCK_SNAPSHOT_PRESENT
+  local _snap_lock=$SUPERVISOR_LOCK_SNAPSHOT_LOCK
+  local _snap_side=$SUPERVISOR_LOCK_SNAPSHOT_SIDE
+  local _snap_socket="${FM_SUPERVISOR_TMUX_SOCKET:-}"
   target="${FM_SUPERVISOR_TARGET:-$FM_SUPERVISOR_TARGET_DEFAULT}"
   # Dispatch through bin/fm-backend.sh so each supervisor pane or T3 thread is checked by
   # its backend. Falls back to tmux when unset (sourced/test contexts that never
   # ran fm_super_main's startup discovery), matching this function's default.
   backend="${FM_SUPERVISOR_BACKEND:-tmux}"
-  if [ "$backend" = tmux ] && [ -n "${FM_SUPERVISOR_TMUX_SOCKET:-}" ]; then
+  if [ "$backend" = tmux ] && [ -n "$_snap_socket" ]; then
     local _prev_tmux_set=0 _prev_tmux='' _rc=0
     if [ "${TMUX+x}" = x ]; then
       _prev_tmux_set=1
       _prev_tmux=$TMUX
     fi
-    if fm_address_tmux_socket "$FM_SUPERVISOR_TMUX_SOCKET"; then
-      _inject_msg_dispatch "$msg" "$state" "$exact" "$request_id" "$body" "$target" "$backend" || _rc=$?
+    if fm_address_tmux_socket "$_snap_socket"; then
+      _inject_msg_dispatch "$msg" "$state" "$exact" "$request_id" "$body" "$target" "$backend" "$_snap_socket" "$_snap_present" "$_snap_lock" "$_snap_side" || _rc=$?
     else
-      INJECT_LAST_FAILURE="invalid supervisor tmux socket $FM_SUPERVISOR_TMUX_SOCKET"
+      INJECT_LAST_FAILURE="invalid supervisor tmux socket $_snap_socket"
       _rc=1
     fi
     if [ "$_prev_tmux_set" -eq 1 ]; then
@@ -1852,17 +2001,23 @@ inject_msg() {  # <message> [state] [exact] [request-id]
     fi
     return "$_rc"
   fi
-  _inject_msg_dispatch "$msg" "$state" "$exact" "$request_id" "$body" "$target" "$backend"
+  _inject_msg_dispatch "$msg" "$state" "$exact" "$request_id" "$body" "$target" "$backend" "$_snap_socket" "$_snap_present" "$_snap_lock" "$_snap_side"
 }
 
-_inject_msg_dispatch() {  # <msg> <state> <exact> <request-id> <body> <target> <backend>
+_inject_msg_dispatch() {  # <msg> <state> <exact> <request-id> <body> <target> <backend> <socket> <lock-present> <lock-snap> <side-snap>
   local msg=$1 state=$2 exact=$3 request_id=$4 body=$5 target=$6 backend=$7
-  local retries sleep_s verdict composer reason bytes errf err=''
-  fm_backend_target_exists "$backend" "$target" \
-    || { INJECT_LAST_FAILURE="supervisor target $target not found on $backend"; return 1; }
-  if [ "$backend" = tmux ] && [ -n "${FM_SUPERVISOR_TMUX_SOCKET:-}" ] && ! _supervisor_tmux_pane_alive "$target"; then
-    INJECT_LAST_FAILURE="supervisor target $target is dead on $backend"
-    return 1
+  local socket=$8 lock_present=$9 lock_snap=${10} side_snap=${11}
+  local retries sleep_s verdict composer reason bytes errf err='' pinned_pane
+  if [ "$backend" = tmux ]; then
+    if ! _supervisor_tmux_pin_live_pane "$target" pinned_pane; then
+      INJECT_LAST_FAILURE="supervisor target $target not found or dead on $backend"
+      return 1
+    fi
+    target=$pinned_pane
+    FM_SUPERVISOR_TARGET=$pinned_pane
+  else
+    fm_backend_target_exists "$backend" "$target" \
+      || { INJECT_LAST_FAILURE="supervisor target $target not found on $backend"; return 1; }
   fi
   # (3) Busy-guard: never inject into an in-use supervisor endpoint.
   if pane_is_busy "$target" "$backend"; then
@@ -1909,6 +2064,9 @@ _inject_msg_dispatch() {  # <msg> <state> <exact> <request-id> <body> <target> <
       log "inject $INJECT_LAST_FAILURE"
       return 1
     fi
+    # Verify ownership, lock stability, and endpoint liveness before dialog
+    # dismissal can send a dismiss key.
+    _supervisor_verify_before_key_send "$state" "$backend" "$target" "$socket" "$lock_present" "$lock_snap" "$side_snap" "dialog-dismiss" || return 1
     fm_control_dismiss_feedback_dialog "$state" "$backend" "$target" "$(fm_daemon_primary_harness)" "$sup_screen" "" 0.2 "$DAEMON_PROBE_BUDGET" || dismiss_rc=$?
     case "$dismiss_rc" in
       0)
@@ -1936,22 +2094,11 @@ _inject_msg_dispatch() {  # <msg> <state> <exact> <request-id> <body> <target> <
     log "inject $INJECT_LAST_FAILURE"
     return 1
   fi
-  # Re-check session ownership right before publishing any record or submitting
-  # bytes, so a handoff that completed during the busy/composer/dialog guards
-  # cannot deliver to the superseded predecessor.
-  local _pre_socket="${FM_SUPERVISOR_TMUX_SOCKET:-}"
-  if ! supervisor_target_refresh_from_lock_session "$state"; then
-    INJECT_LAST_FAILURE="${SUPERVISOR_TARGET_REFRESH_ERROR:-deferred: live state/.lock-session supersedes supervisor endpoint before submit}"
-    log "inject $INJECT_LAST_FAILURE"
-    return 1
-  fi
-  if [ "${FM_SUPERVISOR_BACKEND:-tmux}" != "$backend" ] \
-    || [ "${FM_SUPERVISOR_TARGET:-$FM_SUPERVISOR_TARGET_DEFAULT}" != "$target" ] \
-    || [ "${FM_SUPERVISOR_TMUX_SOCKET:-}" != "$_pre_socket" ]; then
-    INJECT_LAST_FAILURE="deferred: supervisor target rotated during guards (${backend}:${target} -> ${FM_SUPERVISOR_BACKEND:-tmux}:${FM_SUPERVISOR_TARGET:-$FM_SUPERVISOR_TARGET_DEFAULT}); retrying on new target next cycle"
-    log "inject $INJECT_LAST_FAILURE"
-    return 1
-  fi
+  # Re-verify session ownership, lock stability, and endpoint liveness right
+  # before publishing any record or submitting bytes, so a handoff or pane
+  # death during the busy/composer/dialog guards cannot deliver keys to a dead
+  # or superseded endpoint.
+  _supervisor_verify_before_key_send "$state" "$backend" "$target" "$socket" "$lock_present" "$lock_snap" "$side_snap" "submit" || return 1
   #   c) A primary that strips invisible characters from submitted prompts gets
   #      the owner's record-backed doorbell instead of the typed envelope, so
   #      the away-mode return check can still tell this escalation from the
@@ -2458,8 +2605,27 @@ fm_super_main() {
 
   # --- validate supervisor target at startup (a missing target is a typo) ---
   # Dispatch through bin/fm-backend.sh so each supervisor pane or T3 thread is checked by
-  # its backend.
-  if ! fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_target_exists "$BACKEND" "$TARGET"; then
+  # its backend. For tmux, pin the startup socket (when present) and immutable %<pane-id>.
+  if [ "$BACKEND" = tmux ]; then
+    if [ -z "${FM_SUPERVISOR_TMUX_SOCKET:-}" ] && [ -n "${TMUX:-}" ]; then
+      FM_SUPERVISOR_TMUX_SOCKET=$(discover_supervisor_tmux_socket 2>/dev/null || true)
+    fi
+    local _startup_pinned=''
+    if [ -n "${FM_SUPERVISOR_TMUX_SOCKET:-}" ]; then
+      _startup_pinned=$(fm_run_timed_fn "$DAEMON_PROBE_BUDGET" _supervisor_tmux_pin_live_pane_on_socket "$FM_SUPERVISOR_TMUX_SOCKET" "$TARGET" 2>/dev/null) || _startup_pinned=
+    else
+      _startup_pinned=$(fm_run_timed_fn "$DAEMON_PROBE_BUDGET" _supervisor_tmux_pin_live_pane_print "$TARGET" 2>/dev/null) || _startup_pinned=
+    fi
+    if [ -z "$_startup_pinned" ]; then
+      echo "error: supervisor target '$TARGET' does not resolve to a live $BACKEND pane within ${DAEMON_PROBE_BUDGET}s; set FM_SUPERVISOR_TARGET" >&2
+      log "startup failed: target '$TARGET' not found or dead (backend=$BACKEND)"
+      fm_lock_release "$LOCK" 2>/dev/null || true
+      rm -f "$PIDFILE" 2>/dev/null || true
+      exit 1
+    fi
+    FM_SUPERVISOR_TARGET="$_startup_pinned"
+    TARGET="$FM_SUPERVISOR_TARGET"
+  elif ! fm_run_timed_fn "$DAEMON_PROBE_BUDGET" fm_backend_target_exists "$BACKEND" "$TARGET"; then
     echo "error: supervisor target '$TARGET' does not resolve to a $BACKEND pane within ${DAEMON_PROBE_BUDGET}s; set FM_SUPERVISOR_TARGET" >&2
     log "startup failed: target '$TARGET' not found (backend=$BACKEND)"
     fm_lock_release "$LOCK" 2>/dev/null || true

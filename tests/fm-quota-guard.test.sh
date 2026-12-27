@@ -37,7 +37,12 @@ SH
   cat > "$FAKEBIN/tmux" <<SH
 #!/usr/bin/env bash
 case "\$1" in
-  list-panes) cat '$CASE/panes' ;;
+  list-panes)
+    case "\$*" in
+      *pane_dead*) sed 's/\$/ 0/' '$CASE/panes' ;;
+      *) cat '$CASE/panes' ;;
+    esac
+    ;;
   *) exit 1 ;;
 esac
 SH

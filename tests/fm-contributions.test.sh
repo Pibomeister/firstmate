@@ -2185,8 +2185,69 @@ SH
   pass 'poll stops post-snapshot inventory and settlement work once WALL_DEADLINE expires'
 }
 
+test_poll_bounds_publish_pending_wake_lock_and_keeps_unnotified_record() {
+  local home out started elapsed holder_pid
+  home=$(new_home wake-lock-contended-publish)
+  forge_home "$home"
+  wrap_forge "$home"
+  # Use OWNER association so the comment is admitted as a pending signal.
+  printf '[{"id":501,"html_url":"https://github.com/o/r/pull/8#issuecomment-501","body":"Please rebase","updated_at":"2026-09-16T08:05:00Z","author_association":"OWNER","user":{"login":"alice"}}]\n' > "$home/forge/comments.json"
+  mkdir -p "$home/state/.wake-queue.lock"
+  sleep 6 &
+  holder_pid=$!
+  printf '%s\n' "$holder_pid" > "$home/state/.wake-queue.lock/pid"
+  started=$(/bin/date +%s)
+  out=$(with_home "$home" env FM_CHECK_TIMEOUT=6 FM_CONTRIBUTIONS_BUDGET=3 "$ROOT/bin/fm-contributions.sh" poll) \
+    || { wait "$holder_pid" 2>/dev/null || true; fail 'poll failed when wake-queue lock was contended during publish_pending'; }
+  elapsed=$(( $(/bin/date +%s) - started ))
+  [ -z "$out" ] || { wait "$holder_pid" 2>/dev/null || true; fail "contended publish_pending emitted wake: $out"; }
+  [ "$elapsed" -le 5 ] || { wait "$holder_pid" 2>/dev/null || true; fail "contended publish_pending exceeded check bound: ${elapsed}s"; }
+  jq -e '.records[0] | (.pending | length) == 1 and ((.notified // []) | length) == 0' \
+    "$home/data/delivery/contributions.json" >/dev/null \
+    || { wait "$holder_pid" 2>/dev/null || true; fail 'contended publish_pending did not preserve unnotified pending record'; }
+  wait "$holder_pid" 2>/dev/null || true
+  rm -rf "$home/state/.wake-queue.lock"
+  out=$(with_home "$home" env FM_CHECK_TIMEOUT=10 FM_CONTRIBUTIONS_BUDGET=5 "$ROOT/bin/fm-contributions.sh" poll) \
+    || fail 'follow-up poll after wake lock cleared failed'
+  printf '%s\n' "$out" | grep -Eq '^contribution-wake: check: contributions delivery [0-9a-f]{64}$' \
+    || fail "follow-up poll did not publish retained pending wake: $out"
+  jq -e '.records[0] | (.pending | length) == 1 and (.notified | length) == 1' \
+    "$home/data/delivery/contributions.json" >/dev/null \
+    || fail 'follow-up poll did not mark retained pending record notified'
+  pass 'publish_pending bounds wake-queue lock waits by remaining wall time and preserves unnotified records'
+}
+
+test_poll_starts_wall_clock_before_initial_jq() {
+  local home out now real_jq
+  home=$(new_home wall-clock-before-jq)
+  forge_home "$home"
+  wrap_forge "$home"
+  mutate_record "$home" delivery '.records[0].checked_at="2026-09-15T08:00:00Z"'
+  cp "$home/data/delivery/contributions.json" "$home/prior.json"
+  now=$(/bin/date +%s)
+  printf '%s\n' "$now" > "$home/forge/clock"
+  real_jq=$(command -v jq)
+  cat > "$home/fakebin/jq" <<SH
+#!/usr/bin/env bash
+if [ ! -f "\$FORGE/jq-ticked" ]; then
+  : > "\$FORGE/jq-ticked"
+  n=\$(cat "\$FORGE/clock")
+  printf '%s\n' "\$((n + 14))" > "\$FORGE/clock"
+fi
+exec "$real_jq" "\$@"
+SH
+  chmod +x "$home/fakebin/jq"
+  out=$(with_home "$home" env FM_CHECK_TIMEOUT=30 FM_CONTRIBUTIONS_BUDGET=20 "$ROOT/bin/fm-contributions.sh" poll) \
+    || fail 'poll failed when initial jq consumed 14s of wall time'
+  [ -z "$out" ] || fail "poll after slow initial jq emitted unexpected wake: $out"
+  [ ! -s "$home/forge/calls" ] || fail "poll started forge calls even though initial jq left only 13s before check timeout: $(cat "$home/forge/calls")"
+  cmp -s "$home/prior.json" "$home/data/delivery/contributions.json" \
+    || fail 'poll mutated prior record when initial jq exhausted observation reserve'
+  pass 'poll starts its wall-clock deadline before initial jq timestamp parsing'
+}
+
 failures=0
-for test_name in test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable test_poll_anchors_deadline_to_process_start_across_slow_preforge test_poll_exits_cleanly_when_contributions_lock_is_contended test_poll_does_not_starve_when_capped_budget_equals_reserve_after_setup_tick test_poll_unpublished_lock_stays_within_check_bound test_poll_stops_post_snapshot_inventory_work_after_wall_deadline; do
+for test_name in test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable test_poll_anchors_deadline_to_process_start_across_slow_preforge test_poll_exits_cleanly_when_contributions_lock_is_contended test_poll_does_not_starve_when_capped_budget_equals_reserve_after_setup_tick test_poll_unpublished_lock_stays_within_check_bound test_poll_stops_post_snapshot_inventory_work_after_wall_deadline test_poll_bounds_publish_pending_wake_lock_and_keeps_unnotified_record test_poll_starts_wall_clock_before_initial_jq; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || fail "$failures contribution regressions"

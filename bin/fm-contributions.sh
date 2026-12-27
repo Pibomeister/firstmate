@@ -194,6 +194,7 @@ fail() { printf 'fm-contributions: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0"; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 command -v jq >/dev/null 2>&1 || fail 'jq is required to measure contribution coverage'
+POLL_START_EPOCH=$(date +%s)
 NOW=${FM_CONTRIBUTIONS_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 case "${FM_CONTRIBUTIONS_NOW_EPOCH:-}" in
   ''|*[!0-9]*) EPOCH=$(jq -nr --arg now "$NOW" '$now | fromdateiso8601') || fail 'invalid observation clock' ;;
@@ -222,7 +223,6 @@ review_bots() { # config/contribution-review-bots -> JSON array of logins
 }
 [ "$BUDGET_CAP" -ge 1 ] || BUDGET_CAP=1
 [ "$BUDGET" -le "$BUDGET_CAP" ] || BUDGET=$BUDGET_CAP
-POLL_START_EPOCH=$(date +%s)
 WALL_DEADLINE=$((POLL_START_EPOCH + BUDGET_CAP))
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-contributions.XXXXXX")
 LOCK_HELD=0
@@ -623,7 +623,7 @@ observe() { # canonical GitHub URL -> normalized JSON
 }
 
 publish_pending() { # task canonical-url record-file
-  local task=$1 url=$2 record=$3 token key count emitted status type source age reason
+  local task=$1 url=$2 record=$3 token key count emitted status type source age reason wake_wait wake_rc
   count=$(jq '.pending | length' "$record")
   [ "$count" -gt 0 ] || return 0
   while IFS=$'\t' read -r token type source age; do
@@ -635,7 +635,22 @@ publish_pending() { # task canonical-url record-file
     case "$type:$source" in
       unanswered:https://github.com/*) reason="$reason unanswered $source $age" ;;
     esac
-    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+    if [ -n "${POLL_WALL_DEADLINE:-}" ]; then
+      wake_wait=$((POLL_WALL_DEADLINE - $(date +%s)))
+      if [ "$wake_wait" -gt 0 ]; then
+        wake_rc=0
+        fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" "$wake_wait" || wake_rc=$?
+        if [ "$wake_rc" -eq 124 ]; then
+          return 75
+        elif [ "$wake_rc" -ne 0 ]; then
+          return 1
+        fi
+      else
+        fm_lock_try_acquire "$FM_WAKE_QUEUE_LOCK" || return 75
+      fi
+    else
+      fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+    fi
     if ! fm_wake_queued_keys_locked check | grep -Fx "contribution-$key" >/dev/null; then
       fm_wake_append_locked check "contribution-$key" "$reason" || status=1
       [ "$status" -ne 0 ] || emitted=1
@@ -692,7 +707,7 @@ clear_unsupported_errors() {
 }
 
 poll() {
-  local task url old kind error observed why now lock_wait flight_wait acq_rc=0 input_rc=0 first_reserve required_reserve first_url=1
+  local task url old kind error observed why now lock_wait flight_wait acq_rc=0 input_rc=0 pub_rc=0 first_reserve required_reserve first_url=1
   local -a row
   POLL_WALL_DEADLINE=$WALL_DEADLINE
   lock_wait=$((WALL_DEADLINE - $(date +%s)))
@@ -809,7 +824,13 @@ poll() {
         jq --arg now "$NOW" --arg error "$error" '.checked_at=$now | .error=$error' "$old" > "$TMP/row.json"
       fi
       write_record "$task" "$TMP/row.json"
-      publish_pending "$task" "$url" "$TMP/row.json"
+      pub_rc=0
+      publish_pending "$task" "$url" "$TMP/row.json" || pub_rc=$?
+      if [ "$pub_rc" -eq 75 ]; then
+        return 0
+      elif [ "$pub_rc" -ne 0 ]; then
+        return "$pub_rc"
+      fi
     done
   done < "$TMP/known.tsv"
 }
