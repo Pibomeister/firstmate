@@ -607,18 +607,25 @@
 #   before the worker executes; a deletion failure refuses the worker launch and
 #   keeps the interactive shell, even with errexit set (a Bash 3.2 or dash
 #   errexit pane still exits if spawn reclaims the file in the instant between
-#   the pane's existence check and its source). Before launch Enter is confirmed
-#   on a fresh Orca worktree spawn, a clearly failed launch send or an interrupt
-#   that arrives before Enter is sent removes the file and runs abort cleanup
-#   (closing the terminal, removing the worktree, and rolling back the task
-#   record). A launch Enter whose reply is lost or malformed is unproven, so
-#   spawn keeps the worktree, terminal, and task record. HUP, INT or TERM that
-#   arrives during launch Enter is deferred until Enter resolves. Once launch
-#   Enter lands, spawn waits up to 30 seconds for that deletion; if the pane
-#   never ran the command or could not delete the file, or HUP, INT or TERM
-#   interrupts spawn during that wait (or after publication on a relaunch),
-#   spawn removes the file unless the pane already did, refuses the worker
-#   launch, and leaves the Orca terminal open.
+#   the pane's existence check and its source). Before launch Enter resolves on
+#   a fresh Orca worktree spawn, a clearly failed launch send (including an
+#   ok:false refusal on Enter) or an interrupt that arrives before Enter is sent
+#   removes the file and runs abort cleanup (closing the terminal, removing the
+#   worktree, and rolling back the task record). A launch Enter whose reply is
+#   lost or malformed is unproven, so spawn reports failure while keeping the
+#   worktree, terminal, and task record (moving a tracked fresh backlog item to
+#   In flight so it stays paired). HUP, INT or TERM that arrives during launch
+#   Enter is deferred until Enter resolves; once Enter lands or is unproven,
+#   honoring that signal exits immediately with the signal status and lets abort
+#   cleanup reclaim the file without waiting 30 seconds while keeping the
+#   worktree, terminal, task record, and In-flight backlog pairing. Otherwise,
+#   once launch Enter lands or returns an unproven reply, spawn waits up to 30
+#   seconds for that deletion; if the pane never ran the command or could not
+#   delete the file, or HUP, INT or TERM interrupts spawn during that wait (or
+#   after publication on a relaunch), spawn removes the file unless the pane
+#   already did, refuses the worker launch, and leaves the Orca terminal open
+#   (keeping the worktree, task record, and In-flight backlog pairing on a fresh
+#   spawn).
 #   The selector is not inherited into secondmate homes. This is not a
 #   filesystem sandbox; project and harness sandbox
 #   settings still own access to personal credential files.
