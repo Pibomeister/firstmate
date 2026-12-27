@@ -823,6 +823,17 @@ SH
   assert_absent "$dir/after-worktrees/.git/worktrees" \
     "planted .git/worktrees was copied into the fixture instead of rebuilding the template"
 
+  # (c2) A planted .git/commondir pointing at another repository copy.
+  cp -a "$cache/repo" "$dir/external-common" \
+    || fail "could not create external common repo copy"
+  printf '%s\n' "$dir/external-common/.git" > "$cache/repo/.git/commondir" \
+    || fail "could not plant .git/commondir in the template cache"
+  fm_git_init_commit "$dir/after-commondir" || fail "fixture init after commondir poisoning failed"
+  assert_absent "$dir/after-commondir/.git/commondir" \
+    "planted .git/commondir was copied into the fixture instead of rebuilding the template"
+  assert_absent "$cache/repo/.git/commondir" \
+    "rebuilt template still contains .git/commondir"
+
   # (d) README.md replaced by a symlink whose target still matches the cache.
   rm -f "$cache/repo/README.md"
   ln -s "$cache/readme" "$cache/repo/README.md" \
@@ -979,6 +990,57 @@ test_fixture_template_stale_lock_checks_ownership() (
     "dead subshell lock was not reclaimed and the template was not published"
   [ "$(cat "$dir/deadsub-fixture/README.md")" = '# fixture' ] \
     || fail "fixture after the dead subshell lock did not reuse the reclaimed template"
+
+  # Competing reclaimers: Reclaimer B observes the stale lock (dead PID),
+  # then before B enters reclamation a live successor A reclaims the stale
+  # lock and installs its own live lock. B must refuse to reclaim or remove
+  # A's lock, leaving A's owner intact.
+  mkdir -p "$dir/compete"
+  FM_TEST_TMPDIR=$dir/compete
+  unset FM_GIT_FIXTURE_TEMPLATE
+  local comp_cache comp_a_pid comp_b_rc comp_a_owner comp_after_owner comp_hook_fired=0
+  comp_cache=$dir/compete/fm-git-fixture-template-$(id -u)
+  mkdir -p "$comp_cache/lock"
+  printf '%s:1000.1\n' "$dead_pid" > "$comp_cache/lock/owner"
+  fm_touch_epoch "$(( $(date +%s) - 120 ))" "$comp_cache/lock"
+  fm_git_fixture_lock_owner_live() {
+    if [ "$comp_hook_fired" = 0 ] && [ "$1" = "$comp_cache" ]; then
+      comp_hook_fired=1
+      # First check observes the stale dead owner; right before returning
+      # non-zero to B, spawn live successor A to reclaim and hold the lock.
+      (
+        fm_git_fixture_lock_try_acquire "$comp_cache" || exit 98
+        cat "$comp_cache/lock/owner" > "$dir/comp-a-owner" || exit 98
+        : > "$dir/comp-a-ready"
+        while [ ! -f "$dir/comp-a-release" ]; do
+          sleep 0.05
+        done
+        fm_git_fixture_lock_release "$comp_cache" "$(cat "$dir/comp-a-owner")"
+      ) &
+      comp_a_pid=$!
+      i=0
+      while [ ! -f "$dir/comp-a-ready" ] && [ "$i" -lt 100 ]; do
+        sleep 0.05
+        i=$((i + 1))
+      done
+      return 1
+    fi
+    fm_git_fixture_owner_live "$1/lock/owner"
+  }
+  comp_b_rc=0
+  fm_git_fixture_lock_try_acquire "$comp_cache" || comp_b_rc=$?
+  [ "$comp_b_rc" -ne 0 ] \
+    || fail "competing reclaimer stole a live successor's lock"
+  assert_present "$dir/comp-a-owner" "live successor A did not acquire the reclaimed lock"
+  comp_a_owner=$(cat "$dir/comp-a-owner")
+  assert_present "$comp_cache/lock/owner" \
+    "competing reclaimer deleted the live successor's lock owner"
+  comp_after_owner=$(cat "$comp_cache/lock/owner")
+  [ "$comp_after_owner" = "$comp_a_owner" ] \
+    || fail "competing reclaimer replaced live successor owner '$comp_a_owner' with '$comp_after_owner'"
+  : > "$dir/comp-a-release"
+  wait "$comp_a_pid" || fail "live successor A did not release cleanly"
+  assert_absent "$comp_cache/lock" "live successor A left lock behind after release"
   pass "fixture template never steals a live-owned lock and reclaims a dead-owned stale lock"
 )
 
@@ -986,7 +1048,7 @@ test_fixture_template_stale_lock_checks_ownership() (
 # and replaced by a direct init, and a directory recreated between rmdir
 # and mv must never receive a nested staging directory.
 test_fixture_template_atomic_copy_and_no_nested_staging() (
-  local dir cache leftover nested_leftover
+  local dir cache leftover nested_leftover readme_blob ext_before ext_after
   local FM_TEST_RACE_TARGET FM_TEST_RACE_MARKER
   dir=$(mktemp -d /tmp/fm-fixture-atomic.XXXXXX) || fail "could not create a private fixture cache dir"
   trap 'rm -rf "$dir"' EXIT
@@ -1014,15 +1076,61 @@ test_fixture_template_atomic_copy_and_no_nested_staging() (
   leftover=$(find "$dir" -maxdepth 1 -name '.fm-git-fixture.*' -print)
   [ -z "$leftover" ] || fail "poisoned staging copy left a staging directory behind: $leftover"
 
+  # (a2) Simulate a torn copy missing the committed README blob object:
+  # status/ls-tree/hash-object alone would not read the loose blob, so
+  # validation must read HEAD:README.md and reject the torn copy.
+  readme_blob=$(git -C "$cache/repo" rev-parse HEAD:README.md) \
+    || fail "could not resolve template README blob id"
+  fm_git_fixture_copy() {
+    cp -a "$1/." "$2/" || return 1
+    rm -f "$2/.git/objects/${readme_blob:0:2}/${readme_blob:2}" || return 1
+  }
+  fm_git_init_commit "$dir/torn-missing-blob" || fail "fixture init with missing README blob failed"
+  [ "$(cat "$dir/torn-missing-blob/README.md")" = '# torn-missing-blob' ] \
+    || fail "torn staging copy missing README blob was published instead of falling back to direct init"
+  [ "$(git -C "$dir/torn-missing-blob" show HEAD:README.md)" = '# torn-missing-blob' ] \
+    || fail "fallback fixture after missing README blob cannot read HEAD:README.md"
+
+  # (a3) Simulate a staged copy poisoned with .git/commondir pointing at
+  # an external copy while a caller identity rewrite is requested: the
+  # staged copy must be rejected before identity rewrite can update the
+  # external repository's refs/heads/main.
+  cp -a "$cache/repo" "$dir/ext-target" || fail "could not clone external target repo"
+  ext_before=$(git -C "$dir/ext-target" rev-parse refs/heads/main) \
+    || fail "could not read external target main ref"
+  fm_git_fixture_copy() {
+    cp -a "$1/." "$2/" || return 1
+    printf '%s\n' "$dir/ext-target/.git" > "$2/.git/commondir" || return 1
+  }
+  GIT_AUTHOR_NAME=other GIT_AUTHOR_EMAIL=other@example.invalid \
+    GIT_COMMITTER_NAME=other GIT_COMMITTER_EMAIL=other@example.invalid \
+    fm_git_init_commit "$dir/staged-commondir" \
+    || fail "fixture init with staged commondir failed"
+  ext_after=$(git -C "$dir/ext-target" rev-parse refs/heads/main) \
+    || fail "could not re-read external target main ref"
+  [ "$ext_after" = "$ext_before" ] \
+    || fail "staged .git/commondir redirected identity rewrite into external repo ($ext_before -> $ext_after)"
+  assert_absent "$dir/staged-commondir/.git/commondir" \
+    "staged .git/commondir was published instead of falling back to direct init"
+  [ "$(cat "$dir/staged-commondir/README.md")" = '# staged-commondir' ] \
+    || fail "staged .git/commondir did not fall back to direct init"
+
   # (b) A concurrent actor recreates the destination between rmdir and
-  # mv on the portable publish path, exercised on every host. The race
-  # target lives in its own variables so the callee's `local dir`
+  # mv when mv -T is unsupported (simulated via a wrapper on mv so the
+  # portable path is exercised on every host without a runtime knob).
+  # The race target lives in its own variables so the callee's `local dir`
   # cannot shadow the destination this wrapper must recreate.
   fm_git_fixture_copy() {
     cp -a "$1/." "$2/"
   }
   FM_TEST_RACE_TARGET="$dir/nested"
   FM_TEST_RACE_MARKER="$dir/race-injected"
+  mv() {
+    if [ "${1:-}" = -T ]; then
+      return 1
+    fi
+    command mv "$@"
+  }
   rmdir() {
     if [ "${1:-}" = "$FM_TEST_RACE_TARGET" ]; then
       command rmdir "$1" || return 1
@@ -1032,10 +1140,8 @@ test_fixture_template_atomic_copy_and_no_nested_staging() (
     fi
     command rmdir "$@"
   }
-  FM_GIT_FIXTURE_PUBLISH_MODE=portable
-  export FM_GIT_FIXTURE_PUBLISH_MODE
   fm_git_init_commit "$FM_TEST_RACE_TARGET" || fail "fixture init across an rmdir/mv race failed"
-  unset FM_GIT_FIXTURE_PUBLISH_MODE
+  unset -f mv rmdir
   [ -f "$FM_TEST_RACE_MARKER" ] \
     || fail "portable rmdir/mv race was not injected, so the nesting assertion proves nothing"
   nested_leftover=$(find "$FM_TEST_RACE_TARGET" -maxdepth 1 -name '.fm-git-fixture.*' -print)

@@ -1012,10 +1012,13 @@ fm_git_identity() {
 # or include.path entries never execute; HEAD must name refs/heads/main, the
 # tree must hold only README.md in one commit, the worktree inventory must be
 # exactly .git and README.md with no .git/worktrees, and no executable hooks
-# may be present. Template locks carry an owner record (PID plus nonce): a
-# stale lock is reclaimed only when its owner is dead or absent/malformed.
-# Acquisition, release, and reclamation all run inside the short-lived
-# $base/lock.ctl control mutex, and never stolen from a live owner.
+# Template locks carry an owner record (PID plus nonce): a stale lock is
+# reclaimed only when >30s old and its owner is dead or absent/malformed.
+# Reclamation is serialized per observed lock generation (inode + mtime)
+# and re-verifies generation and owner before moving the stale lock aside,
+# so competing reclaimers can never remove a live successor's lock.
+# Release atomically moves the owned lock aside while its live owner
+# record is still intact.
 # Staging copies are revalidated after the copy and published with an atomic
 # non-nesting replace, falling back to a direct init on any failure.
 FM_GIT_FIXTURE_RECIPE=v3
@@ -1143,7 +1146,7 @@ fm_git_fixture_repo_ok() {  # <repo> <base>
   local repo=${1:-} base=${2:-}
   local ready sha ready_sha head_content blob tree_listing expected_tree
   local status_out show_ref ident entries entry ref_entries ref_entry count
-  local lockfile
+  local lockfile forbidden
   [ -n "$repo" ] && [ -n "$base" ] || return 1
   fm_git_fixture_base_ok "$base" || return 1
   fm_git_fixture_dir_ok "$repo" || return 1
@@ -1153,10 +1156,20 @@ fm_git_fixture_repo_ok() {  # <repo> <base>
       return 1
     fi
   done
+  for forbidden in \
+    "$repo/.git/worktrees" \
+    "$repo/.git/commondir" \
+    "$repo/.git/gitdir" \
+    "$repo/.git/objects/info/alternates"; do
+    if [ -e "$forbidden" ] || [ -L "$forbidden" ]; then
+      return 1
+    fi
+  done
   fm_git_fixture_file_ok "$repo/.git/config" || return 1
   fm_git_fixture_file_ok "$repo/.git/HEAD" || return 1
   fm_git_fixture_file_ok "$repo/.git/refs/heads/main" || return 1
   fm_git_fixture_file_ok "$repo/README.md" || return 1
+  fm_git_fixture_dir_ok "$repo/.git/objects" || return 1
   fm_git_fixture_dir_ok "$repo/.git/refs" || return 1
   fm_git_fixture_dir_ok "$repo/.git/refs/heads" || return 1
   ready=$base/ready
@@ -1175,9 +1188,6 @@ fm_git_fixture_repo_ok() {  # <repo> <base>
   fm_git_fixture_hooks_ok "$repo" || return 1
   printf '# fixture\n' | cmp -s - "$repo/README.md" || return 1
   printf '# fixture\n' | cmp -s - "$base/readme" || return 1
-  if [ -e "$repo/.git/worktrees" ] || [ -L "$repo/.git/worktrees" ]; then
-    return 1
-  fi
   entries=$(find "$repo" -mindepth 1 -maxdepth 1 -print 2>/dev/null) || return 1
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
@@ -1206,6 +1216,8 @@ EOF
   tree_listing=$(fm_git_fixture_git "$repo" ls-tree -r --full-tree HEAD 2>/dev/null) || return 1
   expected_tree=$(printf '100644 blob %s\tREADME.md' "$blob")
   [ "$tree_listing" = "$expected_tree" ] || return 1
+  fm_git_fixture_git "$repo" cat-file -e "$blob" 2>/dev/null || return 1
+  fm_git_fixture_git "$repo" cat-file blob "HEAD:README.md" 2>/dev/null | cmp -s - "$base/readme" || return 1
   status_out=$(fm_git_fixture_git "$repo" status --porcelain --untracked-files=all --ignored 2>/dev/null) || return 1
   [ -z "$status_out" ] || return 1
   ident=$(fm_git_fixture_git "$repo" log -1 --format='%an|%ae|%cn|%ce|%s' 2>/dev/null) || return 1
@@ -1228,6 +1240,15 @@ fm_git_fixture_mtime() {  # <path>
   printf '%s\n' "$mtime"
 }
 
+fm_git_fixture_inode() {  # <path>
+  local ino
+  ino=$(stat -c %i "$1" 2>/dev/null || stat -f %i "$1" 2>/dev/null || printf '')
+  case "$ino" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  printf '%s\n' "$ino"
+}
+
 # True when the owner record at <owner-file> names a live PID.
 fm_git_fixture_owner_live() {  # <owner-file>
   local owner_content lock_pid
@@ -1247,126 +1268,102 @@ fm_git_fixture_lock_owner_live() {  # <base>
   fm_git_fixture_owner_live "$1/lock/owner"
 }
 
-# $base/lock.ctl is a short-lived control mutex: acquire, release, and
-# stale reclamation of $base/lock all run inside it, and it is never held
-# while seeding. Its owner record carries a real PID, and it is reclaimed
-# only when >30s old with a dead, missing, or malformed owner.
-fm_git_fixture_ctl_token=
 fm_git_fixture_lock_token=
 
-fm_git_fixture_ctl_try_acquire() {  # <base>; sets fm_git_fixture_ctl_token
-  local base=$1 my_pid now mtime attempt=0
-  fm_git_fixture_set_pid || return 1
-  my_pid=$fm_git_fixture_pid_val
-  while [ "$attempt" -lt 2 ]; do
-    attempt=$((attempt + 1))
-    if [ -L "$base/lock.ctl" ]; then
-      return 1
-    fi
-    if mkdir "$base/lock.ctl" 2>/dev/null; then
-      fm_git_fixture_ctl_token="$my_pid:$(date +%s).$RANDOM$RANDOM"
-      if printf '%s\n' "$fm_git_fixture_ctl_token" > "$base/lock.ctl/owner" 2>/dev/null; then
-        return 0
-      fi
-      fm_git_fixture_ctl_token=
-      rm -f "$base/lock.ctl/owner" 2>/dev/null || true
-      rmdir "$base/lock.ctl" 2>/dev/null || true
-      return 1
-    fi
-    if [ ! -d "$base/lock.ctl" ]; then
-      return 1
-    fi
-    now=$(date +%s)
-    mtime=$(fm_git_fixture_mtime "$base/lock.ctl")
-    if [ $((now - mtime)) -le 30 ]; then
-      return 1
-    fi
-    if fm_git_fixture_owner_live "$base/lock.ctl/owner"; then
-      return 1
-    fi
-    rm -f "$base/lock.ctl/owner" 2>/dev/null || true
-    rmdir "$base/lock.ctl" 2>/dev/null || return 1
-  done
-  return 1
-}
-
-fm_git_fixture_ctl_release() {  # <base>
-  local base=$1 current=''
-  [ -n "$fm_git_fixture_ctl_token" ] || return 0
-  if fm_git_fixture_file_ok "$base/lock.ctl/owner"; then
-    current=$(cat "$base/lock.ctl/owner" 2>/dev/null) || current=
-  fi
-  if [ "$current" = "$fm_git_fixture_ctl_token" ]; then
-    rm -f "$base/lock.ctl/owner"
-    rmdir "$base/lock.ctl" 2>/dev/null || true
-  fi
-  fm_git_fixture_ctl_token=
-  return 0
-}
-
-# Acquire $base/lock under the control mutex. A stale lock (>30s with a
-# dead, missing, or malformed owner) is removed and replaced in the same
-# critical section, so no waiter can delete a live successor's owner.
+# Acquire $base/lock. Stale reclamation (>30s with a dead, missing, or
+# malformed owner) is gated by a generation-scoped directory
+# ($base/.reclaim.<inode>.<mtime>) and re-verifies inode, mtime, and owner
+# inside that gate before atomically moving the stale lock aside, so
+# competing reclaimers can never delete a live successor's lock.
 fm_git_fixture_lock_try_acquire() {  # <base>; sets fm_git_fixture_lock_token
-  local base=$1 my_pid now mtime
+  local base=$1 my_pid now mtime ino owner cur_ino cur_mtime cur_owner
+  local reclaim_dir trash
   fm_git_fixture_set_pid || return 1
   my_pid=$fm_git_fixture_pid_val
   fm_git_fixture_lock_token=
-  fm_git_fixture_ctl_try_acquire "$base" || return 1
   if [ -L "$base/lock" ]; then
-    fm_git_fixture_ctl_release "$base"
     return 1
   fi
-  if [ -d "$base/lock" ]; then
-    now=$(date +%s)
-    mtime=$(fm_git_fixture_mtime "$base/lock")
-    if [ $((now - mtime)) -le 30 ] || fm_git_fixture_lock_owner_live "$base"; then
-      fm_git_fixture_ctl_release "$base"
-      return 1
+  if mkdir "$base/lock" 2>/dev/null; then
+    fm_git_fixture_lock_token="$my_pid:$(date +%s).$RANDOM$RANDOM"
+    if printf '%s\n' "$fm_git_fixture_lock_token" > "$base/lock/owner" 2>/dev/null; then
+      return 0
     fi
-    rm -f "$base/lock/owner" 2>/dev/null || true
-    if ! rmdir "$base/lock" 2>/dev/null; then
-      fm_git_fixture_ctl_release "$base"
-      return 1
-    fi
-  elif [ -e "$base/lock" ]; then
-    fm_git_fixture_ctl_release "$base"
-    return 1
-  fi
-  if ! mkdir "$base/lock" 2>/dev/null; then
-    fm_git_fixture_ctl_release "$base"
-    return 1
-  fi
-  fm_git_fixture_lock_token="$my_pid:$(date +%s).$RANDOM$RANDOM"
-  if ! printf '%s\n' "$fm_git_fixture_lock_token" > "$base/lock/owner" 2>/dev/null; then
     fm_git_fixture_lock_token=
-    rm -f "$base/lock/owner" 2>/dev/null || true
-    rmdir "$base/lock" 2>/dev/null || true
-    fm_git_fixture_ctl_release "$base"
+    if trash=$(mktemp -d "$base/.unlock.XXXXXX" 2>/dev/null); then
+      mv "$base/lock" "$trash/lock" 2>/dev/null || true
+      rm -rf "${trash:?}" 2>/dev/null || true
+    fi
     return 1
   fi
-  fm_git_fixture_ctl_release "$base"
-  return 0
+  [ -d "$base/lock" ] && [ ! -L "$base/lock" ] || return 1
+  ino=$(fm_git_fixture_inode "$base/lock") || return 1
+  mtime=$(fm_git_fixture_mtime "$base/lock")
+  owner=''
+  if fm_git_fixture_file_ok "$base/lock/owner"; then
+    owner=$(cat "$base/lock/owner" 2>/dev/null) || owner=''
+  fi
+  now=$(date +%s)
+  if [ $((now - mtime)) -le 30 ] || fm_git_fixture_lock_owner_live "$base"; then
+    return 1
+  fi
+  reclaim_dir=$base/.reclaim.$ino.$mtime
+  mkdir "$reclaim_dir" 2>/dev/null || return 1
+  if [ ! -d "$base/lock" ] || [ -L "$base/lock" ]; then
+    rmdir "$reclaim_dir" 2>/dev/null || true
+    return 1
+  fi
+  cur_ino=$(fm_git_fixture_inode "$base/lock" 2>/dev/null) || cur_ino=''
+  cur_mtime=$(fm_git_fixture_mtime "$base/lock")
+  cur_owner=''
+  if fm_git_fixture_file_ok "$base/lock/owner"; then
+    cur_owner=$(cat "$base/lock/owner" 2>/dev/null) || cur_owner=''
+  fi
+  now=$(date +%s)
+  if [ "$cur_ino" != "$ino" ] || [ "$cur_mtime" != "$mtime" ] \
+    || [ "$cur_owner" != "$owner" ] || [ $((now - cur_mtime)) -le 30 ] \
+    || fm_git_fixture_lock_owner_live "$base"; then
+    rmdir "$reclaim_dir" 2>/dev/null || true
+    return 1
+  fi
+  if ! trash=$(mktemp -d "$base/.stale.XXXXXX" 2>/dev/null); then
+    rmdir "$reclaim_dir" 2>/dev/null || true
+    return 1
+  fi
+  if ! mv "$base/lock" "$trash/lock" 2>/dev/null; then
+    rm -rf "${trash:?}" 2>/dev/null || true
+    rmdir "$reclaim_dir" 2>/dev/null || true
+    return 1
+  fi
+  rm -rf "${trash:?}" 2>/dev/null || true
+  if mkdir "$base/lock" 2>/dev/null; then
+    fm_git_fixture_lock_token="$my_pid:$(date +%s).$RANDOM$RANDOM"
+    if printf '%s\n' "$fm_git_fixture_lock_token" > "$base/lock/owner" 2>/dev/null; then
+      rmdir "$reclaim_dir" 2>/dev/null || true
+      return 0
+    fi
+    fm_git_fixture_lock_token=
+    if trash=$(mktemp -d "$base/.unlock.XXXXXX" 2>/dev/null); then
+      mv "$base/lock" "$trash/lock" 2>/dev/null || true
+      rm -rf "${trash:?}" 2>/dev/null || true
+    fi
+  fi
+  rmdir "$reclaim_dir" 2>/dev/null || true
+  return 1
 }
 
 fm_git_fixture_lock_release() {  # <base> <token>
-  local base=$1 token=$2 current='' attempt=0
+  local base=$1 token=$2 current='' trash
   [ -n "$token" ] || return 1
-  while [ "$attempt" -lt 200 ]; do
-    attempt=$((attempt + 1))
-    if fm_git_fixture_ctl_try_acquire "$base"; then
-      if fm_git_fixture_file_ok "$base/lock/owner"; then
-        current=$(cat "$base/lock/owner" 2>/dev/null) || current=
-        if [ "$current" = "$token" ]; then
-          rm -f "$base/lock/owner"
-          rmdir "$base/lock" 2>/dev/null || true
-        fi
+  if fm_git_fixture_file_ok "$base/lock/owner"; then
+    current=$(cat "$base/lock/owner" 2>/dev/null) || current=''
+    if [ "$current" = "$token" ]; then
+      if trash=$(mktemp -d "$base/.unlock.XXXXXX" 2>/dev/null); then
+        mv "$base/lock" "$trash/lock" 2>/dev/null || true
+        rm -rf "${trash:?}" 2>/dev/null || true
       fi
-      fm_git_fixture_ctl_release "$base"
-      return 0
     fi
-    sleep 0.01
-  done
+  fi
   return 0
 }
 
@@ -1561,17 +1558,14 @@ fm_git_init_commit_from_template() {  # <empty-dir>
   # GNU mv -T replaces the empty destination in one rename and never
   # nests, without needing rmdir first. Where -T is unsupported (BSD mv),
   # it fails with the staging untouched and the rmdir+mv path below runs.
-  # FM_GIT_FIXTURE_PUBLISH_MODE=portable forces that portable path.
-  if [ "${FM_GIT_FIXTURE_PUBLISH_MODE:-}" != portable ]; then
-    if mv -T "$staging" "$dir" 2>/dev/null; then
-      if [ ! -e "$dir/$staging_base" ] && [ ! -L "$dir/$staging_base" ] && [ -d "$dir/.git" ]; then
-        return 0
-      fi
-      if [ -e "$dir/$staging_base" ] || [ -L "$dir/$staging_base" ]; then
-        rm -rf "${dir:?}/${staging_base:?}"
-      fi
-      return 1
+  if mv -T "$staging" "$dir" 2>/dev/null; then
+    if [ ! -e "$dir/$staging_base" ] && [ ! -L "$dir/$staging_base" ] && [ -d "$dir/.git" ]; then
+      return 0
     fi
+    if [ -e "$dir/$staging_base" ] || [ -L "$dir/$staging_base" ]; then
+      rm -rf "${dir:?}/${staging_base:?}"
+    fi
+    return 1
   fi
   if [ ! -e "$staging" ] && [ ! -L "$staging" ]; then
     if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
