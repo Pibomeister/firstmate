@@ -160,8 +160,33 @@ process.exit(t?.writable === false ? 0 : 1);
     if [ "${FM_TEST_ORCA_SEND_FAIL:-0}" = 1 ]; then
       case "$*" in */launch.*) exit 1 ;; esac
     fi
+    if [ "${FM_TEST_ORCA_HOLD_ENTER:-0}" = 1 ] && ! orca_send_text "$@" >/dev/null; then
+      case " $* " in
+        *" --enter "*)
+          touch "$DIR/enter-delivered"
+          i=0
+          while [ ! -e "$DIR/release" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+          ;;
+      esac
+    fi
     if [ "${FM_TEST_ORCA_ENTER_FAIL:-0}" = 1 ] && ! orca_send_text "$@" >/dev/null; then
+      case " $* " in
+        *" --enter "*)
+          printf '{"ok":false,"error":{"code":"send_failed","message":"launch Enter failed"}}\n'
+          exit 1
+          ;;
+      esac
+    fi
+    if [ "${FM_TEST_ORCA_ENTER_LOST:-0}" = 1 ] && ! orca_send_text "$@" >/dev/null; then
       case " $* " in *" --enter "*) exit 1 ;; esac
+    fi
+    if [ "${FM_TEST_ORCA_ENTER_MALFORMED:-0}" = 1 ] && ! orca_send_text "$@" >/dev/null; then
+      case " $* " in
+        *" --enter "*)
+          printf '{not-json\n'
+          exit 0
+          ;;
+      esac
     fi
     # FM_TEST_ORCA_CONSUME acts as the pane: it captures the staged file and its
     # mode, then unlinks it as the real launch line does, optionally after a delay.
@@ -1578,10 +1603,10 @@ EOF
 # real spawn either while it waits for the pane to consume the file or while the
 # source text has been delivered but Enter has not. The consume wait starts
 # after Enter, when abort cleanup is already disarmed, so that interrupt must
-# leave the terminal open. The Enter wait is still before Enter, when abort
-# cleanup is armed, so that interrupt must close the terminal and remove the
-# worktree rather than orphan them. The copy taken before the signal stands in
-# for a pane that opened the file just before the reclaim.
+# leave the terminal, worktree, and task record. The Enter wait is still before
+# Enter, when abort cleanup is armed, so that interrupt must close the terminal
+# and remove the worktree rather than orphan them. The copy taken before the
+# signal stands in for a pane that opened the file just before the reclaim.
 test_orca_interrupted_spawn_reclaims_launch_file() {
   local phase sig id case_dir home fb pid status staged i want delivered result
   for phase in consume enter; do
@@ -1660,6 +1685,8 @@ SH
         ! sed -n '/\/launch\./,$p' "$case_dir/terminal-send.log" | sed 1d | grep -q -- '--enter' || fail "$phase/$sig: spawn sent Enter after the interrupt"
       else
         [ ! -e "$case_dir/terminal-closed" ] || fail "$phase/$sig: interrupted spawn closed the Orca terminal"
+        [ -d "$case_dir/orca-worktrees/fm-$id" ] || fail "$phase/$sig: interrupt after launch Enter should keep the Orca worktree"
+        [ -e "$home/state/$id.meta" ] || fail "$phase/$sig: interrupt after launch Enter should keep the published task record"
         assert_contains "$(cat "$home/state/$id.status" 2>/dev/null)" "refused the worker launch" "$phase/$sig: the reclaim must reach the task status"
       fi
       delivered=$(grep "/launch\." "$case_dir/terminal.log" | tail -1)
@@ -1674,6 +1701,163 @@ SH
       [ ! -e "$case_dir/worker-ran" ] || fail "$phase/$sig: the worker ran after the spawn reclaimed its launch file"
       pass "an Orca spawn interrupted by $sig during the $phase step reclaims its launch file and refuses the worker"
     done
+  done
+}
+
+# A lost or malformed launch-Enter reply can mean the pane already received
+# Enter, so abort cleanup must not close the terminal or remove the worktree.
+test_orca_unproven_launch_enter_keeps_worktree() {
+  local kind id case_dir home fb out status
+  for kind in lost malformed; do
+    id="orca-env-enter-$kind"
+    case_dir="$TMP_ROOT/$id"
+    home="$case_dir/home"
+    mkdir -p "$home/data/$id" "$home/state" "$home/config" "$home/projects"
+    touch "$home/state/.last-watcher-beat"
+    printf 'manual\n' > "$home/config/backlog-backend"
+    printf 'scoped-source\n' > "$home/config/launch-env-tmux-session"
+    printf 'GH_TOKEN\n' > "$home/config/launch-env-allowlist"
+    fm_git_init_commit "$case_dir/project"
+    cat > "$home/data/$id/brief.md" <<EOF
+# Task
+## Captain's intent
+Exercise an Orca launch Enter whose reply is unproven.
+
+## Firstmate spec
+Keep the worktree when Enter delivery cannot be confirmed.
+EOF
+    fb=$(make_orca_fakebin "$case_dir")
+    printf '#!/bin/sh\necho "GH_TOKEN=synthetic-unproven-token"\n' > "$fb/tmux"
+    chmod +x "$fb/tmux"
+    out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+      FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+      FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" \
+      FM_TEST_ORCA_LOG="$case_dir/terminal.log" \
+      FM_TEST_ORCA_ENTER_LOST="$([ "$kind" = lost ] && echo 1 || echo 0)" \
+      FM_TEST_ORCA_ENTER_MALFORMED="$([ "$kind" = malformed ] && echo 1 || echo 0)" \
+      FM_ORCA_LAUNCH_CONSUME_POLLS=2 \
+      PATH="$fb:$PATH" "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca \
+      --harness "touch '$case_dir/worker-ran'" 2>&1)
+    status=$?
+    expect_code 1 "$status" "$kind: unproven launch Enter must fail the spawn: $out"
+    assert_contains "$out" "unproven" "$kind: the failure must say launch Enter delivery is unproven"
+    [ ! -e "$case_dir/terminal-closed" ] || fail "$kind: unproven launch Enter closed the Orca terminal"
+    [ -d "$case_dir/orca-worktrees/fm-$id" ] || fail "$kind: unproven launch Enter removed the Orca worktree"
+    [ -e "$home/state/$id.meta" ] || fail "$kind: unproven launch Enter rolled back the published task record"
+    pass "an Orca source-mode spawn keeps its worktree when the launch Enter reply is $kind"
+  done
+}
+
+# A clearly refused launch Enter is not an unproven delivery, so source-mode
+# abort cleanup must still close the terminal and remove the worktree.
+test_orca_source_clear_launch_enter_fail_cleans_up() {
+  local id=orca-env-enterfail-clear case_dir home fb out status staged
+  case_dir="$TMP_ROOT/$id"
+  home="$case_dir/home"
+  mkdir -p "$home/data/$id" "$home/state" "$home/config" "$home/projects"
+  touch "$home/state/.last-watcher-beat"
+  printf 'manual\n' > "$home/config/backlog-backend"
+  printf 'scoped-source\n' > "$home/config/launch-env-tmux-session"
+  printf 'GH_TOKEN\n' > "$home/config/launch-env-allowlist"
+  fm_git_init_commit "$case_dir/project"
+  cat > "$home/data/$id/brief.md" <<EOF
+# Task
+## Captain's intent
+Exercise a clearly refused Orca launch Enter.
+
+## Firstmate spec
+Clean up the worktree when Enter is refused.
+EOF
+  fb=$(make_orca_fakebin "$case_dir")
+  printf '#!/bin/sh\necho "GH_TOKEN=synthetic-enterfail-token"\n' > "$fb/tmux"
+  chmod +x "$fb/tmux"
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" \
+    FM_TEST_ORCA_LOG="$case_dir/terminal.log" \
+    FM_TEST_ORCA_ENTER_FAIL=1 \
+    PATH="$fb:$PATH" "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca \
+    --harness "touch '$case_dir/worker-ran'" 2>&1)
+  status=$?
+  expect_code 1 "$status" "a clearly refused launch Enter must fail the spawn: $out"
+  for staged in /tmp/fm-"$id"+*/launch.*.sh; do
+    [ ! -e "$staged" ] || fail "a refused launch Enter left credentials in $staged"
+  done
+  [ -e "$case_dir/terminal-closed" ] || fail "a refused launch Enter should close the Orca terminal"
+  [ ! -d "$case_dir/orca-worktrees/fm-$id" ] || fail "a refused launch Enter should remove the Orca worktree"
+  [ ! -e "$home/state/$id.meta" ] || fail "a refused launch Enter should roll back the published task record"
+  pass "an Orca source-mode spawn cleans up after a clearly refused launch Enter"
+}
+
+# A signal that arrives while launch Enter is in flight must wait until Enter
+# resolves. If Enter then lands, abort cleanup is already disarmed, so the
+# interrupt must keep the terminal, worktree, and task record.
+test_orca_interrupted_spawn_during_launch_enter_keeps_worktree() {
+  local sig id case_dir home fb pid status staged i want
+  for sig in TERM HUP INT; do
+    id="orca-env-interrupt-during-enter-$sig"
+    case_dir="$TMP_ROOT/$id"
+    home="$case_dir/home"
+    mkdir -p "$home/data/$id" "$home/state" "$home/config" "$home/projects"
+    touch "$home/state/.last-watcher-beat"
+    printf 'manual\n' > "$home/config/backlog-backend"
+    printf 'scoped-source\n' > "$home/config/launch-env-tmux-session"
+    printf 'GH_TOKEN\n' > "$home/config/launch-env-allowlist"
+    fm_git_init_commit "$case_dir/project"
+    cat > "$home/data/$id/brief.md" <<EOF
+# Task
+## Captain's intent
+Exercise an interrupted Orca spawn while launch Enter is in flight.
+
+## Firstmate spec
+Keep the worktree when Enter may already have landed.
+EOF
+    fb=$(make_orca_fakebin "$case_dir")
+    printf '#!/bin/sh\necho "GH_TOKEN=synthetic-during-enter-token"\n' > "$fb/tmux"
+    chmod +x "$fb/tmux"
+    FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
+      FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+      FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" \
+      FM_TEST_ORCA_LOG="$case_dir/terminal.log" \
+      FM_TEST_ORCA_HOLD_ENTER=1 \
+      PATH="$fb:$PATH" python3 -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+      "$SPAWN" "$id" "$case_dir/project" --mode direct-PR --yolo off --backend orca \
+      --harness "touch '$case_dir/worker-ran'" > "$case_dir/spawn.log" 2>&1 &
+    pid=$!
+    for ((i = 0; i < 300; i++)); do
+      [ ! -e "$case_dir/enter-delivered" ] || break
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    staged=
+    [ ! -f "$case_dir/terminal.log" ] || staged=$(sed -n "s/^[^']*'\([^']*\/launch\.[^'\/]*\.sh\)'.*$/\1/p" "$case_dir/terminal.log" | tail -1)
+    if [ ! -e "$case_dir/enter-delivered" ] || ! kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null
+      touch "$case_dir/release"
+      wait "$pid"
+      fail "during-enter/$sig: the spawn was not waiting on launch Enter: $(cat "$case_dir/spawn.log")"
+    fi
+    kill -"$sig" "$pid"
+    sleep 0.3
+    if ! kill -0 "$pid" 2>/dev/null; then
+      touch "$case_dir/release"
+      wait "$pid"
+      fail "during-enter/$sig: spawn exited before launch Enter resolved: $(cat "$case_dir/spawn.log")"
+    fi
+    touch "$case_dir/release"
+    wait "$pid"
+    status=$?
+    case "$sig" in TERM) want=143 ;; HUP) want=129 ;; INT) want=130 ;; esac
+    expect_code "$want" "$status" "during-enter/$sig: interrupted spawn must exit with the signal status: $(cat "$case_dir/spawn.log")"
+    [ -n "$staged" ] || fail "during-enter/$sig: Orca did not receive the staged launch path: $(cat "$case_dir/spawn.log")"
+    [ ! -e "$staged" ] || fail "during-enter/$sig: interrupted spawn left credentials in $staged"
+    [ ! -e "$case_dir/terminal-closed" ] || fail "during-enter/$sig: interrupt during launch Enter closed the Orca terminal"
+    [ -d "$case_dir/orca-worktrees/fm-$id" ] || fail "during-enter/$sig: interrupt during launch Enter removed the Orca worktree"
+    [ -e "$home/state/$id.meta" ] || fail "during-enter/$sig: interrupt during launch Enter rolled back the published task record"
+    pass "an Orca spawn interrupted by $sig during launch Enter keeps its worktree after Enter resolves"
   done
 }
 
@@ -2100,6 +2284,12 @@ test_orca_claude_relaunch_follows_the_copy_branch_under_a_nested_prefix() {
   pass "an Orca relaunch follows the local copy's branch under a nested team/ships/ prefix"
 }
 
+if [ -n "${FM_TEST_ONLY:-}" ]; then
+  "$FM_TEST_ONLY"
+  echo "# focused fm-spawn-orca-worktree tests passed"
+  exit 0
+fi
+
 test_orca_source_preserves_values_without_utf8_locale
 test_orca_droid_relaunch_connected_shell_without_marker
 test_orca_droid_relaunch_rebinds_only_after_stop_and_terminal_proof
@@ -2113,6 +2303,9 @@ test_orca_allowlist_without_source_warns
 test_orca_spawn_waits_for_a_slow_pane_before_a_later_failure
 test_orca_unrun_launch_file_is_reclaimed
 test_orca_interrupted_spawn_reclaims_launch_file
+test_orca_unproven_launch_enter_keeps_worktree
+test_orca_source_clear_launch_enter_fail_cleans_up
+test_orca_interrupted_spawn_during_launch_enter_keeps_worktree
 test_orca_interrupted_spawn_before_send_removes_launch_file
 test_orca_launch_file_delete_failure_keeps_terminal
 test_orca_pane_wins_launch_file_race_at_deadline

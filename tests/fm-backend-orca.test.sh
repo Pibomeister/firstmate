@@ -83,6 +83,33 @@ if [ "${FM_ORCA_FAIL_LAUNCH_ENTER:-0}" = 1 ] && [ "${1:-}" = terminal ] && [ "${
     exit 1
   fi
 fi
+if [ "${FM_ORCA_LOST_LAUNCH_ENTER:-0}" = 1 ] && [ "${1:-}" = terminal ] && [ "${2:-}" = send ]; then
+  _has_enter=0
+  _has_text=0
+  for _a in "$@"; do
+    [ "$_a" = --enter ] && _has_enter=1
+    case "$_a" in
+      --text|--text=*) _has_text=1 ;;
+    esac
+  done
+  if [ "$_has_enter" = 1 ] && [ "$_has_text" = 0 ]; then
+    exit 1
+  fi
+fi
+if [ "${FM_ORCA_MALFORMED_LAUNCH_ENTER:-0}" = 1 ] && [ "${1:-}" = terminal ] && [ "${2:-}" = send ]; then
+  _has_enter=0
+  _has_text=0
+  for _a in "$@"; do
+    [ "$_a" = --enter ] && _has_enter=1
+    case "$_a" in
+      --text|--text=*) _has_text=1 ;;
+    esac
+  done
+  if [ "$_has_enter" = 1 ] && [ "$_has_text" = 0 ]; then
+    printf '{not-json\n'
+    exit 0
+  fi
+fi
 if [ -n "${FM_ORCA_DROID_EVENT_STATE:-}" ] && [ "${1:-}" = terminal ] && [ "${2:-}" = send ]; then
   for arg in "$@"; do
     if [ "$arg" = --enter ]; then
@@ -652,8 +679,8 @@ test_send_helpers_quote_dash_leading_and_empty_text() {
   PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_literal term-123 ""' "$ROOT"
   status=$?
-  expect_code 0 "$status" "empty send_literal must omit --text rather than pass an empty value"
-  assert_not_contains "$(cat "$LOG")" "--text" "empty send_literal must omit --text"
+  expect_code 0 "$status" "empty send_literal must succeed without sending"
+  [ ! -s "$LOG" ] || fail "empty send_literal must not issue a terminal send: $(cat "$LOG")"
   : > "$LOG"
   PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_text_line term-123 ""' "$ROOT"
@@ -1578,6 +1605,44 @@ test_spawn_cleans_orca_resources_when_launch_enter_fails() {
     "failed launch Enter should remove the Orca worktree"
   assert_absent "$state/$id.meta" "failed launch Enter should not leave a published task record after successful cleanup"
   pass "fm-spawn.sh --backend orca: a failed launch Enter still cleans the worktree and terminal"
+}
+
+test_spawn_preserves_orca_resources_when_launch_enter_reply_is_unproven() {
+  local kind id proj wt data state config out status
+  for kind in lost malformed; do
+    id="orcalaunchenter${kind}z4"
+    proj="$TMP_ROOT/launch-enter-$kind-project"
+    wt="$TMP_ROOT/launch-enter-$kind-wt"
+    data="$TMP_ROOT/launch-enter-$kind-data"
+    state="$TMP_ROOT/launch-enter-$kind-state"
+    config="$TMP_ROOT/launch-enter-$kind-config"
+    fm_git_worktree "$proj" "$wt" "fm/$id"
+    mkdir -p "$data/$id" "$state" "$config"
+    write_spawn_brief "$data" "$id"
+    touch "$state/.last-watcher-beat"
+    orca_case "launch-enter-$kind"
+    printf '1\n' > "$RESP/1.exit"
+    printf '{"ok":true,"result":{"repo":{"id":"repo-launch-enter-%s"}}}\n' "$kind" > "$RESP/2.out"
+    printf '{"ok":true,"result":{"worktree":{"id":"wt-launch-enter-%s::/orca/wt-launch-enter-%s","path":"%s"},"terminal":{"handle":"term-launch-enter-%s"}}}\n' \
+      "$kind" "$kind" "$wt" "$kind" > "$RESP/3.out"
+    out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+      FM_ORCA_LOST_LAUNCH_ENTER="$([ "$kind" = lost ] && echo 1 || echo 0)" \
+      FM_ORCA_MALFORMED_LAUNCH_ENTER="$([ "$kind" = malformed ] && echo 1 || echo 0)" \
+      FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+      FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
+      "$ROOT/bin/fm-spawn.sh" "$id" "$proj" claude --mode no-mistakes --yolo off --backend orca 2>&1 )
+    status=$?
+    [ "$status" -ne 0 ] || fail "Orca spawn should fail when the launch Enter reply is $kind"$'\n'"$out"
+    assert_contains "$out" "unproven" "unproven launch Enter should say delivery is unproven: $out"
+    assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f'"term-launch-enter-$kind"$'\x1f''--enter'$'\x1f''--json' \
+      "Orca spawn should attempt the launch Enter before treating the reply as unproven"
+    assert_not_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f'"term-launch-enter-$kind"$'\x1f''--json' \
+      "an unproven launch Enter must not close the Orca terminal"
+    assert_not_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f'"id:wt-launch-enter-$kind::/orca/wt-launch-enter-$kind"$'\x1f''--force'$'\x1f''--json' \
+      "an unproven launch Enter must not remove the Orca worktree"
+    [ -f "$state/$id.meta" ] || fail "an unproven launch Enter should keep the published task record"
+    pass "fm-spawn.sh --backend orca: a $kind launch Enter reply keeps the worktree, terminal, and task record"
+  done
 }
 
 test_peek_send_and_crew_state_route_through_orca_meta() {
@@ -3413,6 +3478,12 @@ test_release_refuses_combination_with_force() {
   pass "fm-teardown.sh --release: cannot be combined with --force or --legacy-record"
 }
 
+if [ -n "${FM_TEST_ONLY:-}" ]; then
+  "$FM_TEST_ONLY"
+  echo "# focused fm-backend-orca tests passed"
+  exit 0
+fi
+
 test_capture_reads_terminal_tail_json
 test_capture_falls_back_to_text_fields
 test_capture_fails_on_orca_error_json
@@ -3470,6 +3541,7 @@ test_spawn_removes_orca_worktree_when_terminal_create_fails
 test_spawn_preserves_orca_metadata_when_abort_cleanup_fails
 test_spawn_releases_orca_resources_when_metadata_write_fails
 test_spawn_cleans_orca_resources_when_launch_enter_fails
+test_spawn_preserves_orca_resources_when_launch_enter_reply_is_unproven
 test_peek_send_and_crew_state_route_through_orca_meta
 test_peek_and_crew_state_fail_closed_on_orca_error_json
 test_target_exists_rejects_orca_error_json

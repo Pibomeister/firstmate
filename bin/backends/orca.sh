@@ -239,6 +239,23 @@ if (data.ok === false) {
 '
 }
 
+# Exit 0 only when Orca returned a JSON body with ok:false. A lost or
+# malformed reply is not a refusal: the mutation may already have landed.
+fm_backend_orca_json_refused() {
+  node -e '
+const fs = require("fs");
+const input = fs.readFileSync(0, "utf8").trim();
+if (!input) process.exit(1);
+let data;
+try {
+  data = JSON.parse(input);
+} catch (_) {
+  process.exit(1);
+}
+process.exit(data && data.ok === false ? 0 : 1);
+'
+}
+
 # A non-zero Orca CLI still prints its JSON error on stdout. Copy the connect
 # text onto stderr so a caller that reports stderr still sees why the CLI
 # failed. Invalid JSON is left alone.
@@ -315,6 +332,20 @@ fm_backend_orca_run_json() {
   local out
   out=$(fm_backend_orca_blip_mutation "$@") || return 1
   printf '%s' "$out" | fm_backend_orca_json_ok
+}
+
+# Classify one mutation reply for a caller that must not tear down work when
+# delivery is unproven. 0 delivered, 1 Orca refused, 2 lost or malformed.
+fm_backend_orca_run_json_outcome() {
+  local out rc=0
+  out=$(fm_backend_orca_blip_mutation "$@") || rc=$?
+  if printf '%s' "$out" | fm_backend_orca_json_refused; then
+    return 1
+  fi
+  if [ "$rc" -eq 0 ] && printf '%s' "$out" | fm_backend_orca_json_ok >/dev/null 2>&1; then
+    return 0
+  fi
+  return 2
 }
 
 fm_backend_orca_repo_ensure() {  # <project-path>
@@ -408,12 +439,12 @@ fm_backend_orca_send_literal() {  # <terminal-id> <text>
   local terminal=$1 text=$2
   fm_backend_orca_tool_check || return 1
   # Bind the payload with --text= so a value starting with -- cannot be parsed
-  # as another Orca CLI flag. Orca rejects an empty --text, so omit it.
+  # as another Orca CLI flag. Empty text is a no-op: Orca rejects an empty
+  # --text, and a flagless terminal send is not a literal delivery.
   if [ -z "$text" ]; then
-    fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --json
-  else
-    fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --text="$text" --json
+    return 0
   fi
+  fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --text="$text" --json
 }
 
 fm_backend_orca_recorded_path_state() {  # <recorded-worktree-path> -> present|absent
@@ -765,6 +796,14 @@ fm_backend_orca_send_key() {  # <terminal-id> <key> [expected-label]
       return 1
       ;;
   esac
+}
+
+# Launch Enter needs the three-way outcome: a lost or malformed reply can mean
+# the pane already received Enter, so spawn must not treat that as a refusal.
+fm_backend_orca_send_enter_outcome() {  # <terminal-id>
+  local terminal=$1
+  fm_backend_orca_tool_check || return 1
+  fm_backend_orca_run_json_outcome fm_orca_cli terminal send --terminal "$terminal" --enter --json
 }
 
 # fm_backend_orca_send_text_submit: type <text> once, then drive the shared

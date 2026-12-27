@@ -607,15 +607,18 @@
 #   before the worker executes; a deletion failure refuses the worker launch and
 #   keeps the interactive shell, even with errexit set (a Bash 3.2 or dash
 #   errexit pane still exits if spawn reclaims the file in the instant between
-#   the pane's existence check and its source). Before launch Enter lands on a
-#   fresh Orca worktree spawn, a failed launch send or HUP, INT or TERM removes
-#   the file and runs abort cleanup (closing the terminal, removing the
-#   worktree, and rolling back the task record). Once launch Enter lands, spawn
-#   waits up to 30 seconds for that deletion; if the pane never ran the command
-#   or could not delete the file, or HUP, INT or TERM interrupts spawn during
-#   that wait (or after publication on a relaunch), spawn removes the file
-#   unless the pane already did, refuses the worker launch, and leaves the Orca
-#   terminal open.
+#   the pane's existence check and its source). Before launch Enter is confirmed
+#   on a fresh Orca worktree spawn, a clearly failed launch send or an interrupt
+#   that arrives before Enter is sent removes the file and runs abort cleanup
+#   (closing the terminal, removing the worktree, and rolling back the task
+#   record). A launch Enter whose reply is lost or malformed is unproven, so
+#   spawn keeps the worktree, terminal, and task record. HUP, INT or TERM that
+#   arrives during launch Enter is deferred until Enter resolves. Once launch
+#   Enter lands, spawn waits up to 30 seconds for that deletion; if the pane
+#   never ran the command or could not delete the file, or HUP, INT or TERM
+#   interrupts spawn during that wait (or after publication on a relaunch),
+#   spawn removes the file unless the pane already did, refuses the worker
+#   launch, and leaves the Orca terminal open.
 #   The selector is not inherited into secondmate homes. This is not a
 #   filesystem sandbox; project and harness sandbox
 #   settings still own access to personal credential files.
@@ -2008,6 +2011,7 @@ spawn_remote_secondmate() {
 
 BACKEND=
 ORCA_ABORT_CLEANUP=0
+SPAWN_ORCA_ENTER_DEFERRED_SIGNAL=
 ORCA_REBIND_ABORT_CLOSE=0
 ORCA_WORKTREE_ID=
 ORCA_CREATED_BRANCH=
@@ -10186,6 +10190,40 @@ else
     rovo_endpoint_cleanup
     exit 1
   }
+  spawn_orca_defer_launch_enter_signals() {
+    SPAWN_ORCA_ENTER_DEFERRED_SIGNAL=
+    trap 'SPAWN_ORCA_ENTER_DEFERRED_SIGNAL=HUP' HUP
+    trap 'SPAWN_ORCA_ENTER_DEFERRED_SIGNAL=INT' INT
+    trap 'SPAWN_ORCA_ENTER_DEFERRED_SIGNAL=TERM' TERM
+  }
+  spawn_restore_post_enter_signal_traps() {
+    if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
+      trap 'exit 129' HUP
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+    elif [ "${HARNESS:-}" = agy ]; then
+      trap 'exit 129' HUP
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+    else
+      trap - HUP INT TERM
+    fi
+  }
+  spawn_orca_honor_enter_deferred_signal() {
+    local status=1
+    [ -n "${SPAWN_ORCA_ENTER_DEFERRED_SIGNAL:-}" ] || return 0
+    case "$SPAWN_ORCA_ENTER_DEFERRED_SIGNAL" in
+      HUP) status=129 ;;
+      INT) status=130 ;;
+      TERM) status=143 ;;
+    esac
+    exit "$status"
+  }
+  spawn_orca_keep_unproven_launch() {
+    ORCA_ABORT_CLEANUP=0
+    SPAWN_FRESH_COMMIT_PENDING=0
+    spawn_report_failure "launch Enter delivery to Orca terminal $T is unproven"
+  }
   # Orca source mode: the pane unlinks the credential-bearing file as it starts
   # sourcing it. A pane that accepted the text but never ran it, or ran it and
   # could not unlink it, would otherwise leave the file until teardown, so wait a
@@ -10252,13 +10290,42 @@ else
     HERDR_PROJECTION_ABORT_CLEANUP=0
     spawn_herdr_presentation_order_lock_release
   fi
-  if ! spawn_send_key "$T" Enter; then
+  spawn_orca_enter_outcome=0
+  if [ "$BACKEND" = orca ]; then
+    # A signal during Enter must not run abort cleanup before the reply is
+    # classified: Enter may already have started the worker.
+    spawn_orca_defer_launch_enter_signals
+    fm_backend_orca_send_enter_outcome "$T" || spawn_orca_enter_outcome=$?
+    spawn_restore_post_enter_signal_traps
+  elif ! spawn_send_key "$T" Enter; then
+    spawn_orca_enter_outcome=1
+  fi
+  if [ "$spawn_orca_enter_outcome" -eq 2 ]; then
+    spawn_orca_keep_unproven_launch
+    if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
+      spawn_orca_wait_launch_consumed
+      trap - HUP INT TERM
+    fi
+    spawn_orca_honor_enter_deferred_signal
+    exit 1
+  fi
+  if [ "$spawn_orca_enter_outcome" -ne 0 ]; then
+    if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
+      rm -f -- "$LAUNCH_FILE" 2>/dev/null || true
+    fi
+    if [ -n "${SPAWN_ORCA_ENTER_DEFERRED_SIGNAL:-}" ]; then
+      spawn_orca_honor_enter_deferred_signal
+    fi
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
     exit 1
   fi
   # Launch Enter landed, so a later gate failure must not tear down a worker
   # that may already be running. Abort cleanup stayed armed until this point.
-  [ "$BACKEND" = orca ] && ORCA_ABORT_CLEANUP=0
+  if [ "$BACKEND" = orca ]; then
+    ORCA_ABORT_CLEANUP=0
+    SPAWN_FRESH_COMMIT_PENDING=0
+  fi
+  spawn_orca_honor_enter_deferred_signal
   if [ "$BACKEND" = tmux ] && [ "$RELAUNCH" -eq 1 ]; then
     [ -z "$TMUX_RELAUNCH_PRIOR_META_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_META_TMP"
     [ -z "$TMUX_RELAUNCH_PRIOR_STOP_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_STOP_TMP"
