@@ -43,6 +43,20 @@ make_orca_fakebin() {
 #!/usr/bin/env bash
 set -u
 DIR="${FM_TEST_ORCA_DIR:?}"
+orca_send_text() {
+  local prev= a
+  for a in "$@"; do
+    case "$a" in
+      --text=*) printf '%s' "${a#--text=}"; return 0 ;;
+    esac
+    if [ "$prev" = --text ]; then
+      printf '%s' "$a"
+      return 0
+    fi
+    prev=$a
+  done
+  return 1
+}
 case "$1 $2" in
   "status --json")
     printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n'
@@ -128,11 +142,9 @@ process.exit(t?.writable === false ? 0 : 1);
       exit 1
     fi
     if [ -n "${FM_TEST_ORCA_LOG:-}" ]; then
-      prev=
-      for a in "$@"; do
-        [ "$prev" != --text ] || printf '%s\n' "$a" >> "$FM_TEST_ORCA_LOG"
-        prev=$a
-      done
+      if text=$(orca_send_text "$@"); then
+        printf '%s\n' "$text" >> "$FM_TEST_ORCA_LOG"
+      fi
     fi
     # FM_TEST_ORCA_HOLD_TEXT holds the source-text delivery open after the
     # text arrived, so a test can interrupt the spawn before it sends Enter.
@@ -151,42 +163,32 @@ process.exit(t?.writable === false ? 0 : 1);
     # FM_TEST_ORCA_CONSUME acts as the pane: it captures the staged file and its
     # mode, then unlinks it as the real launch line does, optionally after a delay.
     if [ "${FM_TEST_ORCA_CONSUME:-0}" = 1 ]; then
-      prev=
-      for a in "$@"; do
-        if [ "$prev" = --text ]; then
-          case "$a" in
-            *"'"*/launch.*)
-              f=${a#*"'"}; f=${f%%"'"*}
-              (
-                sleep "${FM_TEST_ORCA_CONSUME_DELAY:-0}"
-                { stat -c '%a' "$f" 2>/dev/null || stat -f '%Lp' "$f"; } > "$f.mode"
-                cp "$f" "$f.copy" && rm -f "$f"
-              ) >/dev/null 2>&1 &
-              ;;
-          esac
-        fi
-        prev=$a
-      done
+      text=$(orca_send_text "$@") || text=
+      case "$text" in
+        *"'"*/launch.*)
+          f=${text#*"'"}; f=${f%%"'"*}
+          (
+            sleep "${FM_TEST_ORCA_CONSUME_DELAY:-0}"
+            { stat -c '%a' "$f" 2>/dev/null || stat -f '%Lp' "$f"; } > "$f.mode"
+            cp "$f" "$f.copy" && rm -f "$f"
+          ) >/dev/null 2>&1 &
+          ;;
+      esac
     fi
     # FM_TEST_ORCA_RM_FAIL acts as a pane that sources the staged file with an
     # rm that always fails, then keeps running.
     if [ "${FM_TEST_ORCA_RM_FAIL:-0}" = 1 ]; then
-      prev=
-      for a in "$@"; do
-        if [ "$prev" = --text ]; then
-          case "$a" in
-            *"'"*/launch.*)
-              f=${a#*"'"}; f=${f%%"'"*}
-              mkdir -p "$DIR/rmfail"
-              printf '#!/bin/sh\nexit 1\n' > "$DIR/rmfail/rm"
-              chmod +x "$DIR/rmfail/rm"
-              # shellcheck disable=SC2016 # The pane shell expands its own arguments.
-              PATH="$DIR/rmfail:$PATH" sh -c '. "$1"; echo "source-status=$?"; echo SHELL-STILL-ALIVE' _ "$f" > "$DIR/pane.out" 2>&1 &
-              ;;
-          esac
-        fi
-        prev=$a
-      done
+      text=$(orca_send_text "$@") || text=
+      case "$text" in
+        *"'"*/launch.*)
+          f=${text#*"'"}; f=${f%%"'"*}
+          mkdir -p "$DIR/rmfail"
+          printf '#!/bin/sh\nexit 1\n' > "$DIR/rmfail/rm"
+          chmod +x "$DIR/rmfail/rm"
+          # shellcheck disable=SC2016 # The pane shell expands its own arguments.
+          PATH="$DIR/rmfail:$PATH" sh -c '. "$1"; echo "source-status=$?"; echo SHELL-STILL-ALIVE' _ "$f" > "$DIR/pane.out" 2>&1 &
+          ;;
+      esac
     fi
     printf '{"ok":true}\n'
     exit 0
@@ -845,9 +847,9 @@ case "$*" in
     cat "$DIR/screen.json"
     exit 0
     ;;
-  "terminal send --terminal term-new --text "*/launch.*)
+  "terminal send --terminal term-new --text="*/launch.*)
     "$(dirname "$0")/orca-base" "$@" || exit
-    text=$6
+    text=${5#--text=}
     f=${text#*"'"}
     f=${f%%"'"*}
     # shellcheck disable=SC2016 # The pane shell expands its own argument.
@@ -1565,11 +1567,14 @@ EOF
 }
 
 # A spawn interrupted after delivering the launch command is the last owner of
-# the credential-bearing file, so it must reclaim it with the same arbitration
-# as the consume deadline and leave the terminal open. Each case interrupts the
+# the credential-bearing file, so it must reclaim it. Each case interrupts the
 # real spawn either while it waits for the pane to consume the file or while the
-# source text has been delivered but Enter has not. The copy taken before the
-# signal stands in for a pane that opened the file just before the reclaim.
+# source text has been delivered but Enter has not. The consume wait starts
+# after Enter, when abort cleanup is already disarmed, so that interrupt must
+# leave the terminal open. The Enter wait is still before Enter, when abort
+# cleanup is armed, so that interrupt must close the terminal and remove the
+# worktree rather than orphan them. The copy taken before the signal stands in
+# for a pane that opened the file just before the reclaim.
 test_orca_interrupted_spawn_reclaims_launch_file() {
   local phase sig id case_dir home fb pid status staged i want delivered result
   for phase in consume enter; do
@@ -1633,10 +1638,14 @@ EOF
       case "$sig" in TERM) want=143 ;; HUP) want=129 ;; INT) want=130 ;; esac
       expect_code "$want" "$status" "$phase/$sig: interrupted spawn must exit with the signal status: $(cat "$case_dir/spawn.log")"
       [ ! -e "$staged" ] || fail "$phase/$sig: interrupted spawn left credentials in $staged"
-      [ ! -e "$case_dir/terminal-closed" ] || fail "$phase/$sig: interrupted spawn closed the Orca terminal"
-      assert_contains "$(cat "$home/state/$id.status" 2>/dev/null)" "refused the worker launch" "$phase/$sig: the reclaim must reach the task status"
       if [ "$phase" = enter ]; then
+        [ -e "$case_dir/terminal-closed" ] || fail "$phase/$sig: interrupt before launch Enter should close the Orca terminal"
+        [ ! -d "$case_dir/orca-worktrees/fm-$id" ] || fail "$phase/$sig: interrupt before launch Enter should remove the Orca worktree"
+        [ ! -e "$home/state/$id.meta" ] || fail "$phase/$sig: interrupt before launch Enter should roll back the published task record"
         [ "$(grep -A1 "/launch\." "$case_dir/terminal.log" | wc -l | tr -d ' ')" = 1 ] || fail "$phase/$sig: spawn sent Enter after the interrupt"
+      else
+        [ ! -e "$case_dir/terminal-closed" ] || fail "$phase/$sig: interrupted spawn closed the Orca terminal"
+        assert_contains "$(cat "$home/state/$id.status" 2>/dev/null)" "refused the worker launch" "$phase/$sig: the reclaim must reach the task status"
       fi
       delivered=$(grep "/launch\." "$case_dir/terminal.log" | tail -1)
       result=$(env -i HOME="$case_dir/user-home" PATH="$PATH" TERM=xterm \
@@ -1904,7 +1913,7 @@ case "$*" in
     printf '{"ok":true,"result":{"worktrees":[{"sessions":[]}]}}\n' > "$DIR/memory.json"
     [ ! -f "$DIR/survivor.lsof" ] || cat "$DIR/survivor.lsof" >> "$DIR/lsof.out"
     ;;
-  "terminal send --terminal term-new --text "*/launch.*)
+  "terminal send --terminal term-new --text="*/launch.*)
     "$(dirname "$0")/orca-base" "$@" || exit
     bash -c '"$0" 600 & wait' "$DIR/claude" </dev/null >/dev/null 2>&1 &
     pid=$!

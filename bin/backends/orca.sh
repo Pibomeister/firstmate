@@ -395,13 +395,25 @@ fm_backend_orca_terminal_create() {  # <worktree-id> <title>
 fm_backend_orca_send_text_line() {  # <terminal-id> <text>
   local terminal=$1 text=$2
   fm_backend_orca_tool_check || return 1
-  fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --text "$text" --enter --json
+  # Bind the payload with --text= so a value starting with -- cannot be parsed
+  # as another Orca CLI flag. Orca rejects an empty --text, so omit it.
+  if [ -z "$text" ]; then
+    fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --enter --json
+  else
+    fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --text="$text" --enter --json
+  fi
 }
 
 fm_backend_orca_send_literal() {  # <terminal-id> <text>
   local terminal=$1 text=$2
   fm_backend_orca_tool_check || return 1
-  fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --text "$text" --json
+  # Bind the payload with --text= so a value starting with -- cannot be parsed
+  # as another Orca CLI flag. Orca rejects an empty --text, so omit it.
+  if [ -z "$text" ]; then
+    fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --json
+  else
+    fm_backend_orca_run_json fm_orca_cli terminal send --terminal "$terminal" --text="$text" --json
+  fi
 }
 
 fm_backend_orca_recorded_path_state() {  # <recorded-worktree-path> -> present|absent

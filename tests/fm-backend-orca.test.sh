@@ -45,15 +45,44 @@ next=$(( $(cat "$COUNT_FILE" 2>/dev/null || echo 0) + 1 ))
   printf '\n'
 } >> "$LOG"
 # Orca 1.4.310 rejects an empty --text value; mirror that refusal so an
-# Enter-only send cannot regress to --text "".
+# Enter-only send cannot regress to --text "". A separate --text value that
+# starts with -- is parsed as another flag, matching the real CLI.
 _prev=
 for _a in "$@"; do
-  if [ "$_prev" = --text ] && [ -z "$_a" ]; then
-    printf 'invalid_argument: Missing value for --text\n' >&2
-    exit 1
+  case "$_a" in
+    --text=)
+      printf 'invalid_argument: Missing value for --text\n' >&2
+      exit 1
+      ;;
+  esac
+  if [ "$_prev" = --text ]; then
+    if [ -z "$_a" ]; then
+      printf 'invalid_argument: Missing value for --text\n' >&2
+      exit 1
+    fi
+    case "$_a" in
+      --*)
+        printf 'invalid_argument: Missing value for --text\n' >&2
+        exit 1
+        ;;
+    esac
   fi
   _prev=$_a
 done
+if [ "${FM_ORCA_FAIL_LAUNCH_ENTER:-0}" = 1 ] && [ "${1:-}" = terminal ] && [ "${2:-}" = send ]; then
+  _has_enter=0
+  _has_text=0
+  for _a in "$@"; do
+    [ "$_a" = --enter ] && _has_enter=1
+    case "$_a" in
+      --text|--text=*) _has_text=1 ;;
+    esac
+  done
+  if [ "$_has_enter" = 1 ] && [ "$_has_text" = 0 ]; then
+    printf '{"ok":false,"error":{"code":"send_failed","message":"launch Enter failed"}}\n'
+    exit 1
+  fi
+fi
 if [ -n "${FM_ORCA_DROID_EVENT_STATE:-}" ] && [ "${1:-}" = terminal ] && [ "${2:-}" = send ]; then
   for arg in "$@"; do
     if [ "$arg" = --enter ]; then
@@ -415,7 +444,7 @@ test_send_text_submit_verifies_empty_composer_after_enter() {
   out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_text_submit term-123 "hello captain" 3 0.01 0.01' "$ROOT" )
   [ "$out" = empty ] || fail "send_text_submit should report empty on successful Orca send, got '$out'"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text'$'\x1f''hello captain'$'\x1f''--json' \
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text=hello captain'$'\x1f''--json' \
     "send_text_submit did not type the text literally before Enter"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--enter'$'\x1f''--json' \
     "send_text_submit did not send Enter after typing"
@@ -597,10 +626,43 @@ test_send_literal_constructs_non_enter_send() {
   PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
     bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_literal term-123 "typed only"' "$ROOT"
   expect_code 0 $? "send_literal should succeed"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text'$'\x1f''typed only'$'\x1f''--json' \
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text=typed only'$'\x1f''--json' \
     "send_literal did not send text without --enter"
   assert_not_contains "$(cat "$LOG")" $'\x1f''--enter' "send_literal should not submit Enter"
   pass "fm_backend_orca_send_literal: sends text without submitting"
+}
+
+test_send_helpers_quote_dash_leading_and_empty_text() {
+  local status
+  orca_case send-dash-text
+  PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_literal term-123 "--help"' "$ROOT"
+  status=$?
+  expect_code 0 "$status" "send_literal must accept text that starts with --"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text=--help'$'\x1f''--json' \
+    "send_literal did not bind dash-leading text as --text="
+  : > "$LOG"
+  PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_text_line term-123 "--json"' "$ROOT"
+  status=$?
+  expect_code 0 "$status" "send_text_line must accept text that starts with --"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--text=--json'$'\x1f''--enter'$'\x1f''--json' \
+    "send_text_line did not bind dash-leading text as --text="
+  : > "$LOG"
+  PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_literal term-123 ""' "$ROOT"
+  status=$?
+  expect_code 0 "$status" "empty send_literal must omit --text rather than pass an empty value"
+  assert_not_contains "$(cat "$LOG")" "--text" "empty send_literal must omit --text"
+  : > "$LOG"
+  PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"; fm_backend_orca_send_text_line term-123 ""' "$ROOT"
+  status=$?
+  expect_code 0 "$status" "empty send_text_line must omit --text and still submit Enter"
+  assert_not_contains "$(cat "$LOG")" "--text" "empty send_text_line must omit --text"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-123'$'\x1f''--enter'$'\x1f''--json' \
+    "empty send_text_line did not submit Enter"
+  pass "Orca send helpers quote --text= payloads and omit empty --text"
 }
 
 test_send_text_submit_reports_send_failed() {
@@ -1246,9 +1308,9 @@ test_spawn_writes_orca_metadata_and_launches_harness() {
   assert_grep "worktree=$wt" "$state/$id.meta" "meta missing Orca worktree path"
   assert_not_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''create' \
     "spawn should reuse the implicit terminal returned by Orca worktree creation"
-  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-spawn'$'\x1f''--text'$'\x1f''export GOTMPDIR=/tmp/fm-orcaspawnz1/gotmp'$'\x1f''--enter'$'\x1f''--json' \
+  assert_contains "$(cat "$log")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-spawn'$'\x1f''--text=export GOTMPDIR=/tmp/fm-orcaspawnz1/gotmp'$'\x1f''--enter'$'\x1f''--json' \
     "spawn did not export GOTMPDIR through the Orca terminal"
-  staged=$(tr '\037' '\n' < "$log" | sed -n "s/^\. '\([^']*\)'$/\1/p" | tail -1)
+  staged=$(tr '\037' '\n' < "$log" | sed -n "s/^--text=\. '\([^']*\)'$/\1/p" | tail -1)
   [ -n "$staged" ] && [ -f "$staged" ] \
     || fail "spawn did not send Orca a readable staged launch command"
   launch=$(cat "$staged")
@@ -1485,6 +1547,39 @@ test_spawn_releases_orca_resources_when_metadata_write_fails() {
   pass "fm-spawn.sh --backend orca: releases terminal and worktree on later aborts"
 }
 
+test_spawn_cleans_orca_resources_when_launch_enter_fails() {
+  local proj wt data state config id out status
+  id="orcalaunchenterz4"
+  proj="$TMP_ROOT/launch-enter-project"
+  wt="$TMP_ROOT/launch-enter-wt"
+  data="$TMP_ROOT/launch-enter-data"
+  state="$TMP_ROOT/launch-enter-state"
+  config="$TMP_ROOT/launch-enter-config"
+  fm_git_worktree "$proj" "$wt" "fm/$id"
+  mkdir -p "$data/$id" "$state" "$config"
+  write_spawn_brief "$data" "$id"
+  touch "$state/.last-watcher-beat"
+  orca_case launch-enter-fail
+  printf '1\n' > "$RESP/1.exit"
+  printf '{"ok":true,"result":{"repo":{"id":"repo-launch-enter"}}}\n' > "$RESP/2.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-launch-enter::/orca/wt-launch-enter","path":"%s"},"terminal":{"handle":"term-launch-enter"}}}\n' "$wt" > "$RESP/3.out"
+  out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    FM_ORCA_FAIL_LAUNCH_ENTER=1 \
+    FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+    FM_PROJECTS_OVERRIDE="$TMP_ROOT/unused-projects" FM_SPAWN_NO_GUARD=1 \
+    "$ROOT/bin/fm-spawn.sh" "$id" "$proj" claude --mode no-mistakes --yolo off --backend orca 2>&1 )
+  status=$?
+  [ "$status" -ne 0 ] || fail "Orca spawn should fail when the launch Enter fails"$'\n'"$out"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-launch-enter'$'\x1f''--enter'$'\x1f''--json' \
+    "Orca spawn should attempt the launch Enter before abort cleanup"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-launch-enter'$'\x1f''--json' \
+    "failed launch Enter should close the Orca terminal"
+  assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-launch-enter::/orca/wt-launch-enter'$'\x1f''--force'$'\x1f''--json' \
+    "failed launch Enter should remove the Orca worktree"
+  assert_absent "$state/$id.meta" "failed launch Enter should not leave a published task record after successful cleanup"
+  pass "fm-spawn.sh --backend orca: a failed launch Enter still cleans the worktree and terminal"
+}
+
 test_peek_send_and_crew_state_route_through_orca_meta() {
   local wt state id out neutral record body key rc
   id="orcaiopathz2"
@@ -1530,9 +1625,9 @@ test_peek_send_and_crew_state_route_through_orca_meta() {
   [ -f "$record" ] || fail "send did not enqueue through the task inbox"
   body=$(bash -c '. "$1"; fm_task_inbox_body "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$record")
   [ "$body" = "hello orca" ] || fail "Orca task inbox did not preserve the send body, got '$body'"
-  assert_not_contains "$(cat "$LOG")" $'--text\x1fhello orca\x1f' \
+  assert_not_contains "$(cat "$LOG")" $'--text=hello orca' \
     "send typed the payload instead of recording it"
-  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-io'$'\x1f''--text'$'\x1f'': Firstmate instruction waiting:' \
+  assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-io'$'\x1f''--text=: Firstmate instruction waiting:' \
     "send did not ring the inbox doorbell through the recorded Orca terminal"
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''send'$'\x1f''--terminal'$'\x1f''term-io'$'\x1f''--enter'$'\x1f''--json' \
     "send did not submit the doorbell through the recorded Orca terminal"
@@ -3343,6 +3438,7 @@ test_composer_state_grok_flush_hint_row
 test_composer_state_bare_shell_prompt_is_unknown
 test_send_text_submit_popup_autocomplete_requires_second_enter
 test_send_literal_constructs_non_enter_send
+test_send_helpers_quote_dash_leading_and_empty_text
 test_send_text_submit_reports_send_failed
 test_send_helpers_reject_orca_error_json
 test_send_key_enter_and_interrupt
@@ -3373,6 +3469,7 @@ test_spawn_refuses_orca_nonisolated_worktree
 test_spawn_removes_orca_worktree_when_terminal_create_fails
 test_spawn_preserves_orca_metadata_when_abort_cleanup_fails
 test_spawn_releases_orca_resources_when_metadata_write_fails
+test_spawn_cleans_orca_resources_when_launch_enter_fails
 test_peek_send_and_crew_state_route_through_orca_meta
 test_peek_and_crew_state_fail_closed_on_orca_error_json
 test_target_exists_rejects_orca_error_json

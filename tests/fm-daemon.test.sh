@@ -3714,7 +3714,10 @@ case "${1:-} ${2:-}" in
     printf '{"ok":true,"result":{"wait":{"condition":"tui-idle","satisfied":true}}}\n'
     ;;
   'terminal send')
-    [ "${5:-}" != --text ] || [ -z "${6:-}" ] || printf '%s\n' "$6" >> "$FM_FAKE_ORCA_DIR/sent.log"
+    case "${5:-}" in
+      --text=*) [ -z "${5#--text=}" ] || printf '%s\n' "${5#--text=}" >> "$FM_FAKE_ORCA_DIR/sent.log" ;;
+      --text) [ -z "${6:-}" ] || printf '%s\n' "$6" >> "$FM_FAKE_ORCA_DIR/sent.log" ;;
+    esac
     printf '{"ok":true,"result":{}}\n'
     ;;
   *) exit 1 ;;

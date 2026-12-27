@@ -7274,7 +7274,7 @@ rovo_spawn_fail() { # <detail>
 }
 
 # The launch-then-confirm gates for Kimi, Rovo, agy, Droid, and Polytoken run
-# after the task record is published, when ORCA_ABORT_CLEANUP is already
+# after the launch Enter, when ORCA_ABORT_CLEANUP is already
 # cleared and neither the abort trap nor a teardown owns this endpoint yet,
 # so a gate failure must
 # close the launched process here or it keeps running as an orphaned
@@ -9533,7 +9533,11 @@ if [ "$KIND" != secondmate ]; then
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" bash "$SCRIPT_DIR/fm-delegated.sh" dispatch --task "$ID" >/dev/null || exit 1
 fi
 "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
-[ "$BACKEND" = orca ] && ORCA_ABORT_CLEANUP=0 && ORCA_REBIND_ABORT_CLOSE=0
+# Keep ORCA_ABORT_CLEANUP armed through launch delivery. Clearing it here
+# would leave a published record whose worktree and terminal abort cleanup
+# no longer owns, so a failed launch Enter would orphan both. Rebind close
+# still ends at publication: a relaunch reuses the recorded worktree.
+[ "$BACKEND" = orca ] && ORCA_REBIND_ABORT_CLOSE=0
 
 if [ "$KIND" = secondmate ] && [ -n "$BUDGET_LAUNCH_MARKER" ]; then
   budget_brief="$STATE/.$ID.budget-launch-brief"
@@ -10244,6 +10248,9 @@ else
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
     exit 1
   fi
+  # Launch Enter landed, so a later gate failure must not tear down a worker
+  # that may already be running. Abort cleanup stayed armed until this point.
+  [ "$BACKEND" = orca ] && ORCA_ABORT_CLEANUP=0
   if [ "$BACKEND" = tmux ] && [ "$RELAUNCH" -eq 1 ]; then
     [ -z "$TMUX_RELAUNCH_PRIOR_META_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_META_TMP"
     [ -z "$TMUX_RELAUNCH_PRIOR_STOP_TMP" ] || rm -f -- "$TMUX_RELAUNCH_PRIOR_STOP_TMP"
