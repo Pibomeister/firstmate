@@ -1,0 +1,20 @@
+=== Scenario A: Strict CLI-parser Orca quoting & empty omission under Bash GNU bash, version 3.2.57(1)-release (arm64-apple-darwin23) ===
+PASS: strict Orca CLI oracle rejects pre-fix --text --help, --text '', and --text=
+Verified 18 strict-parsed Orca sends verbatim.
+PASS: Scenario A: all dash-leading, special, and empty payloads parsed cleanly
+
+=== Scenario B: Tracked-backlog + launch-env fresh Orca spawn failure (sendfail & enterfail) ===
+[sendfail] exit=1
+PASS: Scenario B (sendfail): terminal closed, worktree removed, meta rolled back, busy-gen retired, backlog still Queued, launch file removed
+[enterfail] exit=1
+PASS: Scenario B (enterfail): terminal closed, worktree removed, meta rolled back, busy-gen retired, backlog still Queued, launch file removed
+
+=== Scenario C: Post-Enter gate failure on fresh Orca spawn preserves worktree (abort cleanup disarmed) ===
+[post-enter-gate] exit=1
+PASS: Scenario C: after launch Enter succeeded, later Droid readiness gate failure did NOT remove the Orca worktree
+
+=== Scenario D: Orca relaunch failure at launch Enter preserves recorded worktree ===
+[relaunch-enter-fail] exit=1
+PASS: Scenario D: relaunch failed Enter preserved recorded worktree, unpushed commit, and meta record; rebind close ended at publication
+
+ALL LIVE SCENARIOS A-D PASSED!

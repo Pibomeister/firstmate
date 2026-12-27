@@ -1,0 +1,10 @@
+ok - real tmux preserves absent/C locale values and reported raw bytes, rejects missing/phantom names and excludes the automatic SSH agent
+ok - an Orca Droid relaunch adopts a connected owned shell without a marker, and refuses a wrong generation, a live worktree process, and a failed scan
+ok - a stopped Orca Droid task replaces only a proven closed terminal, refuses a connected unwritable one, and preserves unlanded work
+ok - fm-control relaunches a closed or stop-unverifiable Orca Droid task on Droid in a new terminal with re-armed hooks
+ok - an aborted Orca Droid rebind keeps its record and stop marker, and its retry reaches a new terminal
+ok - an Orca Droid start waits out an 8s screen snapshot, answers trust once, and confirms the current hook
+ok - an Orca Droid start sends no trust key for a screen-unavailable stream showing the dialog
+ok - an explicit 1s capture override bounds a hung Orca screen reader with no trust key
+ok - Orca refuses source=absent before allocating resources
+not ok - failed deletion must preserve an errexit /bin/sh pane: expected exit 0, got 1

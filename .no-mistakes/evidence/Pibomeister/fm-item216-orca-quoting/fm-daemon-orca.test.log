@@ -1,0 +1,10 @@
+ok - fm-afk-start.sh fails before daemon startup when the afk flag cannot be written
+ok - fm-afk-start.sh ignores stale pidfile-only live pids
+ok - fm-afk-start.sh refuses tern as an away-mode supervisor backend (unsupported; documented in docs/tern-backend.md)
+ok - discover_supervisor_*: an Orca terminal resolves after env, tmux, herdr, rex, and T3; an Orca home without one refuses instead of falling back to firstmate:0
+ok - inject_msg: an Orca supervisor terminal receives the digest through the shared composer-confirmed submit
+ok - inject_msg: the rendered busy guard defers an Orca supervisor terminal before any send
+ok - inject_msg: Orca's native turn signal defers a captain whose frame shows no spinner
+ok - inject_msg: an Orca draft holds the alert back instead of merging into the captain's text
+ok - inject_msg: the composer guard defers an Orca supervisor terminal holding typed text or a bare shell
+ok - inject_msg: a missing Orca supervisor terminal defers before any guard or send
