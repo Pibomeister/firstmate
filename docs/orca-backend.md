@@ -53,6 +53,9 @@ Orca returns `orca_worktree_id=` as that composite of the Orca repo id and the w
 ## Current lifecycle and safety
 
 Spawn registers the repository, creates an independent worktree, reuses only the verified `result.terminal.handle` returned by Orca or creates a terminal explicitly, installs harness hooks, records metadata, and launches the selected harness.
+On a fresh Orca worktree spawn, abort cleanup stays armed past metadata publication until launch Enter resolves: a clearly failed launch send (including an Enter reply whose `ok` is false and whose `error.code` is a proven refusal) or an interrupt before Enter closes the terminal, removes the worktree, and rolls back the task record, writing `cleanup_recovery=orca` metadata if worktree removal fails.
+A launch Enter is delivered only when Orca exits 0 with boolean `ok` true; a lost, malformed, empty, or otherwise unproven reply, including a nonzero `ok:true` or `ok:false` with `timeout` or `runtime_unavailable`, makes spawn report failure while keeping the terminal, worktree, and published task record rather than tearing down a worker that may already be running.
+`HUP`, `INT`, and `TERM` arriving during launch Enter are deferred until Enter resolves; once Enter lands or is unproven, abort cleanup is disarmed so an unproven Enter or a post-Enter interrupt keeps the terminal, worktree, and published task record and moves a tracked fresh backlog item to `In flight` (warning if that move fails) so the record and backlog stay paired.
 Exact command flags and response parsing are owned by `bin/backends/orca.sh` and script help.
 
 PR registration moves Orca cards to `in-review`; successful PR merge recording or local-only landing moves them to `completed` until teardown removes the card.

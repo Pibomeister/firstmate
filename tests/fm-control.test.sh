@@ -815,7 +815,7 @@ case "$*" in
   "terminal read --terminal term-1 --limit "*) printf '{"ok":true,"result":{"terminal":{"tail":[]}}}' ;;
   "terminal show --terminal term-1 --json") cat "$D/orca-show" ;;
   "diagnostics memory --json") cat "$D/orca-memory" ;;
-  "terminal send --terminal term-1 --text /exit --json")
+  "terminal send --terminal term-1 --text=/exit --json")
     if [ ! -e "$D/no-marker" ]; then
       cat "$D/gen" > "$(cat "$D/marker")"
     fi
@@ -857,7 +857,7 @@ test_orca_droid_second_exit_is_idempotent() {
   out=$(run_control "$dir" t1 exit); rc=$?
   expect_code 0 "$rc" "a second exit on Orca Droid should succeed"$'\n'"$out"
   assert_contains "$out" "already-stopped" "the second exit should be idempotent"
-  [ "$(grep -c -- '--text /exit' "$dir/fake/orca.log")" = 1 ] \
+  [ "$(grep -c -- '--text=/exit' "$dir/fake/orca.log")" = 1 ] \
     || fail "the second exit must not type another exit command: $(cat "$dir/fake/orca.log")"
   pass "fm-control exit: a second exit on a stopped Orca Droid is idempotent success"
 }
@@ -924,7 +924,7 @@ test_orca_droid_live_exit_without_marker_preserves_relaunch_proof() {
       "replacement admission must retain the marker-free stop proof ($flow)"
     assert_contains "$out" "$ORCA_DROID_PAST_ADMISSION" \
       "replacement admission must get past its stop and terminal checks ($flow)"
-    [ "$(grep -c -- '--text /exit' "$dir/fake/orca.log")" = 1 ] \
+    [ "$(grep -c -- '--text=/exit' "$dir/fake/orca.log")" = 1 ] \
       || fail "the stopped Droid must receive exactly one exit command ($flow)"
   done
   pass "fm-control relaunch: live marker-free Droid exits retain proof for separate and combined replacement admission"
@@ -1367,6 +1367,9 @@ case "$1 $2" in
   "terminal send")
     prev=
     for a in "$@"; do
+      case "$a" in
+        --text=*) printf '%s\n' "${a#--text=}" >> "$D/literal" ;;
+      esac
       [ "$prev" != --text ] || printf '%s\n' "$a" >> "$D/literal"
       prev=$a
     done
