@@ -1,0 +1,3 @@
+ok - real tmux: server creation drops task-scoped FM variables and retains tuning and non-FM values
+duplicate session: firstmate
+not ok - real tmux: default supervisor session failed

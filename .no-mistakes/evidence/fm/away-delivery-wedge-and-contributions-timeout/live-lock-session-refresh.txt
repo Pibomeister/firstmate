@@ -1,0 +1,14 @@
+real tmux pane %0 (pid 2746263) on socket /tmp/fm-live-refresh.KNYqcB/sock
+  [live pane, session:win.pane target] BOUND backend=tmux target=%0 socket=/tmp/fm-live-refresh.KNYqcB/sock
+  [live pane, %id target] BOUND backend=tmux target=%0 socket=/tmp/fm-live-refresh.KNYqcB/sock
+  [socketless tmux sidecar] DEFERRED: deferred: live state/.lock-session names tmux target '%0' without a valid tmux_socket (anchor_pid=2746263)
+  [backend=unknown sidecar] DEFERRED: deferred: live state/.lock-session names unusable supervisor backend 'unknown' (anchor_pid=2746263)
+  [NUL byte in sidecar] DEFERRED: deferred: state/.lock-session missing, symlinked, unreadable, or damaged
+  [CR byte in state/.lock] DEFERRED: deferred: state/.lock missing, symlinked, unreadable, or damaged
+  [sidecar missing worktree] DEFERRED: deferred: state/.lock-session is missing worktree
+  [mismatched anchor_start] DEFERRED: deferred: state/.lock-session anchor_start does not match live pid 2746263
+  %0 pane_dead=1
+  %1 pane_dead=0
+  [dead pane (remain-on-exit) with live anchor] DEFERRED: deferred: live state/.lock-session tmux target '%0' on socket '/tmp/fm-live-refresh.KNYqcB/sock' is unreachable or dead (anchor_pid=2746432)
+  [replacement live pane] BOUND backend=tmux target=%1 socket=/tmp/fm-live-refresh.KNYqcB/sock
+  [anchor process died] DEFERRED: deferred: state/.lock pid 2746432 is not live

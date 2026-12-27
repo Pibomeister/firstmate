@@ -42,7 +42,7 @@ ok - two transient failures wake once and name the failed read in the record
 ok - an HTTP 404 is reported without retrying
 ok - real gh error shapes drive the intended retry decision and keep their error
 ok - a URL never inherits the previous URL read diagnostic
-jq: error (at /tmp/fm-contributions.mplTjc/after.json:1): null (null) cannot be matched, as it is not a string
+jq: error (at /tmp/fm-contributions.pUfsPd/after.json:1): null (null) cannot be matched, as it is not a string
 ok - a URL owned by two tasks is observed once and every owner receives the result
 ok - a merged or closed contribution settles once, is not re-read, and never wakes again
 ok - a late owner inherits a terminal observation without a forge read or wake
@@ -76,3 +76,5 @@ ok - poll bounds its observation lock wait inside FM_CHECK_TIMEOUT and exits cle
 ok - poll does not starve observations when capped budget equals reserve and setup ticks 1s
 ok - poll hard-bounds unpublished-pid lock waits inside FM_CHECK_TIMEOUT
 ok - poll stops post-snapshot inventory and settlement work once WALL_DEADLINE expires
+ok - publish_pending bounds wake-queue lock waits by remaining wall time and preserves unnotified records
+ok - poll starts its wall-clock deadline before initial jq timestamp parsing

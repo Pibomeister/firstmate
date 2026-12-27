@@ -181,4 +181,7 @@ ok - supervisor_target_refresh_from_lock_session fails closed on invalid, mismat
 ok - live replacement sidecar blocks delivery to idle predecessor and rejects socketless tmux
 ok - dead tmux panes are rejected and session ownership is re-checked before submit
 ok - inject_msg exact retry succeeds under set -u without unbound body expansion
-ok - an unusable sidecar from the bound session keeps the current binding; a replacement's still defers
+ok - cold daemon never credits unverified sidecars and defers on missing or damaged lock data
+ok - sidecar NUL bytes are rejected before parsing and lock/sidecar stability is enforced through submit
+ok - unchanged bindings verify liveness, dialog dismissal checks ownership first, and tmux requires explicit zero pane_dead
+rc=0 73s
