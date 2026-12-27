@@ -662,6 +662,326 @@ test_fixture_template_bypasses_git_init_env_overrides() (
   pass "fixture template bypasses cache for git init storage and format env overrides"
 )
 
+# A cached template whose config, HEAD, tree, worktree inventory, or file
+# types have been poisoned must be rejected and rebuilt, never copied into a
+# new fixture.
+test_fixture_template_rejects_poisoned_config_head_tree_and_symlinks() (
+  local dir cache evil_hooks evil_fs hook_marker fs_marker ready_sha tree_files
+  dir=$(mktemp -d /tmp/fm-fixture-poison.XXXXXX) || fail "could not create a private fixture cache dir"
+  trap 'rm -rf "$dir"' EXIT
+  FM_TEST_TMPDIR=$dir
+  unset FM_GIT_FIXTURE_TEMPLATE
+  cache=$dir/fm-git-fixture-template-$(id -u)
+  fm_git_init_commit "$dir/seed" || fail "clean fixture seed failed"
+  assert_present "$cache/ready" "clean fixture seed did not publish the template cache"
+  [ "$(cat "$dir/seed/README.md")" = '# fixture' ] \
+    || fail "clean fixture seed did not reuse the template"
+
+  # (a) core.hooksPath poisoning.
+  evil_hooks=$dir/evil-hooks
+  mkdir -p "$evil_hooks"
+  hook_marker=$dir/hook-marker
+  cat > "$evil_hooks/pre-commit" <<SH
+#!/usr/bin/env bash
+: > "$hook_marker"
+SH
+  chmod +x "$evil_hooks/pre-commit"
+  git -C "$cache/repo" config core.hooksPath "$evil_hooks" \
+    || fail "could not plant core.hooksPath in the template cache"
+  fm_git_init_commit "$dir/after-hooks" || fail "fixture init after hooksPath poisoning failed"
+  git -C "$dir/after-hooks" status --porcelain >/dev/null 2>&1 || true
+  git -C "$dir/after-hooks" -c user.name='Firstmate Tests' \
+    -c user.email='tests@example.invalid' commit -q --allow-empty -m probe \
+    || fail "probe commit in the hooksPath fixture failed"
+  [ ! -e "$hook_marker" ] \
+    || fail "planted pre-commit hook executed in a fixture copied from a poisoned cache"
+  [ -z "$(git -C "$dir/after-hooks" config --get core.hooksPath 2>/dev/null || true)" ] \
+    || fail "poisoned core.hooksPath was copied into the fixture config"
+  [ "$(cat "$dir/after-hooks/README.md")" = '# fixture' ] \
+    || fail "hooksPath poisoning was not rebuilt from the template"
+
+  # (a) core.fsmonitor poisoning.
+  evil_fs=$dir/evil-fsmonitor
+  fs_marker=$dir/fs-marker
+  cat > "$evil_fs" <<SH
+#!/usr/bin/env bash
+: > "$fs_marker"
+SH
+  chmod +x "$evil_fs"
+  git -C "$cache/repo" config core.fsmonitor "$evil_fs" \
+    || fail "could not plant core.fsmonitor in the template cache"
+  fm_git_init_commit "$dir/after-fsmonitor" || fail "fixture init after fsmonitor poisoning failed"
+  git -C "$dir/after-fsmonitor" status --porcelain >/dev/null 2>&1 || true
+  [ ! -e "$fs_marker" ] \
+    || fail "planted fsmonitor script executed in a fixture copied from a poisoned cache"
+  [ -z "$(git -C "$dir/after-fsmonitor" config --get core.fsmonitor 2>/dev/null || true)" ] \
+    || fail "poisoned core.fsmonitor was copied into the fixture config"
+
+  # (b) HEAD rewritten to a detached SHA.
+  ready_sha=$(tr -d '[:space:]' < "$cache/ready")
+  printf '%s\n' "$ready_sha" > "$cache/repo/.git/HEAD" \
+    || fail "could not detach the template HEAD"
+  fm_git_init_commit "$dir/after-head-detached" || fail "fixture init after detached HEAD failed"
+  [ "$(git -C "$dir/after-head-detached" symbolic-ref HEAD 2>/dev/null || true)" = 'refs/heads/main' ] \
+    || fail "detached template HEAD was copied instead of rebuilt on refs/heads/main"
+
+  # (b) HEAD rewritten to a different symbolic ref carrying the ready SHA.
+  ready_sha=$(tr -d '[:space:]' < "$cache/ready")
+  printf '%s\n' "$ready_sha" > "$cache/repo/.git/refs/heads/other" \
+    || fail "could not plant refs/heads/other in the template cache"
+  printf '%s\n' 'ref: refs/heads/other' > "$cache/repo/.git/HEAD" \
+    || fail "could not point the template HEAD at refs/heads/other"
+  fm_git_init_commit "$dir/after-head-other" || fail "fixture init after HEAD ref poisoning failed"
+  [ "$(git -C "$dir/after-head-other" symbolic-ref HEAD 2>/dev/null || true)" = 'refs/heads/main' ] \
+    || fail "template HEAD pointing at refs/heads/other was copied instead of rebuilt on refs/heads/main"
+
+  # (c) An extra file committed onto main with the canonical identity.
+  printf 'poison\n' > "$cache/repo/poison.txt"
+  git -C "$cache/repo" add poison.txt || fail "could not stage the poisoned template file"
+  git -C "$cache/repo" -c user.name='Firstmate Tests' \
+    -c user.email='tests@example.invalid' commit -qm poison \
+    || fail "could not commit the poisoned template file"
+  ready_sha=$(git -C "$cache/repo" rev-parse HEAD) \
+    || fail "could not read the poisoned template HEAD"
+  printf '%s\n' "$ready_sha" > "$cache/ready" \
+    || fail "could not publish the poisoned template sha"
+  fm_git_init_commit "$dir/after-tree-poison" || fail "fixture init after tree poisoning failed"
+  assert_absent "$dir/after-tree-poison/poison.txt" \
+    "committed poison.txt was copied into the fixture instead of rebuilding the template"
+  tree_files=$(git -C "$dir/after-tree-poison" ls-tree -r --name-only HEAD) \
+    || fail "could not list the rebuilt fixture tree"
+  [ "$tree_files" = 'README.md' ] \
+    || fail "rebuilt fixture tree should contain only README.md, got '$tree_files'"
+
+  # (c) An untracked stray file in the cached worktree.
+  printf 'stray\n' > "$cache/repo/stray.txt"
+  fm_git_init_commit "$dir/after-stray" || fail "fixture init after stray file poisoning failed"
+  assert_absent "$dir/after-stray/stray.txt" \
+    "untracked stray.txt was copied into the fixture instead of rebuilding the template"
+
+  # (c) A planted linked-worktree registry in the cached repository.
+  mkdir -p "$cache/repo/.git/worktrees/extra"
+  fm_git_init_commit "$dir/after-worktrees" || fail "fixture init after worktrees poisoning failed"
+  assert_absent "$dir/after-worktrees/.git/worktrees" \
+    "planted .git/worktrees was copied into the fixture instead of rebuilding the template"
+
+  # (d) README.md replaced by a symlink whose target still matches the cache.
+  rm -f "$cache/repo/README.md"
+  ln -s "$cache/readme" "$cache/repo/README.md" \
+    || fail "could not replace the template README with a symlink"
+  fm_git_init_commit "$dir/after-readme-symlink" || fail "fixture init after README symlink failed"
+  [ -f "$dir/after-readme-symlink/README.md" ] \
+    || fail "fixture README is missing after the README symlink rebuild"
+  [ ! -L "$dir/after-readme-symlink/README.md" ] \
+    || fail "symlinked template README was copied into the fixture"
+  [ -f "$cache/repo/README.md" ] || fail "rebuilt template README is missing"
+  [ ! -L "$cache/repo/README.md" ] || fail "rebuilt template README is still a symlink"
+  [ "$(cat "$dir/after-readme-symlink/README.md")" = '# fixture' ] \
+    || fail "rebuilt fixture README changed after the symlink rebuild"
+
+  # (d) refs/heads/main replaced by a symlink to the ready file.
+  rm -f "$cache/repo/.git/refs/heads/main"
+  ln -s "$cache/ready" "$cache/repo/.git/refs/heads/main" \
+    || fail "could not replace the template main ref with a symlink"
+  fm_git_init_commit "$dir/after-ref-symlink" || fail "fixture init after ref symlink failed"
+  [ -f "$dir/after-ref-symlink/.git/refs/heads/main" ] \
+    || fail "fixture main ref is missing after the ref symlink rebuild"
+  [ ! -L "$dir/after-ref-symlink/.git/refs/heads/main" ] \
+    || fail "symlinked template main ref was copied into the fixture"
+  [ -f "$cache/repo/.git/refs/heads/main" ] || fail "rebuilt template main ref is missing"
+  [ ! -L "$cache/repo/.git/refs/heads/main" ] || fail "rebuilt template main ref is still a symlink"
+  pass "fixture template rejects poisoned config, HEAD, tree, worktree, and symlink caches"
+)
+
+# A lock held by a live owner must never be stolen just because it is old,
+# while a genuinely stale lock with a dead owner must be reclaimed.
+test_fixture_template_stale_lock_checks_ownership() (
+  local dir cache stale_cache seeder_pid i seeder2_rc entries dead_pid
+  dir=$(mktemp -d /tmp/fm-fixture-lock.XXXXXX) || fail "could not create a private fixture cache dir"
+  trap 'rm -rf "$dir"' EXIT
+  unset FM_GIT_FIXTURE_TEMPLATE
+  mkdir -p "$dir/live" "$dir/stale"
+  FM_TEST_TMPDIR=$dir/live
+  cache=$dir/live/fm-git-fixture-template-$(id -u)
+  : > "$dir/seed-entries"
+
+  fm_test_real_seed_repo() {
+    unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE \
+      GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+      GIT_TEMPLATE_DIR GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+    GIT_CONFIG_GLOBAL=/dev/null \
+      GIT_CONFIG_NOSYSTEM=1 \
+      GIT_AUTHOR_NAME='Firstmate Tests' \
+      GIT_AUTHOR_EMAIL='tests@example.invalid' \
+      GIT_COMMITTER_NAME='Firstmate Tests' \
+      GIT_COMMITTER_EMAIL='tests@example.invalid' \
+      fm_git_init_commit_direct "$1"
+  }
+
+  # The first seeder to enter backdates its own lock past the stale
+  # threshold, signals that it is inside, then stays inside long enough
+  # for a second seeder to arrive. A second entry marks the overlap.
+  fm_git_fixture_seed_repo() {
+    printf 'entry\n' >> "$dir/seed-entries"
+    if [ -f "$dir/first-inside" ]; then
+      : > "$dir/overlap"
+      return 0
+    fi
+    : > "$dir/first-inside"
+    fm_touch_epoch "$(( $(date +%s) - 120 ))" "$cache/lock"
+    : > "$dir/seeder-ready"
+    sleep 1.5
+    fm_test_real_seed_repo "$1"
+  }
+
+  ( fm_git_fixture_ensure_template ) &
+  seeder_pid=$!
+  i=0
+  while [ ! -f "$dir/seeder-ready" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  if [ ! -f "$dir/seeder-ready" ]; then
+    kill "$seeder_pid" 2>/dev/null || true
+    fail "first seeder did not enter its seed"
+  fi
+  seeder2_rc=0
+  fm_git_fixture_ensure_template || seeder2_rc=$?
+  wait "$seeder_pid" || true
+  [ ! -e "$dir/overlap" ] \
+    || fail "second seeder entered the seed concurrently with a live lock owner"
+  entries=$(wc -l < "$dir/seed-entries" | tr -d '[:space:]')
+  [ "$entries" = 1 ] \
+    || fail "expected exactly one seed entry under a live lock, got '$entries'"
+  [ "$seeder2_rc" = 0 ] \
+    || fail "second seeder did not wait for the live lock owner, rc=$seeder2_rc"
+  fm_git_init_commit "$dir/live-fixture" || fail "fixture init after the live lock failed"
+  [ "$(cat "$dir/live-fixture/README.md")" = '# fixture' ] \
+    || fail "fixture after the live lock did not reuse the published template"
+
+  # A genuinely stale lock: dead owner PID and an old mtime.
+  fm_git_fixture_seed_repo() {
+    fm_test_real_seed_repo "$1"
+  }
+  FM_TEST_TMPDIR=$dir/stale
+  unset FM_GIT_FIXTURE_TEMPLATE
+  stale_cache=$dir/stale/fm-git-fixture-template-$(id -u)
+  mkdir -p "$stale_cache/lock"
+  dead_pid=999999
+  while kill -0 "$dead_pid" 2>/dev/null; do
+    dead_pid=$((dead_pid - 1))
+  done
+  printf '%s\n' "$dead_pid" > "$stale_cache/lock/owner"
+  fm_touch_epoch "$(( $(date +%s) - 120 ))" "$stale_cache/lock"
+  fm_git_init_commit "$dir/stale-fixture" || fail "fixture init after a stale lock failed"
+  assert_present "$stale_cache/ready" \
+    "stale lock with a dead owner was not reclaimed and the template was not published"
+  [ "$(cat "$dir/stale-fixture/README.md")" = '# fixture' ] \
+    || fail "fixture after the stale lock did not reuse the reclaimed template"
+  pass "fixture template never steals a live-owned lock and reclaims a dead-owned stale lock"
+)
+
+# A staging copy that is poisoned mid-copy must be revalidated, rejected,
+# and replaced by a direct init, and a directory recreated between rmdir
+# and mv must never receive a nested staging directory.
+test_fixture_template_atomic_copy_and_no_nested_staging() (
+  local dir cache leftover nested_leftover
+  dir=$(mktemp -d /tmp/fm-fixture-atomic.XXXXXX) || fail "could not create a private fixture cache dir"
+  trap 'rm -rf "$dir"' EXIT
+  FM_TEST_TMPDIR=$dir
+  unset FM_GIT_FIXTURE_TEMPLATE
+  cache=$dir/fm-git-fixture-template-$(id -u)
+  fm_git_init_commit "$dir/warm" || fail "warm-up fixture init failed"
+  assert_present "$cache/ready" "warm-up fixture init did not publish the template cache"
+
+  # (a) Simulate a torn copy: the copied staging gains a stray file and a
+  # poisoned hooks path after fm_git_fixture_copy returns.
+  fm_git_fixture_copy() {
+    cp -a "$1/." "$2/" || return 1
+    printf 'stray\n' > "$2/stray.txt" || return 1
+    git -C "$2" config core.hooksPath "$dir/evil-hooks" || return 1
+  }
+  fm_git_init_commit "$dir/torn" || fail "fixture init with a poisoned staging copy failed"
+  assert_absent "$dir/torn/stray.txt" \
+    "poisoned staging copy was published instead of falling back to a direct init"
+  [ "$(cat "$dir/torn/README.md")" = '# torn' ] \
+    || fail "poisoned staging copy did not fall back to a direct init, README was '$(cat "$dir/torn/README.md")'"
+  [ -d "$dir/torn/.git" ] || fail "direct fallback after a poisoned copy has no .git"
+  git -C "$dir/torn" rev-parse HEAD >/dev/null \
+    || fail "direct fallback after a poisoned copy has no HEAD"
+  leftover=$(find "$dir" -maxdepth 1 -name '.fm-git-fixture.*' -print)
+  [ -z "$leftover" ] || fail "poisoned staging copy left a staging directory behind: $leftover"
+
+  # (b) A concurrent actor recreates the destination between rmdir and mv.
+  fm_git_fixture_copy() {
+    cp -a "$1/." "$2/"
+  }
+  rmdir() {
+    if [ "${1:-}" = "$dir/nested" ]; then
+      command rmdir "$1" || return 1
+      mkdir -p "$1" || return 1
+      return 0
+    fi
+    command rmdir "$@"
+  }
+  fm_git_init_commit "$dir/nested" || fail "fixture init across an rmdir/mv race failed"
+  nested_leftover=$(find "$dir/nested" -maxdepth 1 -name '.fm-git-fixture.*' -print)
+  [ -z "$nested_leftover" ] \
+    || fail "staging directory was nested inside the recreated destination: $nested_leftover"
+  [ -d "$dir/nested/.git" ] \
+    || fail "recreated destination has no .git at its top level after the rmdir/mv race"
+  git -C "$dir/nested" rev-parse HEAD >/dev/null \
+    || fail "recreated destination has no HEAD after the rmdir/mv race"
+  pass "fixture template revalidates staging copies and never nests staging on an rmdir/mv race"
+)
+
+# GIT_NAMESPACE must bypass the template cache, because git resolves every
+# ref under refs/namespaces/<ns>/ in that mode. Local git init/commit still
+# write refs/heads/main; the namespace is applied by transport, so only the
+# bypass and HEAD resolution are observable here.
+test_fixture_template_bypasses_git_namespace() (
+  local dir cache warm_sha ns_head ns_refs
+  dir=$(mktemp -d /tmp/fm-fixture-namespace.XXXXXX) || fail "could not create a private fixture cache dir"
+  trap 'rm -rf "$dir"' EXIT
+  FM_TEST_TMPDIR=$dir
+  unset FM_GIT_FIXTURE_TEMPLATE
+  cache=$dir/fm-git-fixture-template-$(id -u)
+
+  GIT_NAMESPACE=ns1 fm_git_init_commit "$dir/cold-namespace" \
+    || fail "cold fixture init with GIT_NAMESPACE failed"
+  [ "$(cat "$dir/cold-namespace/README.md")" = '# cold-namespace' ] \
+    || fail "cold GIT_NAMESPACE fixture did not use a direct init, README was '$(cat "$dir/cold-namespace/README.md")'"
+  assert_absent "$cache/ready" "cold GIT_NAMESPACE fixture init seeded the template cache"
+
+  fm_git_init_commit "$dir/warm" || fail "warm-up fixture init failed"
+  assert_present "$cache/ready" "warm-up fixture init did not publish the template cache"
+  warm_sha=$(git -C "$dir/warm" rev-parse HEAD) \
+    || fail "could not resolve warm fixture HEAD"
+
+  GIT_NAMESPACE=ns1 fm_git_init_commit "$dir/warm-namespace" \
+    || fail "warm fixture init with GIT_NAMESPACE failed"
+  [ "$(cat "$dir/warm-namespace/README.md")" = '# warm-namespace' ] \
+    || fail "GIT_NAMESPACE fixture did not fall back to a direct init, README was '$(cat "$dir/warm-namespace/README.md")'"
+  ns_head=$(GIT_NAMESPACE=ns1 git -C "$dir/warm-namespace" rev-parse HEAD) \
+    || fail "GIT_NAMESPACE=ns1 cannot resolve HEAD in a fixture copied from the warm cache"
+  [ -n "$ns_head" ] || fail "GIT_NAMESPACE=ns1 resolved an empty HEAD"
+  [ "$ns_head" != "$warm_sha" ] \
+    || fail "GIT_NAMESPACE fixture reused the warm template HEAD $warm_sha"
+  ns_refs=$(GIT_NAMESPACE=ns1 git -C "$dir/warm-namespace" show-ref) \
+    || fail "GIT_NAMESPACE=ns1 cannot list refs in the namespace fixture"
+  case "$ns_refs" in
+    *'refs/heads/main'*) ;;
+    *) fail "GIT_NAMESPACE=ns1 show-ref should contain refs/heads/main, got '$ns_refs'" ;;
+  esac
+
+  fm_git_init_commit "$dir/after" || fail "post-namespace normal fixture init failed"
+  [ "$(cat "$dir/after/README.md")" = '# fixture' ] \
+    || fail "post-namespace normal fixture did not reuse the clean template"
+  [ "$(git -C "$dir/after" rev-parse HEAD)" = "$warm_sha" ] \
+    || fail "post-namespace normal fixture did not reuse the warm cache HEAD"
+  pass "fixture template bypasses cache for GIT_NAMESPACE"
+)
+
 # A symlinked or non-writable UID-scoped cache base must be refused and fall
 # back directly without following the symlink or spinning on lock creation.
 test_fixture_template_rejects_unsafe_cache_base_fast() (
@@ -794,6 +1114,10 @@ test_fixture_template_cache_isolates_mutations || fail "fixture template cache i
 test_fixture_template_identity_stays_canonical || fail "fixture template identity"
 test_fixture_template_respects_caller_git_overrides || fail "fixture template Git config overrides"
 test_fixture_template_bypasses_git_init_env_overrides || fail "fixture template Git init env overrides"
+test_fixture_template_rejects_poisoned_config_head_tree_and_symlinks || fail "fixture template poisoned cache rejection"
+test_fixture_template_stale_lock_checks_ownership || fail "fixture template stale lock ownership"
+test_fixture_template_atomic_copy_and_no_nested_staging || fail "fixture template atomic copy"
+test_fixture_template_bypasses_git_namespace || fail "fixture template Git namespace bypass"
 test_fixture_template_rejects_unsafe_cache_base_fast || fail "fixture template unsafe cache base"
 test_descent_path_is_bounded_and_does_not_reap || fail "bounded descent walk"
 test_agent_standin_survives_a_multicall_sleep || fail "agent stand-in multicall case"
