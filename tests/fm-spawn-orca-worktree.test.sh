@@ -160,6 +160,9 @@ process.exit(t?.writable === false ? 0 : 1);
     if [ "${FM_TEST_ORCA_SEND_FAIL:-0}" = 1 ]; then
       case "$*" in */launch.*) exit 1 ;; esac
     fi
+    if [ "${FM_TEST_ORCA_ENTER_FAIL:-0}" = 1 ] && ! orca_send_text "$@" >/dev/null; then
+      case " $* " in *" --enter "*) exit 1 ;; esac
+    fi
     # FM_TEST_ORCA_CONSUME acts as the pane: it captures the staged file and its
     # mode, then unlinks it as the real launch line does, optionally after a delay.
     if [ "${FM_TEST_ORCA_CONSUME:-0}" = 1 ]; then
@@ -1236,7 +1239,7 @@ EOF
 # these executions of the real staged spawn command.
 test_orca_launch_uses_controlled_tmux_environment() {
   local setting case_dir home id fb out status staged staged_content result expected value pane_shell failbin delivered
-  for setting in absent enabled empty unavailable malformed nonregular missing sendfail; do
+  for setting in absent enabled empty unavailable malformed nonregular missing sendfail enterfail; do
     id="orca-env-$setting"
     case_dir="$TMP_ROOT/$id"
     home="$case_dir/home"
@@ -1247,7 +1250,7 @@ test_orca_launch_uses_controlled_tmux_environment() {
     if [ "$setting" = malformed ]; then printf 'wrong:selector\n' > "$home/config/launch-env-tmux-session"; fi
     if [ "$setting" = nonregular ]; then rm "$home/config/launch-env-tmux-session"; mkdir "$home/config/launch-env-tmux-session"; fi
     case "$setting" in
-      enabled|missing|sendfail) printf 'GH_TOKEN\nGH_CONFIG_DIR\nFM_TEST_NOT_SET\nLANG\n' > "$home/config/launch-env-allowlist" ;;
+      enabled|missing|sendfail|enterfail) printf 'GH_TOKEN\nGH_CONFIG_DIR\nFM_TEST_NOT_SET\nLANG\n' > "$home/config/launch-env-allowlist" ;;
       empty) : > "$home/config/launch-env-allowlist" ;;
       absent) ;;
       *) printf 'GH_TOKEN\n' > "$home/config/launch-env-allowlist" ;;
@@ -1295,7 +1298,8 @@ EOF
       FM_TEST_ORCA_LOG="$case_dir/terminal.log" \
       FM_TEST_SOURCE_UNAVAILABLE="$([ "$setting" = unavailable ] && echo 1 || echo 0)" \
       FM_TEST_ORCA_SEND_FAIL="$([ "$setting" = sendfail ] && echo 1 || echo 0)" \
-      FM_TEST_ORCA_CONSUME=1 \
+      FM_TEST_ORCA_ENTER_FAIL="$([ "$setting" = enterfail ] && echo 1 || echo 0)" \
+      FM_TEST_ORCA_CONSUME="$([ "$setting" = enterfail ] && echo 0 || echo 1)" \
       PATH="$fb:$PATH" "$SPAWN" "$id" "$case_dir/project" \
       --mode direct-PR --yolo off --backend orca --harness "/bin/sh '$case_dir/probe.sh' '$case_dir/stage-path'" 2>&1)
     status=$?
@@ -1307,12 +1311,15 @@ EOF
       pass "Orca refuses source=$setting before allocating resources"
       continue
     fi
-    if [ "$setting" = sendfail ]; then
-      expect_code 1 "$status" "undelivered controlled-source launch must fail: $out"
+    if [ "$setting" = sendfail ] || [ "$setting" = enterfail ]; then
+      expect_code 1 "$status" "undelivered controlled-source launch ($setting) must fail: $out"
       for staged in /tmp/fm-"$id"+*/launch.*.sh; do
-        [ ! -e "$staged" ] || fail "undelivered launch left credentials in $staged"
+        [ ! -e "$staged" ] || fail "undelivered launch ($setting) left credentials in $staged"
       done
-      pass "Orca removes the credential launch file when the launch cannot be delivered"
+      [ -e "$case_dir/terminal-closed" ] || fail "undelivered controlled-source launch ($setting) should close the Orca terminal"
+      [ ! -d "$case_dir/orca-worktrees/fm-$id" ] || fail "undelivered controlled-source launch ($setting) should remove the Orca worktree"
+      [ ! -e "$home/state/$id.meta" ] || fail "undelivered controlled-source launch ($setting) should roll back the published task record"
+      pass "Orca removes the credential launch file and cleans up on $setting"
       continue
     fi
     expect_code 0 "$status" "controlled-source spawn should succeed: $out"
@@ -1599,6 +1606,14 @@ EOF
       fb=$(make_orca_fakebin "$case_dir")
       printf '#!/bin/sh\necho "GH_TOKEN=synthetic-interrupt-token"\n' > "$fb/tmux"
       chmod +x "$fb/tmux"
+      if [ "$phase" = consume ]; then
+        cat > "$fb/sleep" <<SH
+#!/bin/sh
+[ "\$1" != 0.2 ] || touch '$case_dir/consume-waiting'
+exec /bin/sleep "\$@"
+SH
+        chmod +x "$fb/sleep"
+      fi
       # A background job ignores SIGINT on entry; restore the default so the
       # spawn receives INT as an interactive caller would deliver it.
       FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
@@ -1614,9 +1629,9 @@ EOF
       for ((i = 0; i < 300; i++)); do
         if [ "$phase" = enter ]; then
           [ ! -e "$case_dir/text-delivered" ] || break
-        elif [ -f "$case_dir/terminal.log" ] &&
-          [ "$(grep -A1 "/launch\." "$case_dir/terminal.log" | sed -n 2p)" = '' ] &&
-          [ "$(grep -A1 "/launch\." "$case_dir/terminal.log" | wc -l | tr -d ' ')" = 2 ]; then
+        elif [ -e "$case_dir/consume-waiting" ] &&
+          [ -f "$case_dir/terminal-send.log" ] &&
+          sed -n '/\/launch\./,$p' "$case_dir/terminal-send.log" | sed 1d | grep -q -- '--enter'; then
           break
         fi
         kill -0 "$pid" 2>/dev/null || break
@@ -1642,7 +1657,7 @@ EOF
         [ -e "$case_dir/terminal-closed" ] || fail "$phase/$sig: interrupt before launch Enter should close the Orca terminal"
         [ ! -d "$case_dir/orca-worktrees/fm-$id" ] || fail "$phase/$sig: interrupt before launch Enter should remove the Orca worktree"
         [ ! -e "$home/state/$id.meta" ] || fail "$phase/$sig: interrupt before launch Enter should roll back the published task record"
-        [ "$(grep -A1 "/launch\." "$case_dir/terminal.log" | wc -l | tr -d ' ')" = 1 ] || fail "$phase/$sig: spawn sent Enter after the interrupt"
+        ! sed -n '/\/launch\./,$p' "$case_dir/terminal-send.log" | sed 1d | grep -q -- '--enter' || fail "$phase/$sig: spawn sent Enter after the interrupt"
       else
         [ ! -e "$case_dir/terminal-closed" ] || fail "$phase/$sig: interrupted spawn closed the Orca terminal"
         assert_contains "$(cat "$home/state/$id.status" 2>/dev/null)" "refused the worker launch" "$phase/$sig: the reclaim must reach the task status"
