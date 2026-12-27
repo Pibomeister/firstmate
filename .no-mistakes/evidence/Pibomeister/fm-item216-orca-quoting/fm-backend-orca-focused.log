@@ -1,0 +1,26 @@
+=== Shell version ===
+GNU bash, version 3.2.57(1)-release (arm64-apple-darwin23)
+
+=== Focused FM_TEST_ONLY guard & outcome classification ===
+--- FM_TEST_ONLY=test_send_helpers_quote_dash_leading_and_empty_text ---
+ok - Orca send helpers quote --text= payloads and omit empty --text
+# focused fm-backend-orca tests passed
+--- FM_TEST_ONLY=test_send_enter_outcome_classifies_delivery_refusal_and_unproven ---
+ok - fm_backend_orca_send_enter_outcome: distinguishes boolean ok:true, allowlisted refusals, and unproven replies
+# focused fm-backend-orca tests passed
+--- FM_TEST_ONLY=test_spawn_writes_orca_metadata_and_launches_harness ---
+ok - fm-spawn.sh --backend orca: reuses implicit terminal, records metadata, launches harness
+# focused fm-backend-orca tests passed
+--- FM_TEST_ONLY=test_spawn_cleans_orca_resources_when_launch_enter_fails ---
+ok - fm-spawn.sh --backend orca: a failed launch Enter still cleans the worktree and terminal
+# focused fm-backend-orca tests passed
+--- FM_TEST_ONLY=test_spawn_preserves_orca_resources_when_launch_enter_reply_is_unproven ---
+ok - fm-spawn.sh --backend orca: a lost launch Enter reply keeps the worktree, terminal, and task record
+ok - fm-spawn.sh --backend orca: a malformed launch Enter reply keeps the worktree, terminal, and task record
+ok - fm-spawn.sh --backend orca: a timeout launch Enter reply keeps the worktree, terminal, and task record
+ok - fm-spawn.sh --backend orca: a runtime_unavailable launch Enter reply keeps the worktree, terminal, and task record
+ok - fm-spawn.sh --backend orca: a empty launch Enter reply keeps the worktree, terminal, and task record
+ok - fm-spawn.sh --backend orca: a emptyobj launch Enter reply keeps the worktree, terminal, and task record
+ok - fm-spawn.sh --backend orca: a stringok launch Enter reply keeps the worktree, terminal, and task record
+ok - fm-spawn.sh --backend orca: a unknown launch Enter reply keeps the worktree, terminal, and task record
+# focused fm-backend-orca tests passed

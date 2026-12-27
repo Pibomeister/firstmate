@@ -1,0 +1,35 @@
+=== Environment ===
+GNU bash, version 3.2.57(1)-release (arm64-apple-darwin23)
+git head: 45288cc0
+
+=== Scenario 1: FM_TEST_ONLY guard isolation in tests/fm-backend-orca.test.sh ===
+ok - fm_backend_orca_send_enter_outcome: distinguishes boolean ok:true, allowlisted refusals, and unproven replies
+# focused fm-backend-orca tests passed
+PASS: FM_TEST_ONLY ran exactly 1 test (0 unconditional tests executed first)
+
+=== Scenario 2: Proven delivery (boolean ok:true, exit 0) ===
+PASS [delivered-ok-true         ] rc=0 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+
+=== Scenario 3: Proven refusals (sendfail + all 3 allowlisted error.codes) ===
+PASS [source-literal-sendfail   ] rc=1 terminal=closed worktree=removed meta=rolled-back backlog=## Queued
+PASS [refuse-send-failed        ] rc=1 terminal=closed worktree=removed meta=rolled-back backlog=## Queued
+PASS [refuse-not-writable       ] rc=1 terminal=closed worktree=removed meta=rolled-back backlog=## Queued
+PASS [refuse-invalid-arg        ] rc=1 terminal=closed worktree=removed meta=rolled-back backlog=## Queued
+
+=== Scenario 4: Unproven ok:false replies (non-allowlisted + prototype keys) ===
+PASS [unproven-timeout          ] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+PASS [unproven-runtime-unavail  ] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+PASS [unproven-worktree-dirty   ] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+PASS [unproven-proto-toString   ] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+PASS [unproven-proto-constructor] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+
+=== Scenario 5: Unproven non-boolean-ok / exit-0 / malformed / non-zero ok:true ===
+PASS [unproven-empty-exit0      ] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+PASS [unproven-emptyobj-exit0   ] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+PASS [unproven-stringok-exit0   ] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+PASS [unproven-numok-exit0      ] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+PASS [unproven-malformed-exit0  ] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+PASS [unproven-lost-exit1       ] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+PASS [unproven-oktrue-exit1     ] rc=1 terminal=open   worktree=kept    meta=kept        backlog=## In flight
+
+ALL LIVE END-TO-END SCENARIOS PASSED
