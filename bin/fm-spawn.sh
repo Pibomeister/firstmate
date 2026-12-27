@@ -607,11 +607,15 @@
 #   before the worker executes; a deletion failure refuses the worker launch and
 #   keeps the interactive shell, even with errexit set (a Bash 3.2 or dash
 #   errexit pane still exits if spawn reclaims the file in the instant between
-#   the pane's existence check and its source). Spawn waits up to 30
-#   seconds for that deletion; if the pane never ran the command or could not
-#   delete the file, or HUP, INT or TERM interrupts spawn first, spawn removes
-#   it unless the pane already did, refuses the worker launch, and leaves the
-#   Orca terminal open.
+#   the pane's existence check and its source). Before launch Enter lands on a
+#   fresh Orca worktree spawn, a failed launch send or HUP, INT or TERM removes
+#   the file and runs abort cleanup (closing the terminal, removing the
+#   worktree, and rolling back the task record). Once launch Enter lands, spawn
+#   waits up to 30 seconds for that deletion; if the pane never ran the command
+#   or could not delete the file, or HUP, INT or TERM interrupts spawn during
+#   that wait (or after publication on a relaunch), spawn removes the file
+#   unless the pane already did, refuses the worker launch, and leaves the Orca
+#   terminal open.
 #   The selector is not inherited into secondmate homes. This is not a
 #   filesystem sandbox; project and harness sandbox
 #   settings still own access to personal credential files.
