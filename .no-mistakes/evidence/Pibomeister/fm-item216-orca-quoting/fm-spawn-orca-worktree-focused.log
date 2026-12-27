@@ -1,0 +1,66 @@
+=== test_orca_spawn_waits_for_a_slow_pane_before_a_later_failure ===
+ok - an Orca spawn waits for a slow pane to consume its launch file before a later failure
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_unrun_launch_file_is_reclaimed ===
+ok - an Orca spawn reclaims a launch file its pane never ran and fails visibly
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_interrupted_spawn_reclaims_launch_file ===
+ok - an Orca spawn interrupted by TERM during the consume step reclaims its launch file and refuses the worker
+ok - an Orca spawn interrupted by HUP during the consume step reclaims its launch file and refuses the worker
+ok - an Orca spawn interrupted by INT during the consume step reclaims its launch file and refuses the worker
+ok - an Orca spawn interrupted by TERM during the enter step reclaims its launch file and refuses the worker
+ok - an Orca spawn interrupted by HUP during the enter step reclaims its launch file and refuses the worker
+ok - an Orca spawn interrupted by INT during the enter step reclaims its launch file and refuses the worker
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_unproven_launch_enter_keeps_worktree ===
+ok - an Orca source-mode spawn keeps its worktree when the launch Enter reply is lost
+ok - an Orca source-mode spawn keeps its worktree when the launch Enter reply is malformed
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_source_clear_launch_enter_fail_cleans_up ===
+ok - an Orca source-mode spawn cleans up after a clearly refused launch Enter
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_interrupted_spawn_during_launch_enter_keeps_worktree ===
+ok - an Orca spawn interrupted by TERM during launch Enter keeps its worktree after Enter resolves
+ok - an Orca spawn interrupted by HUP during launch Enter keeps its worktree after Enter resolves
+ok - an Orca spawn interrupted by INT during launch Enter keeps its worktree after Enter resolves
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_kept_record_transitions_tracked_backlog_to_in_flight ===
+ok - Orca unproven keeps record and tracked backlog state paired (## In flight)
+ok - Orca unrun keeps record and tracked backlog state paired (## In flight)
+ok - Orca deferred keeps record and tracked backlog state paired (## In flight)
+ok - Orca refused keeps record and tracked backlog state paired (## Queued)
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_unproven_launch_enter_honors_deferred_signal_immediately ===
+ok - an Orca spawn with lost Enter and deferred TERM exits 143 without consume polling
+ok - an Orca spawn with lost Enter and deferred HUP exits 129 without consume polling
+ok - an Orca spawn with lost Enter and deferred INT exits 130 without consume polling
+ok - an Orca spawn with malformed Enter and deferred TERM exits 143 without consume polling
+ok - an Orca spawn with malformed Enter and deferred HUP exits 129 without consume polling
+ok - an Orca spawn with malformed Enter and deferred INT exits 130 without consume polling
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_unproven_enter_keeps_deferred_trap_until_disarm ===
+ok - an Orca spawn keeps deferred traps armed through unproven Enter disarm and reporting
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_interrupted_spawn_before_send_removes_launch_file ===
+ok - an Orca spawn interrupted by TERM before sending the launch command removes its launch file
+ok - an Orca spawn interrupted by HUP before sending the launch command removes its launch file
+ok - an Orca spawn interrupted by INT before sending the launch command removes its launch file
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_launch_file_delete_failure_keeps_terminal ===
+ok - an Orca pane that cannot remove its launch file refuses the worker and keeps its terminal
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_pane_wins_launch_file_race_at_deadline ===
+ok - an Orca spawn treats a launch file the pane unlinked at the deadline as consumed
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_fresh_spawn_enters_the_worktree_it_created ===
+ok - an Orca-backed fresh spawn enters the worktree Orca created for it, instead of hard-refusing on the post-launch proof
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_aborted_spawn_safe_deletes_or_records_its_created_branch ===
+ok - an aborted Orca spawn deletes only contained work, retains uncontained commits and its recorded base, or records recovery metadata with the base
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_relaunch_takes_values_from_the_scoped_source ===
+ok - an Orca relaunch takes allowlisted values from the scoped source, and refuses when it cannot be read
+# focused fm-spawn-orca-worktree tests passed
+=== test_orca_claude_relaunch_closes_the_live_terminal_and_respawns ===
+ok - an Orca relaunch closes a live Claude worker's terminal instead of sending Escape, then respawns in the same local copy
+# focused fm-spawn-orca-worktree tests passed

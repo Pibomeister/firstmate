@@ -1,0 +1,30 @@
+# Live End-to-End Verification: Orca Quoting, Launch Enter Classification, Signal Deferral & Backlog Pairing
+# Worktree: {run-worktree}
+# Commit: 8569bddd
+
+## Scenario 5: fm_backend_orca_send_literal & fm_backend_orca_send_text_line
+PASS: send_literal empty -> rc=0, 0 orca calls
+orca [terminal] [send] [--terminal] [term-1] [--text=--help] [--json]
+orca [terminal] [send] [--terminal] [term-1] [--text=--enter] [--json]
+orca [terminal] [send] [--terminal] [term-1] [--enter] [--json]
+orca [terminal] [send] [--terminal] [term-1] [--text=--json] [--enter] [--json]
+PASS: all dash-leading and empty payloads obeyed strict Orca 1.4.310 CLI rules
+
+## Scenarios 1 & 2: Enter lost / malformed vs refused & literal send fail (with tracked backlog)
+case=lost rc=1 wt=yes meta=yes term_closed=no backlog='## In flight'
+case=malformed rc=1 wt=yes meta=yes term_closed=no backlog='## In flight'
+case=refuse rc=1 wt=no meta=no term_closed=yes backlog='## Queued'
+case=literal-refuse rc=1 wt=no meta=no term_closed=yes backlog='## Queued'
+PASS: Scenarios 1 & 2 verified
+
+## Scenario 3: Deferred TERM during launch Enter (ok, lost, AND adversarial refuse)
+case=defer-ok alive_during_enter=yes rc=143 wt=yes meta=yes term_closed=no backlog='## In flight'
+case=defer-lost alive_during_enter=yes rc=143 wt=yes meta=yes term_closed=no backlog='## In flight'
+case=defer-refuse alive_during_enter=yes rc=143 wt=no meta=no term_closed=yes backlog='## Queued'
+PASS: Scenario 3 (including adversarial deferred TERM on refused Enter) verified
+
+## Scenario 4: Post-Enter SIGINT during consume wait (with tracked backlog)
+case=post-enter-int rc=130 wt=yes meta=yes term_closed=no backlog='## In flight'
+PASS: Scenario 4 verified
+
+# ALL LIVE VERIFICATION SCENARIOS PASSED
