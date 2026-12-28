@@ -713,6 +713,33 @@ test_n_racers_over_crashed_guard_submit_once() {
   pass 'N racers over a crashed guard and dead-pid lock submit once'
 }
 
+test_false_success_mkdir_does_not_repeat_submit() {
+  (test_false_success_mkdir_claim) || fail 'false-success mkdir repeated a submit'
+}
+
+test_false_success_mkdir_claim() {
+  reset
+  # uutils mkdir 0.10.0 can report success to both concurrent creators.
+  # Reproduce the losing caller's false success without scheduling luck.
+  mkdir() {
+    if [ "$#" = 1 ] && [ "$1" = "$(claim_dir)" ]; then
+      command mkdir "$@" 2>/dev/null || {
+        [ -d "$1" ] || return 1
+        : > "$TMP_ROOT/false-mkdir-success"
+      }
+      return 0
+    fi
+    command mkdir "$@"
+  }
+  assert_equals sent "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+    'the first claim submits'
+  assert_equals episode "$(fm_warm_compact_run_compact herdr sess:pane "$STATE" "$STAMP")" \
+    'a false-success mkdir cannot claim the episode again'
+  [ -f "$TMP_ROOT/false-mkdir-success" ] || fail 'the false-success mkdir was not exercised'
+  assert_equals 1 "$(submits)" 'a false-success mkdir submits once'
+  pass 'false-success mkdir does not repeat submit'
+}
+
 test_held_claim_and_guard_block() {
   reset
   mkdir "$(claim_dir)"
@@ -1185,6 +1212,7 @@ test_stale_takeover_second_racer_locked_during_submit
 test_stale_takeover_second_racer_locked_after_mkdir
 test_loser_unlock_leaves_winner_lock
 test_n_racers_over_crashed_guard_submit_once
+test_false_success_mkdir_does_not_repeat_submit
 test_held_claim_and_guard_block
 test_aged_guard_is_reclaimed
 test_unlock_gives_up_on_a_stuck_guard
