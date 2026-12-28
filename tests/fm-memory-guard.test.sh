@@ -26,6 +26,7 @@ RC=0
 H=
 CASE_N=0
 SLEEPS_FILE="$TMP_ROOT/sleeps.tsv"
+PENDING_SLEEP_PID=''
 # One row per holder this suite starts: pid, then its hold_identity.
 HOLDS_FILE="$TMP_ROOT/holds.tsv"
 # reap_fixture sets one P_<name> per fixture row; these are the ones read by name.
@@ -196,7 +197,9 @@ term_owned_kids() {
 }
 
 cleanup_sleeps() {
-  kill -TERM %run_sleep 2>/dev/null || true
+  if [ -n "$PENDING_SLEEP_PID" ]; then
+    kill -TERM "$PENDING_SLEEP_PID" 2>/dev/null || true
+  fi
   signal_owned "$SLEEPS_FILE" TERM
   # A holder's own child is not recorded when a case fails early; its live
   # parent still names it, so stop children before their holders.
@@ -302,13 +305,14 @@ start_sleep() {  # [cwd] -> pid of a real sleep this suite owns
   local i ident
   run_sleep "${1:-$TMP_ROOT}" >/dev/null 2>&1 &
   SLEEP_PID=$!
+  PENDING_SLEEP_PID=$SLEEP_PID
   # Wait for exec so the record cannot capture the launching subshell.
   for i in $(seq 1 50); do
     ident=$(hold_identity "$SLEEP_PID")
     case "$ident" in
       *" sleep 100000")
         printf '%s\t%s\n' "$SLEEP_PID" "$ident" >> "$SLEEPS_FILE" || fail "could not record fixture sleep $SLEEP_PID"
-        disown "$SLEEP_PID" || fail "could not release fixture sleep $SLEEP_PID"
+        PENDING_SLEEP_PID=''
         return 0 ;;
     esac
     sleep 0.1
@@ -1295,6 +1299,29 @@ stop-failed it changed after TERM and was not signalled again" "$(stop_rows "$jo
   pass "stop-scratch never sends KILL to a process whose executable stopped being an interpreter after TERM"
 }
 
+# Interrupt the fixture shell during its first identity lookup, before registration.
+interrupt_sleep_lookup() {
+  set +m
+  hold_identity() {
+    printf '%s\n' "$1" > "$PENDING_PID_FILE"
+    kill -TERM "$$"
+  }
+  # Keep the sleep outside that shell's generic temp-root cleanup.
+  start_sleep "$PWD"
+}
+
+test_cleanup_terms_pending_sleep() {
+  local pid rc=0
+  PENDING_PID_FILE="$TMP_ROOT/pending.pid" bash "${BASH_SOURCE[0]}" interrupt_sleep_lookup >/dev/null || rc=$?
+  read -r pid < "$TMP_ROOT/pending.pid" || fail "missing interrupted sleep pid"
+  if ! wait_gone "$pid"; then
+    kill -TERM "$pid" 2>/dev/null || true
+    fail "interruption left the pending sleep running"
+  fi
+  assert_equals 143 "$rc" "TERM interrupted sleep registration"
+  pass "exit cleanup stops a pending sleep with job control disabled"
+}
+
 test_cleanup_terms_only_its_own_sleeps() {
   local rec="$TMP_ROOT/sleeps-check.tsv" victim held
   start_sleep; victim=$SLEEP_PID
@@ -1436,7 +1463,7 @@ fm_test_run \
   test_stop_scratch_escalates_to_kill \
   test_stop_scratch_does_not_kill_after_a_new_child \
   test_stop_scratch_does_not_kill_after_an_executable_change \
-  test_cleanup_terms_only_its_own_sleeps \
+  test_cleanup_terms_pending_sleep test_cleanup_terms_only_its_own_sleeps \
   test_cleanup_kills_only_its_own_holders \
   test_cleanup_terms_only_its_own_kids \
   test_doubled_slash_script_path
