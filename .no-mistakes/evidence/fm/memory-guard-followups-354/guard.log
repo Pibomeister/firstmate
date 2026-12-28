@@ -1,0 +1,158 @@
+device=2096 path={run-worktree}
+device=73 path=/tmp
++ TMP_ROOT=/tmp/fm-memory-guard.wSdXyT
++ OUT_ROOT=/tmp/memory-guard-outside.rl3cMm
++ ln -s /tmp/memory-guard-outside.rl3cMm/bin/fm-watchdog.sh /tmp/memory-guard-outside.rl3cMm/run-loop.sh
++ ln -s /tmp/memory-guard-outside.rl3cMm/claude-code /tmp/memory-guard-outside.rl3cMm/pkg2
++ SLEEP_PID=1856661
++ disown 1856661
++ SLEEP_PID=1856666
++ disown 1856666
++ signal_owned /tmp/fm-memory-guard.wSdXyT/sleeps-check.tsv TERM
++ kill -s TERM 1856666
++ wait_gone 1856666
++ alive 1856666
++ alive 1856661
+ok - exit cleanup sends TERM only to sleeps whose identity still matches
++ SLEEP_PID=1856682
++ disown 1856682
++ signal_owned /tmp/fm-memory-guard.wSdXyT/holds-check.tsv KILL
++ alive 1856682
++ signal_owned /tmp/fm-memory-guard.wSdXyT/holds-check.tsv KILL
++ kill -s KILL 1856697
++ wait_gone 1856697
++ alive 1856697
+ok - exit cleanup KILLs only holders whose pid still names the process this suite started
++ SLEEP_PID=1856715
++ disown 1856715
++ alive 1856715
++ wait_gone 1856742
++ alive 1856742
++ wait_gone 1856763
++ alive 1856763
++ wait_gone 1856765
++ alive 1856765
+ok - exit cleanup sends TERM only to kid pids that still belong to this suite
++ OUT=$'memory-guard: status=alarm swap_used_mb=0 top_pid=1856788 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:1856788\nMEMORY_GUARD_ALARM: pid 1856788 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked after TERM); the next pass tries again.'
++ action_has stop-failed:1856788
++ alive 1856788
++ rm /tmp/fm-memory-guard.wSdXyT/home2/ps/strict
++ OUT=$'memory-guard: status=alarm swap_used_mb=0 top_pid=1857046 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:1857046\nMEMORY_GUARD_ALARM: pid 1857046 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before the signal); the next pass tries again.'
++ action_has stop-failed:1857046
++ alive 1857046
++ assert_absent /tmp/fm-memory-guard.wSdXyT/home2/state/memory-guard-stops.tsv 'unreadable strict check prevents TERM'
++ rm /tmp/fm-memory-guard.wSdXyT/home3/ps/after
++ OUT=$'memory-guard: status=alarm swap_used_mb=0 top_pid=1857293 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:1857293\nMEMORY_GUARD_ALARM: pid 1857293 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked before KILL); the next pass tries again.'
++ action_has stop-failed:1857293
++ alive 1857293
++ OUT=$'memory-guard: status=alarm swap_used_mb=0 top_pid=1857682 top_rss_mb=9000 top_comm=bash mode=stop-scratch action=stop-failed:1857682\nMEMORY_GUARD_ALARM: pid 1857682 (bash) has held 9000 MB, at or over 8192 MB, for 420 s (limit 420 s). Mode stop-scratch: disposable scratch, but the stop failed (it could not be checked after KILL); the next pass tries again.'
++ action_has stop-failed:1857682
+ok - unreadable process checks never prove a stop
++ OUT=$'memory-guard: status=alarm swap_used_mb=4040 top_pid=1858117 top_rss_mb=11 top_comm=bash mode=stop-scratch action=stop-failed:1858117\nMEMORY_GUARD_ALARM: pid 1858117 (bash) has held 11 MB, at or over 2 MB, for 2 s (limit 1 s). Mode stop-scratch: disposable scratch, but the stop failed (it changed after TERM and was not signalled again); the next pass tries again.'
++ OUT=$'memory-guard: status=alarm swap_used_mb=4040 top_pid=1858117 top_rss_mb=11 top_comm=bash mode=stop-scratch action=stop-failed:1858117\nMEMORY_GUARD_ALARM: pid 1858117 (bash) has held 11 MB, at or over 2 MB, for 2 s (limit 1 s). Mode stop-scratch: disposable scratch, but the stop failed (it changed after TERM and was not signalled again); the next pass tries again.'
++ assert_contains $'/usr/bin/bash\n/usr/bin/bash\n/usr/bin/tail' /usr/bin/tail 'the guard observed the replacement executable'
++ alive 1858117
++ action_has stop-failed:1858117
++ assert_contains $'memory-guard: status=alarm swap_used_mb=4040 top_pid=1858117 top_rss_mb=11 top_comm=bash mode=stop-scratch action=stop-failed:1858117\nMEMORY_GUARD_ALARM: pid 1858117 (bash) has held 11 MB, at or over 2 MB, for 2 s (limit 1 s). Mode stop-scratch: disposable scratch, but the stop failed (it changed after TERM and was not signalled again); the next pass tries again.' 'the stop failed (it changed after TERM and was not signalled again)' 'the alarm says why KILL was not sent'
+ok - stop-scratch never sends KILL to a process whose executable stopped being an interpreter after TERM
++ ln -s /usr/bin /tmp/fm-memory-guard.wSdXyT/prodlink
++ ln -s /tmp/fm-memory-guard.wSdXyT/runaway.sh /tmp/fm-memory-guard.wSdXyT/link.sh
++ ln -s /usr/bin '/tmp/fm-memory-guard.wSdXyT/job/work dir'
++ ln -s /tmp/fm-memory-guard.wSdXyT/claude-code /tmp/fm-memory-guard.wSdXyT/pkg
++ ln /tmp/memory-guard-outside.rl3cMm/claude-code/cli.py /tmp/fm-memory-guard.wSdXyT/hard.js
++ alive 1858785
++ alive 1858791
++ alive 1858797
++ alive 1858803
++ alive 1858809
++ alive 1858815
++ alive 1858821
++ alive 1858827
++ alive 1858833
++ alive 1858845
++ alive 1859037
++ alive 1858851
++ alive 1858857
++ alive 1858863
++ alive 1858869
++ alive 1858875
++ alive 1858881
++ alive 1858887
++ alive 1858893
++ alive 1858899
++ alive 1858905
++ alive 1858911
++ alive 1858917
++ alive 1858923
++ alive 1858929
++ alive 1858935
++ alive 1858941
++ alive 1858947
++ alive 1858953
++ alive 1858959
++ alive 1858965
++ alive 1858971
++ alive 1858977
++ alive 1858983
++ alive 1858989
++ alive 1858995
++ alive 1859001
++ alive 1859007
++ alive 1859013
++ alive 1859019
++ alive 1859025
++ alive 1859031
+ok - reap-scratch needs an interpreter running a single-link temp-root script
+FM_TEST_COMPLETE
++ signal_owned /tmp/fm-memory-guard.wSdXyT/sleeps.tsv TERM
++ kill -s TERM 1856661
++ kill -s TERM 1856682
++ kill -s TERM 1856715
++ kill -s TERM 1858785
++ kill -s TERM 1858791
++ kill -s TERM 1858797
++ kill -s TERM 1858803
++ kill -s TERM 1858809
++ kill -s TERM 1858815
++ kill -s TERM 1858821
++ kill -s TERM 1858827
++ kill -s TERM 1858833
++ kill -s TERM 1858839
++ kill -s TERM 1858845
++ kill -s TERM 1858851
++ kill -s TERM 1858857
++ kill -s TERM 1858863
++ kill -s TERM 1858869
++ kill -s TERM 1858875
++ kill -s TERM 1858881
++ kill -s TERM 1858887
++ kill -s TERM 1858893
++ kill -s TERM 1858899
++ kill -s TERM 1858905
++ kill -s TERM 1858911
++ kill -s TERM 1858917
++ kill -s TERM 1858923
++ kill -s TERM 1858929
++ kill -s TERM 1858935
++ kill -s TERM 1858941
++ kill -s TERM 1858947
++ kill -s TERM 1858953
++ kill -s TERM 1858959
++ kill -s TERM 1858965
++ kill -s TERM 1858971
++ kill -s TERM 1858977
++ kill -s TERM 1858983
++ kill -s TERM 1858989
++ kill -s TERM 1858995
++ kill -s TERM 1859001
++ kill -s TERM 1859007
++ kill -s TERM 1859013
++ kill -s TERM 1859019
++ kill -s TERM 1859025
++ kill -s TERM 1859031
++ kill -s TERM 1859037
++ signal_owned /tmp/fm-memory-guard.wSdXyT/holds.tsv KILL
++ kill -s KILL 1856788
++ kill -s KILL 1857046
++ kill -s KILL 1857293
++ kill -s KILL 1858117

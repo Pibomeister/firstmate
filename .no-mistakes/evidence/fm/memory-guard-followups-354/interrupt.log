@@ -1,0 +1,31 @@
+SIGTERM registered: 1860418	Mon Dec 28 14:05:31 2026 sleep 100000 pending: 1860423
+PID    PPID COMMAND
+1860418 1860380 sleep 100000
+1860423 1860380 /bin/sleep 100000
+exit 143 1..1
+both processes gone and fixture removed
+SIGINT registered: 1860552	Mon Dec 28 14:05:31 2026 sleep 100000 pending: 1860562
+PID    PPID COMMAND
+1860552 1860482 sleep 100000
+1860562 1860482 /bin/sleep 100000
+exit 130 1..1
+both processes gone and fixture removed
+SIGHUP registered: 1860653	Mon Dec 28 14:05:32 2026 sleep 100000 pending: 1860658
+PID    PPID COMMAND
+1860653 1860615 sleep 100000
+1860658 1860615 /bin/sleep 100000
+exit 129 1..1
+both processes gone and fixture removed
+SIGQUIT registered: 1860739	Mon Dec 28 14:05:32 2026 sleep 100000 pending: 1860744
+PID    PPID COMMAND
+1860739 1860701 sleep 100000
+1860744 1860701 /bin/sleep 100000
+exit 131 1..1
+both processes gone and fixture removed
+timeout registered: 1860824	Mon Dec 28 14:05:33 2026 sleep 100000 pending: 1860829
+PID    PPID COMMAND
+1860824 1860786 sleep 100000
+1860829 1860786 /bin/sleep 100000
+exit 1 1..1
+not ok - could not identify fixture sleep 1860829
+both processes gone and fixture removed
