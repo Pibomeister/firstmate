@@ -589,8 +589,14 @@ test_cleanup_processes() {
   fi
 }
 
+handoff_audit_count() {
+  find "$LAB/state/reset-audit-pending" -maxdepth 1 -name '*-handoff-*.json' | wc -l
+}
+
 run_case success herdr
 [ "$(cat "$LAB/rc")" = 0 ] || fail "Herdr successor must transfer: $(cat "$LAB/launch.out")"
+herdr_audits=$(handoff_audit_count)
+[ "$herdr_audits" -eq 1 ] || fail 'the Herdr transfer must record one reset audit'
 nonce=$(sed -n 's/^nonce=//p' "$LAB/state/.handoff-successor")
 ack="$LAB/data/handoff-ack-$nonce.json"
 [ "$(cat "$LAB/state/.lock")" = "$(jq -er .harness_pid "$ack")" ] || fail 'Herdr lock must name the acknowledged successor'
@@ -1087,6 +1093,8 @@ for nest in nested:%41:%41 inherited::none; do
 done
 pass 'lock endpoints follow supervisor-target precedence for nested and inherited terminals'
 
+# Failed or interrupted launches must leave the earlier Herdr audit alone.
+[ "$(handoff_audit_count)" -eq "$herdr_audits" ] || fail 'an unverified launch changed the reset audit count'
 run_case success
 [ "$(cat "$LAB/rc")" = 0 ] || fail "valid ack should transfer: $(cat "$LAB/launch.out") $(cat "$LAB/ack.out" 2>/dev/null)"
 nonce=$(sed -n 's/^nonce=//p' "$LAB/state/.handoff-successor")
@@ -1116,10 +1124,8 @@ locate=$(bash "$ROOT/bin/fm-captain-locate.sh")
 assert_contains "$locate" 'handle=term_lab_1' 'discovery follows lock holder'
 assert_contains "$locate" "pid=$(cat "$LAB/state/.lock")" 'discovery names lock pid'
 bash "$ROOT/bin/fm-handoff-ack.sh" "$nonce" "$(jq -r .sha256 "$ack")" >/dev/null 2>&1 && fail 'replay from another process must refuse'
-# Every launch above failed or was interrupted, so this transfer is the only
-# reset the audit may have recorded.
-[ "$(find "$LAB/state/reset-audit-pending" -maxdepth 1 -name '*-handoff-*.json' 2>/dev/null | wc -l | tr -d ' ')" = 1 ] \
-  || fail "only a verified transfer is a handoff the reset audit records: $(ls -A "$LAB/state/reset-audit-pending" 2>&1)"
+[ "$(handoff_audit_count)" -eq "$((herdr_audits + 1))" ] \
+  || fail "the verified transfer must add exactly one reset audit: $(ls -A "$LAB/state/reset-audit-pending" 2>&1)"
 [ ! -e "$LAB/state/reset-audit-staged.json" ] || fail 'a verified transfer must claim the staged reset audit snapshot'
 pass 'verified successor ack transfers the lock; an unprovable predecessor endpoint stays open; discovery follows it'
 # Discovery refuses a sidecar that changes while it is read.
@@ -1172,9 +1178,7 @@ run_hook_fixture Stop >/dev/null 2>&1 || fail 'tmux completion must clear Stop g
 [ "$(cat "$LAB/state/tmux-target")" = "=firstmate-$(basename "$LAB"):" ] \
   || fail "outside tmux the successor must open in this home's session, not $(cat "$LAB/state/tmux-target")"
 pass 'tmux launches direct argv outside tmux in its home session and transfers the verified lock'
-export TMUX=/tmp/lab-tmux,1,0
-run_case success tmux
-unset TMUX
+TMUX=/tmp/lab-tmux,1,0 run_case success tmux
 [ "$(cat "$LAB/rc")" = 0 ] || fail "tmux inside a session must transfer: $(cat "$LAB/launch.out")"
 [ "$(cat "$LAB/state/tmux-target")" = '=lab:' ] || fail 'inside tmux the successor must open in the current session'
 pass 'tmux inside a session opens the successor in that session'
@@ -1182,9 +1186,7 @@ pass 'tmux inside a session opens the successor in that session'
 # An expired setup window must revoke attempt 1 and spend the reserved retry
 # budget on a fresh claim, rather than exit before any successor launches.
 for mode in tmux-display-timeout tmux-has-timeout; do
-  export TMUX=/tmp/lab-tmux,1,0
-  run_case "$mode" tmux
-  unset TMUX
+  TMUX=/tmp/lab-tmux,1,0 run_case "$mode" tmux
   [ -s "$LAB/state/tmux-setup-nonce" ] || fail "$mode must enter the hung setup probe"
   [ "$(cat "$LAB/rc")" = 0 ] || fail "$mode must complete its fresh retry: $(cat "$LAB/launch.out")"
   nonce=$(sed -n 's/^nonce=//p' "$LAB/state/.handoff-successor")

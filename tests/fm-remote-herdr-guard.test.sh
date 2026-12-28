@@ -26,8 +26,14 @@ trap 'if [ "${#HOLDER_PIDS[@]}" -gt 0 ]; then kill "${HOLDER_PIDS[@]}" 2>/dev/nu
 
 GUARD="$ROOT/bin/fm-remote-herdr-guard.sh"
 JQ=$(command -v jq)
-HOLDER_JQ=$(fm_test_nonplatform_binary "$JQ" "$TMP_ROOT") ||
-  fail "cannot build a non-platform jq holder on this host"
+HOLDER_JQ=$JQ
+# macOS hides the environment of platform binaries from ps. Sign a private
+# copy so the guard can observe the holder's birth markers.
+if [ "$(uname -s)" = Darwin ]; then
+  HOLDER_JQ="$TMP_ROOT/jq-nonplatform"
+  cp "$JQ" "$HOLDER_JQ" || fail "cannot copy the jq holder"
+  codesign --force --sign - "$HOLDER_JQ" || fail "cannot sign the jq holder"
+fi
 SESSION=fm-remote
 
 # The guard must see only the fixture and the system tools it really needs,

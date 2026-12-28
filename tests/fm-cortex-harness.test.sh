@@ -195,7 +195,8 @@ fm_git_worktree "$proj" "$wt" cortex-test
 fm_test_spawn_brief "$home" cortex-worker
 if ! out=$(FM_FAKE_LAUNCH_LOG="$case_dir/launch" fm_test_run_spawn "$home" "$wt" "$fakebin" cortex-worker "$proj" --scout --harness cortex --model claude-sonnet-5-5 --effort high 2>&1)
 then fail "spawn failed: $out"; fi
-launch=$(cat "$case_dir/launch")
+# The OSC 7501 helper takes --config independently of Cortex.
+launch=$(fm_test_launch_unframe "$(cat "$case_dir/launch")")
 assert_contains "$launch" '--dangerously-allow-all-tool-calls' 'autonomy flag missing'
 assert_contains "$launch" "--plugin-dir '$home/state/cortex-worker.cortex-plugin'" 'private plugin missing'
 assert_contains "$launch" "--model 'claude-sonnet-5-5'" 'model lost'
