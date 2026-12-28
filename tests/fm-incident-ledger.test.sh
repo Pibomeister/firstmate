@@ -87,7 +87,7 @@ test_append_never_rewrites_a_row() {
 }
 
 test_append_refuses_malformed_input() {
-  local s rc
+  local s rc cause
   s=$(new_state refuse)
   append "$s" "$T0" /h1 feat-a dead open routine e1 '' '' shout > /dev/null 2>&1; rc=$?
   assert_equals 2 "$rc" "an unknown action is refused"
@@ -95,6 +95,10 @@ test_append_refuses_malformed_input() {
   assert_equals 2 "$rc" "an empty home is refused"
   append "$s" "$T0" /h1 feat-a dead open routine '' '' '' record > /dev/null 2>&1; rc=$?
   assert_equals 2 "$rc" "an empty episode is refused"
+  for cause in $'\t\t' '   ' $' \t\r\n'; do
+    append "$s" "$T0" /h1 feat-a dead open routine e1 "$cause" '' record > /dev/null 2>&1; rc=$?
+    assert_equals 2 "$rc" "a whitespace-only cause is refused"
+  done
   [ ! -s "$s/incident-ledger.tsv" ] || fail "a refused append wrote a row"
   for action in escalate delta closure hold record; do
     append "$s" "$T0" /h1 feat-a dead open routine e1 '' '' "$action" > /dev/null || fail "action $action was refused"
@@ -189,21 +193,49 @@ test_concurrent_appends_lose_no_row() {
 }
 
 test_lock_excludes_a_second_holder() {
-  local s holder
+  local s holder rc
   s=$(new_state lock)
+  : > "$s/hold"
   bash -c '. "$0"; fm_incident_ledger_lock "$1" || exit 1; : > "$1/held"; while [ -e "$1/hold" ]; do sleep 0.05; done; fm_incident_ledger_unlock "$1"' \
     "$LIB" "$s" &
   holder=$!
-  : > "$s/hold"
   for _ in $(seq 1 100); do [ -e "$s/held" ] && break; sleep 0.05; done
   [ -e "$s/held" ] || fail "the first holder never took the lock"
   [ -e "$s/.incident-ledger.lock" ] || fail "the lock is not <state>/.incident-ledger.lock"
-  bash -c '. "$0"; fm_lock_try_acquire "$1/.incident-ledger.lock"' "$LIB" "$s" \
-    && fail "a second holder took the ledger lock while it was held"
+  FM_STATE_OVERRIDE="$s" bash -c '. "$0" || exit 2; fm_lock_try_acquire "$1/.incident-ledger.lock"' \
+    "$ROOT/bin/fm-wake-lib.sh" "$s"; rc=$?
   rm -f "$s/hold"
   wait "$holder" || fail "the first holder failed"
+  assert_equals 1 "$rc" "a second holder is refused while the lock is held"
   [ ! -e "$s/.incident-ledger.lock" ] || fail "unlock left the lock behind"
   pass "the ledger lock excludes a second holder until it is released"
+}
+
+test_reads_leave_missing_home_absent() {
+  local home="$TMP_ROOT/missing" cmd out
+  for cmd in --help latest rows; do
+    set -- "$cmd"
+    if [ "$cmd" = latest ]; then set -- "$@" --home /h1 --subject feat-a --signal dead; fi
+    out=$(env -u FM_STATE_OVERRIDE -u STATE -u FM_WAKE_LIB_LAZY_STATE FM_HOME="$home" bash "$CLI" "$@") || fail "$cmd failed"
+    if [ "$cmd" = --help ]; then
+      [ -n "$out" ] || fail "empty help"
+    else
+      assert_equals "" "$out" "$cmd reads an absent ledger as empty"
+    fi
+    [ ! -e "$home" ] || fail "$cmd created the missing home"
+  done
+  pass "help and reads leave a missing home untouched"
+}
+
+test_missing_arguments_under_nounset() {
+  local fn out rc
+  for fn in fm_incident_ledger_path fm_incident_ledger_lock fm_incident_ledger_unlock \
+    _fm_incident_field fm_incident_key fm_incident_ledger_append_locked _fm_incident_select \
+    fm_incident_ledger_latest fm_incident_ledger_latest_key fm_incident_ledger_episode_rows; do
+    out=$(bash -uc '. "$0"; "$1"; echo "returned $?"' "$LIB" "$fn" 2>&1); rc=$?
+    assert_equals "0:returned 2" "$rc:$out" "$fn returns a usage error without aborting the shell"
+  done
+  pass "missing arguments return clean errors under set -u"
 }
 
 test_command_contract() {
@@ -224,6 +256,8 @@ test_command_contract() {
   assert_equals "t2 t3 " "$out" "rows --since keeps rows at or after the epoch"
   cli "$s" latest --home /h1 --subject feat-a > /dev/null 2>&1; rc=$?
   assert_equals 1 "$rc" "latest without --signal is refused"
+  out=$(cli "$s" latest --home /h1 --subject feat-a --signal dead --state '' 2>/dev/null); rc=$?
+  assert_equals "1:" "$rc:$out" "latest refuses an explicitly empty state"
   cli "$s" latest --home /h1 --home /h2 --subject feat-a --signal dead > /dev/null 2>&1; rc=$?
   assert_equals 1 "$rc" "a repeated flag is refused"
   cli "$s" rows --since soon > /dev/null 2>&1; rc=$?
@@ -262,4 +296,6 @@ fm_test_run \
   test_every_reader_skips_a_malformed_row \
   test_concurrent_appends_lose_no_row \
   test_lock_excludes_a_second_holder \
+  test_reads_leave_missing_home_absent \
+  test_missing_arguments_under_nounset \
   test_command_contract

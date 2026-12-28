@@ -27,32 +27,40 @@
 FM_INCIDENT_LEDGER_LIB_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; CDPATH='' cd -- "${d:-/}" && pwd)"
 # shellcheck source=bin/fm-clock-lib.sh
 . "$FM_INCIDENT_LEDGER_LIB_DIR/fm-clock-lib.sh"
-# shellcheck source=bin/fm-wake-lib.sh
-. "$FM_INCIDENT_LEDGER_LIB_DIR/fm-wake-lib.sh"
 
 # fm_incident_ledger_path <state-dir>: the incident ledger of that state directory.
 fm_incident_ledger_path() {
+  [ "$#" -ge 1 ] || return 2
   printf '%s/incident-ledger.tsv\n' "$1"
 }
 
 # fm_incident_ledger_lock <state-dir>: take the ledger lock, waiting for a live
 # holder. Returns non-zero when the state directory does not exist.
 fm_incident_ledger_lock() {
+  [ "$#" -ge 1 ] || return 2
+  # Only writers need the wake library, which normally creates state on load.
+  local FM_WAKE_LIB_LAZY_STATE=1
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "$FM_INCIDENT_LEDGER_LIB_DIR/fm-wake-lib.sh" || return 1
   fm_lock_acquire_wait "$1/.incident-ledger.lock"
 }
 
 # fm_incident_ledger_unlock <state-dir>: release the ledger lock.
 fm_incident_ledger_unlock() {
+  [ "$#" -ge 1 ] || return 2
+  declare -F fm_lock_release >/dev/null || return 1
   fm_lock_release "$1/.incident-ledger.lock"
 }
 
 # _fm_incident_field <text>: the value with tabs and newlines made spaces.
 _fm_incident_field() {
+  [ "$#" -ge 1 ] || return 2
   printf '%s' "$1" | tr '\t\r\n' '   ' | cut -c1-600
 }
 
 # fm_incident_key <home> <subject> <signal> <state>: print the incident key.
 fm_incident_key() {
+  [ "$#" -ge 4 ] || return 2
   printf '%s|%s|%s|%s\n' "$(_fm_incident_field "$1")" "$(_fm_incident_field "$2")" \
     "$(_fm_incident_field "$3")" "$(_fm_incident_field "$4")"
 }
@@ -60,8 +68,9 @@ fm_incident_key() {
 # fm_incident_ledger_append_locked <state-dir> <home> <subject> <signal> <state> <class> <episode> <cause> <reserved> <action>
 # Append one transition row and print its id. The caller holds the ledger
 # lock. Exit 2, writing nothing, on an unknown action or an empty home,
-# subject, signal, state, class or episode.
+# subject, signal, state, class or episode, or a whitespace-only cause.
 fm_incident_ledger_append_locked() {
+  [ "$#" -ge 10 ] || return 2
   local dir=$1 ledger epoch next home subject signal state class episode cause reserved action
   home=$(_fm_incident_field "$2")
   subject=$(_fm_incident_field "$3")
@@ -69,9 +78,9 @@ fm_incident_ledger_append_locked() {
   state=$(_fm_incident_field "$5")
   class=$(_fm_incident_field "$6")
   episode=$(_fm_incident_field "$7")
-  cause=$(_fm_incident_field "${8:-}")
-  reserved=$(_fm_incident_field "${9:-}")
-  action=${10:-}
+  cause=$(_fm_incident_field "$8")
+  reserved=$(_fm_incident_field "$9")
+  action=${10}
   case "$action" in
     escalate|delta|closure|hold|record) ;;
     *) printf 'fm-incident-ledger: invalid action: %s\n' "$action" >&2; return 2 ;;
@@ -81,7 +90,11 @@ fm_incident_ledger_append_locked() {
     printf 'fm-incident-ledger: home, subject, signal, state, class and episode must be non-empty\n' >&2
     return 2
   fi
-  [ -n "$cause" ] || cause=-
+  case "$cause" in
+    '') cause=- ;;
+    *[![:space:]]*) ;;
+    *) printf 'fm-incident-ledger: cause cannot be whitespace only\n' >&2; return 2 ;;
+  esac
   [ -n "$reserved" ] || reserved=-
   ledger=$(fm_incident_ledger_path "$dir")
   next=1
@@ -101,6 +114,7 @@ fm_incident_ledger_append_locked() {
 # `rows` ignores home, subject and signal and prints every row whose epoch is
 # at or after <since> (default 0).
 _fm_incident_select() {
+  [ "$#" -ge 5 ] || return 2
   local ledger
   ledger=$(fm_incident_ledger_path "$1")
   [ -f "$ledger" ] || return 0
@@ -126,17 +140,20 @@ _fm_incident_select() {
 # fm_incident_ledger_latest <state-dir> <home> <subject> <signal>: print the
 # latest row for that home, subject and signal in any state, or nothing.
 fm_incident_ledger_latest() {
+  [ "$#" -ge 4 ] || return 2
   _fm_incident_select "$1" latest "$2" "$3" "$4"
 }
 
 # fm_incident_ledger_latest_key <state-dir> <home> <subject> <signal> <state>:
 # print the latest row of that exact key, or nothing.
 fm_incident_ledger_latest_key() {
+  [ "$#" -ge 5 ] || return 2
   _fm_incident_select "$1" key "$2" "$3" "$4" "$5"
 }
 
 # fm_incident_ledger_episode_rows <state-dir> <home> <subject> <signal> <episode>:
 # print every row of that episode in ledger order, or nothing.
 fm_incident_ledger_episode_rows() {
+  [ "$#" -ge 5 ] || return 2
   _fm_incident_select "$1" episode "$2" "$3" "$4" "$5"
 }

@@ -62,7 +62,7 @@ while [ "$#" -gt 0 ]; do
     --home) home=$2 ;;
     --subject) subject=$2 ;;
     --signal) signal=$2 ;;
-    --state) state=$2 ;;
+    --state) [ -n "$2" ] || fail "missing --state"; state=$2 ;;
     --since) since=$2 ;;
   esac
   shift 2
