@@ -14,11 +14,14 @@
 # when there is none.
 # `rows` prints every well-formed row in ledger order, or with --since only the
 # rows whose epoch is at or after <epoch>.
-# An absent ledger is an empty one. Neither verb takes the ledger lock.
+# An absent ledger reads as empty. Neither verb takes the ledger lock.
+# Help and both read commands leave a missing state directory untouched.
 #
-# Refuses, and prints nothing, when a flag is missing, repeated or unknown, or
-# --since is not a decimal whole number (exit 1). An unknown subcommand prints
-# this usage and exits 2; -h or --help prints it and exits 0.
+# Exit 1 with no stdout for missing required flags, missing values, repeated
+# or unknown flags, or a nonempty --since that is not a decimal whole number.
+# `latest` also exits 1 for empty values, including --state ''. Omit --state to match
+# any state. An unknown subcommand prints this usage and exits 2.
+# -h or --help prints it and exits 0.
 #
 # Environment: FM_HOME selects the home; FM_STATE_OVERRIDE overrides its state
 # directory.

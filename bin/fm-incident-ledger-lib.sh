@@ -23,6 +23,9 @@
 # row without eleven columns, a `t<N>` id and a decimal epoch; that rule lives
 # only in _fm_incident_select, which every reader uses. An absent ledger reads
 # as empty.
+#
+# All functions return 2 for missing required positional arguments, even
+# under set -u. Pass empty strings for unused cause and reserved fields.
 
 FM_INCIDENT_LEDGER_LIB_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; CDPATH='' cd -- "${d:-/}" && pwd)"
 # shellcheck source=bin/fm-clock-lib.sh
