@@ -245,6 +245,8 @@ SH
 #!/usr/bin/env bash
 case "${1:-} ${2:-}" in
   "--version ") printf '%s\n' '0.2.6' ;;
+  "list --fields")
+    printf 'tasks[1]{id,state,kind,repo,title,priority,held}:\n  work,%s,ship,repo,test,1,no\n' "$(cat data/work-state)" ;;
   "update --help") printf '%s\n' 'usage: tasks-axi update <id> [flags]' '  --archive-body' ;;
   "mv --help") printf '%s\n' 'usage: tasks-axi mv <id> [<id>...] --to <path-or-dir>' ;;
 esac
@@ -393,6 +395,9 @@ add_sm_home() {
     printf 'harness=%s\n' "$harness"
     printf 'home=%s\n' "$home"
   } > "$w/home/state/$id.meta"
+  mkdir -p "$w/home/data"
+  printf -- '- %s - test (home: %s; scope: testing; projects: repo; added 2026-01-01)\n' "$id" "$home" >> "$w/home/data/secondmates.md"
+  echo queued > "$home/data/work-state"
 }
 
 run_bootstrap() {  # <fakebin> <home> <pane-cmd> <call-log> [extra env...] -> stdout
@@ -400,6 +405,52 @@ run_bootstrap() {  # <fakebin> <home> <pane-cmd> <call-log> [extra env...] -> st
   PATH="$fb:$BASE_PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$home" \
     FM_TEST_PANE_CMD="$cmd" FM_TMUX_CALL_LOG="$log" \
     env "$@" "$ROOT/bin/fm-bootstrap.sh" 2>&1
+}
+
+test_missing_herdr_mate() {
+  local w fb tmuxfb log out
+  w=$(new_world missing-herdr)
+  add_sm_home "$w" sm1 fleet:ghost
+  echo backend=herdr >> "$w/home/state/sm1.meta"
+  printf 'kind=ship\nbackend=herdr\nwindow=fleet:present\n' > "$w/home/state/present.meta"
+  printf 'kind=ship\nbackend=herdr\nwindow=fleet:unknown\n' > "$w/home/state/unknown.meta"
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+  cat > "$fb/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  'pane get ghost '*) echo '{"error":{"code":"pane_not_found"}}' ;;
+  'pane get present '*) echo '{"result":{"pane":{"pane_id":"present"}}}' ;;
+  *close*|*kill*) echo closed >> "$FM_TMUX_CALL_LOG" ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fb/herdr"
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" missing "$log")
+  assert_contains "$out" "ghost Herdr pane: task=sm1 window=fleet:ghost" "missing pane was not listed: $out"
+  assert_not_contains "$out" "ghost Herdr pane: task=present" "live pane reported as missing"
+  assert_not_contains "$out" "ghost Herdr pane: task=unknown" "failed probe reported as missing"
+  assert_no_grep closed "$log" "Herdr recovery closed a pane"
+  assert_grep new-window "$log" "missing Herdr endpoint did not recover on tmux: $out"
+  assert_no_grep 'backend=herdr' "$w/home/state/sm1.meta" "replacement still points at Herdr"
+  pass "startup reports only proven Herdr ghosts and recovers on tmux without a Herdr close"
+}
+
+test_reboot_recovery() {
+  local w fb tmuxfb log out
+  w=$(new_world reboot)
+  add_sm_home "$w" sm1 firstmate:fm-sm1
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+  echo orca > "$w/home/config/backend"
+  echo "done" > "$w/sm1/data/work-state"
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" missing "$log" FM_BACKEND='')
+  [ ! -s "$log" ] || fail "a completed backlog launched a mate: $(cat "$log")"
+  assert_absent "$w/home/state/.secondmate-relaunch-sm1" "idle mate spent a recovery attempt"
+  echo in_flight > "$w/sm1/data/work-state"
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" missing "$log" FM_BACKEND='')
+  assert_grep 'new-window' "$log" "missing tmux mate did not recover under Orca default: $out"
+  pass "reboot skips finished work and recovers open work on recorded tmux"
 }
 
 test_sweep_respawns_confirmed_dead_secondmate() {
@@ -1083,6 +1134,8 @@ test_tmux_agent_state_classifies
 test_tmux_agent_state_rejects_malformed_targets_before_probe
 test_herdr_agent_state_preserves_husk_classifier
 test_agent_state_dispatcher_and_compatibility
+test_missing_herdr_mate
+test_reboot_recovery
 test_sweep_respawns_confirmed_dead_secondmate
 test_sweep_recovers_the_durable_secondmate_account
 test_sweep_serializes_distinct_secondmate_relaunches

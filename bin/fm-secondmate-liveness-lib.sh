@@ -29,7 +29,10 @@
 #
 # Replacement relaunch goes through `bin/fm-spawn.sh <id> --secondmate` with
 # FM_SPAWN_NO_GUARD=1, the same guarded path every recovery uses. A local mate
-# is pinned to its recorded backend. That path re-resolves placement from the
+# normally keeps its recorded backend. Automatic recovery of local tmux and
+# Herdr mates requires active ledger work and uses tmux, leaving Herdr panes
+# untouched. Explicit lifecycle restart keeps its original backend and scope.
+# That path re-resolves placement from the
 # task's own metadata and registry route, so a
 # remote mate is relaunched on its recorded remote host through bin/fm-on.sh -
 # never as a local replacement - behind fm-spawn's own readiness gate and
@@ -138,7 +141,38 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
     "$ledger" 2>/dev/null
 }
 
-# fm_secondmate_liveness_probe <meta> <id> <full|poll>
+# A stopped Herdr server can retain its panes. Report only an explicit
+# pane_not_found from the recorded local session, never a transport error.
+fm_sm_live_report_ghost() {
+  local meta=$1 target backend
+  fm_backend_of_meta_into backend "$meta"
+  [ "$backend" = herdr ] || return 0
+  [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 0
+  target=$(fm_meta_get "$meta" window)
+  fm_backend_source herdr && fm_backend_herdr_parse_target "$target" || return 0
+  if [ "$(fm_run_timed_fn 5 fm_backend_herdr_pane_presence_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" = dead ]; then
+    printf 'SECONDMATE_LIVENESS: ghost Herdr pane: task=%s window=%s\n' "$2" "$target"
+  fi
+}
+
+# Read the mate's own ledger, including its backend configuration. A held-only
+# plan is parked. Missing or unreadable evidence never permits a launch.
+fm_sm_live_active_work() {
+  local meta=$1 id=$2 home plan
+  # shellcheck source=bin/fm-secondmate-registry-lib.sh
+  . "$FM_SM_LIVE_LIB_DIR/fm-secondmate-registry-lib.sh"
+  secondmate_registry_line_for_id "${FM_DATA_OVERRIDE:-$FM_HOME/data}/secondmates.md" "$id" || return 1
+  [ "$SECONDMATE_REGISTRY_REMOTE" = 0 ] || return 1
+  home=$(fm_backend_meta_exact_value "$meta" home) || return 1
+  [ -f "$meta" ] && [ ! -L "$meta" ] && [ "$(fm_backend_meta_exact_value "$meta" kind)" = secondmate ] || return 1
+  [ "$home" -ef "$SECONDMATE_REGISTRY_HOME" ] && [ -d "$home/data" ] &&
+    [ "$(cat "$home/.fm-secondmate-home" 2>/dev/null)" = "$id" ] || return 1
+  plan=$(fm_run_timed 10 env FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_STATE_OVERRIDE="$home/state" "$FM_SM_LIVE_LIB_DIR/fm-ledger.sh" plan --limit 1 2>/dev/null) || return 1
+  grep -Eq '^project .+ active ready=' <<< "$plan"
+}
+
+# fm_secondmate_liveness_probe <meta> <id> <full|poll> [automatic=0]
 #
 # Read-only probe of one registered secondmate's recorded endpoint. Populates:
 #
@@ -157,13 +191,15 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 #   FM_SM_LIVE_REASON  exact skip suffix, on skipped
 #   FM_SM_LIVE_LINE    verbose already-live line body, on alive
 #
-# `silent` means the meta records no endpoint at all - that shape is owned by
-# secondmate-provisioning recovery, not liveness.
+# `silent` means no recorded endpoint or no confirmed active work for
+# automatic recovery. Provisioning owns records without endpoints.
 #
 # The caller must hold fm_secondmate_liveness_lock for <id> whenever a
 # relaunchable verdict could be acted on.
-fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
+fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll> [automatic=0]
   local meta=$1 id=$2 mode=$3
+  FM_SM_LIVE_AUTOMATIC=${4:-0}
+  FM_SM_LIVE_ROUTE=
   FM_SM_LIVE_STATUS=skipped FM_SM_LIVE_STATE=unknown FM_SM_LIVE_KILL=0 FM_SM_LIVE_RESUME=0
   FM_SM_LIVE_T3_TARGET=''
   FM_SM_LIVE_CAUSE='' FM_SM_LIVE_WHERE='' FM_SM_LIVE_REASON='' FM_SM_LIVE_LINE=''
@@ -288,7 +324,29 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
         [ "$backend" != t3code ] || FM_SM_LIVE_KILL=1
         FM_SM_LIVE_CAUSE="recorded endpoint confidently missing"
       fi
-      FM_SM_LIVE_WHERE="backend=$backend"
+      if [ "$FM_SM_LIVE_AUTOMATIC" = 1 ] && { [ "$backend" = tmux ] || [ "$backend" = herdr ]; }; then
+        # A missing Herdr registration alone cannot exclude a running
+        # process. Require a shell-only pane before leaving one behind.
+        if [ "$backend" = herdr ] && [ "$agent_state" = dead ]; then
+          if ! fm_backend_source herdr || ! fm_backend_herdr_parse_target "$target" ||
+            [ "$(fm_backend_herdr_pane_process_state "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE")" != shell ]; then
+            FM_SM_LIVE_STATUS=skipped
+            FM_SM_LIVE_REASON="Herdr pane $target has no proven shell-only process tree"
+            return 0
+          fi
+        fi
+        if ! fm_sm_live_active_work "$meta" "$id"; then
+          FM_SM_LIVE_STATUS=silent
+          FM_SM_LIVE_REASON="no confirmed active work in the registered home"
+          return 0
+        fi
+        FM_SM_LIVE_ROUTE=tmux
+        if [ "$backend" = herdr ]; then
+          FM_SM_LIVE_KILL=0
+          FM_SM_LIVE_CAUSE="$FM_SM_LIVE_CAUSE on Herdr $target"
+        fi
+      fi
+      FM_SM_LIVE_WHERE="backend=${FM_SM_LIVE_ROUTE:-$backend}"
       ;;
     ambiguous)
       FM_SM_LIVE_REASON="existing endpoint has ambiguous agent process (backend=$backend)"
@@ -364,7 +422,7 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
     FM_SM_LIVE_RC=1
     return 1
   fi
-  fm_secondmate_liveness_probe "$meta" "$id" poll
+  fm_secondmate_liveness_probe "$meta" "$id" poll "$FM_SM_LIVE_AUTOMATIC"
   if [ "$FM_SM_LIVE_STATUS" != relaunchable ]; then
     recheck_reason=$FM_SM_LIVE_REASON
     if [ "$prior_status" = relaunchable ] && [ "$prior_kill" = 1 ] \
@@ -444,12 +502,9 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
     fm_lock_release "$relaunch_lock" || true
     return "$rc"
   fi
-  # The respawn stays on the backend the mate is recorded on: a changed
-  # config/backend applies to new spawns, and moving a live mate to another
-  # backend is the explicit `fm-control.sh <id> relaunch --backend` path.
   # A remote mate's backend is its host's, so it is never pinned from here.
   local -a respawn_args=("$id" --secondmate)
-  [ -n "$(fm_meta_get "$meta" remote_host)" ] || respawn_args+=(--backend "$(fm_backend_of_meta "$meta")")
+  [ -n "$(fm_meta_get "$meta" remote_host)" ] || respawn_args+=(--backend "${FM_SM_LIVE_ROUTE:-$(fm_backend_of_meta "$meta")}")
   if [ -n "$timeout" ]; then
     FM_SM_LIVE_OUT=$(FM_SPAWN_NO_GUARD=1 fm_run_timed "$timeout" "$FM_ROOT/bin/fm-spawn.sh" "${respawn_args[@]}" 2>&1) || rc=$?
   else

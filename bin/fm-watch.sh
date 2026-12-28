@@ -1977,7 +1977,7 @@ secondmate_liveness_tick() {
     id=${id%.meta}
     case "$id" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
     fm_secondmate_liveness_lock "$id" || continue
-    fm_secondmate_liveness_probe "$meta" "$id" poll
+    fm_secondmate_liveness_probe "$meta" "$id" poll 1
     bound_marker="$STATE/.secondmate-relaunch-bound-$id"
     reason='' notify_key='' err=''
     case "$FM_SM_LIVE_STATUS" in
@@ -2919,7 +2919,7 @@ captain_provider_failover_check() {
   captain_h=$("$SCRIPT_DIR/fm-harness.sh" process "$owner_pid" 2>/dev/null) || captain_h=
   captain_h=${captain_h##* }
   if [ -z "$captain_h" ]; then
-    command -v fm_session_lock_recorded_owner_live >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-session-lock-lib.sh"
+    _fm_wake_require_session_lock || return 1
     fm_session_lock_recorded_owner_live "$STATE" || return 1
     captain_h=${FM_SESSION_LOCK_OWNER_HARNESS:-}
   fi
@@ -2937,7 +2937,6 @@ captain_provider_failover_check() {
   seen="$STATE/.captain-failover-seen"
   [ "$(cat "$seen" 2>/dev/null || true)" != "$hash" ] || return 1
   printf '%s' "$hash" > "$seen" || return 1
-  command -v fm_run_timed_fn >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
   fm_watch_now now
   out=$(FM_HOME=$FM_HOME FM_CAPTAIN_WATCHER_FAILOVER=1 FM_FAILOVER_HANDOFF_TIMEOUT=$FAILOVER_WATCH_RELAUNCH_TIMEOUT \
     FM_FAILOVER_DEADLINE=$((now + FAILOVER_WATCH_TIMEOUT - FAILOVER_WATCH_DEADLINE_MARGIN)) \
@@ -4419,8 +4418,6 @@ stall_watch_tick() {
     [ -z "$STALL_WATCH_REASON" ] || break
   done
   [ -e "$CONFIG/stall-watch" ] || return 0
-  command -v fm_pid_start_time >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-wake-lib.sh"
-  command -v fm_run_timed_fn >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-timeout-lib.sh"
   if [ -n "$STALL_WATCH_PID" ] && [ -n "$STALL_WATCH_START" ]; then
     current=$(fm_run_timed_fn 2 fm_pid_start_time "$STALL_WATCH_PID" 2>/dev/null) || current=''
     [ "$current" != "$STALL_WATCH_START" ] || return 0
@@ -7323,14 +7320,14 @@ EOF
     # stays off the beacon's path. Publication failure stays side-band.
     home_summary_refresh_detached
     fleet_heartbeat_mark_change
-    files=""
+    signal_paths=""
     while IFS=$(printf '\t') read -r sf sig f; do
       [ -n "$sf" ] || continue
-      case " $files " in *" $f "*) ;; *) files="$files $f" ;; esac
+      case " $signal_paths " in *" $f "*) ;; *) signal_paths="$signal_paths $f" ;; esac
     done <<EOF
 $pending
 EOF
-    reason="signal:$files"
+    reason="signal:$signal_paths"
     # Triage: a signal is ACTIONABLE when any of these holds (cheapest first):
     #   - the away-mode daemon owns triage (afk) and wants every wake;
     #   - any status file gained a captain-relevant event since it was last
@@ -7356,8 +7353,8 @@ EOF
     # status span, and the capture only once the authoritative verdict comes up short.
     FM_SIGNAL_SURFACE_ENDPOINTS=''
     FM_SIGNAL_NEEDS_DECISION_FILES=''
-    # shellcheck disable=SC2086  # $files is a space-separated status-path list (ids carry no spaces)
-    signal_files_actionable $files
+    # shellcheck disable=SC2086  # $signal_paths is a space-separated status-path list (ids carry no spaces)
+    signal_files_actionable $signal_paths
     signal_actionable=$?
     # A decision-owned file's queued row payload is marked "needs-decision:"
     # instead of the ordinary "signal:" below (other files in the same batch
@@ -7371,11 +7368,11 @@ EOF
     # bin/fm-supervise-daemon.sh).
     # shellcheck disable=SC2086  # same space-separated status-path list
     if afk_present || [ "$signal_actionable" -eq 0 ] \
-      || { ! signal_crew_provably_working $files && ! signal_turnend_panes_churned $files; }; then
+      || { ! signal_crew_provably_working $signal_paths && ! signal_turnend_panes_churned $signal_paths; }; then
       while IFS=$(printf '\t') read -r sf sig f; do
         [ -n "$sf" ] || continue
         file_reason="$reason"
-        case " $FM_SIGNAL_NEEDS_DECISION_FILES " in *" $f "*) file_reason="needs-decision:$files" ;; esac
+        case " $FM_SIGNAL_NEEDS_DECISION_FILES " in *" $f "*) file_reason="needs-decision:$signal_paths" ;; esac
         fm_wake_append signal "$(basename "$f")" "$file_reason" || exit 1
       done <<EOF
 $pending

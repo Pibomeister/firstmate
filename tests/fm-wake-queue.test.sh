@@ -3525,6 +3525,15 @@ esac
 exit 0
 SH
   chmod +x "$fakebin/tmux"
+  printf -- '- sm1 - test (home: %s; scope: testing; projects: repo; added 2026-01-01)\n' "$home" > "$dir/data/secondmates.md"
+  cat > "$fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = list ]; then
+  printf 'tasks[1]{id,state,kind,repo,title,priority,held}:\n  work,in_flight,ship,repo,test,1,%s\n' "${FM_TEST_HELD:-no}"
+  [ -z "${FM_TEST_READ_MARKER:-}" ] || touch "$FM_TEST_READ_MARKER"
+fi
+SH
+  chmod +x "$fakebin/tasks-axi"
   make_fake_crew_state "$fakebin" >/dev/null
   printf '%s\n' "$dir"
 }
@@ -3565,6 +3574,23 @@ drain_liveness_wakes() {
   [ -n "$seq" ] && [ -n "$gen" ] || return 0
   FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through "$seq" --recovery-generation "$gen" \
     > /dev/null 2>&1 || true
+}
+
+test_secondmate_liveness_tick_skips_held_work() {
+  local dir pid n=0
+  dir=$(make_secondmate_liveness_case liveness-held)
+  run_liveness_leg "$dir" held FM_FAKE_WINDOW_GONE=1 FM_TEST_HELD=yes FM_TEST_READ_MARKER="$dir/read"
+  pid=$LIVENESS_PID
+  while [ ! -e "$dir/state/.watcher-cycle" ] && [ "$n" -lt 150 ]; do
+    sleep 0.1
+    n=$((n + 1))
+  done
+  kill_liveness_leg "$pid"
+  assert_present "$dir/state/.watcher-cycle" "the watcher did not finish the held-work poll"
+  assert_present "$dir/read" "the watcher did not read the held backlog"
+  assert_absent "$dir/state/.secondmate-relaunch-sm1" "held work spent a recovery attempt"
+  [ ! -s "$dir/tmux.log" ] || fail "held work opened a window"
+  pass "watch liveness: a missing mate with only held work stays parked"
 }
 
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once() {
@@ -3637,6 +3663,7 @@ test_secondmate_liveness_tick_relaunches_every_dead_mate_before_waking() {
   printf 'charter\n' > "$home/data/charter.md"
   printf 'window=firstmate:fm-sm2\nkind=secondmate\nharness=claude\nbackend=tmux\nhome=%s\n' \
     "$home" > "$state/sm2.meta"
+  printf -- '- sm2 - test (home: %s; scope: testing; projects: repo; added 2026-01-01)\n' "$home" >> "$dir/data/secondmates.md"
 
   run_liveness_leg "$dir" several FM_FAKE_WINDOW_GONE=1; pid=$LIVENESS_PID
   wait_for_exit "$pid" 300 || fail "the watcher did not exit on its auto-relaunch wake"
@@ -3838,6 +3865,7 @@ test_secondmate_liveness_tick_error_keeps_scanning_and_wakes() {
   printf 'charter\n' > "$home/data/charter.md"
   printf 'window=firstmate:fm-sm2\nkind=secondmate\nharness=claude\nbackend=tmux\nhome=%s\n' \
     "$home" > "$state/sm2.meta"
+  printf -- '- sm2 - test (home: %s; scope: testing; projects: repo; added 2026-01-01)\n' "$home" >> "$dir/data/secondmates.md"
   : > "$state/.secondmate-relaunch-sm1"
   chmod 000 "$state/.secondmate-relaunch-sm1"
 
@@ -4029,6 +4057,7 @@ test_recovery_ack_failure_is_reported
 test_interruption_before_and_after_raw_commit
 test_wake_queue_prune_task
 test_drain_rotates_orphaned_scratch
+test_secondmate_liveness_tick_skips_held_work
 test_secondmate_liveness_tick_relaunches_dead_endpoint_once
 test_secondmate_liveness_tick_relaunches_missing_endpoint
 test_secondmate_liveness_tick_relaunches_every_dead_mate_before_waking
