@@ -1,0 +1,29 @@
+Input | symbolic HEAD | commit | root tree | committed README
+cold | refs/heads/main | a7c0f9565ef5e9a4dbc0069739dd094049ed36b2 | README.md | # cold
+Cold namespace left cache absent
+seed | refs/heads/main | afda8d2465ca49898da308cc70d575bb37d317cc | README.md | # fixture
+warm | refs/heads/main | 811926f50b649ce63d7cd047181abfd6777e559f | README.md | # warm
+reuse | refs/heads/main | afda8d2465ca49898da308cc70d575bb37d317cc | README.md | # fixture
+hooksPath | refs/heads/main | 755e8558a0e49267ad183ea7c8ab6d9a1ef70ea8 | README.md | # fixture
+fsmonitor | refs/heads/main | 755e8558a0e49267ad183ea7c8ab6d9a1ef70ea8 | README.md | # fixture
+include | refs/heads/main | c3a4bc75a4e3e738b415349d9aa2a19f49dd6183 | README.md | # fixture
+includeIf | refs/heads/main | c3a4bc75a4e3e738b415349d9aa2a19f49dd6183 | README.md | # fixture
+detached | refs/heads/main | dd71bbb23ac2f7180e8183ec033193d7d41ab701 | README.md | # fixture
+tree | refs/heads/main | dd71bbb23ac2f7180e8183ec033193d7d41ab701 | README.md | # fixture
+extra | refs/heads/main | b11d85b1699357dd43d48b3d54bdb0f5e9346919 | README.md | # fixture
+symlinkREADME | refs/heads/main | b11d85b1699357dd43d48b3d54bdb0f5e9346919 | README.md | # fixture
+symlinkRef | refs/heads/main | b11d85b1699357dd43d48b3d54bdb0f5e9346919 | README.md | # fixture
+No disallowed local config keys, extra entries or symlinked README/main in the resulting fixtures.
+after cp -a, staging=.fm-git-fixture.Y5mTdz
+torn | refs/heads/main | 68d152234756035c0311d459bedfeee91bec1c83 | README.md | # torn
+.git
+README.md
+after cp -a, staging=.fm-git-fixture.jx1ePQ
+race | refs/heads/main | 540e3abc5a122ce54b4ba3a1cff9510ee4c0596e | README.md | # race
+.git
+README.md
+concurrent
+Concurrent file=retained, no leftover staging
+Live PID=1203786 old token=1203786:1798426842.31936274 competing acquisition exit=1 current token=1203786:1798426842.31936274
+After owner exit=143 new token=1201537:1798426842.239722876 after obsolete release=1201537:1798426842.239722876
+Current owner released lock
