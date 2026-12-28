@@ -9,6 +9,37 @@ The published reply handoff was verified on 2026-09-29 on macOS (Darwin 25.5.0) 
 The poll lifecycle was first verified on 2026-07-31 with 0.1.45; generic keyed-answer feed was verified on 2026-08-16, and cross-origin keyed-answer feed on 2026-08-19.
 Trusted external `process-event-adapter/1` binding conformance and the runnable `file-signal` example were verified on 2026-08-27 on macOS (Darwin 25.5.0) with Node v25.9.0.
 
+## Quota expiry interface and isolation
+
+Verified on 2026-12-28 with GNU Bash 5.3.9 and jq 1.7.1 on Linux under WSL.
+`quota-axi --version` returned `0.1.70`.
+`quota-axi --provider codex --json --no-credential-refresh` returned a stale schema-5 account with the following structural projection:
+
+```json
+{"schemaVersion":5,"provider":"codex","state":"stale","windowHasReset":true,"availabilityHasReset":false,"boundedBy":["weekly"]}
+```
+
+This establishes reset-field placement and the scope-to-window join, not a fresh positive quota reading.
+Version 0.1.75 was not installed or exercised in this verification.
+The synthetic `tests/fixtures/quota-expiry/windows.json` uses that window-bound shape with schema-6 account identity and independently controlled timestamps and scopes; it contains no captured account data.
+
+The regression commands and final output were:
+
+```text
+bash tests/fm-procevent-quota.test.sh
+# all fm-procevent-quota tests passed
+bash tests/fm-quota-choose.test.sh
+# all fm-quota-choose tests passed
+```
+
+Both exited 0.
+The quota suite verifies that ordinary monitoring continues through expiry until exhaustion, that the opt-in source can be armed and retired without replacing ordinary monitoring, and that details identify the actual qualifying account, scope and window.
+It also distinguishes low quota from exhaustion and rejects stale, old, unbound, cross-account, unknown-reset and out-of-window opportunities.
+The quota-choice suite was run in a private LF Git fixture on a Linux filesystem, preserving the production permission and seed-identity checks; Windows checkout CRLF conversion and mounted-volume permission semantics are not treated as seed identity.
+The updated seed manifest uses the canonical Git blob for the changed handling skill.
+These are deterministic interface and gate checks, not a live fleet-dispatch or cross-harness inference claim.
+The adapter is shared by the supported harnesses and backends and adds no vendor-rendered signal or lifecycle control.
+
 ## The published Lavish poll and reply interfaces
 
 The current published command surface includes a synchronous reply command in addition to the blocking poll:

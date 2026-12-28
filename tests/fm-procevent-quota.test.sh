@@ -10,6 +10,7 @@ FAKEBIN="$LAB/fakebin"
 NO_QUOTA_BIN="$LAB/no-quota-bin"
 COUNT="$LAB/count"
 VERSION_COUNT="$LAB/version-count"
+export FM_TEST_EXPIRY_FIXTURE="$SCRIPT_DIR/fixtures/quota-expiry/windows.json"
 
 cleanup() { rm -rf "$LAB"; }
 trap cleanup EXIT
@@ -45,18 +46,28 @@ if [ -n "${QUOTA_AXI_EXPIRY_CASE:-}" ]; then
   [ ! -f "$QUOTA_AXI_COUNT" ] || read -r n < "$QUOTA_AXI_COUNT"
   n=$((n + 1))
   printf '%s\n' "$n" > "$QUOTA_AXI_COUNT"
-  jq -n --arg mode "$QUOTA_AXI_EXPIRY_CASE" --argjson n "$n" '
+  jq --arg mode "$QUOTA_AXI_EXPIRY_CASE" --argjson n "$n" '
     now as $now |
-    {schemaVersion: 6, generatedAt: (($now - (if $mode == "old" then 1800 else 0 end)) | todateiso8601),
-     providers: [{provider: "codex", accountKey: "codex-home",
-       state: {status: "fresh", stale: ($mode == "stale")},
-       quotaSemantics: {status: "known", effectiveAvailability: [{scope: "all_models", status: "known",
-         effectivePercentRemaining: (if $n > 1 or $mode == "low" then 0 else 70 end),
-         selection: {spendPriority: (if $mode == "no-surplus" then -0.2 else 0.7 end)},
-         resetsAt: (if $mode == "unknown-reset" then null else
-           (($now + (if $mode == "passed" then -60 elif $mode == "distant" then 7200 else 1800 end)) | todateiso8601) end),
-         runway: {status: (if $n > 1 or $mode == "low" then "exhausted_now" else "through_reset" end)}
-       }]}}]}'
+    .generatedAt = (($now - (if $mode == "old" then 1800 else 0 end)) | todateiso8601) |
+    .providers[0].state.stale = ($mode == "stale") |
+    .providers[0].windows[0].resetsAt = (($now + 86400) | todateiso8601) |
+    .providers[0].windows[1].resetsAt = (if $mode == "unknown-reset" then null else
+      (($now + (if $mode == "passed" then -60 elif ($mode == "distant" or $mode == "other-account" or $mode == "other-active-account") then 7200 else 1800 end)) | todateiso8601) end) |
+    .providers[0].windows[2].resetsAt = (($now + 600) | todateiso8601) |
+    (if $mode == "unbound" then .providers[0].quotaSemantics.effectiveAvailability[1].boundedBy = ["missing"] |
+      .providers[0].quotaSemantics.effectiveAvailability[1].limitingWindowIds = ["missing"] else . end) |
+    (if $mode == "no-surplus" then .providers[0].quotaSemantics.effectiveAvailability[1].selection.spendPriority = -0.2 else . end) |
+    (if $mode == "legacy-row" then .providers[0].quotaSemantics.effectiveAvailability[1].resetsAt = .providers[0].windows[1].resetsAt else . end) |
+    (if $n > 1 or $mode == "exhausted" then
+      .providers[0].quotaSemantics.effectiveAvailability[0].effectivePercentRemaining = 0 |
+      .providers[0].quotaSemantics.effectiveAvailability[0].runway.status = "exhausted_now"
+    elif $mode == "low" then
+      .providers[0].quotaSemantics.effectiveAvailability[0].effectivePercentRemaining = 5
+    else . end) |
+    (if $mode == "other-account" or $mode == "other-active-account" then
+      .providers += [(.providers[0] | .accountKey = "other-home" | .state.stale = ($mode == "other-account") |
+        .windows[1].resetsAt = (($now + 1800) | todateiso8601))]
+    else . end)' "$FM_TEST_EXPIRY_FIXTURE"
   exit 0
 fi
 case "${QUOTA_AXI_MALFORMED:-}" in
@@ -219,26 +230,71 @@ fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 ok() { printf 'ok - %s\n' "$1"; }
 
 rm -f "$COUNT"
-out=$(QUOTA_AXI_EXPIRY_CASE=unused QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+out=$(QUOTA_AXI_EXPIRY_CASE=legacy-row QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
   "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --provider codex)
+printf '%s\n' "$out" | grep -qx 'status: exhausted' || fail "default mid-task watch was interrupted by expiry: $out"
+printf '%s\n' "$out" | grep -qx 'condition_polls: 2' || fail "default watch did not continue until exhaustion"
+ok "default mid-task quota monitoring never terminates on unused allowance"
+
+rm -f "$COUNT"
+out=$(QUOTA_AXI_EXPIRY_CASE=unused QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+  "$BIN/fm-procevent-quota.sh" poll --expiry --interval 0.01 --provider codex)
 printf '%s\n' "$out" | grep -qx 'status: expiring' || fail "unused near-reset allowance did not wake: $out"
+printf '%s\n' "$out" | grep -qx 'quota: quota-expiry-codex' || fail "expiry watch reused the mid-task source identity"
 printf '%s\n' "$out" | grep -qx 'condition_polls: 1' || fail "expiry notice waited past the opportunity"
+detail=$(printf '%s\n' "$out" | sed -n 's/^detail: //p')
+printf '%s\n' "$detail" | jq -e '.best.scope == "model:codex_bengalfox" and .best.windowId == "five_hour" and .best.resetsAt != null and .accountKey == "codex-home"' >/dev/null \
+  || fail "expiry detail did not identify the firing account/scope/window: $detail"
 printf '%s\n' "$out" > "$LAB/expiry-result"
 [ "$("$BIN/fm-procevent-quota.sh" classify "$LAB/expiry-result")" = expiring ] || fail "expiry result was not classified"
 "$BIN/fm-procevent-quota.sh" terminal "$LAB/expiry-result" || fail "expiry result was not terminal"
 ok "fresh unused allowance near reset produces one classified terminal notice"
 
-for expiry_case in old stale no-surplus unknown-reset passed distant low; do
+rm -f "$COUNT"
+out=$(QUOTA_AXI_EXPIRY_CASE=other-active-account QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+  "$BIN/fm-procevent-quota.sh" poll --expiry --interval 0.01 --provider codex)
+detail=$(printf '%s\n' "$out" | sed -n 's/^detail: //p')
+printf '%s\n' "$out" | grep -qx 'status: expiring' || fail "second eligible account was not evaluated"
+printf '%s\n' "$detail" | jq -e '.accountKey == "other-home" and .best.windowId == "five_hour"' >/dev/null \
+  || fail "expiry detail selected the wrong account: $detail"
+ok "expiry details preserve the qualifying account among repeated provider rows"
+
+for expiry_case in old stale no-surplus unknown-reset passed distant unbound other-account low exhausted; do
   rm -f "$COUNT"
   out=$(QUOTA_AXI_EXPIRY_CASE="$expiry_case" QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
-    "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --provider codex)
-  printf '%s\n' "$out" | grep -qx 'status: exhausted' || fail "$expiry_case was mistaken for an opportunity: $out"
-  if [ "$expiry_case" != low ]; then
+    "$BIN/fm-procevent-quota.sh" poll --expiry --interval 0.01 --provider codex)
+  expected=exhausted
+  [ "$expiry_case" != low ] || expected=low
+  printf '%s\n' "$out" | grep -qx "status: $expected" || fail "$expiry_case was mistaken for an opportunity: $out"
+  if [ "$expiry_case" != low ] && [ "$expiry_case" != exhausted ]; then
     printf '%s\n' "$out" | grep -qx 'condition_polls: 2' || fail "$expiry_case stopped before the later exhaustion"
+  else
+    printf '%s\n' "$out" | grep -qx 'condition_polls: 1' || fail "$expiry_case did not take precedence on the first poll"
   fi
 done
 ok "stale, unknown, non-surplus and out-of-window readings never authorize an expiry notice; exhaustion wins"
 rm -f "$COUNT"
+
+[ "$("$BIN/fm-procevent-quota.sh" source-id codex)" = quota-codex ] || fail "default source id changed"
+[ "$("$BIN/fm-procevent-quota.sh" source-id --expiry codex)" = quota-expiry-codex ] || fail "provider expiry source id is not separate"
+[ "$("$BIN/fm-procevent-quota.sh" source-id --expiry)" = quota-expiry ] || fail "aggregate expiry source id is not separate"
+watch_home="$LAB/home"
+mkdir -p "$watch_home"
+for expiry_mode in ordinary expiry; do
+  expiry_args=()
+  [ "$expiry_mode" != expiry ] || expiry_args=(--expiry)
+  out=$(FM_HOME="$watch_home" FM_STATE_OVERRIDE="$watch_home/state" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" arm --provider codex "${expiry_args[@]}") || fail "could not arm $expiry_mode watch: $out"
+done
+out=$(FM_HOME="$watch_home" FM_STATE_OVERRIDE="$watch_home/state" "$BIN/fm-procevent.sh" list)
+printf '%s\n' "$out" | grep -Fq 'quota-codex' || fail "arming expiry removed the ordinary watch"
+printf '%s\n' "$out" | grep -Fq 'quota-expiry-codex' || fail "expiry watch was not independently registered"
+FM_HOME="$watch_home" FM_STATE_OVERRIDE="$watch_home/state" "$BIN/fm-procevent-quota.sh" retire --expiry --provider codex >/dev/null \
+  || fail "could not retire expiry watch"
+out=$(FM_HOME="$watch_home" FM_STATE_OVERRIDE="$watch_home/state" "$BIN/fm-procevent.sh" list)
+printf '%s\n' "$out" | grep -Fq 'quota-codex' || fail "retiring expiry removed ordinary monitoring"
+printf '%s\n' "$out" | grep -Fq 'quota-expiry-codex' && fail "expiry watch was not retired"
+ok "expiry arm and retire preserve the independently registered mid-task watch"
 
 if help=$("$BIN/fm-procevent-quota.sh" --help 2>&1); then
   fail "help unexpectedly exited zero"
