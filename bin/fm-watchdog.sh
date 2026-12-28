@@ -2828,13 +2828,13 @@ wd_human_step_clear() {
 }
 
 wd_handle_human_step() {  # <kind>
-  local kind=$1 f since='' prev_kind now age secs who subject last id summary out rc overnight=0
+  local kind=$1 f since='' _prev_kind now age secs who subject last id summary out rc overnight=0
   subject=${O_REC_SUBJECT:-$O_TAG}
   who=$O_TAG
   [ -z "${O_REC_SUBJECT:-}" ] || who="$O_TAG worker ${O_REC_SUBJECT#worker:}"
   now=$(wd_now)
   f=$(wd_human_step_file)
-  [ ! -f "$f" ] || IFS=$'\t' read -r since prev_kind < "$f" || true
+  [ ! -f "$f" ] || IFS=$'\t' read -r since _prev_kind < "$f" || true
   case "$since" in ''|*[!0-9]*)
     since=$now
     mkdir -p "${f%/*}" && printf '%s\t%s\n' "$since" "$kind" > "$f" ;;
@@ -3802,6 +3802,18 @@ wd_home_awaits_restart() {
   fm_wd_open_pending "$LEDGER" | awk -F'\t' -v h="$1" '$2 == h && $4 == "restart" { f = 1 } END { exit !f }'
 }
 
+# Three real or would-be actions on one symptom in a day file an issue.
+wd_check_recurrence() {
+  local symptom=$1 action='*'
+  case "$symptom" in
+    ''|usage-limit-autowait|human-step) return 0 ;;
+    agent-gone) action=restart ;; # The owner page belongs to the same restart.
+  esac
+  if [ "$(fm_wd_count_since "$LEDGER" "$O_HOME" "$symptom" "$action" '^(pending|dry-run)$' "$(( $(wd_now) - 86400 ))")" -ge 3 ]; then
+    wd_self_heal "$symptom" "Watchdog: $symptom recurs on $O_TAG" "$symptom handled 3 or more times in 24h"
+  fi
+}
+
 # Stall paging precedes restart exits; docs/watchdog.md owns the action ladder.
 wd_handle_subject() {
   local symptom='' quiet frozen owed dead=0 reachable=1
@@ -3873,7 +3885,12 @@ wd_handle_subject() {
     wd_handle_heartbeat_frozen
   fi
   # A restart this pass stopped the recorded session, so its old endpoint gets nothing more.
-  if [ "$WD_RESTARTED" = 1 ]; then WD_SYMPTOM=$symptom; wd_escalation_heal; return 0; fi
+  if [ "$WD_RESTARTED" = 1 ]; then
+    if [ "$symptom" = agent-gone ]; then wd_check_recurrence "$symptom"; fi
+    WD_SYMPTOM=$symptom
+    wd_escalation_heal
+    return 0
+  fi
   if [ -z "$O_HUMAN_STEP" ] && [ -n "$O_PANE" ] && [ "$O_DIALOG" != unknown ]; then wd_human_step_clear; fi
   if [ "$dead" = 1 ] || [ "$symptom" = usage-limit-autowait ] || [ "$symptom" = human-step ]; then reachable=0; fi
   if [ "$reachable" = 1 ] && [ "$O_AFK" = 1 ] && [ "$O_DAEMON" = 0 ]; then
@@ -3887,10 +3904,7 @@ wd_handle_subject() {
     [ "$O_TURN" = 1 ] || wd_handle_decisions
     wd_handle_quota
   fi
-  # Recurrence: three real or would-be actions on one symptom in a day files an issue.
-  if [ -n "$symptom" ] && [ "$symptom" != usage-limit-autowait ] && [ "$symptom" != human-step ] && [ "$(fm_wd_count_since "$LEDGER" "$O_HOME" "$symptom" '*' '^(pending|dry-run)$' "$(( $(wd_now) - 86400 ))")" -ge 3 ]; then
-    wd_self_heal "$symptom" "Watchdog: $symptom recurs on $O_TAG" "$symptom handled 3 or more times in 24h"
-  fi
+  wd_check_recurrence "$symptom"
   WD_SYMPTOM=${symptom:-ok}
   if [ "$O_ACT_AGE" = unknown ]; then
     wd_gap "no activity source; frozen and low-context restarts are unavailable, and a dead holder waits from when it was first seen dead"

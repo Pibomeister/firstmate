@@ -9907,6 +9907,43 @@ restart-command=$TMP_ROOT/fake-captain.sh"
   pass "restart: a live holder is signaled only when its lock records that process's start time"
 }
 
+test_dead_holder_restart_recurrence() {
+  local off
+  make_home $'Captain session\n> ' "restart=on
+restart-command=$TMP_ROOT/fake-captain.sh
+issue-repo=Pibomeister/agent-kit"
+  write_fake_captain
+  transcript 3000 "Working." "Testing." "Green."
+  mkdir -p "$H/bin"
+  local PATH="$H/bin:$PATH"
+  cat > "$H/bin/gh" <<'SH'
+#!/usr/bin/env bash
+if [ "$1 $2" = "issue create" ]; then echo 'https://example.invalid/issues/1'; fi
+SH
+  chmod +x "$H/bin/gh"
+
+  for off in 0 1000; do
+    kill_holder_with_anchor
+    rm -f "$H/pickup.out"
+    run_wd "$off" once >/dev/null 2>&1
+    wait_pickup || fail "restart at $off never proved pickup: $(ledger | cut -f5-8)"
+    LOCKPID=$(cat "$H/state/.lock")
+    LOCK_PIDS="$LOCK_PIDS $LOCKPID"
+    run_wd "$((off + 10))" once >/dev/null 2>&1
+  done
+  # A pass during backoff sees both restarts and both owner pages.
+  kill_holder_with_anchor
+  run_wd 1020 once >/dev/null 2>&1
+  assert_equals 2 "$(ledger_rows agent-gone restart "done")" "expected two verified restarts"
+  assert_equals 2 "$(ledger_rows agent-gone page pending)" "each restart pages the owner"
+  assert_equals 0 "$(ledger_rows watchdog-agent-gone self-heal pending)" "two restarts must not file an issue"
+  run_wd 2000 once >/dev/null 2>&1
+  LOCK_PIDS="$LOCK_PIDS $(cat "$H/state/.lock")"
+  assert_equals 3 "$(ledger_rows agent-gone restart pending)" "expected a third restart"
+  assert_equals 1 "$(ledger_rows watchdog-agent-gone self-heal "done")" "the third restart must file one issue: $(ledger | cut -f5-8)"
+  pass "agent gone: three restarts in a day file one issue, ignoring their owner pages"
+}
+
 test_dead_captain_restart_backs_off() {
   local spec n held go home
   # <restarts today> <seconds since the last restart: held> <...: restarts>
@@ -10166,6 +10203,7 @@ fm_test_run \
   test_dead_captain_restarts_while_escalated_and_pages \
   test_dead_second_mate_taken_over_before_relaunch_is_left_alone \
   test_live_holder_without_start_time_is_never_signaled \
+  test_dead_holder_restart_recurrence \
   test_dead_captain_restart_backs_off \
   test_spent_ladder_keeps_ringing_when_restart_does_not_run \
   test_escalation_clears_after_a_healthy_streak \
