@@ -415,6 +415,7 @@ test_missing_herdr_mate() {
   printf 'kind=ship\nbackend=herdr\nwindow=fleet:present\n' > "$w/home/state/present.meta"
   printf 'kind=ship\nbackend=herdr\nwindow=fleet:unknown\n' > "$w/home/state/unknown.meta"
   fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  ln -s "$(command -v jq)" "$fb/jq"
   log="$w/calls.log"; : > "$log"
   cat > "$fb/herdr" <<'SH'
 #!/usr/bin/env bash
