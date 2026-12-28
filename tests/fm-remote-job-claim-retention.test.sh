@@ -72,6 +72,8 @@ check_staged_claims() (
   expected=$(printf '%s\n' {1..20})
   assert_equals "$expected" "$(sort -n out-*)" "$mode returned sequence numbers"
   assert_equals "$expected" "$(sort -n job-*/seq)" "$mode published sequence numbers"
+  set -- .seq-claims/*
+  assert_equals 20 "$#" "$mode retained unexpected claim entries"
   for i in {1..20}; do
     [ -d ".seq-claims/$i" ] || fail "$mode missing claim $i"
     cmp -s "out-$i" "job-$i/seq" || fail "$mode job $i published the wrong number"
