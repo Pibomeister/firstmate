@@ -1088,6 +1088,7 @@ tests/fm-pi-windows-shell-invocation.test.sh 5121
 tests/fm-pipeline-spend.test.sh 2888
 tests/fm-polytoken-harness.test.sh 26276
 tests/fm-polytoken-signals-live-e2e.test.sh 60
+tests/fm-postmortem-checklist.test.sh 30431
 tests/fm-pr-check-security.test.sh 382322
 tests/fm-pr-check-watch.test.sh 11448
 tests/fm-pr-health.test.sh 41509
