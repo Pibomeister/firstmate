@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Quota-exhaustion process-event adapter.
+# Quota-exhaustion and unused-allowance expiry process-event adapter.
 #
 # Usage:
 #   fm-procevent-quota.sh arm [--interval <secs>] [--threshold <percent>] [--provider <provider>]
@@ -12,16 +12,18 @@
 # arm        Register a recurring quota-axi --json poll that wakes firstmate
 #            when the tracked provider's effectivePercentRemaining drops below
 #            <threshold> (default 10%) or when its runway.status becomes
-#            exhausted_now. The condition is deterministic, the action is only
+#            exhausted_now, or unused allowance is expiring as defined below.
+#            The condition is deterministic, the action is only
 #            the durable `check: procevent:quota:<seq>` wake, and the watch is
 #            registered through `bin/fm-procevent.sh register`.
 # poll       The blocking child the generic runner executes; never run this
 #            directly in a conversational turn. It polls `quota-axi --json`
-#            until quota drops below the threshold, invalid quota data stops
+#            until quota drops below the threshold, unused allowance is
+#            expiring, invalid quota data stops
 #            the watch, or three consecutive transient command failures stop
 #            it. Missing or incompatible tools stop it immediately, and a
 #            successful read resets the command-failure streak.
-# classify   Print the captured outcome class: low, exhausted, error, or unknown.
+# classify   Print low, exhausted, expiring, error, or unknown.
 # terminal   Every quota poll is terminal because the source fires at most once.
 # source-id  Print the canonical source id.
 # retire     Stop the aggregate watch, or the matching provider watch when
@@ -37,6 +39,12 @@
 # requested provider; details preserve each row's accountKey when present.
 # A Cursor row is judged by its default model's rows (quota_provider_rows in
 # bin/fm-quota-axi-lib.sh), so a low API pool or grok_bot never fires the watch.
+# A fresh snapshot no older than 15 minutes also fires `expiring` when a fresh
+# account has known positive headroom, positive quota-axi spendPriority, and a
+# through_reset runway with a UTC resetsAt in the next hour. Unknown, passed,
+# or unsupported reset timestamps never imply an opportunity. Exhaustion and
+# low-quota outcomes take precedence. This is a one-shot notice, not new task,
+# spend, login, or merge authority; process-event-sources owns its handling.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -148,12 +156,24 @@ quota_json() {
 }
 
 # condition_status <json> [provider] [threshold]
-# Print healthy, low, exhausted, or error for the tightest known applicable
+# Print healthy, low, exhausted, expiring, or error for the applicable
 # quota scope.
 condition_status() {
   local json=$1 provider=${2:-} threshold=${3:-$DEFAULT_THRESHOLD}
   printf '%s\n' "$json" | fm_quota_json_valid || { printf 'error\n'; return; }
   printf '%s\n' "$json" | jq -r --arg provider "$provider" --arg threshold "$threshold" "$FM_QUOTA_ROW_JQ"'
+    def epoch:
+      if type == "string" then
+        try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null
+      else null end;
+    def opportunity($now):
+      select(.state.status == "fresh" and .state.stale == false) |
+      quota_provider_rows(.)[] |
+      select(.status == "known" and .effectivePercentRemaining > 0 and
+        .runway.status == "through_reset" and
+        (.selection.spendPriority | type) == "number" and .selection.spendPriority > 0) |
+      (.resetsAt | epoch) as $reset |
+      select($reset != null and $reset > $now and $reset <= ($now + 3600));
     def classify($availability):
       ($availability | map(select(.status == "known"))) as $known |
       if ($availability | length) == 0 then "error"
@@ -162,10 +182,16 @@ condition_status() {
       elif any($known[]; .effectivePercentRemaining < ($threshold | tonumber)) then "low"
       else "healthy"
       end;
+    now as $now |
+    (.generatedAt | epoch) as $generated |
     .providers |= map(select($provider == "" or .provider == $provider)) |
     if (.providers | length) == 0 and $provider != "" then "error"
     elif ([.providers[]? | quota_provider_rows(.)[]] | length) == 0 then "healthy"
-    else classify([.providers[]? | quota_provider_rows(.)[]])
+    else classify([.providers[]? | quota_provider_rows(.)[]]) as $status |
+      if $status == "healthy" and $generated != null and
+        $generated >= ($now - 900) and $generated <= ($now + 60) and
+        ([.providers[]? | opportunity($now)] | length) > 0
+      then "expiring" else $status end
     end
   ' 2>/dev/null || printf 'error\n'
 }
@@ -271,7 +297,7 @@ cmd_poll() {
     status=$(condition_status "$json" "$PROVIDER" "$threshold")
     case "$status" in
       healthy) sleep "$interval"; continue ;;
-      low|exhausted) : ;;
+      low|exhausted|expiring) : ;;
       *) status=error ;;
     esac
     detail=$(details "$json" "$PROVIDER")
@@ -292,7 +318,7 @@ cmd_classify() {
     /^status: / { sub(/^status: /, ""); print; exit }
   ' "$file")
   case "$status" in
-    low|exhausted|error) printf '%s\n' "$status" ;;
+    low|exhausted|expiring|error) printf '%s\n' "$status" ;;
     *) printf 'unknown\n' ;;
   esac
 }

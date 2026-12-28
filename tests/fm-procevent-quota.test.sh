@@ -40,6 +40,25 @@ if [ "${1:-}" = "--version" ]; then
   printf 'quota-axi %s\n' "${QUOTA_AXI_VERSION:-0.1.51}"
   exit 0
 fi
+if [ -n "${QUOTA_AXI_EXPIRY_CASE:-}" ]; then
+  n=0
+  [ ! -f "$QUOTA_AXI_COUNT" ] || read -r n < "$QUOTA_AXI_COUNT"
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$QUOTA_AXI_COUNT"
+  jq -n --arg mode "$QUOTA_AXI_EXPIRY_CASE" --argjson n "$n" '
+    now as $now |
+    {schemaVersion: 6, generatedAt: (($now - (if $mode == "old" then 1800 else 0 end)) | todateiso8601),
+     providers: [{provider: "codex", accountKey: "codex-home",
+       state: {status: "fresh", stale: ($mode == "stale")},
+       quotaSemantics: {status: "known", effectiveAvailability: [{scope: "all_models", status: "known",
+         effectivePercentRemaining: (if $n > 1 or $mode == "low" then 0 else 70 end),
+         selection: {spendPriority: (if $mode == "no-surplus" then -0.2 else 0.7 end)},
+         resetsAt: (if $mode == "unknown-reset" then null else
+           (($now + (if $mode == "passed" then -60 elif $mode == "distant" then 7200 else 1800 end)) | todateiso8601) end),
+         runway: {status: (if $n > 1 or $mode == "low" then "exhausted_now" else "through_reset" end)}
+       }]}}]}'
+  exit 0
+fi
 case "${QUOTA_AXI_MALFORMED:-}" in
   schema)
     printf '{"schemaVersion":4,"providers":[]}\n'
@@ -198,6 +217,28 @@ chmod +x "$FAKEBIN/quota-axi"
 
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 ok() { printf 'ok - %s\n' "$1"; }
+
+rm -f "$COUNT"
+out=$(QUOTA_AXI_EXPIRY_CASE=unused QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+  "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --provider codex)
+printf '%s\n' "$out" | grep -qx 'status: expiring' || fail "unused near-reset allowance did not wake: $out"
+printf '%s\n' "$out" | grep -qx 'condition_polls: 1' || fail "expiry notice waited past the opportunity"
+printf '%s\n' "$out" > "$LAB/expiry-result"
+[ "$("$BIN/fm-procevent-quota.sh" classify "$LAB/expiry-result")" = expiring ] || fail "expiry result was not classified"
+"$BIN/fm-procevent-quota.sh" terminal "$LAB/expiry-result" || fail "expiry result was not terminal"
+ok "fresh unused allowance near reset produces one classified terminal notice"
+
+for expiry_case in old stale no-surplus unknown-reset passed distant low; do
+  rm -f "$COUNT"
+  out=$(QUOTA_AXI_EXPIRY_CASE="$expiry_case" QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --provider codex)
+  printf '%s\n' "$out" | grep -qx 'status: exhausted' || fail "$expiry_case was mistaken for an opportunity: $out"
+  if [ "$expiry_case" != low ]; then
+    printf '%s\n' "$out" | grep -qx 'condition_polls: 2' || fail "$expiry_case stopped before the later exhaustion"
+  fi
+done
+ok "stale, unknown, non-surplus and out-of-window readings never authorize an expiry notice; exhaustion wins"
+rm -f "$COUNT"
 
 if help=$("$BIN/fm-procevent-quota.sh" --help 2>&1); then
   fail "help unexpectedly exited zero"
