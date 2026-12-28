@@ -608,7 +608,15 @@ fm_remote_job_next_seq() { # [stage-dir destination]
     attempt=$((attempt + 1))
     value=$((value + 1))
     claim="$FM_REMOTE_JOB_SEQ_CLAIMS/$value"
-    if (umask 077; mkdir "$claim") 2>/dev/null; then
+    # Some mkdir utilities can report success to two racing callers. Perl's
+    # builtin issues one exclusive mkdir(2). Verify the resulting directory
+    # belongs to this account before advancing the hint or publishing a job.
+    if [ -d "$claim" ] && [ ! -L "$claim" ]; then continue; fi
+    if perl -e '
+      my $claim = shift;
+      mkdir($claim, 0700) or exit($!{EEXIST} ? 2 : 1);
+      lstat($claim) && -d _ && -O _ or exit 1;
+    ' -- "$claim"; then
       chmod 700 "$claim" || return 1
       fm_remote_job_advance_seq_hint "$value" || true
       if [ -n "$stage" ]; then
@@ -622,6 +630,8 @@ fm_remote_job_next_seq() { # [stage-dir destination]
       fi
       printf '%s\n' "$value"
       return 0
+    else
+      [ "$?" -eq 2 ] || return 1
     fi
     [ -d "$claim" ] && [ ! -L "$claim" ] || return 1
   done
