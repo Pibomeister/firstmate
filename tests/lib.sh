@@ -1332,10 +1332,12 @@ try:
             try:
                 ost = os.lstat(owner_path)
             except FileNotFoundError:
-                ost = None
+                # An empty/ownerless directory lock may belong to a live
+                # pre-hardening seeder that never writes lock/owner; preserve it.
+                sys.exit(1)
             except OSError:
                 sys.exit(2)
-            if ost is not None and (stat.S_ISLNK(ost.st_mode) or ost.st_uid != uid):
+            if stat.S_ISLNK(ost.st_mode) or ost.st_uid != uid:
                 sys.exit(2)
         if (time.time() - lst.st_mtime) <= 30 or owner_live(lock, lst):
             sys.exit(1)
@@ -1430,7 +1432,7 @@ fm_git_fixture_seed_repo() {  # <dest>
 # in place, and the validated readme, recipe, and ready files move directly
 # into place via mv -f.
 fm_git_fixture_seed_and_publish() {  # <base> <repo>
-  local base=$1 repo=$2 work old
+  local base=$1 repo=$2 work old meta
   work=$(mktemp -d "$base/.work.XXXXXX" 2>/dev/null) || return 1
   if ! ( fm_git_fixture_seed_repo "$work/fixture" ); then
     rm -rf "${work:?}"
@@ -1449,9 +1451,18 @@ fm_git_fixture_seed_and_publish() {  # <base> <repo>
     rm -rf "${old:?}" || { rm -rf "${work:?}"; return 1; }
   fi
   mv "$work/fixture" "$repo" || { rm -rf "${work:?}"; return 1; }
-  mv -f "$work/readme" "$base/readme" || { rm -rf "${work:?}"; return 1; }
-  mv -f "$work/recipe" "$base/recipe" || { rm -rf "${work:?}"; return 1; }
-  mv -f "$work/ready" "$base/ready" || { rm -rf "${work:?}"; return 1; }
+  for meta in readme recipe ready; do
+    if [ -d "$base/$meta" ] && [ ! -L "$base/$meta" ]; then
+      old=$(mktemp -d "$base/.old.XXXXXX" 2>/dev/null) || { rm -rf "${work:?}"; return 1; }
+      mv "$base/$meta" "$old/$meta" || { rm -rf "${old:?}" "${work:?}"; return 1; }
+      rm -rf "${old:?}" || { rm -rf "${work:?}"; return 1; }
+    fi
+  done
+  python3 -c 'import os, sys
+w, b = sys.argv[1], sys.argv[2]
+for m in ("readme", "recipe", "ready"):
+    os.replace(os.path.join(w, m), os.path.join(b, m))
+' "$work" "$base" 2>/dev/null || { rm -rf "${work:?}"; return 1; }
   rm -rf "${work:?}"
   fm_git_fixture_repo_ok "$repo" "$base"
 }

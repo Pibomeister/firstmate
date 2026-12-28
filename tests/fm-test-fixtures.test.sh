@@ -897,6 +897,16 @@ SH
     || fail "symlinked template main ref was copied into the fixture"
   [ -f "$cache/repo/.git/refs/heads/main" ] || fail "rebuilt template main ref is missing"
   [ ! -L "$cache/repo/.git/refs/heads/main" ] || fail "rebuilt template main ref is still a symlink"
+
+  # (e) Corrupt cache metadata where readme is replaced by a directory:
+  # rebuild must replace the corrupt directory without nesting the new file.
+  rm -f "$cache/readme"
+  mkdir -p "$cache/readme"
+  fm_git_init_commit "$dir/after-meta-dir" || fail "fixture init after metadata dir corruption failed"
+  [ -f "$cache/readme" ] && [ ! -d "$cache/readme" ] && [ ! -L "$cache/readme" ] \
+    || fail "corrupt cache readme directory was not replaced with a regular file"
+  [ "$(cat "$dir/after-meta-dir/README.md")" = '# fixture' ] \
+    || fail "fixture after metadata dir corruption did not reuse the rebuilt template"
   pass "fixture template rejects poisoned config, HEAD, tree, worktree, and symlink caches"
 )
 
@@ -1007,6 +1017,20 @@ test_fixture_template_stale_lock_checks_ownership() (
   live_dir_entries=$(find "$live_dir_cache/lock" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d '[:space:]')
   [ "$live_dir_entries" = 1 ] \
     || fail "unexpected file linked inside live legacy directory lock ($live_dir_entries entries)"
+
+  # An empty ownerless legacy directory lock (as created by pre-hardening
+  # main) cannot be proven dead and must be preserved rather than stolen.
+  local ownerless_dir_cache ownerless_dir_rc
+  mkdir -p "$dir/ownerless-dir"
+  ownerless_dir_cache=$dir/ownerless-dir/fm-git-fixture-template-$(id -u)
+  mkdir -p "$ownerless_dir_cache/lock"
+  fm_touch_epoch "$(( $(date +%s) - 120 ))" "$ownerless_dir_cache/lock"
+  ownerless_dir_rc=0
+  fm_git_fixture_lock_try_acquire "$ownerless_dir_cache" || ownerless_dir_rc=$?
+  [ "$ownerless_dir_rc" -ne 0 ] \
+    || fail "stole an ownerless legacy directory lock that may belong to a live pre-hardening seeder"
+  [ -d "$ownerless_dir_cache/lock" ] \
+    || fail "ownerless legacy directory lock was removed"
 
   FM_TEST_TMPDIR=$dir/stale-dir
   unset FM_GIT_FIXTURE_TEMPLATE
