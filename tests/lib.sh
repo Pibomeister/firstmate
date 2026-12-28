@@ -1234,7 +1234,7 @@ fm_git_fixture_lock_token=
 # failure (symlink, wrong UID, unopenable gate, or filesystem error).
 fm_git_fixture_lock_op() {  # <acquire|release> <base> <token> [wait_secs]
   python3 - "$1" "$2" "$3" "${4:-2}" <<'PY'
-import fcntl, os, shutil, stat, sys, tempfile, time
+import errno, fcntl, os, stat, sys, tempfile, time
 
 op, base, token = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
@@ -1245,43 +1245,36 @@ gate = os.path.join(base, ".lock.gate")
 lock = os.path.join(base, "lock")
 uid = os.getuid()
 
-def owner_live(path, st):
-    if stat.S_ISLNK(st.st_mode) or st.st_uid != uid:
-        return False
-    if stat.S_ISDIR(st.st_mode):
-        target = os.path.join(path, "owner")
-        try:
-            tst = os.lstat(target)
-        except OSError:
-            return False
-    elif stat.S_ISREG(st.st_mode):
-        target = path
-        tst = st
-    else:
-        return False
-    if not stat.S_ISREG(tst.st_mode) or tst.st_uid != uid:
-        return False
+def inspect_owner(path):
     try:
-        with open(target, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
             raw = fh.read(256).strip()
     except OSError:
-        return False
+        return "error"
     pid_s = raw.split(":", 1)[0]
     if not pid_s.isdigit() or len(pid_s) > 10:
-        return False
+        return "dead"
     try:
         pid = int(pid_s)
     except ValueError:
-        return False
+        return "dead"
     if pid <= 0 or pid > 2147483647:
-        return False
+        return "dead"
     try:
         os.kill(pid, 0)
-        return True
+        return "live"
     except PermissionError:
-        return True
-    except (OSError, OverflowError):
-        return False
+        return "live"
+    except ProcessLookupError:
+        return "dead"
+    except OverflowError:
+        return "dead"
+    except OSError as exc:
+        if exc.errno == errno.ESRCH:
+            return "dead"
+        if exc.errno == errno.EPERM:
+            return "live"
+        return "error"
 
 flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
 try:
@@ -1328,28 +1321,20 @@ try:
         if stat.S_ISLNK(lst.st_mode) or lst.st_uid != uid:
             sys.exit(2)
         if stat.S_ISDIR(lst.st_mode):
-            owner_path = os.path.join(lock, "owner")
-            try:
-                ost = os.lstat(owner_path)
-            except FileNotFoundError:
-                # An empty/ownerless directory lock may belong to a live
-                # pre-hardening seeder that never writes lock/owner; preserve it.
-                sys.exit(1)
-            except OSError:
-                sys.exit(2)
-            if stat.S_ISLNK(ost.st_mode) or ost.st_uid != uid:
-                sys.exit(2)
-        if (time.time() - lst.st_mtime) <= 30 or owner_live(lock, lst):
+            # Preserve legacy directory locks (created without an owner record
+            # by pre-hardening main) rather than stealing a live seeder's lock.
             sys.exit(1)
+        if not stat.S_ISREG(lst.st_mode):
+            sys.exit(2)
+        if (time.time() - lst.st_mtime) <= 30:
+            sys.exit(1)
+        state = inspect_owner(lock)
+        if state == "live":
+            sys.exit(1)
+        if state != "dead":
+            sys.exit(2)
         try:
-            if stat.S_ISDIR(lst.st_mode):
-                trash = tempfile.mkdtemp(prefix=".stale.", dir=base)
-                try:
-                    os.rename(lock, os.path.join(trash, "lock"))
-                finally:
-                    shutil.rmtree(trash, ignore_errors=True)
-            else:
-                os.unlink(lock)
+            os.unlink(lock)
         except OSError:
             sys.exit(2)
 
@@ -1544,18 +1529,6 @@ fm_git_fixture_caller_has_git_overrides() {
   return 1
 }
 
-fm_git_fixture_needs_porcelain_commit() {  # <repo>
-  local hook
-  if grep -E -q '^[[:space:]]*gpgsign[[:space:]]*=[[:space:]]*true' "$1/.git/config" 2>/dev/null; then
-    return 0
-  fi
-  for hook in "$1"/.git/hooks/pre-commit "$1"/.git/hooks/prepare-commit-msg \
-    "$1"/.git/hooks/commit-msg "$1"/.git/hooks/post-commit; do
-    [ -f "$hook" ] && [ -x "$hook" ] && return 0
-  done
-  return 1
-}
-
 # True when a fresh commit would record the same author and committer name and
 # email the template was built with. A different name or email needs a new
 # commit object; the tree stays the template's. Dates alone do not.
@@ -1583,9 +1556,6 @@ fm_git_init_commit_from_template() {  # <empty-dir>
     return 1
   fi
   fm_git_fixture_ensure_template || return 1
-  if fm_git_fixture_needs_porcelain_commit "$FM_GIT_FIXTURE_TEMPLATE"; then
-    return 1
-  fi
   parent=$(dirname -- "$dir")
   staging=$(mktemp -d "$parent/.fm-git-fixture.XXXXXX") || return 1
   if ! fm_git_fixture_copy "$FM_GIT_FIXTURE_TEMPLATE" "$staging"; then

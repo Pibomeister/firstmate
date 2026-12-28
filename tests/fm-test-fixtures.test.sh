@@ -977,9 +977,7 @@ test_fixture_template_stale_lock_checks_ownership() (
   [ "$(cat "$dir/live-fixture/README.md")" = '# fixture' ] \
     || fail "fixture after the live lock did not reuse the published template"
 
-  # A genuinely stale lock: dead owner PID and an old mtime (both regular
-  # file lock format and legacy directory lock format, plus live directory
-  # lock refusal).
+  # A genuinely stale lock: dead owner PID and an old mtime.
   fm_git_fixture_seed_repo() {
     fm_test_real_seed_repo "$1"
   }
@@ -999,28 +997,10 @@ test_fixture_template_stale_lock_checks_ownership() (
   [ "$(cat "$dir/stale-fixture/README.md")" = '# fixture' ] \
     || fail "fixture after the stale lock did not reuse the reclaimed template"
 
-  # Legacy directory lock format (as created by pre-hardening main): a
-  # live directory lock must never be bypassed or nested into, and a stale
-  # directory lock with a dead owner must be reclaimed cleanly.
-  local live_dir_cache stale_dir_cache live_dir_rc live_dir_entries
-  mkdir -p "$dir/live-dir" "$dir/stale-dir"
-  live_dir_cache=$dir/live-dir/fm-git-fixture-template-$(id -u)
-  mkdir -p "$live_dir_cache/lock"
-  printf '%s:1000.1\n' "$$" > "$live_dir_cache/lock/owner"
-  fm_touch_epoch "$(( $(date +%s) - 120 ))" "$live_dir_cache/lock"
-  live_dir_rc=0
-  fm_git_fixture_lock_try_acquire "$live_dir_cache" || live_dir_rc=$?
-  [ "$live_dir_rc" -ne 0 ] \
-    || fail "acquired lock despite a live legacy directory lock"
-  [ -d "$live_dir_cache/lock" ] \
-    || fail "live legacy directory lock was removed"
-  live_dir_entries=$(find "$live_dir_cache/lock" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d '[:space:]')
-  [ "$live_dir_entries" = 1 ] \
-    || fail "unexpected file linked inside live legacy directory lock ($live_dir_entries entries)"
-
   # An empty ownerless legacy directory lock (as created by pre-hardening
-  # main) cannot be proven dead and must be preserved rather than stolen.
-  local ownerless_dir_cache ownerless_dir_rc
+  # main) cannot be proven dead and must be preserved rather than stolen
+  # or nested into.
+  local ownerless_dir_cache ownerless_dir_rc ownerless_dir_entries
   mkdir -p "$dir/ownerless-dir"
   ownerless_dir_cache=$dir/ownerless-dir/fm-git-fixture-template-$(id -u)
   mkdir -p "$ownerless_dir_cache/lock"
@@ -1031,18 +1011,27 @@ test_fixture_template_stale_lock_checks_ownership() (
     || fail "stole an ownerless legacy directory lock that may belong to a live pre-hardening seeder"
   [ -d "$ownerless_dir_cache/lock" ] \
     || fail "ownerless legacy directory lock was removed"
+  ownerless_dir_entries=$(find "$ownerless_dir_cache/lock" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d '[:space:]')
+  [ "$ownerless_dir_entries" = 0 ] \
+    || fail "unexpected file linked inside ownerless legacy directory lock ($ownerless_dir_entries entries)"
 
-  FM_TEST_TMPDIR=$dir/stale-dir
-  unset FM_GIT_FIXTURE_TEMPLATE
-  stale_dir_cache=$dir/stale-dir/fm-git-fixture-template-$(id -u)
-  mkdir -p "$stale_dir_cache/lock"
-  printf '%s:1000.1\n' "$dead_pid" > "$stale_dir_cache/lock/owner"
-  fm_touch_epoch "$(( $(date +%s) - 120 ))" "$stale_dir_cache/lock"
-  fm_git_init_commit "$dir/stale-dir-fixture" || fail "fixture init after a stale legacy directory lock failed"
-  assert_present "$stale_dir_cache/ready" \
-    "stale legacy directory lock with a dead owner was not reclaimed"
-  [ "$(cat "$dir/stale-dir-fixture/README.md")" = '# fixture' ] \
-    || fail "fixture after stale legacy directory lock did not reuse the reclaimed template"
+  # An unreadable old lock file must not be treated as a dead owner.
+  if [ "$(id -u)" -ne 0 ]; then
+    local unreadable_cache unreadable_rc
+    mkdir -p "$dir/unreadable-lock"
+    unreadable_cache=$dir/unreadable-lock/fm-git-fixture-template-$(id -u)
+    mkdir -p "$unreadable_cache"
+    printf '%s:1000.1\n' "$$" > "$unreadable_cache/lock"
+    chmod 000 "$unreadable_cache/lock"
+    fm_touch_epoch "$(( $(date +%s) - 120 ))" "$unreadable_cache/lock"
+    unreadable_rc=0
+    fm_git_fixture_lock_try_acquire "$unreadable_cache" || unreadable_rc=$?
+    chmod 600 "$unreadable_cache/lock" 2>/dev/null || true
+    [ "$unreadable_rc" -eq 2 ] \
+      || fail "unreadable lock should fail permanently (rc=2), got rc=$unreadable_rc"
+    assert_present "$unreadable_cache/lock" \
+      "unreadable lock was deleted as if its owner were dead"
+  fi
 
   # A real background subshell holds a backdated lock and dies without
   # releasing it while this parent shell stays alive. Its owner record
