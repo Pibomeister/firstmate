@@ -203,21 +203,31 @@ wd_timed_probe() {  # <seconds> <function-or-command> [args...]
   return "$rc"
 }
 
-# Sample the watchdog's own tmux server before any subject changes TMUX.
-# A failed client probe retains the previous identity and tests that exact
+# Sample the operator's recorded tmux server before any subject changes TMUX.
+# A failed client probe retains that socket's previous identity and tests its
 # process, making a later server death distinguishable from a reused pid.
-wd_tmux_server_sample() {
-  local row socket pid identity live probe old rc=0 current
+wd_tmux_server_sample() (
+  local row socket pid identity live probe old rc=0 current endpoint target recorded=''
   wd_address_subject '' ''
   fm_backend_source tmux >/dev/null 2>&1 || return 0
+  endpoint=$(wd_lock_endpoint "$STATE" "$OWNER_HOME" 2>/dev/null) || endpoint=''
+  if [ "${endpoint%%$'\n'*}" = tmux ]; then
+    target=${endpoint#*$'\n'}
+    recorded=$(wd_lock_tmux_socket "$STATE" "$target")
+    [ -z "$recorded" ] || wd_address_subject tmux "$recorded" || return 0
+  fi
+  socket=$(fm_backend_tmux_addressed_socket)
   row=$(wd_timed_probe "$(cfgi call-timeout-secs 20)" fm_backend_tmux_server_identity) || rc=$?
   if [ "$rc" -eq 0 ]; then
-    IFS=$'\t' read -r socket pid identity <<< "$row"
+    IFS=$'\t' read -r current pid identity <<< "$row"
+    if [ -n "$recorded" ] && [ "$current" != "$socket" ]; then rc=1; fi
+  fi
+  if [ "$rc" -eq 0 ]; then
+    socket=$current
     probe=ok
   else
-    old=$(tail -n 1 "$WD/tmux-server.tsv" 2>/dev/null) || old=''
-    IFS=$'\t' read -r _ socket pid identity _ _ <<< "$old"
-    [ -n "${socket:-}" ] || socket=unknown
+    old=$(awk -F '\t' -v socket="$socket" '$2 == socket { row = $0 } END { print row }' "$WD/tmux-server.tsv" 2>/dev/null) || old=''
+    IFS=$'\t' read -r _ _ pid identity _ _ <<< "$old"
     [ -n "${pid:-}" ] || pid=-
     [ -n "${identity:-}" ] || identity=-
     if fm_timed_out "$rc"; then probe=timeout; else probe=failed; fi
@@ -234,7 +244,7 @@ wd_tmux_server_sample() {
     fi
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(wd_now)" "$socket" "$pid" "$identity" "$live" "$probe" >> "$WD/tmux-server.tsv"
-}
+)
 
 wd_mode() {
   case "${WD_FORCE_DRY:-}:$(cfg mode dry-run)" in
@@ -994,7 +1004,7 @@ wd_nudge() {
   wd_rec "$id" "$symptom" nudge pending "$body"
   doorbell=$(printf '%s\n' "$body" | FM_HOME=$O_HOME "$SCRIPT_DIR/fm-operational-input.sh" record watcher 2>/dev/null) || {
     wd_rec "$id" "$symptom" nudge failed "operational input record failed"; return 0; }
-  verdict=$(FM_COMPOSER_HARNESS=${O_HARNESS:-$(fm_backend_primary_harness "$O_HOME/state" "$O_BACKEND" "$O_TARGET")} fm_run_timed_fn 30 fm_backend_send_text_submit "$O_BACKEND" "$O_TARGET" "$doorbell" 2 0.5 1 2>/dev/null) || {
+  verdict=$(FM_COMPOSER_HARNESS=${O_HARNESS:-$(fm_backend_primary_harness "$O_HOME/state" "$O_BACKEND" "$O_TARGET")} wd_timed_probe 30 fm_backend_send_text_submit "$O_BACKEND" "$O_TARGET" "$doorbell" 2 0.5 1) || {
     wd_rec "$id" "$symptom" nudge failed "doorbell submit failed (${verdict:-no verdict})"; return 0; }
   # An adapter exits 0 with send-failed when nothing reached the pane, and with
   # pending or pending-unproven when Enter was swallowed and the nudge still

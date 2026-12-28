@@ -27,8 +27,8 @@ That applies to every tool there, not only `herdr`, as it does in an interactive
 A directory already ahead of those two keeps its place, so an explicit override still wins.
 `run` holds a single-instance lock per owner home, so a second copy exits at once.
 `once` runs one pass, and `scan` prints what the watchdog sees without acting.
-Each `once` pass appends the operator tmux server's socket, PID, process identity, liveness, and probe result to `state/watchdog/tmux-server.tsv` before inspecting homes.
-If the server does not answer within the configured call bound, the row retains the last known identity and checks that process directly.
+Each `once` pass probes the operator session lock's recorded tmux socket, or the watchdog's addressed socket when none is recorded, and appends that server's socket, PID, process identity, liveness, and probe result to `state/watchdog/tmux-server.tsv` before inspecting homes.
+If the server does not answer within the configured call bound, the row retains the last known identity for that socket and checks that process directly.
 
 ## What it watches
 
