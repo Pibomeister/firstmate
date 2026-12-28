@@ -25,7 +25,7 @@ OUT=
 RC=0
 H=
 CASE_N=0
-SLEEPS=''
+SLEEPS_FILE="$TMP_ROOT/sleeps.tsv"
 # One row per holder this suite starts: pid, then its hold_identity.
 HOLDS_FILE="$TMP_ROOT/holds.tsv"
 # reap_fixture sets one P_<name> per fixture row; these are the ones read by name.
@@ -38,7 +38,8 @@ for f in runaway.sh grow.pl leak.js wrap.sh wrap2.sh foreign.sh turns.sh again.s
 done
 # Checkout-like fixtures live outside every disposable temp root, so none of
 # them, or of the processes started from them, may ever be named as scratch.
-OUT_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/memory-guard-outside.XXXXXX")
+# Keep both ends of the hard-link fixture on the same filesystem.
+OUT_ROOT=$(mktemp -d "${TMP_ROOT%/*}/memory-guard-outside.XXXXXX")
 mkdir -p "$OUT_ROOT/repo/tests" "$OUT_ROOT/tests" "$OUT_ROOT/bin" "$OUT_ROOT/claude-code/tests"
 for f in repo/tests/fm-example.test.sh repo/tests/ui.test.sh repo/helper.sh tests/service.test.sh "tests/service.test.sh live.sh" bin/fm-watchdog.sh claude-code/cli.py claude-code/tests/ui.test.sh; do
   : > "$OUT_ROOT/$f"
@@ -75,7 +76,11 @@ case "$*" in
     if [ -e "$FM_FAKE_PS_DIR/backward-after-term" ] && [ -s "$FM_HOME/state/memory-guard-stops.tsv" ]; then
       printf '%s\n' "$((FM_MEMORY_GUARD_NOW - 60))" > "$FM_FAKE_CLOCK"
     fi
-    [ ! -e "$FM_FAKE_PS_DIR/fail-stat" ] || exit 1
+    if [ -e "$FM_FAKE_PS_DIR/fail-stat" ]; then
+      # Even a plausible partial result cannot prove absence on failure.
+      printf '%s S\n' "$PPID"
+      exit 1
+    fi
     if [ -e "$FM_FAKE_PS_DIR/fail-kill" ] && grep -q KILL "$FM_HOME/state/memory-guard-stops.tsv"; then exit 1; fi
     PATH=$FM_FAKE_BASE_PATH exec ps "$@" ;;
   *etime=*'-p '*)
@@ -133,7 +138,9 @@ case "$*" in
       strict) if grep -q 'etime=.*-p ' "$FM_FAKE_PS_LOG"; then exit 1; fi ;;
       after) if [ -s "$FM_HOME/state/memory-guard-stops.tsv" ]; then exit 1; fi ;;
     esac
-    [ -z "${FM_FAKE_EXE_FILE:-}" ] || exec cat "$FM_FAKE_EXE_FILE" ;;
+    if [ -n "${FM_FAKE_EXE_FILE:-}" ]; then
+      exec tee -a "$FM_FAKE_PS_DIR/exe-reads" < "$FM_FAKE_EXE_FILE"
+    fi ;;
 esac
 PATH=$FM_FAKE_BASE_PATH exec readlink "$@"
 SH
@@ -143,17 +150,15 @@ chmod +x "$FAKE/ps" "$FAKE/sysctl" "$FAKE/readlink"
 # system ps so the fake ps on PATH cannot answer; empty once the pid is gone.
 hold_identity() { command -p ps -o lstart= -o args= -p "$1" 2>/dev/null | sed 's/[[:space:]]*$//'; }
 
-# kill_owned_holds <record>: KILL each recorded holder only while its pid still
-# names the process this suite started (same start time and command line). A
-# stopped holder's pid can be reused on a busy host, and KILL must never reach
-# the unrelated process that now holds it.
-kill_owned_holds() {
+# signal_owned <record> <signal>: a fixture may exit early and leave its
+# pid to another process. Require the recorded start time and command line.
+signal_owned() {
   local pid ident
   [ -f "$1" ] || return 0
   while IFS=$'\t' read -r pid ident; do
     [ -n "$pid" ] && [ -n "$ident" ] || continue
     [ "$(hold_identity "$pid")" = "$ident" ] || continue
-    kill -KILL "$pid" 2>/dev/null || true
+    kill -s "$2" "$pid" 2>/dev/null || true
   done < "$1"
 }
 
@@ -191,13 +196,12 @@ term_owned_kids() {
 }
 
 cleanup_sleeps() {
-  local p
-  for p in $SLEEPS; do kill "$p" 2>/dev/null || true; done
+  signal_owned "$SLEEPS_FILE" TERM
   # A holder's own child is not recorded when a case fails early; its live
   # parent still names it, so stop children before their holders.
   term_owned_kids "$TMP_ROOT/stopme" "$HOLDS_FILE"
   # A holder can ignore TERM, so a failed stop case must not leave one behind.
-  kill_owned_holds "$HOLDS_FILE"
+  signal_owned "$HOLDS_FILE" KILL
   rm -rf "$OUT_ROOT"
   fm_test_cleanup
 }
@@ -285,10 +289,20 @@ alarms() { printf '%s\n' "$OUT" | grep -c '^MEMORY_GUARD_ALARM: ' | tr -d ' '; }
 action_has() { summary | sed -n 's/.* action=//p' | tr ',' '\n' | grep -Fxq -- "$1"; }
 
 start_sleep() {  # [cwd] -> pid of a real, detached sleep this suite owns
-  local f="$TMP_ROOT/sleep.$RANDOM.pid"
+  local f="$TMP_ROOT/sleep.$RANDOM.pid" i ident
   ( cd "${1:-$TMP_ROOT}" || exit 1; sleep 100000 >/dev/null 2>&1 & printf '%s\n' "$!" > "$f" )
   SLEEP_PID=$(cat "$f")
-  SLEEPS="$SLEEPS $SLEEP_PID"
+  # Wait for exec so the record cannot capture the launching subshell.
+  for i in $(seq 1 50); do
+    ident=$(hold_identity "$SLEEP_PID")
+    case "$ident" in
+      *" sleep 100000")
+        printf '%s\t%s\n' "$SLEEP_PID" "$ident" >> "$SLEEPS_FILE"
+        return 0 ;;
+    esac
+    sleep 0.1
+  done
+  fail "could not identify fixture sleep $SLEEP_PID"
 }
 
 # A holder wait that lets a TERM trap run at once on every bash: a read with
@@ -1111,16 +1125,19 @@ test_unreadable_stop() {
     esac
     guard $((NOW0 + 429))
     action_has "stop-failed:$HOLD_PID" || fail "unreadable $phase must fail the stop: $OUT"
-    if [ "$phase" = strict ]; then
-      assert_absent "$H/state/memory-guard-stops.tsv" "unreadable strict check prevents TERM"
-    else
-      assert_contains "$(stop_rows "$HOLD_PID")" "signal TERM" "failure follows TERM"
-      if [ "$phase" = kill ]; then
-        assert_contains "$(stop_rows "$HOLD_PID")" "signal KILL" "failure follows KILL"
-      else
-        assert_not_contains "$(stop_rows "$HOLD_PID")" "signal KILL" "read failure prevents escalation"
-      fi
+    if [ "$phase" != kill ]; then
+      alive "$HOLD_PID" || fail "unreadable $phase killed the holder"
     fi
+    case "$phase" in
+      strict) assert_absent "$H/state/memory-guard-stops.tsv" "unreadable strict check prevents TERM" ;;
+      stat) assert_equals "signal TERM
+stop-failed it could not be checked after TERM" "$(stop_rows "$HOLD_PID")" "failed liveness read prevents escalation" ;;
+      after) assert_equals "signal TERM
+stop-failed it could not be checked before KILL" "$(stop_rows "$HOLD_PID")" "failed identity read prevents escalation" ;;
+      kill) assert_equals "signal TERM
+signal KILL
+stop-failed it could not be checked after KILL" "$(stop_rows "$HOLD_PID")" "failed liveness read cannot confirm KILL" ;;
+    esac
   done
   pass "unreadable process checks never prove a stop"
 }
@@ -1257,6 +1274,7 @@ scratch_stop_secs=1"
   sleep 2
   FM_TEST_SEAM=1 FM_MEMORY_GUARD_OS=Linux FM_FAKE_EXE_FILE="$H/exe" guard_live_stop
   assert_equals /usr/bin/tail "$(cat "$H/exe")" "the scratch job received TERM: $OUT"
+  assert_contains "$(cat "$H/ps/exe-reads")" "/usr/bin/tail" "the guard observed the replacement executable"
   alive "$job" || fail "a process that was no longer an interpreter after TERM was killed: $OUT"
   assert_equals 3 "$RC" "a failed stop is an alarm: $OUT"
   action_has "stop-failed:$job" || fail "the stop is not named as failed: $OUT"
@@ -1266,6 +1284,19 @@ stop-failed it changed after TERM and was not signalled again" "$(stop_rows "$jo
   pass "stop-scratch never sends KILL to a process whose executable stopped being an interpreter after TERM"
 }
 
+test_cleanup_terms_only_its_own_sleeps() {
+  local rec="$TMP_ROOT/sleeps-check.tsv" victim held
+  start_sleep; victim=$SLEEP_PID
+  start_sleep; held=$SLEEP_PID
+  # Same command, different start time, as after pid reuse.
+  printf '%s\t%s\n' "$victim" "Thu Jan  1 00:00:00 1970     sleep 100000" > "$rec"
+  awk -F'\t' -v p="$held" '$1 == p' "$SLEEPS_FILE" >> "$rec"
+  signal_owned "$rec" TERM
+  wait_gone "$held" || fail "cleanup did not TERM the recorded sleep"
+  alive "$victim" || fail "cleanup sent TERM to a reused sleep pid"
+  pass "exit cleanup sends TERM only to sleeps whose identity still matches"
+}
+
 test_cleanup_kills_only_its_own_holders() {
   local rec victim held
   rec="$TMP_ROOT/holds-check.tsv"
@@ -1273,14 +1304,14 @@ test_cleanup_kills_only_its_own_holders() {
   # different start time and command line.
   start_sleep; victim=$SLEEP_PID
   printf '%s\t%s\n' "$victim" "Thu Jan  1 00:00:00 1970     bash $TMP_ROOT/stopme/gone.sh" > "$rec"
-  kill_owned_holds "$rec"
+  signal_owned "$rec" KILL
   sleep 0.2
   alive "$victim" || fail "cleanup sent KILL to a process that reused a stopped holder's pid"
   # A TERM-ignoring holder this suite started is still stopped by KILL.
   start_hold "$TMP_ROOT/stopme/owned.sh" 'trap "" TERM'; held=$HOLD_PID
   awk -F'\t' -v p="$held" '$1 == p' "$HOLDS_FILE" > "$rec"
   [ -s "$rec" ] || fail "start_hold did not record the holder $held"
-  kill_owned_holds "$rec"
+  signal_owned "$rec" KILL
   wait_gone "$held" || fail "cleanup did not KILL a TERM-ignoring holder this suite started"
   pass "exit cleanup KILLs only holders whose pid still names the process this suite started"
 }
@@ -1394,6 +1425,7 @@ fm_test_run \
   test_stop_scratch_escalates_to_kill \
   test_stop_scratch_does_not_kill_after_a_new_child \
   test_stop_scratch_does_not_kill_after_an_executable_change \
+  test_cleanup_terms_only_its_own_sleeps \
   test_cleanup_kills_only_its_own_holders \
   test_cleanup_terms_only_its_own_kids \
   test_doubled_slash_script_path
