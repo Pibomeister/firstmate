@@ -1377,10 +1377,8 @@ test_fixture_template_atomic_copy_and_no_nested_staging() (
   pass "fixture template revalidates staging copies and never nests staging on publish races"
 )
 
-# GIT_NAMESPACE must bypass the template cache, because git resolves every
-# ref under refs/namespaces/<ns>/ in that mode. Local git init/commit still
-# write refs/heads/main; the namespace is applied by transport, so only the
-# bypass and HEAD resolution are observable here.
+# Local init and commit still write refs/heads/main with GIT_NAMESPACE set.
+# The directory-specific README distinguishes direct init from cache reuse.
 test_fixture_template_bypasses_git_namespace() (
   local dir cache warm_sha ns_head ns_refs
   dir=$(mktemp -d /tmp/fm-fixture-namespace.XXXXXX) || fail "could not create a private fixture cache dir"

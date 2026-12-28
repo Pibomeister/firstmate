@@ -998,28 +998,19 @@ fm_git_identity() {
 # GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_COMMON_DIR, GIT_NAMESPACE,
 # GIT_DEFAULT_HASH, GIT_DEFAULT_REF_FORMAT, GIT_OBJECT_DIRECTORY,
 # GIT_ALTERNATE_OBJECT_DIRECTORIES, GIT_INDEX_VERSION, or GIT_QUARANTINE_PATH
-# set), when the cache base is unsafe or unavailable (symlink, not caller-owned,
-# or not writable, failing fast without spinning on locks), or when the template
-# requires a porcelain commit (gpgsign or executable commit hooks). The
-# template, sibling fixtures, and any live checkout are never written by the
-# copy.
+# nonempty), or when the cache base is unsafe or unavailable (symlink, not
+# caller-owned, or not writable, failing fast without spinning on locks).
+# An invalid template triggers a rebuild. If the helper cannot obtain a valid
+# template or publish a valid copy, it falls back to direct init. Copying
+# never writes to the template, sibling fixtures, or a live checkout.
 #
 # Template validation (fm_git_fixture_repo_ok) checks the cached template and
-# every copied staging repo before use: .git and its config/HEAD/ref files
-# must be caller-owned, non-symlink regular files or directories; .git/config
-# is allowlist-checked with an isolated `git config --file` read before any
-# `git -C` command can act on it, so planted core.fsmonitor, core.hooksPath,
-# or include.path entries never execute; HEAD must name refs/heads/main, the
-# tree must hold only README.md in one commit, the worktree inventory must be
-# exactly .git and README.md with no .git/worktrees, and no executable hooks
-# Template locks are regular files published atomically via hardlink with an
-# owner record (PID plus nonce) already written inside, so a lock is never
-# observed in an ownerless state. Acquire, release, and stale reclamation
-# (>30s with a dead, missing, or malformed owner) are serialized under a
-# kernel-managed flock on $base/.lock.gate, which the OS releases
-# automatically if any holder or reclaimer dies unexpectedly.
-# Staging copies are revalidated after the copy and published with an atomic
-# non-nesting replace, falling back to a direct init on any failure.
+# every staging copy before any identity rewrite. README.md, config, HEAD,
+# and the main ref must be caller-owned regular files, never symlinks.
+# HEAD must name the sole ref refs/heads/main, whose single commit contains
+# only the canonical README.md. The worktree must contain just that file and
+# .git, with no linked worktrees. Signing settings and executable hooks
+# invalidate the template (sample hooks are ignored).
 FM_GIT_FIXTURE_RECIPE=v3
 
 # Bash keeps $$ identical in subshells and background jobs, so per-process
@@ -1228,8 +1219,10 @@ fm_git_fixture_lock_token=
 # Single portable implementation of template lock acquire, stale reclamation,
 # and release (Linux and macOS). Uses a kernel-managed flock on
 # $base/.lock.gate (released automatically by the OS if a holder dies) and
-# atomic link(2) publication of $base/lock (never nesting into a directory,
-# and always carrying its owner record from creation).
+# atomic link(2) publication of $base/lock with its PID and nonce in place.
+# Release requires the full token. Reclamation requires a caller-owned regular
+# file older than 30 seconds with a readable but dead, absent, or invalid PID.
+# A live PID protects the lock regardless of age.
 # Exit codes for acquire: 0 = acquired, 1 = transient contention, 2 = permanent
 # failure (symlink, wrong UID, unopenable gate, or filesystem error).
 fm_git_fixture_lock_op() {  # <acquire|release> <base> <token> [wait_secs]
@@ -1370,9 +1363,7 @@ finally:
 PY
 }
 
-# Acquire $base/lock atomically (link(2) with owner record already written)
-# under a kernel-managed flock on $base/.lock.gate.
-# Returns 0 on acquire, 1 on transient contention, 2 on permanent failure.
+# Return codes follow fm_git_fixture_lock_op above.
 fm_git_fixture_lock_try_acquire() {  # <base> [wait_secs]; sets fm_git_fixture_lock_token
   local base=$1 wait_secs=${2:-2} my_pid token rc=0
   fm_git_fixture_set_pid || return 2
@@ -1413,9 +1404,8 @@ fm_git_fixture_seed_repo() {  # <dest>
 }
 
 # Build and validate a fresh template in a private temp directory under
-# $base, then publish it: any old repo is moved aside rather than deleted
-# in place, and the validated readme, recipe, and ready files move directly
-# into place via mv -f.
+# $base. Move the old repo aside and replace each metadata entry directly
+# so a symlink cannot redirect publication. Publish ready last.
 fm_git_fixture_seed_and_publish() {  # <base> <repo>
   local base=$1 repo=$2 work old meta
   work=$(mktemp -d "$base/.work.XXXXXX" 2>/dev/null) || return 1
