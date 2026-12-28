@@ -206,6 +206,10 @@ cleanup_sleeps() {
   fm_test_cleanup
 }
 trap cleanup_sleeps EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 131' QUIT
 
 new_home() {  # [config-lines]
   CASE_N=$((CASE_N + 1))
