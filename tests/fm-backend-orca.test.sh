@@ -1463,7 +1463,7 @@ SH
   pass "fm-spawn.sh --backend orca: reuses implicit terminal, records metadata, launches harness"
 }
 
-test_spawn_refuses_orca_secondmate_before_home_mutation() {
+test_spawn_orca_secondmate() (
   local home subhome data state config id out status
   id="orcasmz1"
   home="$TMP_ROOT/secondmate-refusal-home"
@@ -1476,19 +1476,13 @@ test_spawn_refuses_orca_secondmate_before_home_mutation() {
   printf 'firstmate\n' > "$subhome/AGENTS.md"
   printf 'claude\n' > "$config/crew-harness"
   touch "$state/.last-watcher-beat"
-  set +e
-  out=$( FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
-    FM_PROJECTS_OVERRIDE="$home/projects" FM_SPAWN_NO_GUARD=1 \
-    "$ROOT/bin/fm-spawn.sh" "$id" "$subhome" claude --backend orca --secondmate 2>&1 )
-  status=$?
-  set +e
-  [ "$status" -ne 0 ] || fail "backend=orca --secondmate should be refused"
-  assert_contains "$out" "backend=orca does not support --secondmate spawns yet" \
-    "orca secondmate refusal should happen at backend selection"
-  assert_absent "$subhome/config/crew-harness" \
-    "orca secondmate refusal should not propagate inherited local material into the secondmate home"
+  orca_case mate
+  mkdir -p "$subhome/config"
+  printf 'charter\n' > "$subhome/data/charter.md"
+  git -C "$subhome" init -q -b main
+  subhome=$(cd "$subhome" && pwd -P)
   status=0
-  out=$( FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     FM_PROJECTS_OVERRIDE="$home/projects" FM_SPAWN_NO_GUARD=1 FM_DROID_SECONDMATE_ORCA=1 \
     "$ROOT/bin/fm-spawn.sh" "$id" "$subhome" --harness droid --model kimi-k3 --backend orca --secondmate 2>&1 ) || status=$?
   [ "$status" -eq 1 ] || fail "an unadmitted Droid secondmate should refuse even with opt-in: $out"
@@ -1497,24 +1491,23 @@ test_spawn_refuses_orca_secondmate_before_home_mutation() {
   assert_contains "$out" "error:" "Droid refusal should name what is missing"
   assert_absent "$state/$id.meta" "refused Droid launch must not publish an endpoint"
   assert_absent "$subhome/config/crew-harness" "refused Droid launch must not change the seeded home"
-  # A recovery respawn keeps the recorded Orca backend, but the harness it
-  # launches is resolved from configuration; a recorded Droid mate whose
-  # configured secondmate harness is now claude must not start on Orca.
-  printf 'claude\n' > "$config/secondmate-harness"
-  fm_write_meta "$state/$id.meta" 'kind=secondmate' 'harness=droid' 'backend=orca' \
-    "home=$subhome" "worktree=$subhome" "project=$subhome" "window=fm-$id" 'terminal=term-1'
-  cp "$state/$id.meta" "$TMP_ROOT/secondmate-refusal-meta"
+  orca_case mate-launch
+  printf '{"ok":true,"result":{"repo":{"id":"repo-mate"}}}\n' > "$RESP/1.out"
+  printf '{"ok":true,"result":{"worktree":{"id":"wt-mate","path":"%s","hostId":"local"}}}\n' "$subhome" > "$RESP/2.out"
+  printf '{"ok":true,"result":{"terminal":{"handle":"term-mate"}}}\n' > "$RESP/3.out"
   status=0
-  out=$( FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
-    FM_PROJECTS_OVERRIDE="$home/projects" FM_SPAWN_NO_GUARD=1 \
-    "$ROOT/bin/fm-spawn.sh" "$id" "$subhome" --secondmate 2>&1 ) || status=$?
-  [ "$status" -ne 0 ] || fail "a recorded Droid mate resolving to claude must not respawn on Orca: $out"
-  assert_contains "$out" "backend=orca supports --secondmate spawns only for the droid harness; the resolved secondmate harness is claude" \
-    "the resolved harness, not the recorded one, should decide Orca secondmate admission"
-  cmp -s "$TMP_ROOT/secondmate-refusal-meta" "$state/$id.meta" || fail "refused respawn changed the recorded mate"
-  assert_absent "$subhome/config/crew-harness" "refused respawn must not change the seeded home"
-  pass "fm-spawn.sh --backend orca --secondmate: refuses before secondmate-home mutation"
-}
+  out=$( HOME="$SPAWN_HOME" CLAUDE_CONFIG_DIR='' PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_SPAWN_NO_GUARD=1 "$ROOT/bin/fm-spawn.sh" "$id" "$subhome" --backend orca --secondmate 2>&1 ) || status=$?
+  expect_code 0 "$status" "local Orca mate should launch: $out"
+  assert_grep 'kind=secondmate' "$state/$id.meta" "wrong task kind"
+  assert_grep 'harness=claude' "$state/$id.meta" "wrong configured harness"
+  assert_grep 'terminal=term-mate' "$state/$id.meta" "missing terminal"
+  assert_grep 'orca_worktree_id=wt-mate' "$state/$id.meta" "missing folder identity"
+  assert_grep "home=$subhome" "$state/$id.meta" "wrong seeded home"
+  assert_contains "$(tr '\037' ' ' < "$LOG")" 'terminal send --terminal term-mate' "no launch delivery"
+  assert_not_contains "$(tr '\037' ' ' < "$LOG")" 'worktree create' "must reuse home"
+  pass "Orca launches a local secondmate in its seeded home and retains Droid preflight"
+)
 
 test_spawn_refuses_orca_when_runtime_not_ready() {
   local proj data state config id out status
@@ -3644,7 +3637,7 @@ test_worktree_and_terminal_helpers_parse_json
 test_worktree_create_removes_worktree_when_path_missing
 test_spawn_preserves_orca_metadata_when_pathless_worktree_cleanup_fails
 test_spawn_writes_orca_metadata_and_launches_harness
-test_spawn_refuses_orca_secondmate_before_home_mutation
+test_spawn_orca_secondmate
 test_spawn_refuses_orca_when_runtime_not_ready
 test_spawn_refuses_orca_nonisolated_worktree
 test_spawn_removes_orca_worktree_when_terminal_create_fails

@@ -415,7 +415,7 @@ fm_backend_orca_worktree_create() {  # <project-path> <name>
   [ -z "$terminal" ] || printf '\t%s' "$terminal"
 }
 
-# fm_backend_orca_home_worktree: the Orca worktree id for an existing Droid
+# fm_backend_orca_home_worktree: the Orca worktree id for an existing local
 # secondmate home, registered as a folder so Orca never creates, moves, or
 # removes a git worktree for it. The returned worktree must be the home path
 # itself on the local host; anything else is refused.
