@@ -1285,7 +1285,38 @@ test_fixture_template_atomic_copy_and_no_nested_staging() (
   [ "$(cat "$dir/staged-commondir/README.md")" = '# staged-commondir' ] \
     || fail "staged .git/commondir did not fall back to direct init"
 
-  # (b) Concurrent destination population race: after fm_git_init_commit
+  # (b1) rmdir/mv nesting race regression (fails on main): if an
+  # implementation removes the empty destination and then moves staging
+  # into place, a concurrent actor recreating the destination between
+  # rmdir and mv nests staging inside the destination. Atomic os.replace
+  # replaces the empty destination directly without calling rmdir, so
+  # staging is never nested.
+  fm_git_fixture_copy() {
+    cp -a "$1/." "$2/"
+  }
+  FM_TEST_RACE_TARGET="$dir/nested-rmdir-race"
+  rmdir() {
+    if [ "${1:-}" = "$FM_TEST_RACE_TARGET" ]; then
+      command rmdir "$1" || return 1
+      mkdir -p "$1" || return 1
+      return 0
+    fi
+    command rmdir "$@"
+  }
+  fm_git_init_commit "$FM_TEST_RACE_TARGET" || fail "fixture init across an rmdir/mv race failed"
+  unset -f rmdir
+  nested_leftover=$(find "$FM_TEST_RACE_TARGET" -maxdepth 1 -name '.fm-git-fixture.*' -print)
+  [ -z "$nested_leftover" ] \
+    || fail "staging directory was nested inside the destination across rmdir/mv race: $nested_leftover"
+  leftover=$(find "$dir" -maxdepth 1 -name '.fm-git-fixture.*' -print)
+  [ -z "$leftover" ] \
+    || fail "rmdir/mv race left staging directory behind: $leftover"
+  [ -d "$FM_TEST_RACE_TARGET/.git" ] \
+    || fail "destination has no .git at its top level after rmdir/mv race test"
+  git -C "$FM_TEST_RACE_TARGET" rev-parse HEAD >/dev/null \
+    || fail "destination has no HEAD after rmdir/mv race test"
+
+  # (b2) Concurrent destination population race: after fm_git_init_commit
   # observes an empty destination, a concurrent actor writes a file into
   # it before publish runs. Atomic rename(2) (os.replace) must refuse
   # without nesting staging inside the destination, leave the concurrent

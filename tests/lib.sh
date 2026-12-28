@@ -1325,8 +1325,18 @@ try:
         sys.exit(2)
 
     if lst is not None:
-        if stat.S_ISLNK(lst.st_mode):
+        if stat.S_ISLNK(lst.st_mode) or lst.st_uid != uid:
             sys.exit(2)
+        if stat.S_ISDIR(lst.st_mode):
+            owner_path = os.path.join(lock, "owner")
+            try:
+                ost = os.lstat(owner_path)
+            except FileNotFoundError:
+                ost = None
+            except OSError:
+                sys.exit(2)
+            if ost is not None and (stat.S_ISLNK(ost.st_mode) or ost.st_uid != uid):
+                sys.exit(2)
         if (time.time() - lst.st_mtime) <= 30 or owner_live(lock, lst):
             sys.exit(1)
         try:
@@ -1415,20 +1425,13 @@ fm_git_fixture_seed_repo() {  # <dest>
     fm_git_init_commit_direct "$1"
 }
 
-# Build and validate a fresh template in $base/work.<pid>, then publish
-# it: any old repo is moved aside rather than deleted in place, and
-# readme, recipe, and ready land through temp files plus mv -f.
+# Build and validate a fresh template in a private temp directory under
+# $base, then publish it: any old repo is moved aside rather than deleted
+# in place, and the validated readme, recipe, and ready files move directly
+# into place via mv -f.
 fm_git_fixture_seed_and_publish() {  # <base> <repo>
-  local base=$1 repo=$2 work old my_pid
-  fm_git_fixture_set_pid || return 1
-  my_pid=$fm_git_fixture_pid_val
-  work=$base/work.$my_pid
-  old=$base/old.$my_pid
-  if [ -L "$work" ]; then
-    return 1
-  fi
-  rm -rf "${work:?}" || return 1
-  mkdir -p "$work" || return 1
+  local base=$1 repo=$2 work old
+  work=$(mktemp -d "$base/.work.XXXXXX" 2>/dev/null) || return 1
   if ! ( fm_git_fixture_seed_repo "$work/fixture" ); then
     rm -rf "${work:?}"
     return 1
@@ -1441,17 +1444,14 @@ fm_git_fixture_seed_and_publish() {  # <base> <repo>
     return 1
   fi
   if [ -e "$repo" ] || [ -L "$repo" ]; then
-    rm -rf "${old:?}" || { rm -rf "${work:?}"; return 1; }
-    mv "$repo" "$old" || { rm -rf "${work:?}"; return 1; }
+    old=$(mktemp -d "$base/.old.XXXXXX" 2>/dev/null) || { rm -rf "${work:?}"; return 1; }
+    mv "$repo" "$old/repo" || { rm -rf "${old:?}" "${work:?}"; return 1; }
     rm -rf "${old:?}" || { rm -rf "${work:?}"; return 1; }
   fi
   mv "$work/fixture" "$repo" || { rm -rf "${work:?}"; return 1; }
-  cp "$repo/README.md" "$base/.readme.$my_pid" || { rm -rf "${work:?}"; return 1; }
-  mv -f "$base/.readme.$my_pid" "$base/readme" || { rm -rf "${work:?}"; return 1; }
-  printf '%s\n' "$FM_GIT_FIXTURE_RECIPE" > "$base/.recipe.$my_pid" || { rm -rf "${work:?}"; return 1; }
-  mv -f "$base/.recipe.$my_pid" "$base/recipe" || { rm -rf "${work:?}"; return 1; }
-  cp "$repo/.git/refs/heads/main" "$base/.ready.$my_pid" || { rm -rf "${work:?}"; return 1; }
-  mv -f "$base/.ready.$my_pid" "$base/ready" || { rm -rf "${work:?}"; return 1; }
+  mv -f "$work/readme" "$base/readme" || { rm -rf "${work:?}"; return 1; }
+  mv -f "$work/recipe" "$base/recipe" || { rm -rf "${work:?}"; return 1; }
+  mv -f "$work/ready" "$base/ready" || { rm -rf "${work:?}"; return 1; }
   rm -rf "${work:?}"
   fm_git_fixture_repo_ok "$repo" "$base"
 }
