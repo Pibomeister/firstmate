@@ -1230,11 +1230,17 @@ fm_git_fixture_lock_token=
 # $base/.lock.gate (released automatically by the OS if a holder dies) and
 # atomic link(2) publication of $base/lock (never nesting into a directory,
 # and always carrying its owner record from creation).
-fm_git_fixture_lock_op() {  # <acquire|release> <base> <token>
-  python3 - "$1" "$2" "$3" <<'PY'
+# Exit codes for acquire: 0 = acquired, 1 = transient contention, 2 = permanent
+# failure (symlink, wrong UID, unopenable gate, or filesystem error).
+fm_git_fixture_lock_op() {  # <acquire|release> <base> <token> [wait_secs]
+  python3 - "$1" "$2" "$3" "${4:-2}" <<'PY'
 import fcntl, os, shutil, stat, sys, tempfile, time
 
 op, base, token = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    wait_secs = max(0.0, float(sys.argv[4]))
+except ValueError:
+    wait_secs = 2.0
 gate = os.path.join(base, ".lock.gate")
 lock = os.path.join(base, "lock")
 uid = os.getuid()
@@ -1257,34 +1263,37 @@ def owner_live(path, st):
         return False
     try:
         with open(target, "r", encoding="utf-8", errors="replace") as fh:
-            raw = fh.read().strip()
+            raw = fh.read(256).strip()
     except OSError:
         return False
     pid_s = raw.split(":", 1)[0]
-    if not pid_s.isdigit():
+    if not pid_s.isdigit() or len(pid_s) > 10:
         return False
-    pid = int(pid_s)
-    if pid <= 0:
+    try:
+        pid = int(pid_s)
+    except ValueError:
+        return False
+    if pid <= 0 or pid > 2147483647:
         return False
     try:
         os.kill(pid, 0)
         return True
     except PermissionError:
         return True
-    except OSError:
+    except (OSError, OverflowError):
         return False
 
 flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
 try:
     fd = os.open(gate, flags, 0o600)
 except OSError:
-    sys.exit(1)
+    sys.exit(2)
 
 try:
     gst = os.fstat(fd)
     if not stat.S_ISREG(gst.st_mode) or gst.st_uid != uid:
-        sys.exit(1)
-    deadline = time.monotonic() + 5.0
+        sys.exit(2)
+    deadline = time.monotonic() + wait_secs
     while True:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1306,18 +1315,18 @@ try:
         sys.exit(0)
 
     if op != "acquire":
-        sys.exit(1)
+        sys.exit(2)
 
     try:
         lst = os.lstat(lock)
     except FileNotFoundError:
         lst = None
     except OSError:
-        sys.exit(1)
+        sys.exit(2)
 
     if lst is not None:
         if stat.S_ISLNK(lst.st_mode):
-            sys.exit(1)
+            sys.exit(2)
         if (time.time() - lst.st_mtime) <= 30 or owner_live(lock, lst):
             sys.exit(1)
         try:
@@ -1330,20 +1339,22 @@ try:
             else:
                 os.unlink(lock)
         except OSError:
-            sys.exit(1)
+            sys.exit(2)
 
     try:
         tmp_fd, tmp_path = tempfile.mkstemp(prefix=".lock.", dir=base)
     except OSError:
-        sys.exit(1)
+        sys.exit(2)
     try:
         os.write(tmp_fd, (token + "\n").encode("utf-8"))
         os.close(tmp_fd)
         tmp_fd = -1
         os.link(tmp_path, lock)
         sys.exit(0)
-    except OSError:
+    except FileExistsError:
         sys.exit(1)
+    except OSError:
+        sys.exit(2)
     finally:
         if tmp_fd >= 0:
             try:
@@ -1364,27 +1375,29 @@ PY
 
 # Acquire $base/lock atomically (link(2) with owner record already written)
 # under a kernel-managed flock on $base/.lock.gate.
-fm_git_fixture_lock_try_acquire() {  # <base>; sets fm_git_fixture_lock_token
-  local base=$1 my_pid token
-  fm_git_fixture_set_pid || return 1
+# Returns 0 on acquire, 1 on transient contention, 2 on permanent failure.
+fm_git_fixture_lock_try_acquire() {  # <base> [wait_secs]; sets fm_git_fixture_lock_token
+  local base=$1 wait_secs=${2:-2} my_pid token rc=0
+  fm_git_fixture_set_pid || return 2
   my_pid=$fm_git_fixture_pid_val
   fm_git_fixture_lock_token=
   if [ -L "$base/lock" ] || [ -L "$base/.lock.gate" ]; then
-    return 1
+    return 2
   fi
   token="$my_pid:$(date +%s).$RANDOM$RANDOM"
-  if fm_git_fixture_lock_op acquire "$base" "$token"; then
+  fm_git_fixture_lock_op acquire "$base" "$token" "$wait_secs" || rc=$?
+  if [ "$rc" -eq 0 ]; then
     fm_git_fixture_lock_token=$token
     return 0
   fi
-  return 1
+  return "$rc"
 }
 
 fm_git_fixture_lock_release() {  # <base> <token>
   local base=$1 token=$2
   [ -n "$token" ] || return 1
   [ ! -L "$base/.lock.gate" ] || return 0
-  fm_git_fixture_lock_op release "$base" "$token" || true
+  fm_git_fixture_lock_op release "$base" "$token" 2 || true
   return 0
 }
 
@@ -1444,7 +1457,7 @@ fm_git_fixture_seed_and_publish() {  # <base> <repo>
 }
 
 fm_git_fixture_ensure_template() {
-  local base repo lock_token seed_rc i
+  local base repo lock_token seed_rc deadline now rem acq_rc
   if [ -n "${FM_GIT_FIXTURE_TEMPLATE:-}" ] && fm_git_fixture_template_ok "$FM_GIT_FIXTURE_TEMPLATE"; then
     return 0
   fi
@@ -1460,17 +1473,22 @@ fm_git_fixture_ensure_template() {
   fi
   mkdir -p "$base" 2>/dev/null || return 1
   fm_git_fixture_base_ok "$base" || return 1
-  i=0
-  while [ "$i" -lt 200 ]; do
+  deadline=$(( $(date +%s) + 10 ))
+  while :; do
     if fm_git_fixture_template_ok "$repo"; then
       FM_GIT_FIXTURE_TEMPLATE=$repo
       return 0
     fi
     fm_git_fixture_base_ok "$base" || return 1
-    if [ -L "$base/lock" ]; then
+    if [ -L "$base/lock" ] || [ -L "$base/.lock.gate" ]; then
       return 1
     fi
-    if fm_git_fixture_lock_try_acquire "$base"; then
+    now=$(date +%s)
+    rem=$((deadline - now))
+    [ "$rem" -gt 0 ] || break
+    acq_rc=0
+    fm_git_fixture_lock_try_acquire "$base" "$rem" || acq_rc=$?
+    if [ "$acq_rc" -eq 0 ]; then
       lock_token=$fm_git_fixture_lock_token
       seed_rc=0
       if ! fm_git_fixture_template_ok "$repo"; then
@@ -1483,9 +1501,10 @@ fm_git_fixture_ensure_template() {
         return 0
       fi
       return 1
+    elif [ "$acq_rc" -eq 2 ]; then
+      return 1
     fi
     sleep 0.05
-    i=$((i + 1))
   done
   fm_git_fixture_template_ok "$repo" || return 1
   FM_GIT_FIXTURE_TEMPLATE=$repo
@@ -1548,7 +1567,7 @@ fm_git_fixture_rewrite_identity() {  # <repo>
 }
 
 fm_git_init_commit_from_template() {  # <empty-dir>
-  local dir=$1 parent staging template_base staging_base
+  local dir=$1 parent staging template_base
   if fm_git_fixture_caller_has_git_overrides; then
     return 1
   fi
@@ -1575,42 +1594,13 @@ fm_git_init_commit_from_template() {  # <empty-dir>
       return 1
     fi
   fi
-  staging_base=${staging##*/}
-  # GNU mv -T replaces the empty destination in one rename and never
-  # nests, without needing rmdir first. Where -T is unsupported (BSD mv),
-  # it fails with the staging untouched and the rmdir+mv path below runs.
-  if mv -T "$staging" "$dir" 2>/dev/null; then
-    if [ ! -e "$dir/$staging_base" ] && [ ! -L "$dir/$staging_base" ] && [ -d "$dir/.git" ]; then
-      return 0
-    fi
-    if [ -e "$dir/$staging_base" ] || [ -L "$dir/$staging_base" ]; then
-      rm -rf "${dir:?}/${staging_base:?}"
-    fi
-    return 1
-  fi
-  if [ ! -e "$staging" ] && [ ! -L "$staging" ]; then
-    if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
-      mkdir -p "$dir" 2>/dev/null || true
-    fi
-    return 1
-  fi
-  if ! rmdir "$dir" 2>/dev/null; then
-    rm -rf "${staging:?}"
-    return 1
-  fi
-  if ! mv "$staging" "$dir" 2>/dev/null; then
-    if [ -e "$staging" ] || [ -L "$staging" ]; then
-      rm -rf "${staging:?}" 2>/dev/null || true
-    fi
-    if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
-      mkdir -p "$dir" 2>/dev/null || true
-    fi
-    return 1
-  fi
-  # A destination recreated between rmdir and mv receives the staging as a
-  # nested directory instead of as itself; drop the nest and fall back.
-  if [ -e "$dir/$staging_base" ] || [ -L "$dir/$staging_base" ]; then
-    rm -rf "${dir:?}/${staging_base:?}"
+  # Single atomic POSIX rename(2) via os.replace (Linux and macOS):
+  # replaces an empty destination directory in one syscall and never nests
+  # staging inside it. If a concurrent actor populates the destination
+  # first, rename(2) fails with ENOTEMPTY/EEXIST leaving the destination
+  # untouched, and we remove staging and fall back to direct init.
+  if ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$staging" "$dir" 2>/dev/null; then
+    rm -rf "${staging:?}" 2>/dev/null || true
     return 1
   fi
   [ -d "$dir/.git" ] || return 1

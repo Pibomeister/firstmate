@@ -764,10 +764,14 @@ SH
   [ "$(cat "$dir/after-include/README.md")" = '# fixture' ] \
     || fail "include poisoning was not rebuilt from the template"
 
-  # (a3) A planted [includeIf "gitdir:./"] conditional include.
+  # (a3) A planted [includeIf "gitdir:./"] conditional include: verify the
+  # conditional include key itself is absent from local config (independent
+  # of whether gitdir:./ matches the copied repo) as well as its effects.
   git -C "$cache/repo" config 'includeIf.gitdir:./.path' "$extra_cfg" \
     || fail "could not plant a conditional include in the template cache"
   fm_git_init_commit "$dir/after-includeif" || fail "fixture init after conditional include poisoning failed"
+  [ -z "$(git -C "$dir/after-includeif" config --no-includes --get 'includeIf.gitdir:./.path' 2>/dev/null || true)" ] \
+    || fail "planted includeIf key was copied into the fixture config"
   [ -z "$(git -C "$dir/after-includeif" config --includes --get fmtest.included 2>/dev/null || true)" ] \
     || fail "planted conditional include leaked fmtest.included into the fixture"
   [ -z "$(git -C "$dir/after-includeif" config --includes --get core.hooksPath 2>/dev/null || true)" ] \
@@ -1163,6 +1167,39 @@ PY
     "killed gate holder left a permanent reclamation gate"
   [ "$(cat "$dir/after-killed-gate/README.md")" = '# fixture' ] \
     || fail "fixture after killed gate holder did not reuse the published template"
+  # An oversized numeric owner PID (>32-bit / OverflowError in os.kill)
+  # must be treated as malformed and reclaimed cleanly.
+  local overflow_cache
+  mkdir -p "$dir/overflow-owner"
+  FM_TEST_TMPDIR=$dir/overflow-owner
+  unset FM_GIT_FIXTURE_TEMPLATE
+  overflow_cache=$dir/overflow-owner/fm-git-fixture-template-$(id -u)
+  mkdir -p "$overflow_cache"
+  printf '999999999999999999999:1\n' > "$overflow_cache/lock"
+  fm_touch_epoch "$(( $(date +%s) - 120 ))" "$overflow_cache/lock"
+  fm_git_init_commit "$dir/overflow-fixture" || fail "fixture init after oversized owner PID failed"
+  assert_present "$overflow_cache/ready" \
+    "stale lock with oversized numeric owner PID was not reclaimed"
+  [ "$(cat "$dir/overflow-fixture/README.md")" = '# fixture' ] \
+    || fail "fixture after oversized owner PID did not reuse the reclaimed template"
+
+  # A symlinked .lock.gate must fail permanently and fast without spinning.
+  local symgate_cache symgate_start symgate_end
+  mkdir -p "$dir/symgate"
+  FM_TEST_TMPDIR=$dir/symgate
+  unset FM_GIT_FIXTURE_TEMPLATE
+  symgate_cache=$dir/symgate/fm-git-fixture-template-$(id -u)
+  mkdir -p "$symgate_cache"
+  : > "$dir/symgate-target"
+  ln -s "$dir/symgate-target" "$symgate_cache/.lock.gate"
+  symgate_start=$(date +%s)
+  fm_git_init_commit "$dir/symgate-fixture" || fail "fixture init with symlinked .lock.gate failed"
+  symgate_end=$(date +%s)
+  [ "$(cat "$dir/symgate-fixture/README.md")" = '# symgate-fixture' ] \
+    || fail "symlinked .lock.gate did not fall back to direct init"
+  [ $((symgate_end - symgate_start)) -lt 5 ] \
+    || fail "symlinked .lock.gate stalled for $((symgate_end - symgate_start))s"
+
   pass "fixture template never steals a live-owned lock and reclaims a dead-owned stale lock"
 )
 
@@ -1248,48 +1285,42 @@ test_fixture_template_atomic_copy_and_no_nested_staging() (
   [ "$(cat "$dir/staged-commondir/README.md")" = '# staged-commondir' ] \
     || fail "staged .git/commondir did not fall back to direct init"
 
-  # (b) A concurrent actor recreates the destination between rmdir and
-  # mv when mv -T is unsupported (simulated via a wrapper on mv so the
-  # portable path is exercised on every host without a runtime knob).
-  # The race target lives in its own variables so the callee's `local dir`
-  # cannot shadow the destination this wrapper must recreate.
+  # (b) Concurrent destination population race: after fm_git_init_commit
+  # observes an empty destination, a concurrent actor writes a file into
+  # it before publish runs. Atomic rename(2) (os.replace) must refuse
+  # without nesting staging inside the destination, leave the concurrent
+  # file intact, clean up staging, and fall back to direct init.
+  FM_TEST_RACE_TARGET="$dir/nested"
+  FM_TEST_RACE_MARKER="$dir/race-injected"
+  fm_git_fixture_copy() {
+    cp -a "$1/." "$2/" || return 1
+    printf 'concurrent\n' > "$FM_TEST_RACE_TARGET/concurrent.txt" || return 1
+    : > "$FM_TEST_RACE_MARKER" || return 1
+  }
+  fm_git_init_commit "$FM_TEST_RACE_TARGET" || fail "fixture init across a concurrent destination race failed"
+  [ -f "$FM_TEST_RACE_MARKER" ] \
+    || fail "concurrent destination race was not injected"
+  assert_present "$FM_TEST_RACE_TARGET/concurrent.txt" \
+    "atomic publish clobbered a concurrently written file in the destination"
+  nested_leftover=$(find "$FM_TEST_RACE_TARGET" -maxdepth 1 -name '.fm-git-fixture.*' -print)
+  [ -z "$nested_leftover" ] \
+    || fail "staging directory was nested inside the concurrently populated destination: $nested_leftover"
+  leftover=$(find "$dir" -maxdepth 1 -name '.fm-git-fixture.*' -print)
+  [ -z "$leftover" ] \
+    || fail "failed atomic publish left staging directory behind: $leftover"
+  [ -d "$FM_TEST_RACE_TARGET/.git" ] \
+    || fail "destination has no .git at its top level after concurrent race fallback"
+  git -C "$FM_TEST_RACE_TARGET" rev-parse HEAD >/dev/null \
+    || fail "destination has no HEAD after concurrent race fallback"
+  [ "$(cat "$FM_TEST_RACE_TARGET/README.md")" = '# nested' ] \
+    || fail "concurrently populated destination did not fall back to direct init, README was '$(cat "$FM_TEST_RACE_TARGET/README.md")'"
+
+  # (c) Normal atomic publish (os.replace) into an existing empty
+  # destination succeeds cleanly with no nested staging directory.
   fm_git_fixture_copy() {
     cp -a "$1/." "$2/"
   }
-  FM_TEST_RACE_TARGET="$dir/nested"
-  FM_TEST_RACE_MARKER="$dir/race-injected"
-  mv() {
-    if [ "${1:-}" = -T ]; then
-      return 1
-    fi
-    command mv "$@"
-  }
-  rmdir() {
-    if [ "${1:-}" = "$FM_TEST_RACE_TARGET" ]; then
-      command rmdir "$1" || return 1
-      mkdir -p "$1" || return 1
-      : > "$FM_TEST_RACE_MARKER" || return 1
-      return 0
-    fi
-    command rmdir "$@"
-  }
-  fm_git_init_commit "$FM_TEST_RACE_TARGET" || fail "fixture init across an rmdir/mv race failed"
-  unset -f mv rmdir
-  [ -f "$FM_TEST_RACE_MARKER" ] \
-    || fail "portable rmdir/mv race was not injected, so the nesting assertion proves nothing"
-  nested_leftover=$(find "$FM_TEST_RACE_TARGET" -maxdepth 1 -name '.fm-git-fixture.*' -print)
-  [ -z "$nested_leftover" ] \
-    || fail "staging directory was nested inside the recreated destination: $nested_leftover"
-  [ -d "$FM_TEST_RACE_TARGET/.git" ] \
-    || fail "recreated destination has no .git at its top level after the rmdir/mv race"
-  git -C "$FM_TEST_RACE_TARGET" rev-parse HEAD >/dev/null \
-    || fail "recreated destination has no HEAD after the rmdir/mv race"
-  [ "$(cat "$FM_TEST_RACE_TARGET/README.md")" = '# nested' ] \
-    || fail "recreated destination did not fall back to a direct init, README was '$(cat "$FM_TEST_RACE_TARGET/README.md")'"
-
-  # (c) The normal atomic publish (mv -T where supported) succeeds
-  # cleanly with no nested staging directory.
-  fm_git_init_commit "$dir/nested-mvt" || fail "fixture init through the normal publish path failed"
+  fm_git_init_commit "$dir/nested-mvt" || fail "fixture init through the normal atomic publish path failed"
   nested_leftover=$(find "$dir/nested-mvt" -maxdepth 1 -name '.fm-git-fixture.*' -print)
   [ -z "$nested_leftover" ] \
     || fail "staging directory was nested inside the normally published destination: $nested_leftover"
@@ -1299,7 +1330,7 @@ test_fixture_template_atomic_copy_and_no_nested_staging() (
     || fail "normally published destination has no HEAD"
   [ "$(cat "$dir/nested-mvt/README.md")" = '# fixture' ] \
     || fail "normally published destination did not reuse the template README"
-  pass "fixture template revalidates staging copies and never nests staging on an rmdir/mv race"
+  pass "fixture template revalidates staging copies and never nests staging on publish races"
 )
 
 # GIT_NAMESPACE must bypass the template cache, because git resolves every
