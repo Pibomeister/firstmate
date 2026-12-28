@@ -3806,7 +3806,7 @@ test_rejection_wake_survives_a_poll_that_cannot_write() {
     "a refusal must queue a wake"
 
   # An open read-only fd survives interpreter startup and rejects actual writes.
-  if printf 'probe\n' 1</dev/null 2> "$home/probe.err"; then
+  if (printf 'probe\n' 1</dev/null) 2> "$home/probe.err"; then
     fail 'the read-only stdout sink accepted a write'
   fi
   LC_ALL=C PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \

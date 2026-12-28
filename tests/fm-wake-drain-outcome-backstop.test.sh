@@ -230,7 +230,7 @@ test_output_failure_does_not_commit_the_backstop_receipt() {
 
   printf 'done: retry after the output consumer fails\n' > "$state/output-task.status"
   # Keep fd 1 occupied but read-only, and verify the sink rejects a real write.
-  if printf 'probe\n' 1</dev/null 2> "$dir/probe.err"; then
+  if (printf 'probe\n' 1</dev/null) 2> "$dir/probe.err"; then
     fail 'the read-only stdout sink accepted a write'
   fi
   LC_ALL=C FM_STATE_OVERRIDE="$state" "$DRAIN" 1</dev/null 2> "$dir/failed.err" \

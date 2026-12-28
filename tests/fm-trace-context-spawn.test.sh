@@ -158,6 +158,7 @@ run_spawn() {
   local home=$1 wt=$2 fakebin=$3 launchlog=$4
   shift 4
   : > "$launchlog"
+  : > "$launchlog.command"
   # A claude spawn pre-registers workspace trust in the launching user's own
   # store (bin/fm-claude-trust.sh), so it runs against a throwaway HOME;
   # without it this suite would write the developer's real ~/.claude.json.
@@ -180,6 +181,7 @@ run_spawn_tc() {
   local tc=$1 home=$2 wt=$3 fakebin=$4 launchlog=$5
   shift 5
   : > "$launchlog"
+  : > "$launchlog.command"
   # A claude spawn pre-registers workspace trust in the launching user's own
   # store (bin/fm-claude-trust.sh), so it runs against a throwaway HOME;
   # without it this suite would write the developer's real ~/.claude.json.
@@ -408,7 +410,10 @@ test_failed_metadata_append_unsets_carrier_and_still_launches() {
   assert_present "$meta.write-status" "the metadata writer failure must be exercised"
   [ "$(cat "$meta.write-status")" -ne 0 ] \
     || fail "the real metadata writer unexpectedly accepted read-only stdout"
-  assert_contains "$out" 'Bad file descriptor' "the metadata writer must report its failed write"
+  case "$out" in
+    *'Bad file descriptor'*|*'i/o error occurred while closing /dev/stdout'*) ;;
+    *) fail "the metadata writer must report its failed write" ;;
+  esac
   ! grep -q '^traceparent=' "$meta" \
     || fail "failed metadata append must not leave a traceparent= claim in meta"
   # The launch payload spans lines when the lifecycle frame is enabled.

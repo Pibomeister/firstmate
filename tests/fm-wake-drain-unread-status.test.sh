@@ -69,7 +69,7 @@ test_failed_output_preserves_unread_notes_without_a_receipt() {
     printf 'note: answer retained after failed output\n' >> "$status"
     cp "$status" "$dir/status.before"
     # Keep fd 1 occupied but read-only: interpreter startup cannot reuse it.
-    if printf 'probe\n' 1</dev/null 2> "$dir/probe.err"; then
+    if (printf 'probe\n' 1</dev/null) 2> "$dir/probe.err"; then
       fail 'the read-only stdout sink accepted a write'
     fi
     LC_ALL=C FM_STATE_OVERRIDE="$state" "$DRAIN" 1</dev/null 2> "$dir/failed.err" || true
