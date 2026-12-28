@@ -284,7 +284,7 @@ for expiry_mode in ordinary expiry; do
   expiry_args=()
   [ "$expiry_mode" != expiry ] || expiry_args=(--expiry)
   out=$(FM_HOME="$watch_home" FM_STATE_OVERRIDE="$watch_home/state" PATH="$FAKEBIN:$PATH" \
-    "$BIN/fm-procevent-quota.sh" arm --provider codex "${expiry_args[@]}") || fail "could not arm $expiry_mode watch: $out"
+    "$BIN/fm-procevent-quota.sh" arm --provider codex "${expiry_args[@]+"${expiry_args[@]}"}") || fail "could not arm $expiry_mode watch: $out"
 done
 out=$(FM_HOME="$watch_home" FM_STATE_OVERRIDE="$watch_home/state" "$BIN/fm-procevent.sh" list)
 printf '%s\n' "$out" | grep -Fq 'quota-codex' || fail "arming expiry removed the ordinary watch"
