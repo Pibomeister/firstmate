@@ -9,6 +9,7 @@
 #       A requested home of "-" or a path that does not exist yet is refused
 #       before allocation or clone when bin/fm-disk-alarm.sh --gate lane refuses.
 #       An existing home is not gated. bin/fm-disk-alarm.sh owns that reading.
+#       Placement deferrals propagate its exit 75 without allocating a home.
 #       Projects are cloned
 #       from the active home into the secondmate home's projects/ directory.
 #       That project list is non-exclusive provisioning data. Pass --no-projects
@@ -911,7 +912,7 @@ seed_home() {
   fi
 
   if [ "$requested_home" = "-" ]; then
-    "$SCRIPT_DIR/fm-disk-alarm.sh" --gate lane >/dev/null || return 1
+    "$SCRIPT_DIR/fm-disk-alarm.sh" --gate lane >/dev/null || return $?
     SEED_HOME_ACQUIRED=1
     home=$(acquire_secondmate_home "$id")
     SEED_HOME="$home"
@@ -927,7 +928,7 @@ seed_home() {
       return 1
     fi
     if [ ! -e "$requested_abs" ]; then
-      "$SCRIPT_DIR/fm-disk-alarm.sh" --gate lane >/dev/null || return 1
+      "$SCRIPT_DIR/fm-disk-alarm.sh" --gate lane >/dev/null || return $?
     fi
     SEED_HOME="$requested_abs"
     [ -e "$requested_abs" ] || SEED_HOME_CREATED=1

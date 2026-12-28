@@ -6,9 +6,10 @@
 # Selection modes (exactly one of: --all, --family, --changed, --lane,
 # --proven-isolated, or script paths):
 #   fm-test-run.sh --all
-#       Broad execution selections (all, family, lane, proven-isolated) first
-#       require fm-disk-alarm.sh --gate placement. Exit 75 means place this
-#       suite on another host. Inspection and targeted selections stay local.
+#       Broad execution selections (all, family, lane, proven-isolated) require
+#       fm-disk-alarm.sh --gate placement on the execution host, after the
+#       queue's offload decision. Exit 75 means place this suite on another
+#       host. Inspection and targeted selections stay local.
 #   fm-test-run.sh --family <name>
 #   fm-test-run.sh --changed [--base <git-ref>]
 #   fm-test-run.sh --lane portable-parallel-1|portable-parallel-2|portable-serial
@@ -3005,7 +3006,10 @@ if [ -n "${MODE:-}" ] && [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ] \
   refuse_primary_checkout_for_task
 fi
 
-if [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ]; then
+# Let the first queue invocation choose an execution host. Re-entered runners
+# and queue-disabled runs check placement before selecting or scheduling suites.
+if [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ] \
+  && { [ "$QUEUE_ADMISSION" -eq 0 ] || [ "${FM_TEST_RUN_ADMITTED:-}" = 1 ] || [ "${FM_TEST_RUN_INNER:-}" = 1 ]; }; then
   case "${MODE:-}" in
     all|family|lane|proven-isolated)
       placement_rc=0
