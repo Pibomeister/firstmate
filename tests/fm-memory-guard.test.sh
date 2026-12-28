@@ -196,6 +196,7 @@ term_owned_kids() {
 }
 
 cleanup_sleeps() {
+  kill -TERM %run_sleep 2>/dev/null || true
   signal_owned "$SLEEPS_FILE" TERM
   # A holder's own child is not recorded when a case fails early; its live
   # parent still names it, so stop children before their holders.
@@ -292,16 +293,22 @@ alarms() { printf '%s\n' "$OUT" | grep -c '^MEMORY_GUARD_ALARM: ' | tr -d ' '; }
 # action_has <token>: an action list in the summary holds exactly that token.
 action_has() { summary | sed -n 's/.* action=//p' | tr ',' '\n' | grep -Fxq -- "$1"; }
 
-start_sleep() {  # [cwd] -> pid of a real, detached sleep this suite owns
-  local f="$TMP_ROOT/sleep.$RANDOM.pid" i ident
-  ( cd "${1:-$TMP_ROOT}" || exit 1; sleep 100000 >/dev/null 2>&1 & printf '%s\n' "$!" > "$f" )
-  SLEEP_PID=$(cat "$f")
+run_sleep() {
+  cd "$1" || exit 1
+  exec sleep 100000
+}
+
+start_sleep() {  # [cwd] -> pid of a real sleep this suite owns
+  local i ident
+  run_sleep "${1:-$TMP_ROOT}" >/dev/null 2>&1 &
+  SLEEP_PID=$!
   # Wait for exec so the record cannot capture the launching subshell.
   for i in $(seq 1 50); do
     ident=$(hold_identity "$SLEEP_PID")
     case "$ident" in
       *" sleep 100000")
-        printf '%s\t%s\n' "$SLEEP_PID" "$ident" >> "$SLEEPS_FILE"
+        printf '%s\t%s\n' "$SLEEP_PID" "$ident" >> "$SLEEPS_FILE" || fail "could not record fixture sleep $SLEEP_PID"
+        disown "$SLEEP_PID" || fail "could not release fixture sleep $SLEEP_PID"
         return 0 ;;
     esac
     sleep 0.1
