@@ -995,15 +995,39 @@ fm_git_identity() {
 # repository-location, or init/storage/format variables (anything other than
 # GIT_CONFIG_NOSYSTEM=1 and GIT_CONFIG_GLOBAL=/dev/null, or any of
 # GIT_CONFIG_SYSTEM, GIT_CONFIG_COUNT, GIT_CONFIG_PARAMETERS, GIT_TEMPLATE_DIR,
-# GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_COMMON_DIR, GIT_DEFAULT_HASH,
-# GIT_DEFAULT_REF_FORMAT, GIT_OBJECT_DIRECTORY,
+# GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_COMMON_DIR, GIT_NAMESPACE,
+# GIT_DEFAULT_HASH, GIT_DEFAULT_REF_FORMAT, GIT_OBJECT_DIRECTORY,
 # GIT_ALTERNATE_OBJECT_DIRECTORIES, GIT_INDEX_VERSION, or GIT_QUARANTINE_PATH
-# set), when the cache base is unsafe or unavailable (symlink, not caller-owned,
-# or not writable, failing fast without spinning on locks), or when the template
-# requires a porcelain commit (gpgsign or executable commit hooks). The
-# template, sibling fixtures, and any live checkout are never written by the
-# copy.
-FM_GIT_FIXTURE_RECIPE=v2
+# nonempty), or when the cache base is unsafe or unavailable (symlink, not
+# caller-owned, or not writable, failing fast without spinning on locks).
+# An invalid template triggers a rebuild. If the helper cannot obtain a valid
+# template or publish a valid copy, it falls back to direct init. Copying
+# never writes to the template, sibling fixtures, or a live checkout.
+#
+# Template validation (fm_git_fixture_repo_ok) checks the cached template and
+# every staging copy before any identity rewrite. README.md, config, HEAD,
+# and the main ref must be caller-owned regular files, never symlinks.
+# HEAD must name the sole ref refs/heads/main, whose single commit contains
+# only the canonical README.md. The worktree must contain just that file and
+# .git, with no linked worktrees. Signing settings and executable hooks
+# invalidate the template (sample hooks are ignored).
+FM_GIT_FIXTURE_RECIPE=v3
+
+# Bash keeps $$ identical in subshells and background jobs, so per-process
+# fixture state must not key off it. BASHPID is the real PID where bash
+# provides it (4+); on Bash 3.2 (stock macOS) an exec'd sh inside command
+# substitution reports its PPID, which is the calling shell. Calling into a
+# variable avoids spawning a command-substitution subshell whose own PID
+# would otherwise be captured and immediately exit.
+fm_git_fixture_pid_val=
+fm_git_fixture_set_pid() {
+  if [ -n "${BASHPID:-}" ]; then
+    fm_git_fixture_pid_val=$BASHPID
+  else
+    fm_git_fixture_pid_val=$(exec sh -c 'echo "$PPID"') || return 1
+  fi
+  [ -n "$fm_git_fixture_pid_val" ]
+}
 
 fm_git_init_commit_direct() {
   local dir=$1 name
@@ -1021,6 +1045,8 @@ fm_git_fixture_cache_base() {
   base=$FM_TEST_TMPDIR/fm-git-fixture-template-$uid
   if env -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
     -u GIT_TEMPLATE_DIR -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    -u GIT_NAMESPACE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    -u GIT_INDEX_VERSION -u GIT_QUARANTINE_PATH -u GIT_DEFAULT_HASH -u GIT_DEFAULT_REF_FORMAT \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     git -C "$FM_TEST_TMPDIR" rev-parse --show-toplevel >/dev/null 2>&1; then
     base=/tmp/fm-git-fixture-template-$uid
@@ -1033,34 +1059,341 @@ fm_git_fixture_base_ok() {  # <base>
   [ -d "$base" ] && [ ! -L "$base" ] && [ -O "$base" ] && [ -w "$base" ]
 }
 
-fm_git_fixture_template_ok() {  # <repo>
-  local repo=$1 base ready sha ready_sha ident
-  base=$(dirname -- "$repo")
+fm_git_fixture_file_ok() {  # <path>
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]
+}
+
+fm_git_fixture_dir_ok() {  # <path>
+  [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]
+}
+
+# Isolated git for fixture validation and identity rewrites: no ambient
+# config, location, namespace, object, or format override can redirect it,
+# and fsmonitor/hook execution is disabled on every invocation.
+fm_git_fixture_git() {  # <repo> <git-args...>
+  local repo=$1
+  shift
+  env -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
+    -u GIT_TEMPLATE_DIR -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    -u GIT_NAMESPACE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    -u GIT_INDEX_VERSION -u GIT_QUARANTINE_PATH -u GIT_DEFAULT_HASH -u GIT_DEFAULT_REF_FORMAT \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 \
+    git -C "$repo" -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"
+}
+
+# Allowlist-check .git/config by reading the file directly. This runs before
+# any `git -C` command on the repo, so a planted core.fsmonitor,
+# core.hooksPath, include.path, or signing/filter/credential key can never
+# execute or load during validation.
+fm_git_fixture_config_ok() {  # <repo>
+  local repo=$1 keys key
+  keys=$(env -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
+    -u GIT_TEMPLATE_DIR -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    -u GIT_NAMESPACE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    -u GIT_INDEX_VERSION -u GIT_QUARANTINE_PATH -u GIT_DEFAULT_HASH -u GIT_DEFAULT_REF_FORMAT \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git config --file "$repo/.git/config" --no-includes --name-only --list 2>/dev/null) || return 1
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    case "$key" in
+      core.repositoryformatversion | core.filemode | core.bare | core.logallrefupdates | \
+        core.ignorecase | core.precomposeunicode | core.symlinks) ;;
+      *) return 1 ;;
+    esac
+  done <<EOF
+$keys
+EOF
+  return 0
+}
+
+fm_git_fixture_hooks_ok() {  # <repo>
+  local repo=$1 hook name
+  if [ -L "$repo/.git/hooks" ]; then
+    return 1
+  fi
+  [ -d "$repo/.git/hooks" ] || return 0
+  for hook in "$repo/.git/hooks/"*; do
+    [ -e "$hook" ] || [ -L "$hook" ] || continue
+    name=${hook##*/}
+    case "$name" in
+      *.sample) continue ;;
+    esac
+    if [ -L "$hook" ]; then
+      return 1
+    fi
+    if [ -f "$hook" ] && [ -x "$hook" ]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Validate a fixture repo (cached template or copied staging) against the
+# cache base that published it: <repo> <base>, where <base> holds readme,
+# recipe, and ready. Every check is filesystem-first; the config allowlist
+# is verified before the first `git -C` invocation.
+fm_git_fixture_repo_ok() {  # <repo> <base>
+  local repo=${1:-} base=${2:-}
+  local ready sha ready_sha head_content blob tree_listing expected_tree
+  local status_out show_ref ident entry ref_entry count
+  local lockfile forbidden
+  [ -n "$repo" ] && [ -n "$base" ] || return 1
   fm_git_fixture_base_ok "$base" || return 1
-  [ -d "$repo" ] && [ ! -L "$repo" ] && [ -O "$repo" ] || return 1
+  fm_git_fixture_dir_ok "$repo" || return 1
+  fm_git_fixture_dir_ok "$repo/.git" || return 1
+  for lockfile in "$repo/.git/"*.lock "$repo/.git/refs/heads/"*.lock; do
+    if [ -e "$lockfile" ] || [ -L "$lockfile" ]; then
+      return 1
+    fi
+  done
+  for forbidden in \
+    "$repo/.git/worktrees" \
+    "$repo/.git/commondir" \
+    "$repo/.git/gitdir" \
+    "$repo/.git/objects/info/alternates"; do
+    if [ -e "$forbidden" ] || [ -L "$forbidden" ]; then
+      return 1
+    fi
+  done
+  fm_git_fixture_file_ok "$repo/.git/config" || return 1
+  fm_git_fixture_file_ok "$repo/.git/HEAD" || return 1
+  fm_git_fixture_file_ok "$repo/.git/refs/heads/main" || return 1
+  fm_git_fixture_file_ok "$repo/README.md" || return 1
+  fm_git_fixture_dir_ok "$repo/.git/objects" || return 1
+  fm_git_fixture_dir_ok "$repo/.git/refs" || return 1
+  fm_git_fixture_dir_ok "$repo/.git/refs/heads" || return 1
   ready=$base/ready
-  [ -f "$ready" ] && [ ! -L "$ready" ] && [ -O "$ready" ] || return 1
-  [ -f "$base/recipe" ] && [ ! -L "$base/recipe" ] && [ -O "$base/recipe" ] || return 1
-  [ -f "$base/readme" ] && [ ! -L "$base/readme" ] && [ -O "$base/readme" ] || return 1
+  fm_git_fixture_file_ok "$ready" || return 1
+  fm_git_fixture_file_ok "$base/recipe" || return 1
+  fm_git_fixture_file_ok "$base/readme" || return 1
   [ "$(cat "$base/recipe")" = "$FM_GIT_FIXTURE_RECIPE" ] || return 1
-  [ -f "$repo/.git/refs/heads/main" ] && [ -f "$repo/README.md" ] || return 1
   sha=$(<"$repo/.git/refs/heads/main")
   ready_sha=$(<"$ready")
   sha=${sha//[[:space:]]/}
   ready_sha=${ready_sha//[[:space:]]/}
   [ -n "$sha" ] && [ "$sha" = "$ready_sha" ] || return 1
-  cmp -s "$repo/README.md" "$base/readme" || return 1
-  ident=$(env -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
-    -u GIT_TEMPLATE_DIR -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-    git -C "$repo" log -1 --format='%an|%ae|%cn|%ce') || return 1
-  [ "$ident" = 'Firstmate Tests|tests@example.invalid|Firstmate Tests|tests@example.invalid' ]
+  head_content=$(cat "$repo/.git/HEAD") || return 1
+  [ "$head_content" = 'ref: refs/heads/main' ] || return 1
+  fm_git_fixture_config_ok "$repo" || return 1
+  fm_git_fixture_hooks_ok "$repo" || return 1
+  printf '# fixture\n' | cmp -s - "$repo/README.md" || return 1
+  printf '# fixture\n' | cmp -s - "$base/readme" || return 1
+  for entry in "$repo"/* "$repo"/.[!.]* "$repo"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    case "${entry##*/}" in
+      .git | README.md) ;;
+      *) return 1 ;;
+    esac
+  done
+  for ref_entry in "$repo/.git/refs/heads/"* "$repo/.git/refs/heads/".[!.]* "$repo/.git/refs/heads/"..?*; do
+    [ -e "$ref_entry" ] || [ -L "$ref_entry" ] || continue
+    [ "${ref_entry##*/}" = main ] || return 1
+  done
+  [ "$(fm_git_fixture_git "$repo" symbolic-ref -q HEAD 2>/dev/null)" = 'refs/heads/main' ] || return 1
+  [ "$(fm_git_fixture_git "$repo" rev-parse --verify HEAD 2>/dev/null)" = "$ready_sha" ] || return 1
+  show_ref=$(fm_git_fixture_git "$repo" show-ref 2>/dev/null) || return 1
+  [ "$show_ref" = "$ready_sha refs/heads/main" ] || return 1
+  count=$(fm_git_fixture_git "$repo" rev-list --count HEAD 2>/dev/null) || return 1
+  [ "$count" = 1 ] || return 1
+  blob=$(printf '# fixture\n' | fm_git_fixture_git "$repo" hash-object -t blob --stdin 2>/dev/null) || return 1
+  [ -n "$blob" ] || return 1
+  tree_listing=$(fm_git_fixture_git "$repo" ls-tree --full-tree HEAD 2>/dev/null) || return 1
+  expected_tree=$(printf '100644 blob %s\tREADME.md' "$blob")
+  [ "$tree_listing" = "$expected_tree" ] || return 1
+  fm_git_fixture_git "$repo" cat-file blob "HEAD:README.md" 2>/dev/null | cmp -s - "$base/readme" || return 1
+  status_out=$(fm_git_fixture_git "$repo" status --porcelain --untracked-files=all --ignored 2>/dev/null) || return 1
+  [ -z "$status_out" ] || return 1
+  ident=$(fm_git_fixture_git "$repo" log -1 --format='%an|%ae|%cn|%ce|%s' 2>/dev/null) || return 1
+  [ "$ident" = 'Firstmate Tests|tests@example.invalid|Firstmate Tests|tests@example.invalid|initial' ]
+}
+
+fm_git_fixture_template_ok() {  # <repo>
+  local repo=${1:-} base
+  [ -n "$repo" ] || return 1
+  base=$(dirname -- "$repo")
+  fm_git_fixture_repo_ok "$repo" "$base"
+}
+
+fm_git_fixture_lock_token=
+
+# Single portable implementation of template lock acquire, stale reclamation,
+# and release (Linux and macOS). Uses a kernel-managed flock on
+# $base/.lock.gate (released automatically by the OS if a holder dies) and
+# atomic link(2) publication of $base/lock with its PID and nonce in place.
+# Release requires the full token. Reclamation requires a caller-owned regular
+# file older than 30 seconds with a readable but dead, absent, or invalid PID.
+# A live PID protects the lock regardless of age.
+# Exit codes for acquire: 0 = acquired, 1 = transient contention, 2 = permanent
+# failure (symlink, wrong UID, unopenable gate, or filesystem error).
+fm_git_fixture_lock_op() {  # <acquire|release> <base> <token> [wait_secs]
+  python3 - "$1" "$2" "$3" "${4:-2}" <<'PY'
+import errno, fcntl, os, stat, sys, tempfile, time
+
+op, base, token = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    wait_secs = max(0.0, float(sys.argv[4]))
+except ValueError:
+    wait_secs = 2.0
+gate = os.path.join(base, ".lock.gate")
+lock = os.path.join(base, "lock")
+uid = os.getuid()
+
+def inspect_owner(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            raw = fh.read(256).strip()
+    except OSError:
+        return "error"
+    pid_s = raw.split(":", 1)[0]
+    if not pid_s.isdigit() or len(pid_s) > 10:
+        return "dead"
+    try:
+        pid = int(pid_s)
+    except ValueError:
+        return "dead"
+    if pid <= 0 or pid > 2147483647:
+        return "dead"
+    try:
+        os.kill(pid, 0)
+        return "live"
+    except PermissionError:
+        return "live"
+    except ProcessLookupError:
+        return "dead"
+    except OverflowError:
+        return "dead"
+    except OSError as exc:
+        if exc.errno == errno.ESRCH:
+            return "dead"
+        if exc.errno == errno.EPERM:
+            return "live"
+        return "error"
+
+flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+try:
+    fd = os.open(gate, flags, 0o600)
+except OSError:
+    sys.exit(2)
+
+try:
+    gst = os.fstat(fd)
+    if not stat.S_ISREG(gst.st_mode) or gst.st_uid != uid:
+        sys.exit(2)
+    deadline = time.monotonic() + wait_secs
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                sys.exit(1)
+            time.sleep(0.01)
+
+    if op == "release":
+        try:
+            lst = os.lstat(lock)
+            if stat.S_ISREG(lst.st_mode) and lst.st_uid == uid:
+                with open(lock, "r", encoding="utf-8", errors="replace") as fh:
+                    if fh.read().strip() == token:
+                        os.unlink(lock)
+        except OSError:
+            pass
+        sys.exit(0)
+
+    if op != "acquire":
+        sys.exit(2)
+
+    try:
+        lst = os.lstat(lock)
+    except FileNotFoundError:
+        lst = None
+    except OSError:
+        sys.exit(2)
+
+    if lst is not None:
+        if stat.S_ISLNK(lst.st_mode) or lst.st_uid != uid:
+            sys.exit(2)
+        if stat.S_ISDIR(lst.st_mode):
+            # Preserve legacy directory locks (created without an owner record
+            # by pre-hardening main) rather than stealing a live seeder's lock.
+            sys.exit(1)
+        if not stat.S_ISREG(lst.st_mode):
+            sys.exit(2)
+        if (time.time() - lst.st_mtime) <= 30:
+            sys.exit(1)
+        state = inspect_owner(lock)
+        if state == "live":
+            sys.exit(1)
+        if state != "dead":
+            sys.exit(2)
+        try:
+            os.unlink(lock)
+        except OSError:
+            sys.exit(2)
+
+    try:
+        tmp_fd, tmp_path = tempfile.mkstemp(prefix=".lock.", dir=base)
+    except OSError:
+        sys.exit(2)
+    try:
+        os.write(tmp_fd, (token + "\n").encode("utf-8"))
+        os.close(tmp_fd)
+        tmp_fd = -1
+        os.link(tmp_path, lock)
+        sys.exit(0)
+    except FileExistsError:
+        sys.exit(1)
+    except OSError:
+        sys.exit(2)
+    finally:
+        if tmp_fd >= 0:
+            try:
+                os.close(tmp_fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+finally:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+PY
+}
+
+# Return codes follow fm_git_fixture_lock_op above.
+fm_git_fixture_lock_try_acquire() {  # <base> [wait_secs]; sets fm_git_fixture_lock_token
+  local base=$1 wait_secs=${2:-2} my_pid token rc=0
+  fm_git_fixture_set_pid || return 2
+  my_pid=$fm_git_fixture_pid_val
+  fm_git_fixture_lock_token=
+  if [ -L "$base/lock" ] || [ -L "$base/.lock.gate" ]; then
+    return 2
+  fi
+  token="$my_pid:$(date +%s).$RANDOM$RANDOM"
+  fm_git_fixture_lock_op acquire "$base" "$token" "$wait_secs" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    fm_git_fixture_lock_token=$token
+    return 0
+  fi
+  return "$rc"
+}
+
+fm_git_fixture_lock_release() {  # <base> <token>
+  local base=$1 token=$2
+  [ -n "$token" ] || return 1
+  [ ! -L "$base/.lock.gate" ] || return 0
+  fm_git_fixture_lock_op release "$base" "$token" 2 || true
+  return 0
 }
 
 fm_git_fixture_seed_repo() {  # <dest>
   unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE \
     GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
-    GIT_TEMPLATE_DIR GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+    GIT_TEMPLATE_DIR GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+    GIT_NAMESPACE
   GIT_CONFIG_GLOBAL=/dev/null \
     GIT_CONFIG_NOSYSTEM=1 \
     GIT_AUTHOR_NAME='Firstmate Tests' \
@@ -1070,8 +1403,47 @@ fm_git_fixture_seed_repo() {  # <dest>
     fm_git_init_commit_direct "$1"
 }
 
+# Build and validate a fresh template in a private temp directory under
+# $base. Move the old repo aside and replace each metadata entry directly
+# so a symlink cannot redirect publication. Publish ready last.
+fm_git_fixture_seed_and_publish() {  # <base> <repo>
+  local base=$1 repo=$2 work old meta
+  work=$(mktemp -d "$base/.work.XXXXXX" 2>/dev/null) || return 1
+  if ! ( fm_git_fixture_seed_repo "$work/fixture" ); then
+    rm -rf "${work:?}"
+    return 1
+  fi
+  cp "$work/fixture/README.md" "$work/readme" || { rm -rf "${work:?}"; return 1; }
+  printf '%s\n' "$FM_GIT_FIXTURE_RECIPE" > "$work/recipe" || { rm -rf "${work:?}"; return 1; }
+  cp "$work/fixture/.git/refs/heads/main" "$work/ready" || { rm -rf "${work:?}"; return 1; }
+  if ! fm_git_fixture_repo_ok "$work/fixture" "$work"; then
+    rm -rf "${work:?}"
+    return 1
+  fi
+  if [ -e "$repo" ] || [ -L "$repo" ]; then
+    old=$(mktemp -d "$base/.old.XXXXXX" 2>/dev/null) || { rm -rf "${work:?}"; return 1; }
+    mv "$repo" "$old/repo" || { rm -rf "${old:?}" "${work:?}"; return 1; }
+    rm -rf "${old:?}" || { rm -rf "${work:?}"; return 1; }
+  fi
+  mv "$work/fixture" "$repo" || { rm -rf "${work:?}"; return 1; }
+  for meta in readme recipe ready; do
+    if [ -d "$base/$meta" ] && [ ! -L "$base/$meta" ]; then
+      old=$(mktemp -d "$base/.old.XXXXXX" 2>/dev/null) || { rm -rf "${work:?}"; return 1; }
+      mv "$base/$meta" "$old/$meta" || { rm -rf "${old:?}" "${work:?}"; return 1; }
+      rm -rf "${old:?}" || { rm -rf "${work:?}"; return 1; }
+    fi
+  done
+  python3 -c 'import os, sys
+w, b = sys.argv[1], sys.argv[2]
+for m in ("readme", "recipe", "ready"):
+    os.replace(os.path.join(w, m), os.path.join(b, m))
+' "$work" "$base" 2>/dev/null || { rm -rf "${work:?}"; return 1; }
+  rm -rf "${work:?}"
+  fm_git_fixture_repo_ok "$repo" "$base"
+}
+
 fm_git_fixture_ensure_template() {
-  local base repo now mtime
+  local base repo lock_token seed_rc deadline now rem acq_rc
   if [ -n "${FM_GIT_FIXTURE_TEMPLATE:-}" ] && fm_git_fixture_template_ok "$FM_GIT_FIXTURE_TEMPLATE"; then
     return 0
   fi
@@ -1087,43 +1459,39 @@ fm_git_fixture_ensure_template() {
   fi
   mkdir -p "$base" 2>/dev/null || return 1
   fm_git_fixture_base_ok "$base" || return 1
-  if [ -L "$base/lock" ]; then
-    return 1
-  fi
-  if [ -d "$base/lock" ]; then
+  deadline=$(( $(date +%s) + 10 ))
+  while :; do
+    if fm_git_fixture_template_ok "$repo"; then
+      FM_GIT_FIXTURE_TEMPLATE=$repo
+      return 0
+    fi
+    fm_git_fixture_base_ok "$base" || return 1
+    if [ -L "$base/lock" ] || [ -L "$base/.lock.gate" ]; then
+      return 1
+    fi
     now=$(date +%s)
-    mtime=$(stat -c %Y "$base/lock" 2>/dev/null || stat -f %m "$base/lock" 2>/dev/null || printf '0')
-    if [ $((now - mtime)) -gt 30 ]; then
-      rmdir "$base/lock" 2>/dev/null || true
-    fi
-  fi
-  if mkdir "$base/lock" 2>/dev/null; then
-    if ! fm_git_fixture_template_ok "$repo"; then
-      rm -rf "$base/work" "$repo"
-      mkdir -p "$base/work" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
-      if ! ( fm_git_fixture_seed_repo "$base/work/fixture" ); then
-        rm -rf "$base/work"
-        rmdir "$base/lock" 2>/dev/null || true
-        return 1
+    rem=$((deadline - now))
+    [ "$rem" -gt 0 ] || break
+    acq_rc=0
+    fm_git_fixture_lock_try_acquire "$base" "$rem" || acq_rc=$?
+    if [ "$acq_rc" -eq 0 ]; then
+      lock_token=$fm_git_fixture_lock_token
+      seed_rc=0
+      if ! fm_git_fixture_template_ok "$repo"; then
+        fm_git_fixture_seed_and_publish "$base" "$repo" || seed_rc=1
       fi
-      mv "$base/work/fixture" "$repo" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
-      rmdir "$base/work" 2>/dev/null || true
-      cp "$repo/README.md" "$base/readme" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
-      printf '%s\n' "$FM_GIT_FIXTURE_RECIPE" > "$base/recipe" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
-      cp "$repo/.git/refs/heads/main" "$base/ready" || { rmdir "$base/lock" 2>/dev/null || true; return 1; }
-    fi
-    rmdir "$base/lock" 2>/dev/null || true
-  else
-    local i=0
-    while [ "$i" -lt 200 ]; do
+      fm_git_fixture_lock_release "$base" "$lock_token"
+      [ "$seed_rc" -eq 0 ] || return 1
       if fm_git_fixture_template_ok "$repo"; then
-        break
+        FM_GIT_FIXTURE_TEMPLATE=$repo
+        return 0
       fi
-      fm_git_fixture_base_ok "$base" || return 1
-      sleep 0.05
-      i=$((i + 1))
-    done
-  fi
+      return 1
+    elif [ "$acq_rc" -eq 2 ]; then
+      return 1
+    fi
+    sleep 0.05
+  done
   fm_git_fixture_template_ok "$repo" || return 1
   FM_GIT_FIXTURE_TEMPLATE=$repo
 }
@@ -1146,20 +1514,8 @@ fm_git_fixture_copy() {  # <template> <staging>
 fm_git_fixture_caller_has_git_overrides() {
   [ "${GIT_CONFIG_NOSYSTEM:-}" != 1 ] && return 0
   [ "${GIT_CONFIG_GLOBAL:-}" != /dev/null ] && return 0
-  [ -n "${GIT_CONFIG_SYSTEM:-}${GIT_CONFIG_COUNT:-}${GIT_CONFIG_PARAMETERS:-}${GIT_TEMPLATE_DIR:-}${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_COMMON_DIR:-}" ] && return 0
+  [ -n "${GIT_CONFIG_SYSTEM:-}${GIT_CONFIG_COUNT:-}${GIT_CONFIG_PARAMETERS:-}${GIT_TEMPLATE_DIR:-}${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_COMMON_DIR:-}${GIT_NAMESPACE:-}" ] && return 0
   [ -n "${GIT_DEFAULT_HASH:-}${GIT_DEFAULT_REF_FORMAT:-}${GIT_OBJECT_DIRECTORY:-}${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}${GIT_INDEX_VERSION:-}${GIT_QUARANTINE_PATH:-}" ] && return 0
-  return 1
-}
-
-fm_git_fixture_needs_porcelain_commit() {  # <repo>
-  local hook
-  if grep -E -q '^[[:space:]]*gpgsign[[:space:]]*=[[:space:]]*true' "$1/.git/config" 2>/dev/null; then
-    return 0
-  fi
-  for hook in "$1"/.git/hooks/pre-commit "$1"/.git/hooks/prepare-commit-msg \
-    "$1"/.git/hooks/commit-msg "$1"/.git/hooks/post-commit; do
-    [ -f "$hook" ] && [ -x "$hook" ] && return 0
-  done
   return 1
 }
 
@@ -1178,42 +1534,48 @@ fm_git_fixture_identity_is_template() {
 
 fm_git_fixture_rewrite_identity() {  # <repo>
   local dir=$1 tree commit
-  tree=$(git -C "$dir" rev-parse 'HEAD^{tree}') || return 1
-  commit=$(git -C "$dir" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' \
+  tree=$(fm_git_fixture_git "$dir" rev-parse 'HEAD^{tree}') || return 1
+  commit=$(fm_git_fixture_git "$dir" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' \
     commit-tree "$tree" -m initial) || return 1
-  git -C "$dir" update-ref refs/heads/main "$commit"
+  fm_git_fixture_git "$dir" update-ref refs/heads/main "$commit"
 }
 
 fm_git_init_commit_from_template() {  # <empty-dir>
-  local dir=$1 parent staging
+  local dir=$1 parent staging template_base
   if fm_git_fixture_caller_has_git_overrides; then
     return 1
   fi
   fm_git_fixture_ensure_template || return 1
-  if fm_git_fixture_needs_porcelain_commit "$FM_GIT_FIXTURE_TEMPLATE"; then
-    return 1
-  fi
   parent=$(dirname -- "$dir")
   staging=$(mktemp -d "$parent/.fm-git-fixture.XXXXXX") || return 1
   if ! fm_git_fixture_copy "$FM_GIT_FIXTURE_TEMPLATE" "$staging"; then
-    rm -rf "$staging"
+    rm -rf "${staging:?}"
+    return 1
+  fi
+  # Revalidate the copy before touching identity or the destination: a
+  # torn or poisoned copy falls back to a direct init instead of publishing.
+  template_base=$(dirname -- "$FM_GIT_FIXTURE_TEMPLATE")
+  if ! fm_git_fixture_repo_ok "$staging" "$template_base"; then
+    rm -rf "${staging:?}"
     return 1
   fi
   if ! fm_git_fixture_identity_is_template; then
     if ! fm_git_fixture_rewrite_identity "$staging"; then
-      rm -rf "$staging"
+      rm -rf "${staging:?}"
       return 1
     fi
   fi
-  if ! rmdir "$dir"; then
-    rm -rf "$staging"
+  # Single atomic POSIX rename(2) via os.replace (Linux and macOS):
+  # replaces an empty destination directory in one syscall and never nests
+  # staging inside it. If a concurrent actor populates the destination
+  # first, rename(2) fails with ENOTEMPTY/EEXIST leaving the destination
+  # untouched, and we remove staging and fall back to direct init.
+  if ! python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$staging" "$dir" 2>/dev/null; then
+    rm -rf "${staging:?}" 2>/dev/null || true
     return 1
   fi
-  if ! mv "$staging" "$dir"; then
-    mkdir -p "$dir"
-    rm -rf "$staging"
-    return 1
-  fi
+  [ -d "$dir/.git" ] || return 1
+  return 0
 }
 
 fm_git_init_commit() {
