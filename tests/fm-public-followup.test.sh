@@ -3805,8 +3805,13 @@ test_rejection_wake_survives_a_poll_that_cannot_write() {
   assert_present "$home/state/public-followup/rejection-wakes/$event_id" \
     "a refusal must queue a wake"
 
-  PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
-    FM_STATE_OVERRIDE="$home/state" "$POLL" >&- 2>/dev/null || true
+  # An open read-only fd survives interpreter startup and rejects actual writes.
+  if printf 'probe\n' 1</dev/null 2> "$home/probe.err"; then
+    fail 'the read-only stdout sink accepted a write'
+  fi
+  LC_ALL=C PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" "$POLL" 1</dev/null 2> "$home/failed.err" || true
+  assert_grep 'Bad file descriptor' "$home/failed.err" 'poll did not attempt the failing write'
   assert_present "$home/state/public-followup/rejection-wakes/$event_id" \
     "a wake whose line could not be written must stay queued"
   assert_contains "$(run_poll "$home")" "public-followup rejected $event_id" \

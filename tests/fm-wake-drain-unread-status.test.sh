@@ -68,8 +68,12 @@ test_failed_output_preserves_unread_notes_without_a_receipt() {
     if [ "$posture" = primed ]; then prime_cursor "$state" "$status"; fi
     printf 'note: answer retained after failed output\n' >> "$status"
     cp "$status" "$dir/status.before"
-    # Close the actual output descriptor; no product executable is replaced.
-    FM_STATE_OVERRIDE="$state" "$DRAIN" >&- 2> "$dir/failed.err" || true
+    # Keep fd 1 occupied but read-only: interpreter startup cannot reuse it.
+    if printf 'probe\n' 1</dev/null 2> "$dir/probe.err"; then
+      fail 'the read-only stdout sink accepted a write'
+    fi
+    LC_ALL=C FM_STATE_OVERRIDE="$state" "$DRAIN" 1</dev/null 2> "$dir/failed.err" || true
+    assert_grep 'Bad file descriptor' "$dir/failed.err" 'drain did not attempt the failing write'
     append_wake "$state" check output 'unhandled output recovery wake' \
       || fail 'could not queue output recovery wake'
     cp "$state/.wake-queue" "$dir/queue.before"

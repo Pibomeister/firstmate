@@ -70,15 +70,6 @@ case "${1:-}" in
         esac
       done
     fi
-    if [ "${FM_FAKE_TRACE_METADATA_APPEND_FAIL:-0}" = 1 ]; then
-      for a in "$@"; do
-        case "$a" in
-          "export TRACEPARENT="*)
-            chmod a-w "$FM_FAKE_META_PATH"
-            ;;
-        esac
-      done
-    fi
     # Capture the text payload of both send forms: the literal launch
     # (`send-keys -t <target> -l <text>`) and a text line
     # (`send-keys -t <target> <text> Enter`). Skip the flags, the target, and
@@ -95,6 +86,9 @@ case "${1:-}" in
           *)
             case "$a" in
               ". '"*"'") staged=${a#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || a=$(cat "$staged") ;;
+            esac
+            case "$a" in
+              *'unset TRACEPARENT;'*) printf '%s\n' "$a" > "$FM_FAKE_LAUNCH_LOG.command" ;;
             esac
             printf '%s\n' "$a" >> "$FM_FAKE_LAUNCH_LOG" ;;
         esac
@@ -114,6 +108,25 @@ esac
 exit 0
 SH
   chmod +x "$fakebin/tmux"
+  # Fail the metadata writer itself, including for privileged runners.
+  # A read-only fd forces the real awk write to fail without removing metadata.
+  {
+    printf '#!/usr/bin/env bash\nreal_awk=%q\n' "$(command -v awk)"
+    cat <<'SH'
+if [ "${FM_FAKE_TRACE_METADATA_APPEND_FAIL:-0}" = 1 ]; then
+  case "${FM_SPAWN_META_LINES:-}" in
+    traceparent=*)
+      LC_ALL=C "$real_awk" "$@" 1</dev/null
+      status=$?
+      printf '%s\n' "$status" > "$FM_FAKE_META_PATH.write-status"
+      exit "$status"
+      ;;
+  esac
+fi
+exec "$real_awk" "$@"
+SH
+  } > "$fakebin/awk"
+  chmod +x "$fakebin/awk"
   fm_fake_exit0 "$fakebin" treehouse
   printf '%s\n' "$fakebin"
 }
@@ -392,9 +405,14 @@ test_failed_metadata_append_unsets_carrier_and_still_launches() {
   assert_contains "$out" "spawned $CASE_ID" "spawn should report success after failed metadata append"
   meta="$HOME_DIR/state/$CASE_ID.meta"
 
+  assert_present "$meta.write-status" "the metadata writer failure must be exercised"
+  [ "$(cat "$meta.write-status")" -ne 0 ] \
+    || fail "the real metadata writer unexpectedly accepted read-only stdout"
+  assert_contains "$out" 'Bad file descriptor' "the metadata writer must report its failed write"
   ! grep -q '^traceparent=' "$meta" \
     || fail "failed metadata append must not leave a traceparent= claim in meta"
-  launch=$(grep 'claude' "$LAUNCH_LOG" | tail -1)
+  # The launch payload spans lines when the lifecycle frame is enabled.
+  launch=$(cat "$LAUNCH_LOG.command")
   [[ "$(fm_test_launch_without_env_scrub "$launch")" == "export FM_TASK_ID=$CASE_ID; unset TRACEPARENT; "*claude* ]] \
     || fail "failed metadata append must unset TRACEPARENT in the launch command"
   pass "failed traceparent metadata append removes the carrier from the launched task"

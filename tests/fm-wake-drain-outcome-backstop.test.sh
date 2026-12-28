@@ -229,9 +229,13 @@ test_output_failure_does_not_commit_the_backstop_receipt() {
   retry_out="$dir/retry.out"
 
   printf 'done: retry after the output consumer fails\n' > "$state/output-task.status"
-  # Close the actual consumer instead of matching the scratch file's location.
-  FM_STATE_OVERRIDE="$state" "$DRAIN" >&- 2> "$dir/failed.err" \
+  # Keep fd 1 occupied but read-only, and verify the sink rejects a real write.
+  if printf 'probe\n' 1</dev/null 2> "$dir/probe.err"; then
+    fail 'the read-only stdout sink accepted a write'
+  fi
+  LC_ALL=C FM_STATE_OVERRIDE="$state" "$DRAIN" 1</dev/null 2> "$dir/failed.err" \
     || fail "the top-level empty-queue drain changed its compatibility exit on an output failure"
+  assert_grep 'Bad file descriptor' "$dir/failed.err" 'drain did not attempt the failing write'
   [ ! -s "$state/.status-presentation-cursor" ] \
     || fail "the failed output consumer committed a presentation receipt"
 
