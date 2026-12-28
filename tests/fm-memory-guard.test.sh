@@ -4,10 +4,10 @@
 # sample log, observe as the default, the reap-scratch allowlist that
 # spares live agents, supervisors, multiplexers, and desktop apps, and the
 # stop-scratch stop of a real scratch process.
-# ps and sysctl are PATH fakes that print fixture tables; every process a
-# fixture row names is a real sleep this suite started, so a test can prove
-# the guard left it running. The stop cases use the real ps and the real
-# clock instead, with the table cut down to processes this suite started.
+# Real sleeps let protection cases verify that spared processes survive.
+# Controlled stop cases pair real holders with scripted ps responses,
+# including partial output on failure. Live stop cases use the real clock
+# and restrict the system process sample to PIDs the suite started.
 # Optional arguments select test functions; no arguments run the full suite.
 set -u
 
