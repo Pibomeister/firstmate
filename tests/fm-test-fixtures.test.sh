@@ -923,6 +923,7 @@ test_fixture_template_stale_lock_checks_ownership() (
   cache=$dir/live/fm-git-fixture-template-$(id -u)
   : > "$dir/seed-entries"
 
+  # shellcheck disable=SC2329 # Called by the seed overrides below.
   fm_test_real_seed_repo() {
     unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE \
       GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
@@ -939,6 +940,7 @@ test_fixture_template_stale_lock_checks_ownership() (
   # The first seeder to enter backdates its own lock past the stale
   # threshold, signals that it is inside, then stays inside long enough
   # for a second seeder to arrive. A second entry marks the overlap.
+  # shellcheck disable=SC2329 # Called indirectly by fm_git_fixture_ensure_template.
   fm_git_fixture_seed_repo() {
     printf 'entry\n' >> "$dir/seed-entries"
     if [ -f "$dir/first-inside" ]; then
@@ -978,6 +980,7 @@ test_fixture_template_stale_lock_checks_ownership() (
     || fail "fixture after the live lock did not reuse the published template"
 
   # A genuinely stale lock: dead owner PID and an old mtime.
+  # shellcheck disable=SC2329 # Called indirectly by fm_git_fixture_ensure_template.
   fm_git_fixture_seed_repo() {
     fm_test_real_seed_repo "$1"
   }
@@ -1036,6 +1039,7 @@ test_fixture_template_stale_lock_checks_ownership() (
   # A real background subshell holds a backdated lock and dies without
   # releasing it while this parent shell stays alive. Its owner record
   # must name the subshell PID, not $$, so the next caller reclaims it.
+  # shellcheck disable=SC2329 # Called indirectly by fm_git_fixture_ensure_template.
   fm_git_fixture_seed_repo() {
     fm_test_real_seed_repo "$1"
   }
@@ -1090,6 +1094,7 @@ test_fixture_template_stale_lock_checks_ownership() (
   printf '%s:1000.1\n' "$dead_pid" > "$comp_cache/lock"
   fm_touch_epoch "$(( $(date +%s) - 120 ))" "$comp_cache/lock"
   comp_pids=()
+  # shellcheck disable=SC2329 # Registered by the EXIT trap below.
   cleanup_comp_workers() {
     local p
     if [ "${#comp_pids[@]}" -gt 0 ]; then
@@ -1308,6 +1313,7 @@ test_fixture_template_atomic_copy_and_no_nested_staging() (
     cp -a "$1/." "$2/"
   }
   FM_TEST_RACE_TARGET="$dir/nested-rmdir-race"
+  # shellcheck disable=SC2329 # Intercepts rmdir if the race regresses.
   rmdir() {
     if [ "${1:-}" = "$FM_TEST_RACE_TARGET" ]; then
       command rmdir "$1" || return 1
