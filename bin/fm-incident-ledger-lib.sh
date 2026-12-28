@@ -48,7 +48,6 @@ fm_incident_ledger_lock() {
 # fm_incident_ledger_unlock <state-dir>: release the ledger lock.
 fm_incident_ledger_unlock() {
   [ "$#" -ge 1 ] || return 2
-  declare -F fm_lock_release >/dev/null || return 1
   fm_lock_release "$1/.incident-ledger.lock"
 }
 
