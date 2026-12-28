@@ -50,6 +50,88 @@ exec /usr/bin/env -u FM_UNAME_FIXTURE PATH=/usr/bin:/bin uname "$@"
 SH
 chmod +x "$FAKE/uname"
 
+# These kernel/process fixtures are active only for placement cases. They do
+# not inspect or alter any running editor, supervisor, or worker.
+cat > "$FAKE/sysctl" <<'SH'
+#!/usr/bin/env bash
+if [ "${FM_PLACEMENT_FIXTURE:-}" = 1 ]; then
+  case "$*" in
+    '-n machdep.cpu.brand_string') printf '%s\n' "${FM_CHIP_FIXTURE:-Apple M4 Max}" ;;
+    '-n vm.loadavg') printf '{ %s 0 0 }\n' "${FM_LOAD_FIXTURE:-60}" ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+exec /usr/sbin/sysctl "$@"
+SH
+cat > "$FAKE/pgrep" <<'SH'
+#!/usr/bin/env bash
+if [ "${FM_PLACEMENT_FIXTURE:-}" = 1 ]; then
+  [ "$*" = '-x UnrealEditor|UE4Editor|UnrealEditor-Cmd|UE4Editor-Cmd' ] || exit 2
+  [ "${FM_UNREAL_FIXTURE:-0}" = 1 ] || exit 1
+  printf '123\n'
+  exit 0
+fi
+exec /usr/bin/pgrep "$@"
+SH
+chmod +x "$FAKE/sysctl" "$FAKE/pgrep"
+
+placement_run() {
+  RC=0
+  OUT=$(env FM_HOME="$TMP_ROOT/placement-home" FM_SPAWN_NO_GUARD=1 \
+    FM_TEST_SEAM=1 FM_DISK_ALARM_VOLUME="$TMP_ROOT/placement-volume" \
+    FM_DF_FIXTURE_VOLUME="$TMP_ROOT/placement-volume" FM_DF_FIXTURE_AVAIL="$PLACE_FREE" \
+    FM_UNAME_FIXTURE=Darwin FM_PLACEMENT_FIXTURE=1 FM_CHIP_FIXTURE="$PLACE_CHIP" \
+    FM_LOAD_FIXTURE="$PLACE_LOAD" FM_UNREAL_FIXTURE="$PLACE_UNREAL" \
+    PATH="$FAKE:$BASE_PATH" bash "$@" 2>&1) || RC=$?
+}
+
+test_m4_max_placement() {
+  local trigger gate
+  local PLACE_CHIP='Apple M4 Max' PLACE_LOAD=60 PLACE_UNREAL=0 PLACE_FREE=52428800
+  mkdir -p "$TMP_ROOT/placement-home/state" "$TMP_ROOT/placement-volume"
+  for trigger in unreal load data normal unknown-load unknown-data; do
+    PLACE_LOAD=60 PLACE_UNREAL=0 PLACE_FREE=52428800
+    case "$trigger" in
+      unreal) PLACE_UNREAL=1 ;;
+      load) PLACE_LOAD=60.01 ;;
+      data) PLACE_FREE=52428799 ;;
+      unknown-load) PLACE_LOAD=unknown ;;
+      unknown-data) PLACE_FREE=unknown ;;
+    esac
+    for gate in crew lane placement; do
+      placement_run "$ALARM" --gate "$gate"
+      if [ "$trigger" = normal ]; then
+        assert_equals 0 "$RC" "exactly 60 load and 50 GiB admit $gate"
+        assert_not_contains "$OUT" 'deferred: placement:' "normal placement"
+      else
+        assert_equals 75 "$RC" "$trigger defers $gate"
+        assert_contains "$OUT" 'M2 Pro, Beelink, ZFlow or M4 Pro' "placement alternatives"
+        assert_contains "$OUT" 'coordination stays on M4 Max' "coordination stays available"
+      fi
+    done
+    [ "$trigger" != normal ] || continue
+    placement_run "$ROOT/bin/fm-spawn.sh" placement-test --mode no-mistakes --yolo off --priority 0
+    assert_equals 75 "$RC" "$trigger defers even a prioritized spawn before allocation"
+    assert_absent "$TMP_ROOT/placement-home/state/.task-set.lock" "no task lock on deferral"
+    assert_absent "$TMP_ROOT/placement-home/state/placement-test.meta" "no launch on deferral"
+    placement_run "$ROOT/bin/fm-test-run.sh" --all
+    assert_equals 75 "$RC" "$trigger defers full suites"
+    placement_run "$ROOT/bin/fm-merge-review.sh" run https://github.com/Pibomeister/firstmate/pull/1 \
+      --head 1111111111111111111111111111111111111111 --repo "$ROOT"
+    assert_equals 75 "$RC" "$trigger defers model review before model execution"
+  done
+  PLACE_CHIP='Apple M4 Pro' PLACE_LOAD=80 PLACE_UNREAL=1 PLACE_FREE=20971520
+  placement_run "$ALARM" --gate crew
+  assert_equals 0 "$RC" "alternate host retains its disk rules"
+  PLACE_CHIP='Apple M4 Max' PLACE_LOAD=80 PLACE_UNREAL=1
+  placement_run "$ALARM"
+  assert_equals 0 "$RC" "coordination can still read disk reports"
+  placement_run "$ROOT/bin/fm-test-run.sh" --list --all
+  assert_equals 0 "$RC" "coordination can inspect a suite without executing it"
+  pass "M4 Max placement covers each trigger, boundaries, unknowns, admissions and alternate hosts"
+}
+
 # The volume a probe without the test seam reads on this host.
 if [ "$(uname -s)" = Darwin ]; then
   HOST_VOLUME=/System/Volumes/Data
@@ -1036,6 +1118,7 @@ if [ "$#" -gt 0 ]; then
 fi
 
 fm_test_run \
+  test_m4_max_placement \
   test_help_and_usage_do_not_probe \
   test_levels_and_boundaries \
   test_absent_volume_allows_both_gates \

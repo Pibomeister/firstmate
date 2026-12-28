@@ -351,8 +351,11 @@
 #   supervisor-issued agent-kit grant for the copy it reserved. That library
 #   owns the checks, the reservation, its adoption, the hold, and exit codes.
 #   Disk alarm: before any lock, brief, endpoint, worktree, record, or backlog
-#   move, a fresh ship or scout runs bin/fm-disk-alarm.sh --gate crew. The human
-#   line stays on stderr and the machine line is discarded. A refusal exits 1
+#   move, a fresh ship or scout runs bin/fm-disk-alarm.sh --gate crew.
+#   A placement deferral exits 75 before allocation and stays queued for another
+#   host; it is not recorded as a local disk retry. Secondmates and relaunches
+#   retain their coordination and recovery paths.
+#   The human line stays on stderr and the machine line is discarded. A disk refusal exits 1
 #   and does not stay queued; it leaves one bin/fm-disk-retry.sh record of
 #   this invocation's arguments, which an admitted launch of the same task
 #   removes and which the watcher replays through this script once the alarm
@@ -2704,6 +2707,8 @@ done
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ]; then
   disk_gate_rc=0
   "$SCRIPT_DIR/fm-disk-alarm.sh" --gate crew >/dev/null || disk_gate_rc=$?
+  # Placement deferrals stay queued; they are not local disk-retry requests.
+  [ "$disk_gate_rc" -ne 75 ] || exit 75
   if [ "$disk_gate_rc" -ne 0 ]; then
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-disk-retry.sh" record "$ID" "$@" \
       || echo "warning: the disk-alarm refusal of $ID was not recorded; it will not be dispatched again by itself when the alarm clears" >&2

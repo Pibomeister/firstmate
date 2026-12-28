@@ -6,6 +6,9 @@
 # Selection modes (exactly one of: --all, --family, --changed, --lane,
 # --proven-isolated, or script paths):
 #   fm-test-run.sh --all
+#       Broad execution selections (all, family, lane, proven-isolated) first
+#       require fm-disk-alarm.sh --gate placement. Exit 75 means place this
+#       suite on another host. Inspection and targeted selections stay local.
 #   fm-test-run.sh --family <name>
 #   fm-test-run.sh --changed [--base <git-ref>]
 #   fm-test-run.sh --lane portable-parallel-1|portable-parallel-2|portable-serial
@@ -3000,6 +3003,16 @@ esac
 if [ -n "${MODE:-}" ] && [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ] \
   && [ "$MODE" != changed ]; then
   refuse_primary_checkout_for_task
+fi
+
+if [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ]; then
+  case "${MODE:-}" in
+    all|family|lane|proven-isolated)
+      placement_rc=0
+      "$ROOT/bin/fm-disk-alarm.sh" --gate placement >/dev/null || placement_rc=$?
+      [ "$placement_rc" -eq 0 ] || exit "$placement_rc"
+      ;;
+  esac
 fi
 
 QUEUED_RUN=

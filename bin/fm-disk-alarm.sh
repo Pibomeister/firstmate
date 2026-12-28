@@ -12,6 +12,17 @@
 #       A new lane, worktree, or validation run. Exit 1 on stop or unreadable.
 #       Exit 0 on ok, warn, pause, and absent.
 #   fm-disk-alarm.sh --help
+#   fm-disk-alarm.sh --gate placement
+#       Placement only, for model reviews and full test suites. Exit 75 when
+#       this host is an Apple M4 Max and UnrealEditor or UE4Editor (including
+#       their -Cmd processes) runs, load1 is strictly over 60, or Data has
+#       strictly under 50 GiB free. Unknown load or Data space also defers.
+#       The same placement check applies to crew and lane gates, before their
+#       existing disk verdict. Reports without a gate remain disk-only.
+#       Place deferred work on M2 Pro, Beelink, ZFlow, or M4 Pro; coordination
+#       stays here. This gate never launches remotely or changes live workers.
+#       Host identity and load come from sysctl on Darwin; other hosts retain
+#       their existing disk admission. There is no priority bypass.
 #
 # The volume is /System/Volumes/Data. On macOS (uname -s is Darwin), when that
 # path is not a directory, including when it is a file, the alarm is not in
@@ -68,7 +79,7 @@ usage() {
 }
 
 usage_error() {
-  echo "usage: fm-disk-alarm.sh [--gate crew|lane|--help]" >&2
+  echo "usage: fm-disk-alarm.sh [--gate crew|lane|placement|--help]" >&2
   exit 2
 }
 
@@ -88,7 +99,7 @@ elif [ $# -eq 1 ] && { [ "$1" = --help ] || [ "$1" = -h ]; }; then
   exit 0
 elif [ $# -eq 2 ] && [ "$1" = --gate ]; then
   case "$2" in
-    crew | lane) gate=$2 ;;
+    crew | lane | placement) gate=$2 ;;
     *) usage_error ;;
   esac
 else
@@ -154,7 +165,36 @@ case "$level" in
     ;;
 esac
 
+# Keep placement in the same executable as disk admission so spawn, review,
+# validation, and retry callers cannot disagree about the host's verdict.
+if [ -n "$gate" ] && [ "$(uname -s 2>/dev/null)" = Darwin ] \
+  && [ "$(sysctl -n machdep.cpu.brand_string 2>/dev/null)" = 'Apple M4 Max' ]; then
+  reasons=
+  if pgrep -x 'UnrealEditor|UE4Editor|UnrealEditor-Cmd|UE4Editor-Cmd' >/dev/null 2>&1; then
+    reasons=unreal
+  fi
+  load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{gsub(/[{}]/, ""); print $1}')
+  case "$load" in
+    '' | *[!0-9.]* | *.*.* | .) reasons="${reasons:+$reasons,}load-unknown" ;;
+    *)
+      if awk -v value="$load" 'BEGIN { exit !(value > 60) }'; then
+        reasons="${reasons:+$reasons,}load"
+      fi
+      ;;
+  esac
+  if [ "$free" = unknown ]; then
+    reasons="${reasons:+$reasons,}data-unknown"
+  elif kib_below "$free" 52428800; then
+    reasons="${reasons:+$reasons,}data"
+  fi
+  if [ -n "$reasons" ]; then
+    printf 'deferred: placement: Apple M4 Max reason=%s; place new lanes, reviews and full test suites on M2 Pro, Beelink, ZFlow or M4 Pro; coordination stays on M4 Max.\n' "$reasons" >&2
+    exit 75
+  fi
+fi
+
 case "$gate" in
+  placement) exit 0 ;;
   '') exit 0 ;;
   crew)
     case "$level" in

@@ -21,6 +21,9 @@
 #
 # run     A task worker runs this, never a supervisor session: it refuses
 #         unless FM_TASK_ID marks the caller as a spawned ship or scout worker.
+#         Model execution requires fm-disk-alarm.sh --gate placement; a 75
+#         deferral requires placing the review on another host. Reading stored
+#         receipts and verdicts remains available to local coordination.
 #         It snapshots <full-sha> from the git repository at <dir>, builds the
 #         diff from the merge base with <commit-ish> (default: the repository's
 #         origin/HEAD), includes submodule and binary changes without external
@@ -4443,6 +4446,9 @@ case "$MR_COMMAND" in
     [ -z "$MR_ARG_FINDING$MR_ARG_REF" ] || mr_die 'run does not take --finding or --ref'
     fm_pr_head_valid "$MR_HEAD" || mr_die '--head requires a full lowercase commit sha'
     [ -n "$MR_ARG_REPO" ] || mr_die 'run requires --repo <dir>, a git repository that contains the head commit'
+    placement_rc=0
+    "$SCRIPT_DIR/fm-disk-alarm.sh" --gate placement >/dev/null || placement_rc=$?
+    [ "$placement_rc" -eq 0 ] || exit "$placement_rc"
     mr_run "$MR_ARG_REPO" "$MR_ARG_BASE" "$MR_ARG_INTENT"
     exit $?
     ;;
