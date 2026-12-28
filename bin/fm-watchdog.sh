@@ -3802,7 +3802,6 @@ wd_home_awaits_restart() {
   fm_wd_open_pending "$LEDGER" | awk -F'\t' -v h="$1" '$2 == h && $4 == "restart" { f = 1 } END { exit !f }'
 }
 
-# Three real or would-be actions on one symptom in a day file an issue.
 wd_check_recurrence() {
   local symptom=$1 action='*'
   case "$symptom" in

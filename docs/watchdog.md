@@ -314,6 +314,8 @@ Every restart that reached its launch counts, including a launch that failed; a 
 The lock is read again right before the launch, after the handoff is written, and a lock taken or a holder seen live since the pass read it dead launches nothing.
 Before a live holder is stopped, its owner is proven again, and a changed owner is never signaled.
 Each dead-holder restart pages the owner through the home's alert channels.
+For `agent-gone` recurrence, only `restart` rows marked `pending` or `dry-run` count toward the home's total, so the accompanying owner page adds nothing.
+The third such restart in 24 hours triggers a rate-limited self-heal issue on that same pass, or records a would-be issue in dry-run mode.
 
 A primary restart writes a lean handoff under `data/watchdog/handoffs/`, stops the old session process, and opens a new terminal on the same backend with `restart-command` and a prompt naming the handoff.
 The prompt names the handoff by path and does not include its text.
@@ -394,7 +396,7 @@ The watchdog never merges, never deploys, never spends beyond existing caps, nev
 - A nudge goes out only onto a composer read as empty. An unknown composer, an Orca draft, or a failed draft read holds the nudge as a gap. A held nudge counts toward `max-nudges`, so a frozen session still reaches the restart proof with nothing typed. A stable clean draft gets Enter once before that ladder.
 - Metered model calls stop once the metered spend of the last day reaches `daily-max-usd`; each Claude call also carries `--max-budget-usd` from `judge-call-max-usd`.
   A capped model is skipped and the next model in `models` still answers, so a `daily-max-usd` of `0` runs only unmetered models.
-- The only outward actions are a rate-limited self-heal issue through `bin/fm-self-heal-issue.sh`, on the repository named in `issue-repo` and under that script's own publication gate, the away permission page, the primary usage-limit auto-wait page, the daytime human-only-step page, and the stall page.
+- The only outward actions are a rate-limited self-heal issue through `bin/fm-self-heal-issue.sh`, on the repository named in `issue-repo` and under that script's own publication gate, the dead-holder restart page, the away permission page, the primary usage-limit auto-wait page, the daytime human-only-step page, and the stall page.
 - The away permission page goes only to the home's own [alert channels](wedge-alarm.md#channels), at most once per `nudge-secs` for the home pane and once per `nudge-secs` for each recorded ship or scout worker pane, and carries no dialog text.
 - The [stall-page contract](#symptoms-and-the-action-ladder) above owns its triggers, alert channels, limits, and safety boundaries.
 - A restart stops one session process and opens a new terminal; it never removes a worktree, branch, file, or task.
