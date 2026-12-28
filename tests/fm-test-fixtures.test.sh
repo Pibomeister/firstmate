@@ -793,12 +793,14 @@ SH
   [ "$(git -C "$dir/after-head-other" symbolic-ref HEAD 2>/dev/null || true)" = 'refs/heads/main' ] \
     || fail "template HEAD pointing at refs/heads/other was copied instead of rebuilt on refs/heads/main"
 
-  # (c) An extra file committed onto main with the canonical identity.
+  # (c) An extra file amended onto the single canonical main commit
+  # (keeping commit count=1, canonical identity, and subject='initial' so
+  # only tree validation can catch it).
   printf 'poison\n' > "$cache/repo/poison.txt"
   git -C "$cache/repo" add poison.txt || fail "could not stage the poisoned template file"
   git -C "$cache/repo" -c user.name='Firstmate Tests' \
-    -c user.email='tests@example.invalid' commit -qm poison \
-    || fail "could not commit the poisoned template file"
+    -c user.email='tests@example.invalid' commit -q --amend -m initial \
+    || fail "could not amend the poisoned template file"
   ready_sha=$(git -C "$cache/repo" rev-parse HEAD) \
     || fail "could not read the poisoned template HEAD"
   printf '%s\n' "$ready_sha" > "$cache/ready" \
@@ -811,11 +813,43 @@ SH
   [ "$tree_files" = 'README.md' ] \
     || fail "rebuilt fixture tree should contain only README.md, got '$tree_files'"
 
-  # (c) An untracked stray file in the cached worktree.
+  # (c0) An empty subtree entry committed alongside README.md in a single
+  # canonical commit (ls-tree -r omits empty subtrees, so non-recursive
+  # root-tree validation is required to catch it).
+  local empty_tree readme_oid root_with_sub sub_commit
+  empty_tree=$(git -C "$cache/repo" mktree < /dev/null) \
+    || fail "could not create empty tree object"
+  readme_oid=$(git -C "$cache/repo" rev-parse HEAD:README.md) \
+    || fail "could not resolve template README blob"
+  root_with_sub=$(printf '100644 blob %s\tREADME.md\n040000 tree %s\tempty-sub\n' \
+    "$readme_oid" "$empty_tree" | git -C "$cache/repo" mktree) \
+    || fail "could not build poisoned root tree with empty subtree"
+  sub_commit=$(GIT_AUTHOR_NAME='Firstmate Tests' GIT_AUTHOR_EMAIL='tests@example.invalid' \
+    GIT_COMMITTER_NAME='Firstmate Tests' GIT_COMMITTER_EMAIL='tests@example.invalid' \
+    git -C "$cache/repo" commit-tree "$root_with_sub" -m initial) \
+    || fail "could not commit poisoned root tree"
+  git -C "$cache/repo" update-ref refs/heads/main "$sub_commit" \
+    || fail "could not update template main to poisoned subtree commit"
+  printf '%s\n' "$sub_commit" > "$cache/ready" \
+    || fail "could not publish poisoned subtree commit sha"
+  fm_git_init_commit "$dir/after-empty-subtree" || fail "fixture init after empty-subtree poisoning failed"
+  [ "$(git -C "$dir/after-empty-subtree" ls-tree --name-only HEAD)" = 'README.md' ] \
+    || fail "empty subtree in template HEAD was copied instead of rebuilt"
+
+  # (c) An untracked stray file and a newline-bearing empty directory in
+  # the cached worktree (git status ignores empty directories, and
+  # newline-split inventory checks would split 'README.md\n.git' into two
+  # allowed names).
   printf 'stray\n' > "$cache/repo/stray.txt"
   fm_git_init_commit "$dir/after-stray" || fail "fixture init after stray file poisoning failed"
   assert_absent "$dir/after-stray/stray.txt" \
     "untracked stray.txt was copied into the fixture instead of rebuilding the template"
+
+  mkdir -p "$cache/repo/"$'README.md\n.git' \
+    || fail "could not create newline-named empty directory in template"
+  fm_git_init_commit "$dir/after-nl-dir" || fail "fixture init after newline-dir poisoning failed"
+  assert_absent "$dir/after-nl-dir/"$'README.md\n.git' \
+    "newline-named empty directory was copied into the fixture instead of rebuilding the template"
 
   # (c) A planted linked-worktree registry in the cached repository.
   mkdir -p "$cache/repo/.git/worktrees/extra"
@@ -930,7 +964,8 @@ test_fixture_template_stale_lock_checks_ownership() (
     || fail "fixture after the live lock did not reuse the published template"
 
   # A genuinely stale lock: dead owner PID and an old mtime (both regular
-  # file lock format and legacy directory lock format).
+  # file lock format and legacy directory lock format, plus live directory
+  # lock refusal).
   fm_git_fixture_seed_repo() {
     fm_test_real_seed_repo "$1"
   }
@@ -949,6 +984,37 @@ test_fixture_template_stale_lock_checks_ownership() (
     "stale lock with a dead owner was not reclaimed and the template was not published"
   [ "$(cat "$dir/stale-fixture/README.md")" = '# fixture' ] \
     || fail "fixture after the stale lock did not reuse the reclaimed template"
+
+  # Legacy directory lock format (as created by pre-hardening main): a
+  # live directory lock must never be bypassed or nested into, and a stale
+  # directory lock with a dead owner must be reclaimed cleanly.
+  local live_dir_cache stale_dir_cache live_dir_rc live_dir_entries
+  mkdir -p "$dir/live-dir" "$dir/stale-dir"
+  live_dir_cache=$dir/live-dir/fm-git-fixture-template-$(id -u)
+  mkdir -p "$live_dir_cache/lock"
+  printf '%s:1000.1\n' "$$" > "$live_dir_cache/lock/owner"
+  fm_touch_epoch "$(( $(date +%s) - 120 ))" "$live_dir_cache/lock"
+  live_dir_rc=0
+  fm_git_fixture_lock_try_acquire "$live_dir_cache" || live_dir_rc=$?
+  [ "$live_dir_rc" -ne 0 ] \
+    || fail "acquired lock despite a live legacy directory lock"
+  [ -d "$live_dir_cache/lock" ] \
+    || fail "live legacy directory lock was removed"
+  live_dir_entries=$(find "$live_dir_cache/lock" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d '[:space:]')
+  [ "$live_dir_entries" = 1 ] \
+    || fail "unexpected file linked inside live legacy directory lock ($live_dir_entries entries)"
+
+  FM_TEST_TMPDIR=$dir/stale-dir
+  unset FM_GIT_FIXTURE_TEMPLATE
+  stale_dir_cache=$dir/stale-dir/fm-git-fixture-template-$(id -u)
+  mkdir -p "$stale_dir_cache/lock"
+  printf '%s:1000.1\n' "$dead_pid" > "$stale_dir_cache/lock/owner"
+  fm_touch_epoch "$(( $(date +%s) - 120 ))" "$stale_dir_cache/lock"
+  fm_git_init_commit "$dir/stale-dir-fixture" || fail "fixture init after a stale legacy directory lock failed"
+  assert_present "$stale_dir_cache/ready" \
+    "stale legacy directory lock with a dead owner was not reclaimed"
+  [ "$(cat "$dir/stale-dir-fixture/README.md")" = '# fixture' ] \
+    || fail "fixture after stale legacy directory lock did not reuse the reclaimed template"
 
   # A real background subshell holds a backdated lock and dies without
   # releasing it while this parent shell stays alive. Its owner record
@@ -1009,12 +1075,14 @@ test_fixture_template_stale_lock_checks_ownership() (
   comp_pids=()
   cleanup_comp_workers() {
     local p
-    for p in "${comp_pids[@]}"; do
-      kill "$p" 2>/dev/null || true
-    done
-    for p in "${comp_pids[@]}"; do
-      wait "$p" 2>/dev/null || true
-    done
+    if [ "${#comp_pids[@]}" -gt 0 ]; then
+      for p in "${comp_pids[@]}"; do
+        kill "$p" 2>/dev/null || true
+      done
+      for p in "${comp_pids[@]}"; do
+        wait "$p" 2>/dev/null || true
+      done
+    fi
     rm -rf "$dir"
   }
   trap cleanup_comp_workers EXIT
@@ -1071,29 +1139,30 @@ test_fixture_template_stale_lock_checks_ownership() (
   mkdir -p "$rec_cache"
   printf '%s:1000.1\n' "$dead_pid" > "$rec_cache/lock"
   fm_touch_epoch "$(( $(date +%s) - 120 ))" "$rec_cache/lock"
-  if command -v flock >/dev/null 2>&1; then
-    (
-      flock 9 || exit 99
-      : > "$dir/gate-held"
-      sleep 30
-    ) 9>>"$rec_cache/.lock.gate" &
-    rec_pid=$!
-    comp_pids+=("$rec_pid")
-    i=0
-    while [ ! -f "$dir/gate-held" ] && [ "$i" -lt 100 ]; do
-      sleep 0.05
-      i=$((i + 1))
-    done
-    [ -f "$dir/gate-held" ] || fail "gate holder did not acquire .lock.gate"
-    kill -9 "$rec_pid" 2>/dev/null || true
-    wait "$rec_pid" 2>/dev/null || true
-    comp_pids=()
-    fm_git_init_commit "$dir/after-killed-gate" || fail "fixture init after killed gate holder failed"
-    assert_present "$rec_cache/ready" \
-      "killed gate holder left a permanent reclamation gate"
-    [ "$(cat "$dir/after-killed-gate/README.md")" = '# fixture' ] \
-      || fail "fixture after killed gate holder did not reuse the published template"
-  fi
+  python3 - "$rec_cache/.lock.gate" "$dir/gate-held" <<'PY' &
+import fcntl, os, sys, time
+gate, marker = sys.argv[1], sys.argv[2]
+fd = os.open(gate, os.O_CREAT | os.O_RDWR, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+open(marker, "w").close()
+time.sleep(30)
+PY
+  rec_pid=$!
+  comp_pids+=("$rec_pid")
+  i=0
+  while [ ! -f "$dir/gate-held" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -f "$dir/gate-held" ] || fail "gate holder did not acquire .lock.gate"
+  kill -9 "$rec_pid" 2>/dev/null || true
+  wait "$rec_pid" 2>/dev/null || true
+  comp_pids=()
+  fm_git_init_commit "$dir/after-killed-gate" || fail "fixture init after killed gate holder failed"
+  assert_present "$rec_cache/ready" \
+    "killed gate holder left a permanent reclamation gate"
+  [ "$(cat "$dir/after-killed-gate/README.md")" = '# fixture' ] \
+    || fail "fixture after killed gate holder did not reuse the published template"
   pass "fixture template never steals a live-owned lock and reclaims a dead-owned stale lock"
 )
 

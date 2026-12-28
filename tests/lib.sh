@@ -1144,7 +1144,7 @@ fm_git_fixture_hooks_ok() {  # <repo>
 fm_git_fixture_repo_ok() {  # <repo> <base>
   local repo=${1:-} base=${2:-}
   local ready sha ready_sha head_content blob tree_listing expected_tree
-  local status_out show_ref ident entries entry ref_entries ref_entry count
+  local status_out show_ref ident entry ref_entry count
   local lockfile forbidden
   [ -n "$repo" ] && [ -n "$base" ] || return 1
   fm_git_fixture_base_ok "$base" || return 1
@@ -1187,23 +1187,17 @@ fm_git_fixture_repo_ok() {  # <repo> <base>
   fm_git_fixture_hooks_ok "$repo" || return 1
   printf '# fixture\n' | cmp -s - "$repo/README.md" || return 1
   printf '# fixture\n' | cmp -s - "$base/readme" || return 1
-  entries=$(find "$repo" -mindepth 1 -maxdepth 1 -print 2>/dev/null) || return 1
-  while IFS= read -r entry; do
-    [ -n "$entry" ] || continue
+  for entry in "$repo"/* "$repo"/.[!.]* "$repo"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
     case "${entry##*/}" in
       .git | README.md) ;;
       *) return 1 ;;
     esac
-  done <<EOF
-$entries
-EOF
-  ref_entries=$(find "$repo/.git/refs/heads" -mindepth 1 -maxdepth 1 -print 2>/dev/null) || return 1
-  while IFS= read -r ref_entry; do
-    [ -n "$ref_entry" ] || continue
+  done
+  for ref_entry in "$repo/.git/refs/heads/"* "$repo/.git/refs/heads/".[!.]* "$repo/.git/refs/heads/"..?*; do
+    [ -e "$ref_entry" ] || [ -L "$ref_entry" ] || continue
     [ "${ref_entry##*/}" = main ] || return 1
-  done <<EOF
-$ref_entries
-EOF
+  done
   [ "$(fm_git_fixture_git "$repo" symbolic-ref -q HEAD 2>/dev/null)" = 'refs/heads/main' ] || return 1
   [ "$(fm_git_fixture_git "$repo" rev-parse --verify HEAD 2>/dev/null)" = "$ready_sha" ] || return 1
   show_ref=$(fm_git_fixture_git "$repo" show-ref 2>/dev/null) || return 1
@@ -1212,7 +1206,7 @@ EOF
   [ "$count" = 1 ] || return 1
   blob=$(printf '# fixture\n' | fm_git_fixture_git "$repo" hash-object -t blob --stdin 2>/dev/null) || return 1
   [ -n "$blob" ] || return 1
-  tree_listing=$(fm_git_fixture_git "$repo" ls-tree -r --full-tree HEAD 2>/dev/null) || return 1
+  tree_listing=$(fm_git_fixture_git "$repo" ls-tree --full-tree HEAD 2>/dev/null) || return 1
   expected_tree=$(printf '100644 blob %s\tREADME.md' "$blob")
   [ "$tree_listing" = "$expected_tree" ] || return 1
   fm_git_fixture_git "$repo" cat-file blob "HEAD:README.md" 2>/dev/null | cmp -s - "$base/readme" || return 1
@@ -1229,66 +1223,39 @@ fm_git_fixture_template_ok() {  # <repo>
   fm_git_fixture_repo_ok "$repo" "$base"
 }
 
-fm_git_fixture_mtime() {  # <path>
-  local mtime
-  mtime=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || printf '0')
-  case "$mtime" in
-    '' | *[!0-9]*) mtime=0 ;;
-  esac
-  printf '%s\n' "$mtime"
-}
-
-# True when the owner record at <owner-file> names a live PID.
-fm_git_fixture_owner_live() {  # <owner-file>
-  local owner_content lock_pid
-  fm_git_fixture_file_ok "$1" || return 1
-  owner_content=$(cat "$1" 2>/dev/null) || return 1
-  lock_pid=${owner_content%%:*}
-  case "$lock_pid" in
-    '' | *[!0-9]*) return 1 ;;
-    *[1-9]*) ;;
-    *) return 1 ;;
-  esac
-  kill -0 "$lock_pid" 2>/dev/null
-}
-
-# True when the lock owner record (regular file lock, or legacy lock/owner)
-# names a live PID on this host.
-fm_git_fixture_lock_owner_live() {  # <base>
-  if fm_git_fixture_file_ok "$1/lock"; then
-    fm_git_fixture_owner_live "$1/lock"
-  elif fm_git_fixture_dir_ok "$1/lock"; then
-    fm_git_fixture_owner_live "$1/lock/owner"
-  else
-    return 1
-  fi
-}
-
 fm_git_fixture_lock_token=
 
-# Run <acquire|release> on $base/lock inside a kernel-managed flock on
-# $base/.lock.gate using python3 when util-linux flock is unavailable (macOS).
-fm_git_fixture_lock_python() {  # <acquire|release> <base> <token>
+# Single portable implementation of template lock acquire, stale reclamation,
+# and release (Linux and macOS). Uses a kernel-managed flock on
+# $base/.lock.gate (released automatically by the OS if a holder dies) and
+# atomic link(2) publication of $base/lock (never nesting into a directory,
+# and always carrying its owner record from creation).
+fm_git_fixture_lock_op() {  # <acquire|release> <base> <token>
   python3 - "$1" "$2" "$3" <<'PY'
-import fcntl, os, shutil, sys, tempfile, time
+import fcntl, os, shutil, stat, sys, tempfile, time
 
 op, base, token = sys.argv[1], sys.argv[2], sys.argv[3]
 gate = os.path.join(base, ".lock.gate")
 lock = os.path.join(base, "lock")
 uid = os.getuid()
 
-def owner_live(path):
-    try:
-        st = os.lstat(path)
-    except OSError:
+def owner_live(path, st):
+    if stat.S_ISLNK(st.st_mode) or st.st_uid != uid:
         return False
-    if os.path.islink(path) or st.st_uid != uid:
-        return False
-    target = os.path.join(path, "owner") if os.path.isdir(path) else path
-    try:
-        tst = os.lstat(target)
-        if os.path.islink(target) or tst.st_uid != uid:
+    if stat.S_ISDIR(st.st_mode):
+        target = os.path.join(path, "owner")
+        try:
+            tst = os.lstat(target)
+        except OSError:
             return False
+    elif stat.S_ISREG(st.st_mode):
+        target = path
+        tst = st
+    else:
+        return False
+    if not stat.S_ISREG(tst.st_mode) or tst.st_uid != uid:
+        return False
+    try:
         with open(target, "r", encoding="utf-8", errors="replace") as fh:
             raw = fh.read().strip()
     except OSError:
@@ -1315,7 +1282,7 @@ except OSError:
 
 try:
     gst = os.fstat(fd)
-    if gst.st_uid != uid:
+    if not stat.S_ISREG(gst.st_mode) or gst.st_uid != uid:
         sys.exit(1)
     deadline = time.monotonic() + 5.0
     while True:
@@ -1330,7 +1297,7 @@ try:
     if op == "release":
         try:
             lst = os.lstat(lock)
-            if not os.path.islink(lock) and lst.st_uid == uid and os.path.isfile(lock):
+            if stat.S_ISREG(lst.st_mode) and lst.st_uid == uid:
                 with open(lock, "r", encoding="utf-8", errors="replace") as fh:
                     if fh.read().strip() == token:
                         os.unlink(lock)
@@ -1341,8 +1308,30 @@ try:
     if op != "acquire":
         sys.exit(1)
 
-    if os.path.islink(lock):
+    try:
+        lst = os.lstat(lock)
+    except FileNotFoundError:
+        lst = None
+    except OSError:
         sys.exit(1)
+
+    if lst is not None:
+        if stat.S_ISLNK(lst.st_mode):
+            sys.exit(1)
+        if (time.time() - lst.st_mtime) <= 30 or owner_live(lock, lst):
+            sys.exit(1)
+        try:
+            if stat.S_ISDIR(lst.st_mode):
+                trash = tempfile.mkdtemp(prefix=".stale.", dir=base)
+                try:
+                    os.rename(lock, os.path.join(trash, "lock"))
+                finally:
+                    shutil.rmtree(trash, ignore_errors=True)
+            else:
+                os.unlink(lock)
+        except OSError:
+            sys.exit(1)
+
     try:
         tmp_fd, tmp_path = tempfile.mkstemp(prefix=".lock.", dir=base)
     except OSError:
@@ -1351,31 +1340,6 @@ try:
         os.write(tmp_fd, (token + "\n").encode("utf-8"))
         os.close(tmp_fd)
         tmp_fd = -1
-        try:
-            os.link(tmp_path, lock)
-            sys.exit(0)
-        except FileExistsError:
-            pass
-        try:
-            lst = os.lstat(lock)
-        except FileNotFoundError:
-            try:
-                os.link(tmp_path, lock)
-                sys.exit(0)
-            except OSError:
-                sys.exit(1)
-        if os.path.islink(lock):
-            sys.exit(1)
-        if (time.time() - lst.st_mtime) <= 30 or owner_live(lock):
-            sys.exit(1)
-        if os.path.isdir(lock):
-            trash = tempfile.mkdtemp(prefix=".stale.", dir=base)
-            try:
-                os.rename(lock, os.path.join(trash, "lock"))
-            finally:
-                shutil.rmtree(trash, ignore_errors=True)
-        else:
-            os.unlink(lock)
         os.link(tmp_path, lock)
         sys.exit(0)
     except OSError:
@@ -1398,112 +1362,29 @@ finally:
 PY
 }
 
-fm_git_fixture_lock_acquire_locked() {  # <base> <token>
-  local base=$1 token=$2 tmp now mtime trash
-  [ ! -L "$base/lock" ] || return 1
-  tmp=$(mktemp "$base/.lock.XXXXXX" 2>/dev/null) || return 1
-  if ! printf '%s\n' "$token" > "$tmp" 2>/dev/null; then
-    rm -f "$tmp" 2>/dev/null || true
-    return 1
-  fi
-  if ln "$tmp" "$base/lock" 2>/dev/null; then
-    rm -f "$tmp" 2>/dev/null || true
-    return 0
-  fi
-  if [ -L "$base/lock" ]; then
-    rm -f "$tmp" 2>/dev/null || true
-    return 1
-  fi
-  if [ -e "$base/lock" ]; then
-    mtime=$(fm_git_fixture_mtime "$base/lock")
-    now=$(date +%s)
-    if [ $((now - mtime)) -le 30 ] || fm_git_fixture_lock_owner_live "$base"; then
-      rm -f "$tmp" 2>/dev/null || true
-      return 1
-    fi
-    if [ -d "$base/lock" ]; then
-      if ! trash=$(mktemp -d "$base/.stale.XXXXXX" 2>/dev/null); then
-        rm -f "$tmp" 2>/dev/null || true
-        return 1
-      fi
-      if ! mv "$base/lock" "$trash/lock" 2>/dev/null; then
-        rm -rf "${trash:?}" 2>/dev/null || true
-        rm -f "$tmp" 2>/dev/null || true
-        return 1
-      fi
-      rm -rf "${trash:?}" 2>/dev/null || true
-    else
-      rm -f "$base/lock" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
-    fi
-  fi
-  if ln "$tmp" "$base/lock" 2>/dev/null; then
-    rm -f "$tmp" 2>/dev/null || true
-    return 0
-  fi
-  rm -f "$tmp" 2>/dev/null || true
-  return 1
-}
-
-fm_git_fixture_lock_release_locked() {  # <base> <token>
-  local base=$1 token=$2 current=''
-  if fm_git_fixture_file_ok "$base/lock"; then
-    current=$(cat "$base/lock" 2>/dev/null) || current=''
-    if [ "$current" = "$token" ]; then
-      rm -f "$base/lock" 2>/dev/null || true
-    fi
-  fi
-  return 0
-}
-
-# Acquire $base/lock atomically (hardlink with owner record already written)
+# Acquire $base/lock atomically (link(2) with owner record already written)
 # under a kernel-managed flock on $base/.lock.gate.
 fm_git_fixture_lock_try_acquire() {  # <base>; sets fm_git_fixture_lock_token
-  local base=$1 my_pid token gate
+  local base=$1 my_pid token
   fm_git_fixture_set_pid || return 1
   my_pid=$fm_git_fixture_pid_val
   fm_git_fixture_lock_token=
-  gate=$base/.lock.gate
-  if [ -L "$base/lock" ] || [ -L "$gate" ]; then
+  if [ -L "$base/lock" ] || [ -L "$base/.lock.gate" ]; then
     return 1
   fi
   token="$my_pid:$(date +%s).$RANDOM$RANDOM"
-  if command -v flock >/dev/null 2>&1; then
-    if (
-      flock -w 5 9 || exit 1
-      fm_git_fixture_file_ok "$gate" || exit 1
-      fm_git_fixture_lock_acquire_locked "$base" "$token"
-    ) 9>>"$gate"; then
-      fm_git_fixture_lock_token=$token
-      return 0
-    fi
-    return 1
-  fi
-  if command -v python3 >/dev/null 2>&1; then
-    if fm_git_fixture_lock_python acquire "$base" "$token"; then
-      fm_git_fixture_lock_token=$token
-      return 0
-    fi
-    return 1
+  if fm_git_fixture_lock_op acquire "$base" "$token"; then
+    fm_git_fixture_lock_token=$token
+    return 0
   fi
   return 1
 }
 
 fm_git_fixture_lock_release() {  # <base> <token>
-  local base=$1 token=$2 gate
+  local base=$1 token=$2
   [ -n "$token" ] || return 1
-  gate=$base/.lock.gate
-  [ ! -L "$gate" ] || return 0
-  if command -v flock >/dev/null 2>&1; then
-    (
-      flock -w 5 9 || exit 1
-      fm_git_fixture_file_ok "$gate" || exit 1
-      fm_git_fixture_lock_release_locked "$base" "$token"
-    ) 9>>"$gate"
-    return 0
-  fi
-  if command -v python3 >/dev/null 2>&1; then
-    fm_git_fixture_lock_python release "$base" "$token" || true
-  fi
+  [ ! -L "$base/.lock.gate" ] || return 0
+  fm_git_fixture_lock_op release "$base" "$token" || true
   return 0
 }
 
