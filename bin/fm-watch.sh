@@ -1201,10 +1201,23 @@ inbox_steer_check() {  # <window> <task>
   fm_task_inbox_close_acked_blockers "$STATE" "$task" || true
   fm_task_inbox_due_action_into action "$STATE" "$task" || return 0
   verb=${action%% *}
-  [ "$verb" != quiet ] || return 0
+  if [ "$verb" = quiet ]; then
+    # An outage may have left only previously escalated records behind.
+    [ "$inbox_kind" = secondmate ] && [ -s "$STATE/$task.inbox/.escalated" ] || return 0
+  fi
   if [ "$verb" = retry ] && [ -n "$(status_own_open_decisions "$STATE/$task.status")" ]; then
     return 0
   fi
+  window_backend_into backend "$w"
+  agent_state=$(fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)
+  # Secondmate liveness owns the outage. Keep the original mail eligible
+  # for the next live poll, even if a previous session spent its ring budget.
+  case "$inbox_kind:$agent_state" in
+    secondmate:dead|secondmate:missing)
+      fm_task_inbox_defer_offline "$STATE" "$task"
+      return 0 ;;
+  esac
+  [ "$verb" != quiet ] || return 0
   rec=${action#* }
   count=
   case "$verb" in
@@ -1231,8 +1244,6 @@ inbox_steer_check() {  # <window> <task>
       return 0
       ;;
   esac
-  window_backend_into backend "$w"
-  agent_state=$(fm_backend_agent_state "$backend" "$w" 2>/dev/null || true)
   case "$agent_state" in
     dead|missing)
       if [ "$verb" = retry ]; then
@@ -1273,6 +1284,10 @@ inbox_steer_check() {  # <window> <task>
       FM_COMPOSER_HARNESS=$(window_harness "$w") \
         fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || ring_rc=$?
       if [ "$ring_rc" -eq 3 ]; then
+        if [ "$inbox_kind" = secondmate ]; then
+          fm_task_inbox_defer_offline "$STATE" "$task"
+          return 0
+        fi
         inbox_steer_escalate_unavailable "$w" "$task" "$rec" "$filed"
         return 0
       fi
@@ -1293,6 +1308,7 @@ inbox_steer_check() {  # <window> <task>
       ring_rc=0
       FM_COMPOSER_HARNESS=$(window_harness "$w") \
         fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || ring_rc=$?
+      if [ "$ring_rc" -eq 3 ] && [ "$inbox_kind" = secondmate ]; then return 0; fi
       if ! fm_task_inbox_clear_retry "$STATE" "$task" "$rec" && [ -f "$rec" ]; then
         reason="stale: $w (steering-inbox retry mark unremovable: ${rec%/*}/.retry-ring cannot be removed, so $rec would ring on every poll - inspect the inbox directory)"
         stale_wake_append "$w" "$reason" || exit 1

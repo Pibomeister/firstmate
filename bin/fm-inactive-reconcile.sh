@@ -97,7 +97,8 @@
 # appending routine prose after one terminal outcome yields at most one parent
 # event across scans and restarts; the last line is retained in status_head as
 # evidence. The ledger-path fingerprint instead binds the incarnation, task id,
-# terminal state, literal `ledger` origin, and complete terminal ledger line.
+# terminal state, literal `ledger` origin, and terminal ledger line, ignoring
+# the emission timestamp for done events with a PR.
 # When a terminal ledger append races just after the inactive path's final read,
 # ledger_claim binds that one ledger fingerprint to the already-delivered
 # inactive receipt so the two publishers cannot report one completion twice.
@@ -600,7 +601,18 @@ report_child_ledger_locked() { # <id> <meta>
   state=$(status_line_verb "$last")
   pr=$(pr_for_task "$meta" "$last")
   incarnation=$(meta_incarnation "$meta")
+  # A restamped PR-ready line is the same outcome. Preserve the original
+  # ledger text for validation and distinguish changed notes and incarnations.
   fingerprint=$(sha256_text "$incarnation|$id|$state|ledger|$last")
+  if [ "$state" = "done" ] && [ -n "$pr" ] && [[ $last == *'[at='* ]]; then
+    # Honor pre-upgrade receipts, including a delivery still in progress.
+    [ ! -f "$(record_path "$fingerprint" reported)" ] || return 0
+    if [ ! -f "$(record_path "$fingerprint" pending)" ]; then
+      local event
+      _fm_status_untimed "$last" event
+      fingerprint=$(sha256_text "$incarnation|$id|$state|ledger|$event")
+    fi
+  fi
   if [ "$state" = "done" ] && [ ! -f "$(record_path "$fingerprint" reported)" ] \
     && [ ! -f "$(record_path "$fingerprint" pending)" ] \
     && ! fm_dod_accept_ship_done "$(meta_field "$meta" kind)" "$(meta_field "$meta" mode)" \
