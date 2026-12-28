@@ -1,0 +1,47 @@
+Base c4904157 with the new regression (exit 1)
+1..1
+not ok - two restarts must not file an issue (expected '0', got '1')
+Target 56bbea66 targeted watchdog scenarios (exit 0)
+1..4
+ok - agent gone: three restarts in a day file one issue, ignoring their owner pages
+ok - agent gone: dead-holder restarts back off 1, 5, then 15 minutes after the previous restart
+ok - usage-limit auto-wait: a dead away daemon, an aged decision, and a quota floor type nothing, and hours of pages file no issue
+ok - human-only step: escalated once after ten minutes by day, never typed into, restarted, or nudged
+FM_TEST_COMPLETE
+Target watchdog actions.tsv excerpts (exit 0). Private tmux homes, simulated timestamps and local issue sink.
+First block: actual restart attempts. Next two: seeded dry-run history before and after a third in-window attempt. Last: unread input.
+1..3
+ok - agent gone: three restarts in a day file one issue, ignoring their owner pages
+seconds_from_start  symptom  action  phase  detail
+0 agent-gone restart pending 
+0 agent-gone page pending 
+0 agent-gone page done 
+10 agent-gone restart done 
+1000 agent-gone restart pending 
+1000 agent-gone page pending 
+1000 agent-gone page done 
+1010 agent-gone restart done 
+2000 agent-gone restart pending 
+2000 agent-gone page pending 
+2000 agent-gone page done 
+2000 watchdog-agent-gone self-heal pending Watchdog: agent-gone recurs on home1
+2000 watchdog-agent-gone self-heal done created 1 https://example.invalid/issues/1
+seconds_from_start  symptom  action  phase  detail
+-86401 agent-gone restart dry-run 
+-3000 agent-gone restart dry-run 
+-1000 agent-gone restart dry-run 
+seconds_from_start  symptom  action  phase  detail
+-86401 agent-gone restart dry-run 
+-3000 agent-gone restart dry-run 
+-1000 agent-gone restart dry-run 
+0 agent-gone restart dry-run 
+10 watchdog-agent-gone self-heal dry-run would file: Watchdog: agent-gone recurs on home2
+ok - expired attempt excluded, three recent dry runs trigger once
+seconds_from_start  symptom  action  phase  detail
+0 unread-input nudge dry-run 
+1000 unread-input nudge dry-run 
+2000 unread-input nudge dry-run 
+2000 watchdog-unread-input self-heal dry-run would file: Watchdog: unread-input recurs on home3
+3000 unread-input nudge dry-run 
+ok - unread input self-heals on third nudge and deduplicates fourth
+FM_TEST_COMPLETE
