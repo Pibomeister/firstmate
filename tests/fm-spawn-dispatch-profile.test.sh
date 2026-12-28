@@ -196,7 +196,7 @@ assert_meta_profile() {
 
 test_no_profile_keeps_claude_profile_defaults() {
   local rec id out status expected launch
-  id=profile-off-z1
+  id='profile-off-z1'
   rec=$(make_spawn_case profile-off claude "$id")
   read_case_record "$rec"
 
@@ -296,7 +296,7 @@ test_claude_spawn_refuses_when_the_brief_record_cannot_publish() {
 
 test_non_cursor_launch_clears_inherited_cursor_markers() {
   local rec id out status launch
-  id=profile-claude-cursor-markers-z1b
+  id='profile-claude-cursor-markers-z1b'
   rec=$(make_spawn_case profile-claude-cursor-markers claude "$id")
   read_case_record "$rec"
 
@@ -312,7 +312,7 @@ test_non_cursor_launch_clears_inherited_cursor_markers() {
 
 test_relative_home_overrides_launch_with_absolute_cross_process_paths() {
   local rec id out status launch home_real
-  id=profile-relative-paths-z1b
+  id='profile-relative-paths-z1b'
   rec=$(make_spawn_case profile-relative-paths pi "$id")
   read_case_record "$rec"
   home_real=$(cd "$HOME_DIR" && pwd -P)
@@ -341,8 +341,8 @@ test_relative_home_overrides_launch_with_absolute_cross_process_paths() {
 
 test_home_defaults_preserve_absolute_or_resolve_relative_paths() {
   local rec relative_id absolute_id out status launch home_real linked_home
-  relative_id=profile-relative-home-defaults-z1c
-  absolute_id=profile-absolute-home-defaults-z1d
+  relative_id='profile-relative-home-defaults-z1c'
+  absolute_id='profile-absolute-home-defaults-z1d'
   rec=$(make_spawn_case profile-home-defaults pi "$relative_id" "$absolute_id")
   read_case_record "$rec"
   home_real=$(cd "$HOME_DIR" && pwd -P)
@@ -390,7 +390,7 @@ test_home_defaults_preserve_absolute_or_resolve_relative_paths() {
 
 test_absolute_override_spelling_is_preserved_in_launch_paths() {
   local rec id out status launch linked_home
-  id=profile-absolute-paths-z1c
+  id='profile-absolute-paths-z1c'
   rec=$(make_spawn_case profile-absolute-paths pi "$id")
   read_case_record "$rec"
   linked_home="$CASE_DIR/home-link"
@@ -418,7 +418,7 @@ test_absolute_override_spelling_is_preserved_in_launch_paths() {
 
 test_unresolvable_relative_overrides_fail_loudly() {
   local rec id out status
-  id=profile-unresolvable-paths-z1d
+  id='profile-unresolvable-paths-z1d'
   rec=$(make_spawn_case profile-unresolvable-paths pi "$id")
   read_case_record "$rec"
 
@@ -459,7 +459,7 @@ test_unresolvable_relative_overrides_fail_loudly() {
 
 test_active_dispatch_profile_requires_explicit_harness_for_ship() {
   local rec id out status
-  id=profile-required-ship-z11
+  id='profile-required-ship-z11'
   rec=$(make_spawn_case profile-required-ship claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -475,7 +475,7 @@ test_active_dispatch_profile_requires_explicit_harness_for_ship() {
 
 test_active_dispatch_profile_requires_explicit_harness_for_scout() {
   local rec id out status
-  id=profile-required-scout-z12
+  id='profile-required-scout-z12'
   rec=$(make_spawn_case profile-required-scout claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -491,7 +491,7 @@ test_active_dispatch_profile_requires_explicit_harness_for_scout() {
 
 test_active_dispatch_profile_allows_explicit_harness() {
   local rec id out status launch
-  id=profile-explicit-z13
+  id='profile-explicit-z13'
   rec=$(make_spawn_case profile-explicit claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -506,14 +506,14 @@ test_active_dispatch_profile_allows_explicit_harness() {
   assert_contains "$out" "spawned $id harness=codex" "spawn did not report explicit codex harness"
   assert_meta_profile "$HOME_DIR/state/$id.meta" codex gpt-5 high
   launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
-  assert_contains "$launch" "codex --model 'gpt-5' -c 'model_reasoning_effort=\"high\"' --dangerously-bypass-approvals-and-sandbox" \
+  assert_contains "$launch" "fm-codex-launch.sh' --model 'gpt-5' -c 'model_reasoning_effort=\"high\"' --dangerously-bypass-approvals-and-sandbox" \
     "explicit harness launch did not thread model, effort, and Codex bypass flag"
   pass "a non-clear dispatch record accepts the explicit flags of the manual intake"
 }
 
 test_recorded_dispatch_selection_refuses_conflicting_flags() {
   local rec id out status
-  id=profile-selected-conflict-z13
+  id='profile-selected-conflict-z13'
   rec=$(make_spawn_case profile-selected-conflict claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -531,7 +531,7 @@ test_recorded_dispatch_selection_refuses_conflicting_flags() {
 
 test_recorded_dispatch_selection_allows_matching_flags() {
   local rec id out status
-  id=profile-selected-match-z13
+  id='profile-selected-match-z13'
   rec=$(make_spawn_case profile-selected-match claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -548,7 +548,7 @@ test_recorded_dispatch_selection_allows_matching_flags() {
 
 test_recorded_dispatch_selection_allows_recorded_override() {
   local rec id out status
-  id=profile-selected-override-z13
+  id='profile-selected-override-z13'
   rec=$(make_spawn_case profile-selected-override claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -566,7 +566,7 @@ test_recorded_dispatch_selection_allows_recorded_override() {
 
 test_recorded_dispatch_selection_leaves_unset_effort_unbound() {
   local rec id out status
-  id=profile-selected-fallback-z13
+  id='profile-selected-fallback-z13'
   rec=$(make_spawn_case profile-selected-fallback claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -585,7 +585,7 @@ test_recorded_dispatch_selection_leaves_unset_effort_unbound() {
 # beside it proves nothing about what the worker runs.
 test_recorded_dispatch_selection_refuses_raw_launch_without_override() {
   local rec id out status
-  id=profile-selected-raw-z13
+  id='profile-selected-raw-z13'
   rec=$(make_spawn_case profile-selected-raw claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -609,7 +609,7 @@ test_recorded_dispatch_selection_refuses_raw_launch_without_override() {
 
 test_active_dispatch_without_task_record_is_refused() {
   local rec id out status
-  id=profile-unrecorded-z13
+  id='profile-unrecorded-z13'
   rec=$(make_spawn_case profile-unrecorded claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -626,8 +626,8 @@ test_active_dispatch_without_task_record_is_refused() {
 
 test_batch_checks_each_task_against_its_own_record() {
   local rec id1 id2 out status
-  id1=profile-batch-own-a-z13
-  id2=profile-batch-own-b-z13
+  id1='profile-batch-own-a-z13'
+  id2='profile-batch-own-b-z13'
   rec=$(make_spawn_case profile-batch-own claude "$id1" "$id2")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -646,7 +646,7 @@ test_batch_checks_each_task_against_its_own_record() {
 
 test_active_dispatch_profile_allows_positional_harness() {
   local rec id out status
-  id=profile-positional-z14
+  id='profile-positional-z14'
   rec=$(make_spawn_case profile-positional claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -749,7 +749,7 @@ test_launch_preserves_inherited_git_config() {
 
 test_active_dispatch_profile_allows_raw_launch_command() {
   local rec id out status launch
-  id=profile-raw-z15
+  id='profile-raw-z15'
   rec=$(make_spawn_case profile-raw claude "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -761,11 +761,11 @@ test_active_dispatch_profile_allows_raw_launch_command() {
   expect_code 0 "$status" "raw launch command should satisfy active dispatch-profile requirement"
   assert_contains "$out" "spawned $id harness=custom-agent" "spawn did not report raw command harness"
   assert_meta_profile "$HOME_DIR/state/$id.meta" custom-agent default default
-  launch=$(launch_inner "$(cat "$LAUNCH_LOG")")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   # The unverified-adapter escape hatch is still an agent this fleet launched,
   # so it carries the compact-adviser floor and the AI-trailer strip; nothing
   # else may rewrite the captain's own command.
-  [ "$(launch_inner "$launch")" = "export FM_TASK_ID=$id; export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$HOME_DIR" "$id")$(fm_test_launch_git_prefix "$(launch_inner "$launch")")custom-agent --flag" ] || fail "raw launch command changed"$'\n'"actual: $launch"
+  [ "$(launch_inner "$launch")" = "export FM_TASK_ID=$id; export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$HOME_DIR" "$id")$(fm_test_launch_git_prefix "$(launch_inner "$launch")")export FM_HOME='$HOME_DIR'; custom-agent --flag" ] || fail "raw launch command changed"$'\n'"actual: $launch"
   pass "active crew-dispatch profile allows the raw launch-command escape hatch"
 }
 
@@ -879,7 +879,7 @@ test_chained_raw_launch_strips_ai_trailer_in_every_step() {
 
 test_claude_threads_model_and_effort() {
   local rec id out status launch
-  id=profile-claude-z2
+  id='profile-claude-z2'
   rec=$(make_spawn_case profile-claude claude "$id")
   read_case_record "$rec"
 
@@ -896,7 +896,7 @@ test_claude_threads_model_and_effort() {
 
 test_codex_threads_model_and_effort() {
   local rec id out status launch
-  id=profile-codex-z3
+  id='profile-codex-z3'
   rec=$(make_spawn_case profile-codex codex "$id")
   read_case_record "$rec"
 
@@ -925,7 +925,7 @@ JSON
 
 test_codex_threads_model_and_max_effort() {
   local rec id out status launch catalog
-  id=profile-codex-max-z4
+  id='profile-codex-max-z4'
   rec=$(make_spawn_case profile-codex-max codex "$id")
   read_case_record "$rec"
   catalog="$CASE_DIR/codex-models.json"
@@ -943,7 +943,7 @@ test_codex_threads_model_and_max_effort() {
 
 test_codex_threads_astra_max_effort() {
   local rec id out status launch catalog
-  id=profile-codex-astra-max-z4a
+  id='profile-codex-astra-max-z4a'
   rec=$(make_spawn_case profile-codex-astra-max codex "$id")
   read_case_record "$rec"
   catalog="$CASE_DIR/codex-models.json"
@@ -961,7 +961,7 @@ test_codex_threads_astra_max_effort() {
 
 test_codex_refuses_max_effort_when_catalog_does_not_advertise_it() {
   local rec id out status catalog
-  id=profile-codex-max-unsupported-z4b
+  id='profile-codex-max-unsupported-z4b'
   rec=$(make_spawn_case profile-codex-max-unsupported codex "$id")
   read_case_record "$rec"
   catalog="$CASE_DIR/codex-models.json"
@@ -975,7 +975,7 @@ test_codex_refuses_max_effort_when_catalog_does_not_advertise_it() {
   assert_absent "$HOME_DIR/state/$id.meta" "refused max published a task record"
   [ ! -s "$LAUNCH_LOG" ] || fail "refused max launched an agent"
 
-  id=profile-codex-max-missing-catalog-z4c
+  id='profile-codex-max-missing-catalog-z4c'
   rec=$(make_spawn_case profile-codex-max-missing-catalog codex "$id")
   read_case_record "$rec"
   out=$(FM_CODEX_MODELS_CACHE="$CASE_DIR/no-such-catalog.json" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --model gpt-6-astra --effort max 2>&1)
@@ -989,7 +989,7 @@ test_codex_refuses_max_effort_when_catalog_does_not_advertise_it() {
 
 test_raw_codex_effort_placeholder_checks_catalog() {
   local rec id out status catalog launch caller_home override_home
-  id=profile-codex-raw-max-placeholder
+  id='profile-codex-raw-max-placeholder'
   rec=$(make_spawn_case profile-codex-raw-max-placeholder codex "$id")
   read_case_record "$rec"
   catalog="$CASE_DIR/codex-models.json"
@@ -1003,7 +1003,7 @@ test_raw_codex_effort_placeholder_checks_catalog() {
   assert_absent "$HOME_DIR/state/$id.meta" 'refused raw max published task metadata'
   [ ! -s "$LAUNCH_LOG" ] || fail 'refused raw max launched an agent'
 
-  id=profile-codex-raw-max-inline-home
+  id='profile-codex-raw-max-inline-home'
   rec=$(make_spawn_case profile-codex-raw-max-inline-home codex "$id")
   read_case_record "$rec"
   caller_home="$CASE_DIR/caller-codex"
@@ -1023,7 +1023,7 @@ test_raw_codex_effort_placeholder_checks_catalog() {
   # the one the validator read when the caller has no CODEX_HOME. The caller
   # catalog advertises max, so without the refusal this spawn would launch max
   # against a worker catalog that lacks it.
-  id=profile-codex-raw-max-inline-user-home
+  id='profile-codex-raw-max-inline-user-home'
   rec=$(make_spawn_case profile-codex-raw-max-inline-user-home codex "$id" "$id-control")
   read_case_record "$rec"
   write_codex_models_cache "$HOME_DIR/user-home/.codex/models_cache.json"
@@ -1045,7 +1045,7 @@ test_raw_codex_effort_placeholder_checks_catalog() {
 
   # A quote or $ inside the inline HOME word refuses before the catalog check,
   # because the raw Codex launch is not the safe form.
-  id=profile-codex-raw-max-inline-quoted-home
+  id='profile-codex-raw-max-inline-quoted-home'
   rec=$(make_spawn_case profile-codex-raw-max-inline-quoted-home codex "$id")
   read_case_record "$rec"
   write_codex_models_cache "$HOME_DIR/user-home/.codex/models_cache.json"
@@ -1057,7 +1057,7 @@ test_raw_codex_effort_placeholder_checks_catalog() {
   assert_absent "$HOME_DIR/state/$id.meta" 'quoted inline HOME refusal published task metadata'
   [ ! -s "$LAUNCH_LOG" ] || fail 'quoted inline HOME refusal launched an agent'
 
-  id=profile-codex-raw-max-no-placeholder
+  id='profile-codex-raw-max-no-placeholder'
   rec=$(make_spawn_case profile-codex-raw-max-no-placeholder codex "$id")
   read_case_record "$rec"
   out=$(FM_CODEX_MODELS_CACHE="$catalog" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" \
@@ -1105,7 +1105,7 @@ SH
 
 test_codex_home_is_forwarded_to_worker() {
   local rec id out status catalog codex_home launch caller
-  id=profile-codex-private-home
+  id='profile-codex-private-home'
   rec=$(make_spawn_case profile-codex-private-home codex "$id")
   read_case_record "$rec"
   codex_home="$CASE_DIR/private-codex-home"
@@ -1150,7 +1150,7 @@ test_codex_home_is_forwarded_to_worker() {
 # own primary-session turn-end guard and session-start digest.
 test_codex_crewmate_launch_disables_the_hook_layer() {
   local rec id out status launch
-  id=profile-codex-hooks-z4c
+  id='profile-codex-hooks-z4c'
   rec=$(make_spawn_case profile-codex-hooks codex "$id")
   read_case_record "$rec"
   printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
@@ -1178,7 +1178,7 @@ test_codex_crewmate_launch_disables_the_hook_layer() {
 
 test_codex_secondmate_launch_keeps_the_hook_layer() {
   local rec id sm out status launch
-  id=profile-codex-secondmate-hooks-z4d
+  id='profile-codex-secondmate-hooks-z4d'
   rec=$(make_spawn_case profile-codex-secondmate-hooks codex "$id")
   read_case_record "$rec"
   printf 'approve-for-me\n' > "$HOME_DIR/config/codex-approval-mode"
@@ -1239,7 +1239,7 @@ test_codex_approval_mode_contract() {
 
 test_grok_threads_model_and_reasoning_effort() {
   local rec id out status launch
-  id=profile-grok-z5
+  id='profile-grok-z5'
   rec=$(make_spawn_case profile-grok grok "$id")
   read_case_record "$rec"
 
@@ -1256,7 +1256,7 @@ test_grok_threads_model_and_reasoning_effort() {
 
 test_grok_omits_invalid_max_reasoning_effort() {
   local rec id out status launch
-  id=profile-grok-max-z6
+  id='profile-grok-max-z6'
   rec=$(make_spawn_case profile-grok-max grok "$id")
   read_case_record "$rec"
 
@@ -1274,7 +1274,7 @@ test_grok_omits_invalid_max_reasoning_effort() {
 
 test_grok_omits_invalid_xhigh_reasoning_effort() {
   local rec id out status launch
-  id=profile-grok-xhigh-z6b
+  id='profile-grok-xhigh-z6b'
   rec=$(make_spawn_case profile-grok-xhigh grok "$id")
   read_case_record "$rec"
 
@@ -1293,7 +1293,7 @@ test_grok_omits_invalid_xhigh_reasoning_effort() {
 
 test_cursor_threads_model_workspace_and_omits_effort_axis() {
   local rec id out status launch
-  id=profile-cursor-z6c
+  id='profile-cursor-z6c'
   rec=$(make_spawn_case profile-cursor cursor "$id")
   read_case_record "$rec"
 
@@ -1327,7 +1327,7 @@ test_cursor_threads_model_workspace_and_omits_effort_axis() {
 
 test_cursor_refuses_model_absent_from_live_catalog() {
   local rec id out status
-  id=profile-cursor-unsupported-z6d
+  id='profile-cursor-unsupported-z6d'
   rec=$(make_spawn_case profile-cursor-unsupported cursor "$id")
   read_case_record "$rec"
 
@@ -1345,7 +1345,7 @@ test_cursor_refuses_model_absent_from_live_catalog() {
 
 test_cursor_failed_catalog_probe_does_not_block_spawn() {
   local rec id out status launch
-  id=profile-cursor-catalog-unreachable-z6e
+  id='profile-cursor-catalog-unreachable-z6e'
   rec=$(make_spawn_case profile-cursor-catalog-unreachable cursor "$id")
   read_case_record "$rec"
 
@@ -1363,7 +1363,7 @@ test_cursor_failed_catalog_probe_does_not_block_spawn() {
 
 test_opencode_threads_model_and_effort_variant() {
   local rec id out status launch
-  id=profile-opencode-z7
+  id='profile-opencode-z7'
   rec=$(make_spawn_case profile-opencode opencode "$id")
   read_case_record "$rec"
 
@@ -1389,7 +1389,7 @@ test_opencode_threads_model_and_effort_variant() {
 
 test_opencode_without_effort_keeps_launch_config_unchanged() {
   local rec id out status launch
-  id=profile-opencode-noeffort-z7b
+  id='profile-opencode-noeffort-z7b'
   rec=$(make_spawn_case profile-opencode-noeffort opencode "$id")
   read_case_record "$rec"
 
@@ -1408,7 +1408,7 @@ test_opencode_without_effort_keeps_launch_config_unchanged() {
 
 test_opencode_emits_variant_for_openai_family_effort() {
   local rec id out status launch
-  id=profile-opencode-openai-z7c
+  id='profile-opencode-openai-z7c'
   rec=$(make_spawn_case profile-opencode-openai opencode "$id")
   read_case_record "$rec"
 
@@ -1426,7 +1426,7 @@ test_opencode_emits_variant_for_openai_family_effort() {
 
 test_opencode_omits_variant_when_model_family_lacks_effort() {
   local rec id out status launch
-  id=profile-opencode-omit-z7d
+  id='profile-opencode-omit-z7d'
   rec=$(make_spawn_case profile-opencode-omit opencode "$id")
   read_case_record "$rec"
 
@@ -1445,7 +1445,7 @@ test_opencode_omits_variant_when_model_family_lacks_effort() {
 
 test_opencode1_passes_model_flag_and_variant_only_config() {
   local rec id out status launch
-  id=profile-opencode1-z7e
+  id='profile-opencode1-z7e'
   rec=$(make_spawn_case profile-opencode1 opencode "$id")
   read_case_record "$rec"
 
@@ -1473,7 +1473,7 @@ test_opencode1_passes_model_flag_and_variant_only_config() {
 
 test_opencode1_without_effort_keeps_permission_only_config() {
   local rec id out status launch
-  id=profile-opencode1-noeffort-z7f
+  id='profile-opencode1-noeffort-z7f'
   rec=$(make_spawn_case profile-opencode1-noeffort opencode "$id")
   read_case_record "$rec"
 
@@ -1492,7 +1492,7 @@ test_opencode1_without_effort_keeps_permission_only_config() {
 
 test_opencode_probe_and_launch_share_resolved_executable() {
   local rec id out status launch probelog probed
-  id=profile-opencode-resolve-z7g
+  id='profile-opencode-resolve-z7g'
   rec=$(make_spawn_case profile-opencode-resolve opencode "$id")
   read_case_record "$rec"
 
@@ -1593,7 +1593,7 @@ test_opencode1_launch_has_no_delivery_gate() {
 
 test_opencode_unknown_version_takes_1x_launch_path() {
   local rec id out status launch
-  id=profile-opencode-unknown-z7h
+  id='profile-opencode-unknown-z7h'
   rec=$(make_spawn_case profile-opencode-unknown opencode "$id")
   read_case_record "$rec"
 
@@ -1632,7 +1632,7 @@ test_opencode_busy_plugin_provisioned_for_every_major() {
   # proof that each major gets the correctly SHAPED plugin (session.execution.*
   # for 2.x vs session.status for 1.x) is driven through the emitted plugin in
   # tests/fm-busy-adapter-wiring.test.sh's lifecycle tests.
-  id=profile-opencode-plugin2-z7i
+  id='profile-opencode-plugin2-z7i'
   rec=$(make_spawn_case profile-opencode-plugin2 opencode "$id")
   read_case_record "$rec"
   plugin="$WT_DIR/.opencode/plugins/fm-busy-state.js"
@@ -1642,7 +1642,7 @@ test_opencode_busy_plugin_provisioned_for_every_major() {
   expect_code 0 "$?" "opencode 2.x spawn should succeed: $out"
   assert_present "$plugin" "opencode 2.x spawn must provision the busy-state plugin"
 
-  id=profile-opencode-plugin1-z7j
+  id='profile-opencode-plugin1-z7j'
   rec=$(make_spawn_case profile-opencode-plugin1 opencode "$id")
   read_case_record "$rec"
   plugin="$WT_DIR/.opencode/plugins/fm-busy-state.js"
@@ -1652,7 +1652,7 @@ test_opencode_busy_plugin_provisioned_for_every_major() {
   expect_code 0 "$?" "opencode 1.x spawn should succeed: $out"
   assert_present "$plugin" "opencode 1.x spawn must still provision a busy-state plugin (pre-port parity)"
 
-  id=profile-opencode-pluginu-z7k
+  id='profile-opencode-pluginu-z7k'
   rec=$(make_spawn_case profile-opencode-pluginu opencode "$id")
   read_case_record "$rec"
   plugin="$WT_DIR/.opencode/plugins/fm-busy-state.js"
@@ -1736,7 +1736,7 @@ test_batch_preserves_native_ultra() {
 
 test_pi_scout_launch_enters_recorded_worktree() {
   local rec id out status
-  id=profile-pi-scout-cwd-z1
+  id='profile-pi-scout-cwd-z1'
   rec=$(make_spawn_case profile-pi-scout-cwd pi "$id")
   read_case_record "$rec"
 
@@ -1753,7 +1753,7 @@ test_pi_scout_launch_enters_recorded_worktree() {
 
 test_pi_threads_model_and_max_effort() {
   local rec id out status launch
-  id=profile-pi-z8
+  id='profile-pi-z8'
   rec=$(make_spawn_case profile-pi pi "$id")
   read_case_record "$rec"
 
@@ -1774,7 +1774,7 @@ test_pi_threads_model_and_max_effort() {
 
 test_pi_signed_threads_shared_pi_profile_and_preserves_identity() {
   local rec id out status launch
-  id=profile-pi-signed-z8b
+  id='profile-pi-signed-z8b'
   rec=$(make_spawn_case profile-pi-signed pi-signed "$id")
   read_case_record "$rec"
 
@@ -1828,7 +1828,7 @@ test_pi_tui_mode_probe_is_safe_for_old_and_new_pi() {
 
 test_pi_signed_missing_binary_refuses_before_endpoint_or_metadata() {
   local rec id out status
-  id=profile-pi-signed-missing-z8c
+  id='profile-pi-signed-missing-z8c'
   rec=$(make_spawn_case profile-pi-signed-missing pi-signed "$id")
   read_case_record "$rec"
   rm -f "$FAKEBIN_DIR/pi-signed"
@@ -1851,7 +1851,7 @@ test_pi_signed_missing_binary_refuses_before_endpoint_or_metadata() {
 
 test_pi_signed_persistent_secondmate_uses_pi_extensions_and_identity() {
   local rec id sm out status launch
-  id=profile-pi-signed-secondmate-z8d
+  id='profile-pi-signed-secondmate-z8d'
   rec=$(make_spawn_case profile-pi-signed-secondmate codex "$id")
   read_case_record "$rec"
   printf '%s\n' pi-signed > "$HOME_DIR/config/secondmate-harness"
@@ -1910,7 +1910,7 @@ test_pi_seeded_secondmate_preapproves_project_trust() {
 
 test_pi_worker_launch_omits_seeded_home_approve() {
   local rec id out status launch
-  id=profile-pi-worker-no-approve-z8f
+  id='profile-pi-worker-no-approve-z8f'
   rec=$(make_spawn_case profile-pi-worker-no-approve pi "$id")
   read_case_record "$rec"
 
@@ -2260,8 +2260,8 @@ test_pi_exclude_tools_do_not_leak_across_homes_or_to_secondmates() {
 
 test_batch_forwards_shared_profile_flags() {
   local rec id1 id2 out status
-  id1=profile-batch-a-z9
-  id2=profile-batch-b-z10
+  id1='profile-batch-a-z9'
+  id2='profile-batch-b-z10'
   rec=$(make_spawn_case profile-batch claude "$id1" "$id2")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -2281,7 +2281,7 @@ test_batch_forwards_shared_profile_flags() {
 
 test_claude_forwards_firstmate_config_dir_when_set() {
   local rec id out status launch
-  id=profile-claude-cfgdir-z17
+  id='profile-claude-cfgdir-z17'
   rec=$(make_spawn_case profile-claude-cfgdir claude "$id")
   read_case_record "$rec"
 
@@ -2300,7 +2300,7 @@ test_claude_forwards_firstmate_config_dir_when_set() {
 
 test_lavish_server_address_is_exported_to_worker_launch() {
   local rec id out status launch
-  id=profile-lavish-host-z18
+  id='profile-lavish-host-z18'
   rec=$(make_spawn_case profile-lavish-host claude "$id")
   read_case_record "$rec"
   printf '%s\n' '100.99.161.42' > "$HOME_DIR/config/lavish-axi-host"
@@ -2315,7 +2315,7 @@ test_lavish_server_address_is_exported_to_worker_launch() {
 
 test_lavish_absent_config_preserves_destination_ambient() {
   local rec id out status launch pane_log seen
-  id=profile-lavish-ambient-z18b
+  id='profile-lavish-ambient-z18b'
   rec=$(make_spawn_case profile-lavish-ambient claude "$id")
   read_case_record "$rec"
   pane_log="$CASE_DIR/pane.log"
@@ -2343,7 +2343,7 @@ SH
 
 test_claude_omits_config_dir_prefix_when_unset() {
   local rec id out status launch
-  id=profile-claude-nocfgdir-z18
+  id='profile-claude-nocfgdir-z18'
   rec=$(make_spawn_case profile-claude-nocfgdir claude "$id")
   read_case_record "$rec"
 
@@ -2360,7 +2360,7 @@ test_claude_omits_config_dir_prefix_when_unset() {
 
 test_non_claude_harness_ignores_config_dir() {
   local rec id out status launch
-  id=profile-codex-nocfgdir-z19
+  id='profile-codex-nocfgdir-z19'
   rec=$(make_spawn_case profile-codex-nocfgdir codex "$id")
   read_case_record "$rec"
 
@@ -2394,7 +2394,7 @@ assert_attribution_policy_absent() {  # <launch-command> <what>
 
 test_claude_task_launch_carries_control_channel_authority() {
   local rec id out status launch
-  id=profile-claude-control-channel-z21
+  id='profile-claude-control-channel-z21'
   rec=$(make_spawn_case profile-claude-control-channel claude "$id")
   read_case_record "$rec"
 
@@ -2417,7 +2417,7 @@ test_claude_task_launch_carries_control_channel_authority() {
 
 test_claude_secondmate_launch_omits_task_control_channel_authority() {
   local rec id sm out status launch
-  id=profile-secondmate-control-channel-z21b
+  id='profile-secondmate-control-channel-z21b'
   rec=$(make_spawn_case profile-secondmate-control-channel claude "$id")
   read_case_record "$rec"
   sm="$CASE_DIR/secondmate-home"
@@ -2435,7 +2435,7 @@ test_claude_secondmate_launch_omits_task_control_channel_authority() {
 
 test_claude_long_launch_is_delivered_intact() {
   local rec id out status launch expected
-  id=profile-claude-long-launch-z24
+  id='profile-claude-long-launch-z24'
   rec=$(make_spawn_case profile-claude-long-launch claude "$id")
   read_case_record "$rec"
 
@@ -2455,7 +2455,7 @@ test_claude_long_launch_is_delivered_intact() {
 
 test_claude_crewmate_launch_carries_the_attribution_policy() {
   local rec id out status launch
-  id=profile-claude-attribution-z22
+  id='profile-claude-attribution-z22'
   rec=$(make_spawn_case profile-claude-attribution claude "$id")
   read_case_record "$rec"
 
@@ -2470,7 +2470,7 @@ test_claude_crewmate_launch_carries_the_attribution_policy() {
 
 test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks() {
   local rec id out status launch
-  id=profile-claude-keep-attribution-z25
+  id='profile-claude-keep-attribution-z25'
   rec=$(make_spawn_case profile-claude-keep-attribution claude "$id")
   read_case_record "$rec"
   : > "$HOME_DIR/config/keep-ai-trailers"
@@ -2489,8 +2489,8 @@ test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks() {
 
 test_keep_ai_trailers_reaches_secondmate_crew_launches() {
   local rec sm_rec sm_id crew_id sm out status launch
-  sm_id=profile-keep-attribution-sm-z26
-  crew_id=profile-keep-attribution-crew-z27
+  sm_id='profile-keep-attribution-sm-z26'
+  crew_id='profile-keep-attribution-crew-z27'
   rec=$(make_spawn_case profile-keep-attribution-primary claude "$sm_id")
   sm_rec=$(make_spawn_case profile-keep-attribution-sm claude "$crew_id")
   read_case_record "$rec"
@@ -2519,7 +2519,7 @@ test_keep_ai_trailers_reaches_secondmate_crew_launches() {
 
 test_claude_secondmate_launch_carries_the_attribution_policy() {
   local rec id sm out status launch
-  id=profile-secondmate-attribution-z23
+  id='profile-secondmate-attribution-z23'
   rec=$(make_spawn_case profile-secondmate-attribution claude "$id")
   read_case_record "$rec"
   sm="$CASE_DIR/secondmate-home"
@@ -2536,7 +2536,7 @@ test_claude_secondmate_launch_carries_the_attribution_policy() {
 
 test_active_dispatch_profile_does_not_block_secondmate_launch() {
   local rec id sm out status
-  id=profile-secondmate-z16
+  id='profile-secondmate-z16'
   rec=$(make_spawn_case profile-secondmate codex "$id")
   read_case_record "$rec"
   enable_dispatch_profile "$HOME_DIR"
@@ -2653,7 +2653,7 @@ SH
         "FM_TASK_INBOX=$state/$id.inbox" 'TEST_CREDENTIAL=keep' | sort)
     else
       expected=$(printf '%s\n' \
-        "FM_TASK_ID=$id" "FM_TASK_INBOX=$state/$id.inbox" 'FM_SEND_RETRIES=7' \
+        "FM_HOME=$HOME_DIR" "FM_TASK_ID=$id" "FM_TASK_INBOX=$state/$id.inbox" 'FM_SEND_RETRIES=7' \
         'TEST_CREDENTIAL=keep' | sort)
     fi
     [ "$result" = "$expected" ] \
@@ -2666,7 +2666,7 @@ SH
 # a function that shell defined, and the user's rc file is not run again.
 test_raw_launch_runs_in_the_pane_shell() {
   local id rec out status launch result
-  id=rc-function-launch
+  id='rc-function-launch'
   rec=$(make_spawn_case "$id" codex "$id")
   read_case_record "$rec"
   mkdir -p "$HOME_DIR/user-home"
@@ -2680,7 +2680,7 @@ test_raw_launch_runs_in_the_pane_shell() {
     FM_HOME=/synthetic/foreign /bin/bash -c \
     'rc_probe() { printf "rc=%s fm=%s\n" ok "${FM_HOME-unset}"; }; '"$launch" 2>/dev/null </dev/null) \
     || fail "raw launch could not call the pane shell's function: $result"
-  [ "$result" = 'rc=ok fm=unset' ] \
+  [ "$result" = "rc=ok fm=$HOME_DIR" ] \
     || fail "raw launch left the pane shell, reloaded rc or kept a foreign home: $result"
   pass "raw launch runs in the pane shell without reloading rc and drops a foreign home"
 }
@@ -2989,7 +2989,7 @@ claude_expected_launch() {  # <launch> <home> <id> <permission-flag>
   [ "$(printf '%s' "$doorbell" | "$ROOT/bin/fm-operational-input.sh" doorbell-kind)" = launch-brief ] \
     || doorbell="not a launch-brief doorbell"
   quoted="'$(printf '%s' "$doorbell" | sed "s/'/'\\\\''/g")'"
-  printf '%s' "export FM_TASK_ID=$3; export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$2" "$3")$(fm_test_launch_git_prefix "$(launch_inner "$1")")'$ROOT/bin/fm-agent-pgrp.sh' env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude $4 $(claude_worker_add_dirs "$2" "$3")--settings $(claude_worker_settings "$2") $CLAUDE_CONTROL_CHANNEL_FLAG $quoted"
+  printf '%s' "export FM_TASK_ID=$3; export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$2" "$3")$(fm_test_launch_git_prefix "$(launch_inner "$1")")export FM_HOME='$2'; '$ROOT/bin/fm-agent-pgrp.sh' env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude $4 $(claude_worker_add_dirs "$2" "$3")--settings $(claude_worker_settings "$2") $CLAUDE_CONTROL_CHANNEL_FLAG $quoted"
 }
 
 test_claude_permission_mode_absent_defaults_to_bypass() {
@@ -3001,7 +3001,7 @@ test_claude_permission_mode_absent_defaults_to_bypass() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude spawn with no claude-permission-mode should succeed"
-  launch=$(launch_inner "$(cat "$LAUNCH_LOG")")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
   [ "$(launch_inner "$launch")" = "$expected" ] || fail "absent config/claude-permission-mode did not default to bypass"$'\n'"expected: $expected"$'\n'"actual:   $launch"
   pass "absent config/claude-permission-mode defaults to --dangerously-skip-permissions"
@@ -3017,7 +3017,7 @@ test_claude_permission_mode_auto_opts_into_model_reviewed_launch() {
   out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
   status=$?
   expect_code 0 "$status" "claude spawn with claude-permission-mode=auto should succeed"
-  launch=$(launch_inner "$(cat "$LAUNCH_LOG")")
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" '--permission-mode auto')
   [ "$(launch_inner "$launch")" = "$expected" ] || fail "explicit auto did not produce the model-reviewed launch"$'\n'"expected: $expected"$'\n'"actual:   $launch"
   pass "config/claude-permission-mode=auto opts into the model-reviewed launch"
@@ -3037,7 +3037,7 @@ test_claude_permission_mode_bypass_swaps_only_the_permission_flag() {
   assert_contains "$out" "spawned $id harness=claude" "bypass spawn did not report claude"
   launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
-  [ "$launch" = "$expected" ] || fail "bypass changed more than the permission flag"$'\n'"expected: $expected"$'\n'"actual:   $launch"
+  [ "$(launch_inner "$launch")" = "$expected" ] || fail "bypass changed more than the permission flag"$'\n'"expected: $expected"$'\n'"actual:   $launch"
   assert_not_contains "$launch" "--permission-mode auto" "bypass launch must not request auto mode"
   pass "explicit config/claude-permission-mode=bypass uses --dangerously-skip-permissions"
 }
@@ -3158,7 +3158,7 @@ test_codex_permission_modes() {
       status=$?
       expect_code 0 "$status" "Codex $kind spawn under $mode should succeed: $out"
       launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
-      flags="codex --model 'gpt-5' -c 'model_reasoning_effort=\"high\"' "
+      flags="fm-codex-launch.sh' --model 'gpt-5' -c 'model_reasoning_effort=\"high\"' "
       if [ "$mode" = restricted ]; then
         flags+='--sandbox workspace-write --ask-for-approval on-request '
         assert_not_contains "$launch" '--dangerously-bypass-approvals-and-sandbox' "restricted must not bypass approvals"
