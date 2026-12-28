@@ -165,6 +165,10 @@ case "${1:-}" in
             : > "$FM_FAKE_CWD_RACE_READY"
             /bin/sleep 1
           fi
+          if [ -n "${FM_FAKE_TMUX_CWD_FALLBACK:-}" ] && [ ! -s "$D/windows" ]; then
+            printf '%s\n' "$FM_FAKE_TMUX_CWD_FALLBACK"
+            exit 0
+          fi
           # A destroyed window has no pane, so there is no cwd to read. An
           # empty inventory must not keep answering the last known path.
           if [ ! -s "$D/windows" ]; then
@@ -4422,8 +4426,9 @@ test_tmux_reclaims_a_lost_server_from_its_record() {
   out=$(run_control "$dir" rl64 exit); rc=$?
   expect_code 0 "$rc" "exit must succeed once the recorded tmux server is proven gone"$'\n'"$out"
   assert_contains "$out" "endpoint-gone" "exit must report the endpoint gone"
-  out=$(FM_FAKE_TMUX_SOCKET="$sock" FM_FAKE_TMUX_SERVER_PID=$$ run_spawn "$dir" rl64 --relaunch --harness claude); rc=$?
-  expect_code 0 "$rc" "relaunch must reclaim a task whose recorded tmux server is gone"$'\n'"$out"
+  out=$(FM_FAKE_TMUX_SOCKET="$sock" FM_FAKE_TMUX_SERVER_PID=$$ FM_FAKE_TMUX_CWD_FALLBACK="$dir/home" \
+    run_control "$dir" rl64 relaunch --note 'resume after server loss'); rc=$?
+  expect_code 0 "$rc" "relaunch must reclaim a task whose recorded tmux server is gone despite a false cwd fallback"$'\n'"$out"
   assert_contains "$(cat "$dir/fake/created-sessions" 2>/dev/null)" "fmses" "the recorded session must be re-created"
   [ "$(grep -c '^fm-rl64$' "$dir/fake/created-windows" 2>/dev/null)" = 1 ] \
     || fail "exactly the task's window must be re-created once, got: $(cat "$dir/fake/created-windows" 2>/dev/null)"

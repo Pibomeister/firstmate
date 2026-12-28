@@ -27,6 +27,8 @@ That applies to every tool there, not only `herdr`, as it does in an interactive
 A directory already ahead of those two keeps its place, so an explicit override still wins.
 `run` holds a single-instance lock per owner home, so a second copy exits at once.
 `once` runs one pass, and `scan` prints what the watchdog sees without acting.
+Each `once` pass appends the operator tmux server's socket, PID, process identity, liveness, and probe result to `state/watchdog/tmux-server.tsv` before inspecting homes.
+If the server does not answer within the configured call bound, the row retains the last known identity and checks that process directly.
 
 ## What it watches
 
@@ -614,7 +616,7 @@ An absent file means dry-run on the owner home alone.
 | `permission-route` | the `mode` value | `act` lets the watchdog decline, relaunch, and write status lines for worker permission prompts; `off` runs no classifier and keeps the report-only gap for the dialogs the watchdog's own detector reads; any other value records them as `dry-run`. An explicit `act` acts even when `mode` is `dry-run` |
 | `permission-decline-cap` | `3` | Tool-approval prompts declined on one worker in an hour before more are held |
 | `permission-relaunch-secs` | `3600` | Minimum time between trust-dialog relaunches of one worker |
-| `call-timeout-secs` | `20` | Bound on each pane capture |
+| `call-timeout-secs` | `20` | Bound on pane reads, worker endpoint checks, and the operator tmux server identity probe; tmux output is written to a file so a server holding a client's output descriptor cannot hold the watchdog past the deadline |
 | `key-settle-secs` | `2` | Wait after a key before checking its effect |
 
 ### Default heartbeat freshness

@@ -45,6 +45,38 @@ export PATH
 # watchdog reads the primary's pane on the server its session lock records,
 # keeps its own default server when none is recorded, drops an endpoint whose
 # recorded socket it cannot address, and pickup records the socket.
+test_tmux_server_sample_survives_a_hung_client() {
+  local before after pid row client state
+  make_home $'Captain session\n> ' $'mode=dry-run\nrestart=off\ncall-timeout-secs=1'
+  run_wd 0 once >/dev/null 2>&1 || fail 'the baseline watchdog pass failed'
+  row=$(tail -n 1 "$H/state/watchdog/tmux-server.tsv")
+  assert_equals ok "$(printf '%s\n' "$row" | cut -f6)" 'the live server answered the first probe'
+  pid=$(printf '%s\n' "$row" | cut -f3)
+  [ "$pid" != - ] || fail 'the first probe did not record a server pid'
+  cat > "$FAKEBIN/tmux" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *'#{socket_path}'*) printf '%s\\n' "\$\$" > "$H/hung-client.pid"; exec sleep 30 ;;
+esac
+exec "$REAL_TMUX" -f /dev/null -L "$SOCKET" "\$@"
+SH
+  chmod +x "$FAKEBIN/tmux"
+  before=$(date +%s)
+  run_wd 5 once >/dev/null 2>&1 || { restore_fake_tmux; fail 'the hung-client watchdog pass failed'; }
+  after=$(date +%s)
+  restore_fake_tmux
+  [ "$((after - before))" -lt 10 ] || fail 'the hung client silenced the watchdog for 10 seconds'
+  row=$(tail -n 1 "$H/state/watchdog/tmux-server.tsv")
+  assert_equals "$pid" "$(printf '%s\n' "$row" | cut -f3)" 'the last known server pid survives a hung probe'
+  assert_equals alive "$(printf '%s\n' "$row" | cut -f5)" 'the recorded server identity is still live'
+  assert_equals timeout "$(printf '%s\n' "$row" | cut -f6)" 'the client deadline is durable evidence'
+  assert_present "$H/hung-client.pid" 'the probe started a real hung client'
+  client=$(cat "$H/hung-client.pid")
+  state=$(ps -o stat= -p "$client" 2>/dev/null) || state=''
+  case "$state" in ''|*Z*) ;; *) fail "the timed-out tmux client $client is still running ($state)" ;; esac
+  pass 'tmux: a real hung client times out and the server identity remains observable'
+}
+
 test_tmux_endpoint_is_read_on_its_recorded_server() {
   # The body runs in a subshell whose EXIT trap stops both private servers and
   # restores the fake tmux even when an assertion fails.
@@ -10163,6 +10195,7 @@ fi
 
 fm_test_run \
   test_dialog_detection \
+  test_tmux_server_sample_survives_a_hung_client \
   test_dead_captain_restarts_while_escalated_and_pages \
   test_dead_second_mate_taken_over_before_relaunch_is_left_alone \
   test_live_holder_without_start_time_is_never_signaled \

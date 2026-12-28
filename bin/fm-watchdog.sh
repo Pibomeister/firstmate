@@ -37,6 +37,8 @@
 #   config/watchdog              key=value configuration; absent means dry-run defaults.
 #   state/watchdog/actions.tsv   action ledger: epoch id home subject symptom action phase detail.
 #   state/watchdog/model-calls.tsv  epoch purpose model outcome in-tokens out-tokens answer cost.
+#   state/watchdog/tmux-server.tsv  append-only epoch, socket, server pid,
+#                                process identity, liveness, and probe result.
 #   state/watchdog/subjects/<home-basename>-<path-cksum>   the previous observation of each subject.
 #   state/watchdog/near-loop/<home-basename>-<path-cksum>  epoch, evidence cksum, and answer of the last near-loop judgment.
 #   state/watchdog/escalated/<home-basename>-<path-cksum>  present after a restart loop; remove it to clear,
@@ -189,6 +191,51 @@ wd_now() {
 cfg() { fm_wd_conf_get "$CONF" "$1" "$2"; }
 cfgi() { fm_wd_conf_int "$CONF" "$1" "$2"; }
 
+# A tmux server can retain a client's output descriptor after the client is
+# stopped. Keep the bounded call's output in a file so a captured caller never
+# waits for that server to close a pipe after the deadline.
+wd_timed_probe() {  # <seconds> <function-or-command> [args...]
+  local file rc=0
+  file=$(mktemp "$WD/.probe.XXXXXX") || return 1
+  fm_run_timed_fn "$@" > "$file" 2>/dev/null || rc=$?
+  [ "$rc" -ne 0 ] || cat "$file"
+  rm -f "$file"
+  return "$rc"
+}
+
+# Sample the watchdog's own tmux server before any subject changes TMUX.
+# A failed client probe retains the previous identity and tests that exact
+# process, making a later server death distinguishable from a reused pid.
+wd_tmux_server_sample() {
+  local row socket pid identity live probe old rc=0 current
+  wd_address_subject '' ''
+  fm_backend_source tmux >/dev/null 2>&1 || return 0
+  row=$(wd_timed_probe "$(cfgi call-timeout-secs 20)" fm_backend_tmux_server_identity) || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    IFS=$'\t' read -r socket pid identity <<< "$row"
+    probe=ok
+  else
+    old=$(tail -n 1 "$WD/tmux-server.tsv" 2>/dev/null) || old=''
+    IFS=$'\t' read -r _ socket pid identity _ _ <<< "$old"
+    [ -n "${socket:-}" ] || socket=unknown
+    [ -n "${pid:-}" ] || pid=-
+    [ -n "${identity:-}" ] || identity=-
+    if fm_timed_out "$rc"; then probe=timeout; else probe=failed; fi
+  fi
+  live=unknown
+  if [ "$pid" != - ]; then
+    if ! fm_pid_alive "$pid"; then
+      live=dead
+    else
+      current=$(fm_pid_identity "$pid" 2>/dev/null) || current=''
+      if [ -n "$current" ] && [ "$current" = "$identity" ]; then live=alive
+      elif [ -n "$current" ]; then live=reused
+      fi
+    fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(wd_now)" "$socket" "$pid" "$identity" "$live" "$probe" >> "$WD/tmux-server.tsv"
+}
+
 wd_mode() {
   case "${WD_FORCE_DRY:-}:$(cfg mode dry-run)" in
     1:*) printf 'dry-run\n' ;;
@@ -295,7 +342,7 @@ wd_pane_sig() {  # <screen>
 }
 
 wd_capture() {  # <backend> <target> <lines>
-  fm_run_timed_fn "$(cfgi call-timeout-secs 20)" fm_backend_capture "$1" "$2" "$3" 2>/dev/null
+  wd_timed_probe "$(cfgi call-timeout-secs 20)" fm_backend_capture "$1" "$2" "$3"
 }
 
 # The cause of a failed herdr read when it is a client and server protocol
@@ -328,7 +375,7 @@ wd_view() {  # <backend> <target> [expected-label]
     case "${O_ID:-}" in ''|-) ;; *) label=fm-$O_ID ;; esac
   fi
   wd_visible_capture_expected "$b" "$t" "$label" || return 1
-  fm_run_timed_fn "$(cfgi call-timeout-secs 20)" fm_backend_visible_capture "$b" "$t" ${label:+"$label"} 2>/dev/null
+  wd_timed_probe "$(cfgi call-timeout-secs 20)" fm_backend_visible_capture "$b" "$t" ${label:+"$label"}
 }
 
 # Permission from scrollback (main). Remaining dialogs use the viewport
@@ -425,7 +472,7 @@ wd_read_composer() {
   if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_WD_TEST_COMPOSER:-}" ]; then
     O_COMPOSER=$FM_WD_TEST_COMPOSER
   else
-    O_COMPOSER=$(fm_run_timed_fn 20 fm_backend_composer_state "$O_BACKEND" "$O_TARGET" 2>/dev/null) || O_COMPOSER=unknown
+    O_COMPOSER=$(wd_timed_probe 20 fm_backend_composer_state "$O_BACKEND" "$O_TARGET") || O_COMPOSER=unknown
   fi
   [ -n "$O_COMPOSER" ] || O_COMPOSER=unknown
   if [ "$O_COMPOSER" = empty ] && [ "$O_BACKEND" = orca ]; then
@@ -1965,7 +2012,7 @@ wd_restart_run() {  # <symptom>
     esac
   fi
   if [ "$O_BACKEND" = tmux ]; then
-    sess=$(fm_run_timed 10 tmux display-message -p -t "$O_TARGET" '#{session_name}' 2>/dev/null) || sess=''
+    sess=$(wd_timed_probe 10 tmux display-message -p -t "$O_TARGET" '#{session_name}') || sess=''
     sess=${sess:-firstmate-$O_TAG}
   fi
   token=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
@@ -3646,7 +3693,7 @@ wd_visit_worker_dialogs() {
       [ "$mode" = print ] && printf '  worker %s endpoint=%s:%s dialog=unknown\n' "$id" "$backend" "$target"
       continue
     fi
-    if ! fm_backend_target_exists "$backend" "$target" 2>/dev/null; then
+    if ! wd_timed_probe "$(cfgi call-timeout-secs 20)" fm_backend_target_exists "$backend" "$target" >/dev/null; then
       # A herdr server that refuses every client looks like a gone pane; say so.
       mismatch=''
       if [ "$backend" = herdr ]; then
@@ -4197,6 +4244,7 @@ wd_memory_guard_pass() {
 wd_once() {  # [home-filter]
   local filter=${1:-} health scan_rc=0 status_rc=0
   mkdir -p "$WD" "$OUT"
+  wd_tmux_server_sample
   rm -f "$WD/quota-snapshot.txt" "$WD/quota-snapshot.failed"
   health=$(mktemp "$WD/.health.XXXXXX") || return 1
   WD_GAPS=$(mktemp "$WD/.gaps.XXXXXX") || return 1
