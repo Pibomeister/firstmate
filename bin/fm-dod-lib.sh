@@ -962,16 +962,20 @@ fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [met
 # 0 when the forge's head for a PR is the head the done names. In no-mistakes
 # mode the pipeline pushes it, possibly with commits the worker clone never
 # fetched. A direct-PR worker pushes from its own copy, so its named head stays
-# that copy's HEAD and a later unpushed commit is refused.
-fm_dod_forge_head_is_named_head() {  # <mode>
+# that copy's HEAD and a later unpushed commit is refused, unless the record
+# names no worker copy at all: an off-host direct-PR record has no local HEAD,
+# so the GitHub head registration bound is its named head.
+fm_dod_forge_head_is_named_head() {  # <mode> <worktree>
   case "$1" in
     no-mistakes|'') return 0 ;;
+    direct-PR) [ "$#" -ge 2 ] && [ -z "$2" ] ;;
+    *) return 1 ;;
   esac
-  return 1
 }
 
 # 0 when <url> is the task's recorded pr= and the forge holds its head:
-# bin/fm-pr-check.sh recorded the forge's pr_head= for it in no-mistakes mode,
+# bin/fm-pr-check.sh recorded the forge's pr_head= for it wherever
+# fm_dod_forge_head_is_named_head accepts the forge head as the named head,
 # or the merge poll recorded it merged (<state>/<id>.pr-poll-merge-notified,
 # bin/fm-pr-lib.sh). That head is stored outside the worker copy even when
 # this clone never fetched it or fleet sync pruned its branch after a squash
@@ -981,7 +985,8 @@ fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url>
   local state=$1 id=$2 meta=$3 mode=$4 url=$5
   [ -n "$meta" ] && [ -f "$meta" ] || return 1
   [ "$(fm_dod_meta_value "$meta" pr)" = "$url" ] || return 1
-  if fm_dod_forge_head_is_named_head "$mode" && [ -n "$(fm_dod_meta_value "$meta" pr_head)" ]; then
+  if fm_dod_forge_head_is_named_head "$mode" "$(fm_dod_meta_value "$meta" worktree)" \
+    && [ -n "$(fm_dod_meta_value "$meta" pr_head)" ]; then
     return 0
   fi
   ( fm_pr_url_parse "$url" \

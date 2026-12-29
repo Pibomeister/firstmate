@@ -1029,6 +1029,199 @@ test_worktree_less_record_fails_closed_when_github_head_unreadable_or_invalid() 
   pass "fm-pr-check fails closed without forging pr_head when gh pr view fails or returns an invalid SHA"
 }
 
+# A direct-PR record with no worktree= field (another machine built and pushed
+# the PR) names no worker copy, so the GitHub head registration bound is its
+# named head: registration records pr_head=, fm_dod_accept_ship_done accepts
+# the done, and fm-pr-merge binds the same head.
+test_direct_pr_offhost_record_without_worktree_reads_github_pr_head() {
+  local dir state meta url expected dod_out dod_rc rc
+  dir=$(make_case direct-pr-offhost-no-worktree)
+  state="$dir/home/state"
+  meta="$state/task-offhost.meta"
+  url=https://github.com/o/r/pull/707
+  expected=d1ec7b00cafe00000000000000000000c0ffee00
+  mkdir -p "$dir/nongit"
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-offhost" \
+    "endpoint_task_id=task-offhost" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=direct-PR" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url"
+
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD=$expected run_check_entry "$dir" task-offhost "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "direct-PR off-host record without worktree failed fm-pr-check (exit $rc): $(cat "$dir/stderr")"
+  grep -qxF "pr=$url" "$meta" || fail "direct-PR off-host record lost pr= metadata"
+  grep -qxF "pr_head=$expected" "$meta" || fail "direct-PR off-host record did not record pr_head=$expected"
+  fm_pr_poll_artifacts_valid "$state" task-offhost "$POLL" \
+    || fail "direct-PR off-host record did not arm a valid poll"
+  grep -qxF "pr view $url --json headRefOid -q .headRefOid" "$dir/gh.log" \
+    || fail "direct-PR off-host record did not read headRefOid through gh pr view"
+
+  set +e
+  dod_out=$(bash -c '
+    . "$1/bin/fm-dod-lib.sh"
+    fm_dod_accept_ship_done ship direct-PR "" "$2" "$3" "$4" task-offhost "$5"
+  ' _ "$ROOT" "$dir/project" "done: PR $url" "$state" "$meta" 2>&1)
+  dod_rc=$?
+  set -e
+  [ "$dod_rc" -eq 0 ] || fail "fm_dod_accept_ship_done refused direct-PR off-host record with pr_head (exit $dod_rc): $dod_out"
+
+  : > "$dir/gh.log"
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD=$expected run_merge_entry "$dir" task-offhost "$url"
+  ) > "$dir/merge.out" 2> "$dir/merge.err"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "fm-pr-merge refused direct-PR off-host record without worktree (exit $rc): $(cat "$dir/merge.err")"
+  grep -qxF "pr_head=$expected" "$meta" || fail "fm-pr-merge dropped pr_head on direct-PR off-host record"
+  grep -qxF "pr merge 707 --repo o/r --match-head-commit $expected --squash" "$dir/gh.log" \
+    || fail "fm-pr-merge did not bind the verified GitHub PR head on direct-PR off-host record"
+  pass "fm-pr-check reads GitHub pr_head for a direct-PR record without a worktree= field and passes DoD and merge verification"
+}
+
+# Negative controls for the direct-PR off-host record: when gh pr view fails or
+# returns an invalid SHA, registration fails closed without forging pr_head,
+# and fm_dod_accept_ship_done still refuses.
+test_direct_pr_offhost_record_fails_closed_when_github_head_unreadable_or_invalid() {
+  local dir state meta url valid_sha bad rc dod_out dod_rc
+  dir=$(make_case direct-pr-offhost-fail-closed)
+  state="$dir/home/state"
+  meta="$state/task-fail.meta"
+  url=https://github.com/o/r/pull/708
+  valid_sha=0123456789abcdef0123456789abcdef01234567
+  mkdir -p "$dir/nongit"
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-fail" \
+    "endpoint_task_id=task-fail" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=direct-PR" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url"
+  cp "$meta" "$dir/meta.before"
+
+  # 1. gh pr view exits non-zero (silent failure).
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD_FAIL=1 run_check_entry "$dir" task-fail "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "gh pr view failure on direct-PR off-host record was accepted"
+  grep -Fq "named head cannot be verified: worktree missing" "$dir/stderr" \
+    || fail "direct-PR gh failure refusal did not report missing worktree: $(cat "$dir/stderr")"
+  cmp -s "$dir/meta.before" "$meta" || fail "direct-PR gh failure mutated task metadata"
+  ! grep -q '^pr_head=' "$meta" || fail "direct-PR gh failure forged pr_head"
+  [ ! -e "$state/task-fail.check.sh" ] || fail "direct-PR gh failure armed a poll"
+
+  # 1b. gh pr view prints a valid SHA on stdout but exits non-zero.
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD=$valid_sha FM_TEST_GH_HEAD_FAIL=stdout run_check_entry "$dir" task-fail "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "gh pr view non-zero exit with valid stdout on direct-PR off-host record was accepted"
+  grep -Fq "named head cannot be verified: worktree missing" "$dir/stderr" \
+    || fail "direct-PR gh stdout-on-failure refusal did not report missing worktree: $(cat "$dir/stderr")"
+  cmp -s "$dir/meta.before" "$meta" || fail "direct-PR gh stdout-on-failure mutated task metadata"
+  ! grep -q '^pr_head=' "$meta" || fail "direct-PR gh stdout-on-failure forged pr_head"
+  [ ! -e "$state/task-fail.check.sh" ] || fail "direct-PR gh stdout-on-failure armed a poll"
+
+  # 2. gh pr view succeeds but returns an empty, invalid, or injected SHA.
+  for bad in \
+    '' \
+    'deadbeef' \
+    'not-a-valid-sha' \
+    $'0123456789abcdef0123456789abcdef01234567\nwindow=injected'; do
+    set +e
+    (
+      cd "$dir/nongit" || exit 1
+      FM_TEST_GH_HEAD=$bad run_check_entry "$dir" task-fail "$url"
+    ) > "$dir/stdout" 2> "$dir/stderr"
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "invalid gh head '$bad' on direct-PR off-host record was accepted"
+    grep -Fq "named head cannot be verified: worktree missing" "$dir/stderr" \
+      || fail "direct-PR invalid gh head refusal did not report missing worktree: $(cat "$dir/stderr")"
+    cmp -s "$dir/meta.before" "$meta" || fail "direct-PR invalid gh head '$bad' mutated task metadata"
+    ! grep -q '^pr_head=' "$meta" || fail "direct-PR invalid gh head '$bad' forged pr_head"
+    [ ! -e "$state/task-fail.check.sh" ] || fail "direct-PR invalid gh head '$bad' armed a poll"
+  done
+
+  # 3. fm_dod_accept_ship_done still fails closed without pr_head.
+  set +e
+  dod_out=$(bash -c '
+    . "$1/bin/fm-dod-lib.sh"
+    fm_dod_accept_ship_done ship direct-PR "" "$2" "$3" "$4" task-fail "$5"
+  ' _ "$ROOT" "$dir/project" "done: PR $url" "$state" "$meta" 2>&1)
+  dod_rc=$?
+  set -e
+  [ "$dod_rc" -eq 1 ] || fail "fm_dod_accept_ship_done accepted direct-PR off-host record without pr_head (exit $dod_rc)"
+  case "$dod_out" in
+    *"named head cannot be verified: worktree missing"*) ;;
+    *) fail "fm_dod_accept_ship_done refusal did not report missing worktree: $dod_out" ;;
+  esac
+  pass "fm-pr-check refuses a direct-PR off-host record without forging pr_head when gh pr view fails or returns an invalid SHA"
+}
+
+# A direct-PR record that still names a worker copy keeps that copy's HEAD as
+# its named head: when the recorded worktree directory is gone, a GitHub head
+# read does not substitute for it, and registration is still refused.
+test_direct_pr_recorded_missing_worktree_refuses_registration_despite_github_head() {
+  local dir state meta url expected missing_wt rc
+  dir=$(make_case direct-pr-missing-worktree)
+  state="$dir/home/state"
+  meta="$state/task-missing-wt.meta"
+  missing_wt="$dir/deleted-wt"
+  url=https://github.com/o/r/pull/709
+  expected=bada55d1ec7b000000000000000000000000f00d
+  mkdir -p "$dir/nongit"
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  [ ! -e "$missing_wt" ] || fail "fixture missing worktree unexpectedly exists"
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-missing-wt" \
+    "endpoint_task_id=task-missing-wt" \
+    "worktree=$missing_wt" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=direct-PR" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url"
+  cp "$meta" "$dir/meta.before"
+
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD=$expected run_check_entry "$dir" task-missing-wt "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "direct-PR record with a missing recorded worktree was registered"
+  grep -Fq "named head cannot be verified: worktree missing" "$dir/stderr" \
+    || fail "direct-PR missing-worktree refusal did not report missing worktree: $(cat "$dir/stderr")"
+  grep -qxF "pr view $url --json headRefOid -q .headRefOid" "$dir/gh.log" \
+    || fail "direct-PR missing-worktree record did not read headRefOid through gh pr view"
+  cmp -s "$dir/meta.before" "$meta" || fail "direct-PR missing-worktree registration mutated task metadata"
+  ! grep -q '^pr_head=' "$meta" || fail "direct-PR missing-worktree registration forged pr_head"
+  [ ! -e "$state/task-missing-wt.check.sh" ] || fail "direct-PR missing-worktree registration armed a poll"
+  pass "fm-pr-check refuses a direct-PR record whose recorded worktree is missing even when GitHub reports a head"
+}
+
 # A PR a task reported in a done line is recorded by the scan whatever the rest
 # of the line says, so its merge monitoring never waits on the supervisor
 # running this command by hand. A URL without the "PR " prefix is prose, a scout
@@ -4420,6 +4613,9 @@ test_direct_pr_unpushed_commit_refuses_registration
 test_offhost_record_without_worktree_reads_github_pr_head
 test_missing_worktree_record_reads_github_pr_head
 test_worktree_less_record_fails_closed_when_github_head_unreadable_or_invalid
+test_direct_pr_offhost_record_without_worktree_reads_github_pr_head
+test_direct_pr_offhost_record_fails_closed_when_github_head_unreadable_or_invalid
+test_direct_pr_recorded_missing_worktree_refuses_registration_despite_github_head
 test_scan_records_a_pr_reported_in_a_done_line
 test_scan_reports_a_refusal_once_and_retries
 test_scan_retries_refused_task_behind_a_hanging_registration
