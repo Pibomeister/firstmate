@@ -19,8 +19,8 @@
 # empty or already handled), and a swallowed doorbell is detected by the
 # absence of the worker's acknowledgement and re-rung on a bounded schedule.
 # A positively dead or missing endpoint bypasses that schedule without being
-# submitted to, and its unhandled record surfaces through the ordinary stale wake
-# into stuck-crewmate-recovery.
+# submitted to. Ordinary crew mail surfaces through the stale wake into
+# stuck-crewmate-recovery. Secondmate mail waits for a live endpoint.
 #
 # Layout under <state-dir>:
 #   <task>.inbox/NNN.msg       one durable steer, numeric sequence, atomic rename
@@ -91,7 +91,8 @@
 # stuck-busy reason without submission. An allowed due check or acknowledgement
 # resets this budget. fm-busy-lib.sh owns the backend-specific delivery guard.
 # Fire-and-forget retries remain outside escalation. A positively
-# dead or missing endpoint skips delivery and the ladder and escalates directly.
+# dead or missing endpoint skips delivery and the ladder. Only ordinary crew
+# escalate directly. A secondmate starts with a fresh ladder on return.
 # A secondmate's oldest unescalated record at or past
 # FM_TASK_INBOX_SECONDMATE_ESCALATE_SECS (default 300) is due `escalate-age`
 # once, after the ring budget and its grace period, so the watcher surfaces it
@@ -1113,6 +1114,17 @@ EOF
     return 0
   fi
   printf -v "$__ftda_out" 'ring %s' "$__ftda_oldest"
+}
+
+# A confirmed secondmate outage invalidates the old session's retry counters.
+# Leave acknowledgements, receipts and the generation-bound recovery cap alone.
+fm_task_inbox_defer_offline() {  # <state-dir> <task-id>
+  local dir
+  fm_task_inbox_dir_into dir "$1" "$2"
+  [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
+  [ -e "$dir/.ring-state" ] || [ -e "$dir/.busy-state" ] || [ -e "$dir/.escalated" ] ||
+    [ -e "$dir/.age-escalated" ] || return 0
+  rm -f "$dir/.ring-state" "$dir/.busy-state" "$dir/.escalated" "$dir/.age-escalated"
 }
 
 # Advance the ladder after a delivery attempt. Pass increment 0 to renew the

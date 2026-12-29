@@ -25,7 +25,7 @@
 #      one stale wake once the ring budget is spent.
 #   6. Dead panes: the doorbell line is a shell no-op when executed by a bare
 #      shell, the ring skips an agent the backend classifies dead, and the
-#      watcher surfaces such a record exactly once instead of re-ringing.
+#      watcher surfaces ordinary crew mail once and queues secondmate mail.
 #   7. A fire-and-forget record stays outside the ladder, but one whose first
 #      ring did not land gets exactly one retry ring and never escalates. The
 #      retry waits while the worker has an open decision of its own.
@@ -1091,6 +1091,24 @@ test_watcher_waits_on_busy_pane() {
   pass "watcher: busy deferrals survive restart, escalate once at the bound, and never type"
 }
 
+test_offline_secondmate_keeps_mail() {
+  local dir state
+  dir=$(busy_case offline-mate)
+  state="$dir/state"
+  fm_write_meta "$state/t1.meta" "window=sess:fm-t1" "kind=secondmate" "harness=grok"
+  # A previous session already spent its retries on this record.
+  printf '001.msg\t99\t1\n' > "$state/t1.inbox/.ring-state"
+  FM_FAKE_TMUX_AGENT=zsh busy_steer_check "$dir"
+  FM_FAKE_TMUX_MISSING=1 busy_steer_check "$dir"
+  [ -f "$state/t1.inbox/001.msg" ] && [ ! -s "$dir/send.log" ] || fail "offline mail lost or typed"
+  [ ! -s "$state/.wake-queue" ] && [ ! -s "$state/t1.inbox/.escalated" ] || fail "offline mail escalated"
+  busy_steer_check "$dir" "$(idle_capture "$dir")"
+  mv "$state/t1.inbox/001.msg" "$state/t1.inbox/handled/"
+  busy_steer_check "$dir" "$(idle_capture "$dir")"
+  [ "$(grep -c 'Firstmate instruction waiting' "$dir/send.log")" = 1 ] || fail "queued mail did not ring once"
+  pass "offline secondmate mail rings once on return and stays quiet after pickup"
+}
+
 test_watcher_busy_secondmate_unread_inbox_names_immediate_recovery() {
   local dir state
   dir=$(busy_case busy-secondmate)
@@ -2148,6 +2166,7 @@ test_ladder_moves_past_an_escalated_record
 test_watcher_rerings_idle_pane_quietly
 test_escalation_names_the_pane_state_it_read
 test_watcher_waits_on_busy_pane
+test_offline_secondmate_keeps_mail
 test_watcher_busy_secondmate_unread_inbox_names_immediate_recovery
 test_watcher_busy_budget_resets_on_ring_and_ack
 test_watcher_busy_bookkeeping_failure_surfaces

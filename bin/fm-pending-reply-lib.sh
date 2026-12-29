@@ -13,8 +13,9 @@
 # the marker and answer only in its visible conversation. The parent must notice
 # the missing correlated report without scraping that conversation, send exactly
 # one automatic recovery request asking for a repost through the parent channel
-# (held back, when config/wait-no-turns is present, while the mate waits on its
-# own open decision or blocker), and
+# (held back while the mate is offline, while the local inbox still holds the
+# request, or, with config/wait-no-turns, while it waits on its own decision
+# or blocker), and
 # escalate once if the recovery turn also completes without a correlated
 # report. Never loop, never repeatedly inject, never silently expire unresolved
 # records, and never treat wrong-home or structured-home heuristics as
@@ -882,6 +883,10 @@ fm_pending_reply_fallback_idle_eligible() {  # <record-path>
 # which the caller accepts as idle only after its grace window.
 fm_pending_reply_backend_observation() {  # <backend> <target> [expected-label] [harness]
   local backend=$1 target=$2 expected_label=${3-} harness=${4-} native tail40
+  # A shell left behind by an exited mate can render a convincing idle pane.
+  case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null)" in
+    dead|missing) printf 'offline'; return 0 ;;
+  esac
   native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || printf 'unknown')
   case "$native" in
     busy|idle) printf '%s' "$native"; return 0 ;;
@@ -901,7 +906,7 @@ fm_pending_reply_backend_observation() {  # <backend> <target> [expected-label] 
 fm_pending_reply_busy_state_from_observation() {  # <record-path> <observation>
   local rec=$1 observation=$2
   case "$observation" in
-    busy|idle|unknown) printf '%s' "$observation" ;;
+    busy|idle|offline|unknown) printf '%s' "$observation" ;;
     fallback-idle)
       if fm_pending_reply_fallback_idle_eligible "$rec"; then
         printf 'idle'
@@ -1729,6 +1734,18 @@ fm_pending_reply_tick_one() {  # <state-dir> <corr_id> <busy_state> [secondmate-
     fm_pending_reply_detect_wrong_home "$state" "$corr" "$sm_home" || true
     fm_pending_reply_restatement_copy_same_basename "$state" "$corr" "$sm_home" || true
   fi
+  # Enqueue proves durable delivery, not pickup. Neither an idle observation
+  # nor a completion left by an earlier session can age queued mail into a
+  # repost. A correlated answer above still wins while the mate is offline.
+  [ "$busy_state" != offline ] || return 0
+  local task_id queued
+  task_id=$(fm_pending_reply_get "$rec" task_id)
+  for queued in "$state/$task_id.inbox"/*.msg; do
+    [ -f "$queued" ] && [ ! -L "$queued" ] || continue
+    if grep -Fq -- "${FM_FROMFIRST_MARK}corr=$corr " "$queued"; then
+      return 0
+    fi
+  done
   fm_pending_reply_observe_busy "$state" "$corr" "$busy_state" || true
   # Re-check resolve after observation in case a concurrent status write landed.
   if fm_pending_reply_try_resolve "$state" "$corr"; then
@@ -1930,12 +1947,12 @@ fm_pending_reply_tick() {  # <state-dir>
               "$_FM_PENDING_REPLY_LIB_DIR/fm-on.sh" "$task_id" \
               fm-remote-secondmate-control.sh observe "$task_id" < /dev/null 2>/dev/null) \
               || observation=unknown
-            case "$observation" in busy|idle|fallback-idle|unknown) ;; *) observation=unknown ;; esac
+            case "$observation" in busy|idle|fallback-idle|offline|unknown) ;; *) observation=unknown ;; esac
           else
             observation=$(fm_run_timed_fn "$observe_budget" \
               fm_pending_reply_backend_observation "$backend" "$target" "$label" "$harness") \
               || observation=unknown
-            case "$observation" in busy|idle|fallback-idle|unknown) ;; *) observation=unknown ;; esac
+            case "$observation" in busy|idle|fallback-idle|offline|unknown) ;; *) observation=unknown ;; esac
           fi
           observation_tasks+=("$task_id")
           observation_values+=("$observation")

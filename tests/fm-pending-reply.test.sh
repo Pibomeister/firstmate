@@ -185,6 +185,29 @@ test_correlated_dispatch_resolves_intake_request() {
   pass "a correlated dispatch answers the marked intake request"
 }
 
+test_unread_request_waits_for_pickup() (
+  local home state corr msg rec
+  home=$(setup_parent queued)
+  state="$home/state"
+  . "$ROOT/bin/fm-task-inbox-lib.sh"
+  corr=$(fm_pending_reply_create "$home" "$state" mate "review")
+  fm_pending_reply_embed_corr "review" "$corr" msg
+  rec=$(fm_task_inbox_write "$state" mate "$msg")
+  fm_pending_reply_mark_delivered "$state" "$corr"
+  FM_PENDING_REPLY_SEND_HOOK=true fm_pending_reply_tick_one "$state" "$corr" idle
+  FM_PENDING_REPLY_SEND_HOOK=true fm_pending_reply_tick_one "$state" "$corr" idle
+  [ "$(phase_of "$state" "$corr")" = awaiting_report ] || fail "unread request triggered a repost"
+  mv "$rec" "$state/mate.inbox/handled/"
+  fm_backend_agent_state() { printf 'dead'; }
+  fm_backend_busy_state() { printf 'idle'; }
+  fm_write_secondmate_meta "$state/mate.meta" "$home/sm" "sess:fm-mate"
+  FM_PENDING_REPLY_SEND_HOOK=true fm_pending_reply_tick "$state"
+  [ "$(phase_of "$state" "$corr")" = awaiting_report ] || fail "dead shell appeared to complete a turn"
+  FM_PENDING_REPLY_SEND_HOOK=true fm_pending_reply_tick_one "$state" "$corr" idle
+  [ "$(phase_of "$state" "$corr")" = recovery_sent ] || fail "pickup never restored missing-report recovery"
+  pass "only a picked-up request can trigger a repost"
+)
+
 test_completed_turn_no_report_triggers_one_recovery() {
   local home state corr hook_log rec
   home=$(setup_parent one-recovery)
@@ -1431,6 +1454,7 @@ test_unknown_backend_state_uses_capture_fallback() {
       fm_pending_reply_mark_delivered "$state" "$corr"
       fm_write_secondmate_meta "$state/hibit.meta" "$sm_home" "session:fm-hibit" alpha pi
       [ "$backend" = tmux ] || printf 'backend=%s\n' "$backend" >> "$state/hibit.meta"
+      fm_backend_agent_state() { printf 'alive'; }
       fm_backend_busy_state() { printf 'unknown'; }
       fm_backend_capture() { printf '%s' "$FM_PENDING_TEST_CAPTURE"; }
       # Invoked indirectly through FM_PENDING_REPLY_SEND_HOOK.
@@ -1488,6 +1512,7 @@ test_kimi_capture_fallback_uses_recorded_harness() (
   corr=$(fm_pending_reply_create "$home" "$state" hibit "kimi fallback")
   fm_pending_reply_mark_delivered "$state" "$corr"
   fm_write_secondmate_meta "$state/hibit.meta" "$sm_home" "session:fm-hibit" alpha kimi
+  fm_backend_agent_state() { printf 'alive'; }
   fm_backend_busy_state() { printf 'unknown'; }
   fm_backend_capture() { printf '%s' "$FM_PENDING_KIMI_CAPTURE"; }
   export FM_PENDING_KIMI_CAPTURE=' 🌑 · Tip: ask Kimi to schedule tasks, e.g. "remind me at 5pm"'
@@ -1537,6 +1562,7 @@ test_tick_skips_terminal_and_reuses_target_observation() {
     fm_write_secondmate_meta "$state/resolved.meta" "$home/resolved" "sess:fm-resolved"
     fm_write_secondmate_meta "$state/escalated.meta" "$home/escalated" "sess:fm-escalated"
     # Runtime overrides called indirectly by the pending-reply tick.
+    fm_backend_agent_state() { printf 'alive'; }
     # shellcheck disable=SC2329
     fm_backend_busy_state() {
       printf '%s\t%s\n' "$1" "$2" >> "$probe_log"
@@ -2480,6 +2506,10 @@ test_mechanical_helper_writes_parent_channel() {
   fm_pending_reply_try_resolve "$state" "$corr" \
     || fail "a mechanical helper line on the parent channel must resolve"
   [ "$(phase_of "$state" "$corr")" = resolved ] || fail "phase should be resolved"
+  FM_HOME="$sm_home" "$REPORT" "done" "$corr" "audit clean" || fail "retry failed"
+  [ "$(grep -c "corr=$corr" "$state/mate.status")" = 1 ] || fail "helper repeated a recorded outcome"
+  FM_HOME="$sm_home" "$REPORT" "done" "$corr" "new finding" || fail "update failed"
+  grep -q 'new finding' "$state/mate.status" || fail "helper swallowed a changed report"
   empty_corr=$(fm_pending_reply_create "$home" "$state" mate "answer must not be empty")
   fm_pending_reply_mark_delivered "$state" "$empty_corr"
   rc=0
@@ -2734,6 +2764,7 @@ test_summary_keeps_accents_and_caps_by_character() {
 
 # --- run --------------------------------------------------------------------
 
+test_unread_request_waits_for_pickup || exit 1
 test_normal_correlated_reply_resolves_once
 test_correlated_dispatch_resolves_intake_request
 test_completed_turn_no_report_triggers_one_recovery
