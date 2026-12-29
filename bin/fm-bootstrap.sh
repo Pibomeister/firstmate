@@ -24,6 +24,7 @@
 #                 "NUDGE_SECONDMATES: secondmate <id>: send failed: <reason>",
 #                 "BOOTSTRAP_INFO: nudged fm-<id> with '<message>'",
 #                 "SECONDMATE_LIVENESS: secondmate <id>: skipped: <reason>|respawn failed after <cause>: <reason>",
+#                 "SECONDMATE_LIVENESS: ghost Herdr pane: task=<id> window=<session>:<pane>",
 #                 "SECONDMATE_HANDOFF: secondmate <id>: pending delivery: <n> item(s)",
 #                 "FMX: X mode on ..." or "FMX: X mode off ...".
 #          When a RUNNING secondmate home is fast-forwarded, its target is
@@ -847,7 +848,9 @@ secondmate_liveness_sweep() {
     parallel=1
   fi
   for meta in "$STATE"/*.meta; do
-    [ -f "$meta" ] || continue
+    [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+    id=${meta##*/}
+    fm_sm_live_report_ghost "$meta" "${id%.meta}"
     grep -q '^kind=secondmate$' "$meta" 2>/dev/null || continue
     # Identity for the timing record is read here, in the loop, so the per-meta
     # body below keeps its single-exit-per-outcome shape.
@@ -884,7 +887,7 @@ secondmate_liveness_one() {  # <meta> <id>
     echo "SECONDMATE_LIVENESS: secondmate $id: skipped: another liveness check is already in progress"
     return 0
   fi
-  fm_secondmate_liveness_probe "$meta" "$id" full
+  fm_secondmate_liveness_probe "$meta" "$id" full 1
   case "$FM_SM_LIVE_STATUS" in
     silent)
       ;;
