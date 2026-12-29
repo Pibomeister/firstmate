@@ -1741,6 +1741,20 @@ test_release_invalid_state() {
   chmod u+w "$dir/state" || fail "cannot restore state directory"
   expect_code 1 "$rc" "release must promptly refuse unwritable state"
 
+  mkdir -p "$dir/bin"
+  cat > "$dir/bin/ln" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_HOME/link-failed"
+exit 1
+SH
+  chmod +x "$dir/bin/ln"
+  fm_run_timed 12 env PATH="$dir/bin:$PATH" FM_HOME="$dir" FM_LOCK_STALE_AFTER=2 \
+    "$ROOT/bin/fm-lock.sh" release 2> "$dir/publication.err"
+  expect_code 1 "$?" "release must stop when claim publication keeps failing"
+  [ -f "$dir/link-failed" ] || fail "release never attempted claim publication"
+  [ ! -e "$dir/state/.lock.acquire" ] && [ ! -L "$dir/state/.lock.acquire" ] \
+    || fail "failed publication left the claim lock"
+
   ln -s missing "$dir/state/.lock-session" || fail "cannot create dangling sidecar"
   FM_HOME="$dir" "$ROOT/bin/fm-lock.sh" release 2> "$dir/sidecar.err"
   expect_code 1 "$?" "release accepted a dangling orphan sidecar"

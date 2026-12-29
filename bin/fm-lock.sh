@@ -429,7 +429,11 @@ acquire_claim_lock() {
       echo "error: the prior session's bounded startup sweep is finishing; operate read-only until it releases the fleet lock" >&2
       exit 1
     fi
-    fm_lock_acquire_wait "$CLAIM_LOCK" || {
+    if [ "${1:-}" = release ]; then
+      fm_lock_acquire_wait_max "$CLAIM_LOCK" 5
+    else
+      fm_lock_acquire_wait "$CLAIM_LOCK"
+    fi || {
       echo "error: cannot acquire the session claim lock" >&2
       exit 1
     }
@@ -438,7 +442,7 @@ acquire_claim_lock() {
 }
 
 if [ "${1:-}" = release ]; then
-  acquire_claim_lock
+  acquire_claim_lock release
   # Legacy locks may lack a sidecar. Never fall back to ancestry when a
   # present sidecar cannot be read, or accept handoff or stale-claim authority.
   for record in "$LOCK" "$LOCK_SESSION"; do
