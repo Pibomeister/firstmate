@@ -21,24 +21,30 @@ TMP_ROOT=$(fm_test_tmproot fm-kimi-harness)
 KIMI_RUNTIME_TASK_TMP=
 KIMI_RUNTIME_LAUNCH_DIR=
 PYTHON_BIN=$(command -v python3) || fail "test needs python3"
-PYTHON_BIN_DIR=$(dirname "$PYTHON_BIN")
 JQ_BIN=$(command -v jq) || fail "test needs jq"
 # The Orca runtime check reads `orca status --json` with node, which runners
 # do not keep in the system bin dirs.
 NODE_BIN=$(command -v node) || fail "test needs node"
-NODE_BIN_DIR=$(dirname "$NODE_BIN")
-BASE_PATH=${FM_TEST_BASE_PATH:-$PYTHON_BIN_DIR:$NODE_BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin}
+# Expose the required tools without importing a host kimi alongside them.
+BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 
 # The inbox export, followed by the agent-kit lifecycle exports every launch
 # carries right after it: the fixed policy and supervisor literals, then the
 # supervisor declaration under the spawn's HOME (these spawns run with HOME set to the Firstmate home).
 task_inbox_export() {  # <home> <id>
-  local state
+  local state dir=$1 declaration="$1/.local/state/firstmate/agent-kit/supervisor-declaration.json"
+  # A .git entry above the temporary HOME makes this location ineligible.
+  while [ -n "$dir" ]; do
+    if [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
+      declaration=
+      break
+    fi
+    dir=${dir%/*}
+  done
   state=$(CDPATH='' cd -- "$1/state" && pwd -P) || fail "cannot resolve state dir $1/state"
   printf "export FM_TASK_INBOX='%s'; " "$state/$2.inbox"
   printf '%s' 'export AK_LIFECYCLE_POLICY=unattended; export AK_LIFECYCLE_SUPERVISOR=firstmate; '
-  printf "export AK_LIFECYCLE_SUPERVISOR_DECLARATION='%s'; " \
-    "$1/.local/state/firstmate/agent-kit/supervisor-declaration.json"
+  printf "export AK_LIFECYCLE_SUPERVISOR_DECLARATION='%s'; " "$declaration"
 }
 
 
@@ -339,6 +345,8 @@ SH
   fm_fake_exit0 "$fakebin" treehouse gh-axi gh
   fm_fake_exit0 "$fakebin" kimi
   ln -s "$JQ_BIN" "$fakebin/jq"
+  ln -s "$PYTHON_BIN" "$fakebin/python3"
+  ln -s "$NODE_BIN" "$fakebin/node"
   printf '%s\n' "$fakebin"
 }
 

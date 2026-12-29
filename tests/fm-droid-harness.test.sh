@@ -380,16 +380,15 @@ test_droid_launch_and_hooks() {
     || fail "SessionEnd did not record the current busy generation"
   live_bin="$CASE_DIR/live-droid"
   mkdir -p "$live_bin"
-  # A re-signed copy of macOS's universal arm64e sleep is SIGKILLed on launch, so take its x86_64 slice.
-  lipo "$(command -v sleep)" -thin x86_64 -output "$live_bin/droid" 2>/dev/null \
-    || cp "$(command -v sleep)" "$live_bin/droid"
-  if command -v codesign >/dev/null 2>&1; then
-    codesign -s - -f "$live_bin/droid" >/dev/null 2>&1 || fail "could not sign the live droid stand-in"
-  fi
+  # lsof -c needs a real droid executable. Renaming multicall sleep changes its applet.
+  cc -x c -o "$live_bin/droid" - <<'C' || fail "could not compile the live droid stand-in"
+#include <unistd.h>
+int main(void) { return sleep(60); }
+C
   (cd "$WT_DIR" && exec "$live_bin/droid" 60) &
   live_pid=$!
   for _ in $(seq 1 50); do
-    lsof -a -p "$live_pid" -d cwd -Fn 2>/dev/null | grep -q '^n' && break
+    lsof -a -c droid -p "$live_pid" -d cwd -Fn 2>/dev/null | grep -q '^n' && break
     sleep 0.1
   done
   if fm_control_droid_session_ended "$state" "$id" "$state/$id.meta"; then
