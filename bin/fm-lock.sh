@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acquire or inspect the per-home firstmate session lock.
+# Acquire, release, or inspect the per-home firstmate session lock.
 #
 # Line 1 of state/.lock is the owning session's anchor pid, resolved by
 # fm_session_lock_anchor_pid in bin/fm-session-lock-lib.sh: the harness (agent)
@@ -64,11 +64,26 @@
 # successor, so a refused or rolled-back transfer keeps the predecessor's leases.
 #
 # Usage: fm-lock.sh           acquire; exit 1 unless ownership is verified
-#        fm-lock.sh status    print holder and liveness; always exits 0.
+#        fm-lock.sh release   prove ownership, retire task leases and remove
+#                             the lock and sidecar without signaling the
+#                             holder or closing its pane. Exit 0 prints
+#                             "lock: released" or "lock: already free".
+#                             Exit 1 on failure, including a startup sweep
+#                             holding the claim or an unreadable or symlinked
+#                             record, even a sidecar alone. Reclaim stale
+#                             foreign locks through ordinary acquisition.
+#        fm-lock.sh status    print holder and liveness. Exit 0 for every
+#                             inspected lock state.
 #                             A held lock is not proof the holder is consuming
 #                             wakes. Machine-readable lock fields live on
 #                             fm-inbox.sh ready, from the same inspect helper.
+# Unknown or extra arguments exit 2 before any lock operation.
 set -u
+
+case "$#:${1:-}" in
+  0:|1:status|1:release) ;;
+  *) echo "usage: fm-lock.sh [status|release]" >&2; exit 2 ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -100,17 +115,6 @@ if [ "${1:-}" = "status" ]; then
   exit 0
 fi
 
-me=$(fm_handoff_anchor_pid) || {
-  if fm_win_boundary_applies; then
-    # Here the parent link does not reach the harness at all, so "not in the
-    # ancestry" would describe the wrong problem and send the reader hunting a
-    # process tree that can never contain the answer.
-    echo "error: cannot identify this harness session on Windows: it publishes no session pid this build recognizes (see FM_WIN_HARNESS_PID_VARS in bin/fm-session-lock-lib.sh; CLAUDE_PID is taken only together with CLAUDE_CODE_SESSION_ID); operate read-only until resolved" >&2
-  else
-    echo "error: cannot locate harness process in ancestry" >&2
-  fi
-  exit 1
-}
 probe=$(mktemp "$STATE/.lock-write.XXXXXX" 2>/dev/null) || {
   echo "error: cannot write session lock; operate read-only until resolved" >&2
   exit 1
@@ -119,6 +123,7 @@ rm -f "$probe" 2>/dev/null || {
   echo "error: cannot clean session-lock publication probe; operate read-only until resolved" >&2
   exit 1
 }
+
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-lease-lib.sh
@@ -396,6 +401,7 @@ refuse_live_owner() {  # <recorded-pid>
 
 retire_previous_leases() {
   local lease task
+  [ -r "$STATE" ] || return 1
   for lease in "$STATE"/.lease-*; do
     [ -f "$lease" ] || [ -L "$lease" ] || continue
     task=${lease##*/.lease-}
@@ -423,6 +429,77 @@ handoff_transfer_refused() {  # <recorded-pid>
   return 1
 }
 
+acquire_claim_lock() {
+  local sweep_pid
+  if ! fm_lock_try_acquire "$CLAIM_LOCK"; then
+    sweep_pid=$(sed -n 's/^pid=//p' "$STATE/.startup-network.status" 2>/dev/null | tail -1)
+    if [ -n "${FM_LOCK_HELD_PID:-}" ] && [ "$FM_LOCK_HELD_PID" = "$sweep_pid" ]; then
+      echo "error: the prior session's bounded startup sweep is finishing; operate read-only until it releases the fleet lock" >&2
+      exit 1
+    fi
+    if [ "${1:-}" = release ]; then
+      fm_lock_acquire_wait_max "$CLAIM_LOCK" 5
+    else
+      fm_lock_acquire_wait "$CLAIM_LOCK"
+    fi || {
+      echo "error: cannot acquire the session claim lock" >&2
+      exit 1
+    }
+  fi
+  CLAIM_LOCK_HELD=1
+}
+
+if [ "${1:-}" = release ]; then
+  acquire_claim_lock release
+  # Legacy locks may lack a sidecar. Never fall back to ancestry when a
+  # present sidecar cannot be read, or accept handoff or stale-claim authority.
+  for record in "$LOCK" "$LOCK_SESSION"; do
+    [ -e "$record" ] || [ -L "$record" ] || continue
+    if [ -L "$record" ] || [ ! -f "$record" ] || ! cat "$record" >/dev/null 2>&1; then
+      echo "error: cannot release session lock: unreadable or invalid $record" >&2
+      exit 1
+    fi
+  done
+  if [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ]; then
+    release_claim_lock
+    echo "lock: already free"
+    exit 0
+  fi
+  if ! fm_session_lock_owned_by_self "$STATE"; then
+    echo "error: cannot release session lock: caller cannot prove ownership" >&2
+    exit 1
+  fi
+  if ! fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
+    echo "error: cannot serialize session release with task leases" >&2
+    exit 1
+  fi
+  LEASE_LOCK_HELD=1
+  retire_previous_leases || {
+    echo "error: cannot retire task leases; session lock retained" >&2
+    exit 1
+  }
+  if ! rm -f -- "$LOCK" || ! rm -f -- "$LOCK_SESSION"; then
+    echo "error: cannot remove session lock records" >&2
+    exit 1
+  fi
+  release_lease_lock
+  release_claim_lock
+  echo "lock: released"
+  exit 0
+fi
+
+me=$(fm_handoff_anchor_pid) || {
+  if fm_win_boundary_applies; then
+    # Here the parent link does not reach the harness at all, so "not in the
+    # ancestry" would describe the wrong problem and send the reader hunting a
+    # process tree that can never contain the answer.
+    echo "error: cannot identify this harness session on Windows: it publishes no session pid this build recognizes (see FM_WIN_HARNESS_PID_VARS in bin/fm-session-lock-lib.sh; CLAUDE_PID is taken only together with CLAUDE_CODE_SESSION_ID); operate read-only until resolved" >&2
+  else
+    echo "error: cannot locate harness process in ancestry" >&2
+  fi
+  exit 1
+}
+
 if [ -f "$LOCK" ] && [ ! -L "$LOCK" ]; then
   old=$(cat "$LOCK" 2>/dev/null || true)
   if fm_session_lock_owned_by_self "$STATE"; then
@@ -435,15 +512,7 @@ if [ -f "$LOCK" ] && [ ! -L "$LOCK" ]; then
 fi
 
 if [ "$CLAIM_LOCK_HELD" -ne 1 ]; then
-  if ! fm_lock_try_acquire "$CLAIM_LOCK"; then
-    sweep_pid=$(sed -n 's/^pid=//p' "$STATE/.startup-network.status" 2>/dev/null | tail -1)
-    if [ -n "${FM_LOCK_HELD_PID:-}" ] && [ "$FM_LOCK_HELD_PID" = "$sweep_pid" ]; then
-      echo "error: the prior session's bounded startup sweep is finishing; operate read-only until it releases the fleet lock" >&2
-      exit 1
-    fi
-    fm_lock_acquire_wait "$CLAIM_LOCK"
-  fi
-  CLAIM_LOCK_HELD=1
+  acquire_claim_lock
 fi
 
 if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then

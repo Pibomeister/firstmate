@@ -1668,6 +1668,157 @@ test_e2e_background_session_keeps_its_lock_across_a_recycled_chain() {
   pass "session-lock e2e: a background session keeps its lock and its supervision across a recycled helper chain and a same-process session-id change"
 }
 
+expect_foreign_release_refused() {  # <dir> <live|stale>
+  local dir=$1 kind=$2 file
+  printf 'main\t%s\t100\n' "$(cat "$dir/state/.lock")" > "$dir/state/.lease-t1"
+  for file in .lock .lock-session .lease-t1; do
+    cp "$dir/state/$file" "$dir/$file" || fail "cannot snapshot $file"
+  done
+  env -u CODEX_THREAD_ID -u CODEX_SESSION_ID FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" \
+    "$NAMED_CLAUDE" -c '
+      CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=foreign "$FM_LOCK" release
+      exit $?
+    ' 2> "$dir/foreign.err"
+  expect_code 1 "$?" "foreign session released a $kind lock"
+  [ -s "$dir/foreign.err" ] || fail "foreign release of $kind lock gave no diagnostic"
+  for file in .lock .lock-session .lease-t1; do
+    cmp -s "$dir/state/$file" "$dir/$file" || fail "foreign release of $kind lock changed $file"
+  done
+}
+
+test_voluntary_lock_release() {
+  local dir="$TMP_ROOT/voluntary-release" holder file
+  mkdir -p "$dir/state"
+  env -u CODEX_THREAD_ID -u CODEX_SESSION_ID FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" \
+    "$NAMED_CLAUDE" -c '
+      export CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=holder
+      "$FM_LOCK" > "$FM_HOME/acquire.out" 2>&1
+      echo "$?" > "$FM_HOME/acquire.rc"
+      while [ ! -e "$FM_HOME/release" ] && [ "$SECONDS" -lt 120 ]; do sleep 0.05; done
+      "$FM_LOCK" release > "$FM_HOME/release.out" 2>&1
+      echo "$?" > "$FM_HOME/release.rc"
+      while [ ! -e "$FM_HOME/stop" ] && [ "$SECONDS" -lt 120 ]; do sleep 0.05; done
+    ' &
+  holder=$!
+  BG_FIXTURE_PIDS+=("$holder")
+  wait_for_file "$dir/acquire.rc" "holder acquisition"
+  expect_code 0 "$(cat "$dir/acquire.rc")" "holder acquisition failed: $(cat "$dir/acquire.out")"
+  [ "$(cat "$dir/state/.lock")" = "$holder" ] || fail "wrong initial holder"
+  expect_foreign_release_refused "$dir" live
+  pass "session-lock: a foreign live session cannot release the lock or retire leases"
+
+  : > "$dir/release"
+  wait_for_file "$dir/release.rc" "owner release"
+  expect_code 0 "$(cat "$dir/release.rc")" "owner release failed: $(cat "$dir/release.out")"
+  for file in .lock .lock-session .lease-t1; do
+    [ ! -e "$dir/state/$file" ] || fail "owner release left $file"
+  done
+  [ "$(FM_HOME="$dir" "$ROOT/bin/fm-lock.sh" status)" = 'lock: free' ] || fail "released lock still held"
+  env -u CODEX_THREAD_ID -u CODEX_SESSION_ID FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" \
+    "$NAMED_CLAUDE" -c '
+      CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=successor "$FM_LOCK" || exit 1
+      [ "$(cat "$FM_HOME/state/.lock")" = "$$" ] &&
+        [ "$(head -n 1 "$FM_HOME/state/.lock-session")" = successor ]
+    ' > "$dir/successor.out" 2>&1 || fail "successor did not acquire: $(cat "$dir/successor.out")"
+  kill -0 "$holder" 2>/dev/null || fail "release terminated the original holder"
+  : > "$dir/stop"
+  wait "$holder" || fail "original holder exited abnormally"
+  pass "session-lock: the owner retires leases and releases to a successor while staying alive"
+
+  # The successor has now exited. Its record belongs to acquire's stale path.
+  kill -0 "$(cat "$dir/state/.lock")" 2>/dev/null && fail "successor pid is still alive"
+  expect_foreign_release_refused "$dir" stale
+  pass "session-lock: release leaves a dead foreign owner's records for ordinary reclaim"
+}
+
+test_release_retains_owner_records() {
+  local dir="$TMP_ROOT/release-retained" file
+  mkdir -p "$dir/state" "$dir/bin"
+  cat > "$dir/bin/rm" <<'SH'
+#!/usr/bin/env bash
+args=()
+rc=0
+for arg in "$@"; do
+  if [ "$arg" = "$FM_HOME/state/.lock" ]; then
+    : > "$FM_HOME/unlink-denied"
+    rc=1
+  else
+    args+=("$arg")
+  fi
+done
+"$REAL_RM" "${args[@]}" || exit 1
+exit "$rc"
+SH
+  chmod +x "$dir/bin/rm"
+  env -u CODEX_THREAD_ID -u CODEX_SESSION_ID FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" \
+    REAL_RM="$(command -v rm)" "$NAMED_CLAUDE" -c '
+      export CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=holder
+      cd "$FM_HOME" || exit 1
+      "$FM_LOCK" || exit 1
+      cp state/.lock state/.lock-session . || exit 1
+      printf "main\t%s\t100\n" "$$" > state/.lease-t1
+      chmod a-r state || exit 1
+      "$FM_LOCK" release
+      rc=$?
+      chmod u+r state || exit 1
+      [ "$rc" = 1 ] && [ -s state/.lease-t1 ] || exit 1
+      PATH="$FM_HOME/bin:$PATH" "$FM_LOCK" release
+      [ "$?" = 1 ] && [ -f unlink-denied ]
+    ' > "$dir/result" 2>&1 || fail "owner release did not refuse safely: $(cat "$dir/result")"
+  for file in .lock .lock-session; do
+    cmp -s "$dir/state/$file" "$dir/$file" || fail "failed owner release changed $file"
+  done
+  pass "session-lock: failed lease enumeration and lock unlink preserve owner identity"
+}
+
+test_release_invalid_state() {
+  local dir="$TMP_ROOT/release-invalid" rc
+  mkdir -p "$dir/state"
+  . "$ROOT/bin/fm-timeout-lib.sh"
+  chmod a-w "$dir/state" || fail "cannot protect state directory"
+  fm_run_timed 5 env FM_HOME="$dir" "$ROOT/bin/fm-lock.sh" release 2> "$dir/write.err"
+  rc=$?
+  chmod u+w "$dir/state" || fail "cannot restore state directory"
+  expect_code 1 "$rc" "release must promptly refuse unwritable state"
+
+  mkdir -p "$dir/bin"
+  cat > "$dir/bin/ln" <<'SH'
+#!/usr/bin/env bash
+: > "$FM_HOME/link-failed"
+exit 1
+SH
+  chmod +x "$dir/bin/ln"
+  fm_run_timed 12 env PATH="$dir/bin:$PATH" FM_HOME="$dir" FM_LOCK_STALE_AFTER=2 \
+    "$ROOT/bin/fm-lock.sh" release 2> "$dir/publication.err"
+  expect_code 1 "$?" "release must stop when claim publication keeps failing"
+  [ -f "$dir/link-failed" ] || fail "release never attempted claim publication"
+  [ ! -e "$dir/state/.lock.acquire" ] && [ ! -L "$dir/state/.lock.acquire" ] \
+    || fail "failed publication left the claim lock"
+
+  ln -s missing "$dir/state/.lock-session" || fail "cannot create dangling sidecar"
+  FM_HOME="$dir" "$ROOT/bin/fm-lock.sh" release 2> "$dir/sidecar.err"
+  expect_code 1 "$?" "release accepted a dangling orphan sidecar"
+  [ -L "$dir/state/.lock-session" ] || fail "release removed the invalid sidecar"
+  [ ! -e "$dir/state/.lock.acquire" ] && [ ! -L "$dir/state/.lock.acquire" ] \
+    || fail "refused release left the claim lock"
+  pass "session-lock: release refuses unwritable state and invalid orphan sidecars"
+}
+
+test_free_lock_release() {
+  local dir="$TMP_ROOT/free-release" out
+  mkdir -p "$dir/state"
+  out=$(FM_HOME="$dir" "$ROOT/bin/fm-lock.sh" release) || fail "free release failed"
+  [ "$out" = 'lock: already free' ] || fail "unexpected free release result: $out"
+  FM_HOME="$dir" "$ROOT/bin/fm-lock.sh" releas 2> "$dir/usage"
+  expect_code 2 "$?" "misspelled release treated as acquisition"
+  grep -qi usage "$dir/usage" || fail "missing usage for unknown command"
+  FM_HOME="$dir" "$ROOT/bin/fm-lock.sh" release extra 2> "$dir/usage"
+  expect_code 2 "$?" "release accepted extra arguments"
+  [ ! -e "$dir/state/.lock" ] && [ ! -e "$dir/state/.lock-session" ] && [ ! -e "$dir/state/.lock.acquire" ] \
+    || fail "free release or invalid command left lock files"
+  pass "session-lock: free release is idempotent and invalid commands cannot acquire"
+}
+
 # A same-session confirmation must refresh a /clear re-key even while another
 # process holds .lock.acquire. The prior-session-sweep-is-finishing refusal is
 # a takeover rule and does not apply here; the confirmation waits, then writes
@@ -2750,6 +2901,10 @@ test_e2e_version_named_session_claims_the_home
 test_e2e_daemon_parented_session_claims_the_home
 test_e2e_daemon_parented_version_named_session_keeps_its_lock
 test_e2e_background_session_keeps_its_lock_across_a_recycled_chain
+test_release_invalid_state
+test_release_retains_owner_records
+test_free_lock_release
+test_voluntary_lock_release
 test_same_session_confirmation_refreshes_rekeyed_id_under_claim_lock
 test_same_session_confirmation_does_not_steal_after_wait
 test_failed_lock_write_restores_previous_sidecar
