@@ -398,13 +398,15 @@ fm_warm_compact_episode_done() {
   [ -d "$dir" ]
 }
 
-# fm_warm_compact_episode_claim <state-dir> <stamp>: mkdir-exclusive claim.
-# Succeed only when this caller created the directory.
+# fm_warm_compact_episode_claim <state-dir> <stamp>: exclusive episode claim.
+# A noclobber file arbitrates even if mkdir reports success to two creators
+# (uutils coreutils 0.10.0); the directory remains the episode-done marker.
 fm_warm_compact_episode_claim() {
   local state=$1 stamp=$2 dir
   dir=$(fm_warm_compact_episode_claim_dir "$state" "$stamp") || return 1
   mkdir -p "$state" || return 1
-  mkdir "$dir" 2>/dev/null
+  mkdir "$dir" 2>/dev/null || return 1
+  (set -C; : > "$dir/claimed") 2>/dev/null
 }
 
 # fm_warm_compact_episode_prune <state-dir>: remove claim directories older
