@@ -1731,6 +1731,46 @@ test_voluntary_lock_release() {
   pass "session-lock: release leaves a dead foreign owner's records for ordinary reclaim"
 }
 
+test_release_retains_owner_records() {
+  local dir="$TMP_ROOT/release-retained" file
+  mkdir -p "$dir/state" "$dir/bin"
+  cat > "$dir/bin/rm" <<'SH'
+#!/usr/bin/env bash
+args=()
+rc=0
+for arg in "$@"; do
+  if [ "$arg" = "$FM_HOME/state/.lock" ]; then
+    : > "$FM_HOME/unlink-denied"
+    rc=1
+  else
+    args+=("$arg")
+  fi
+done
+"$REAL_RM" "${args[@]}" || exit 1
+exit "$rc"
+SH
+  chmod +x "$dir/bin/rm"
+  env -u CODEX_THREAD_ID -u CODEX_SESSION_ID FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" \
+    REAL_RM="$(command -v rm)" "$NAMED_CLAUDE" -c '
+      export CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=holder
+      cd "$FM_HOME" || exit 1
+      "$FM_LOCK" || exit 1
+      cp state/.lock state/.lock-session . || exit 1
+      printf "main\t%s\t100\n" "$$" > state/.lease-t1
+      chmod a-r state || exit 1
+      "$FM_LOCK" release
+      rc=$?
+      chmod u+r state || exit 1
+      [ "$rc" = 1 ] && [ -s state/.lease-t1 ] || exit 1
+      PATH="$FM_HOME/bin:$PATH" "$FM_LOCK" release
+      [ "$?" = 1 ] && [ -f unlink-denied ]
+    ' > "$dir/result" 2>&1 || fail "owner release did not refuse safely: $(cat "$dir/result")"
+  for file in .lock .lock-session; do
+    cmp -s "$dir/state/$file" "$dir/$file" || fail "failed owner release changed $file"
+  done
+  pass "session-lock: failed lease enumeration and lock unlink preserve owner identity"
+}
+
 test_release_invalid_state() {
   local dir="$TMP_ROOT/release-invalid" rc
   mkdir -p "$dir/state"
@@ -2862,6 +2902,7 @@ test_e2e_daemon_parented_session_claims_the_home
 test_e2e_daemon_parented_version_named_session_keeps_its_lock
 test_e2e_background_session_keeps_its_lock_across_a_recycled_chain
 test_release_invalid_state
+test_release_retains_owner_records
 test_free_lock_release
 test_voluntary_lock_release
 test_same_session_confirmation_refreshes_rekeyed_id_under_claim_lock

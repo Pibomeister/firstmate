@@ -394,6 +394,7 @@ refuse_live_owner() {  # <recorded-pid>
 
 retire_previous_leases() {
   local lease task
+  [ -r "$STATE" ] || return 1
   for lease in "$STATE"/.lease-*; do
     [ -f "$lease" ] || [ -L "$lease" ] || continue
     task=${lease##*/.lease-}
@@ -470,10 +471,10 @@ if [ "${1:-}" = release ]; then
     echo "error: cannot retire task leases; session lock retained" >&2
     exit 1
   }
-  rm -f -- "$LOCK" "$LOCK_SESSION" || {
+  if ! rm -f -- "$LOCK" || ! rm -f -- "$LOCK_SESSION"; then
     echo "error: cannot remove session lock records" >&2
     exit 1
-  }
+  fi
   release_lease_lock
   release_claim_lock
   echo "lock: released"
