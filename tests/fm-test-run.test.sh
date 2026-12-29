@@ -104,6 +104,7 @@ init_changed_fixture_repo() {
   local repo=$1 timeout_lib=${2:-empty} script
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-disk-alarm.sh" "$repo/bin/"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
   chmod +x "$repo/bin/fm-test-run.sh"
   for script in \
@@ -215,6 +216,7 @@ init_primary_and_linked_worktree() {
   for tree in "$repo" "$linked"; do
     mkdir -p "$tree/bin" "$tree/tests"
     cp "$RUNNER" "$tree/bin/fm-test-run.sh"
+    cp "$ROOT/bin/fm-disk-alarm.sh" "$tree/bin/"
     cp "$ROOT/tests/git-config-helpers.sh" "$tree/tests/"
     chmod +x "$tree/bin/fm-test-run.sh"
     cat >"$tree/tests/probe.test.sh" <<PROBE
@@ -875,6 +877,7 @@ test_family_proofs_run_in_separate_concurrent_phases() {
   repo="$tmp/repo"
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-disk-alarm.sh" "$repo/bin/"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
   cp "$ROOT/bin/fm-timeout-lib.sh" "$repo/bin/fm-timeout-lib.sh"
   cp "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/fm-bash-compat-lib.sh"
@@ -1045,6 +1048,7 @@ test_bounded_script_receives_int_by_default() {
   repo="$tmp/repo"
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-disk-alarm.sh" "$repo/bin/"
   cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
   cat >"$repo/tests/fm-self-int.test.sh" <<'SH'
@@ -1474,6 +1478,7 @@ test_list_scheduled_non_lane_selections_use_serial_weights() {
   repo="$tmp/repo"
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-disk-alarm.sh" "$repo/bin/"
   for script in "${scripts[@]}"; do
     printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/$script"
     chmod +x "$repo/$script"
@@ -1660,6 +1665,7 @@ seed_serial_packing_fixture() {  # <repo> <shards> <path> <ms> [<path> <ms>...]
   local repo=$1 shards=$2
   shift 2
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-disk-alarm.sh" "$repo/bin/"
   python3 - "$repo/bin/fm-test-run.sh" "$shards" "$@" <<'PY' \
     || fail "could not seed the fixture's measured timing input"
 from pathlib import Path
@@ -1824,6 +1830,7 @@ test_jobs_admits_a_concurrent_safe_family() {
   repo="$tmp/repo"
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-disk-alarm.sh" "$repo/bin/"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
   chmod +x "$repo/bin/fm-test-run.sh"
   # --list exits before the admission guard, so this has to be a real run for
@@ -1880,6 +1887,7 @@ test_unmapped_new_test_never_inherits_family_concurrency() {
   repo="$tmp/repo"
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-disk-alarm.sh" "$repo/bin/"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
   chmod +x "$repo/bin/fm-test-run.sh"
   # Two members of the proven residual family, plus a test basename the family
@@ -2170,6 +2178,7 @@ group_fixture_repo() {  # <tmp> [with-timeout-lib]
   local repo="$1/repo"
   mkdir -p "$repo/bin" "$repo/tests" "$1/evidence" "$1/tmp"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-disk-alarm.sh" "$repo/bin/"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
   if [ "${2:-}" = with-timeout-lib ]; then
     cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
@@ -2532,6 +2541,7 @@ changed_bound_fixture() {  # <repo> <script>...
   shift
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-disk-alarm.sh" "$repo/bin/"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
   # The changed-file selection runs through fm_run_timed_fn; it passes through
   # unrecorded, so the log holds only the bounds the scripts received.
@@ -3057,6 +3067,7 @@ init_queue_admission_fixture_repo() {
   local repo=$1 probe=$2 script
   mkdir -p "$repo/bin" "$repo/tests" "$probe/active"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-disk-alarm.sh" "$repo/bin/"
   cp "$ROOT/bin/fm-test-queue.sh" "$ROOT/bin/fm-test-queue-remote.sh" "$repo/bin/"
   cp "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-bash-compat-lib.sh" "$repo/bin/"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
@@ -3309,6 +3320,16 @@ dest=\${1#*:}
 exec "$real_rsync" "\${args[@]}" "\$dest"
 SH
   chmod +x "$tmp/fakebin/ssh" "$tmp/fakebin/rsync"
+  # Model a host whose placement gate refuses local execution. Offloading must
+  # get its chance before that gate is evaluated on the execution host.
+  cat >"$repo/bin/fm-disk-alarm.sh" <<SH
+#!/usr/bin/env bash
+: >"$tmp/placement-called"
+[ ! -f "$tmp/placement-deny" ] || exit 75
+exit 0
+SH
+  chmod +x "$repo/bin/fm-disk-alarm.sh"
+  : >"$tmp/placement-deny"
   qenv=(PATH="$tmp/fakebin:$PATH" FM_TEST_QUEUE_DIR="$spool" FM_TEST_QUEUE_LOAD_FILE="$tmp/load")
 
   # Invoke through a symlinked checkout path to prove ROOT/SELF canonicalizes to
@@ -3329,7 +3350,9 @@ SH
   for f in "$probe"/held.*; do
     [ ! -e "$f" ] || fail "an offloaded broad selection also ran a script locally"
   done
+  assert_absent "$tmp/placement-called" "offload must precede local placement admission"
 
+  rm "$tmp/placement-deny"
   rm -f "$tmp/ssh-exec.log"
   queue_fixture_run "${qenv[@]}" "$repo_link/bin/fm-test-run.sh" --family pure-contract-unit \
     --json "$tmp/local.json" >"$tmp/json.out" 2>"$tmp/json.err" &
@@ -3359,6 +3382,7 @@ test_queued_runs_default_to_900s_per_script_timeout_and_label_timeouts() {
   spool="$tmp/spool"
   mkdir -p "$repo/bin" "$repo/tests" "$probe" "$spool"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/bin/fm-disk-alarm.sh" "$repo/bin/"
   cp "$ROOT/bin/fm-test-queue.sh" "$ROOT/bin/fm-test-queue-remote.sh" "$repo/bin/"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
   chmod +x "$repo/bin/fm-test-run.sh" "$repo/bin/fm-test-queue.sh"
@@ -3488,6 +3512,11 @@ PY
   rm -rf "$tmp"
   pass "queued runs default to 900s per-script timeout, explicit overrides win, and timed-out scripts are reported distinct from failed"
 }
+
+if [ "$#" -gt 0 ]; then
+  fm_test_run "$@"
+  exit
+fi
 
 test_list_all_exact_suite_coverage
 test_broad_selections_wait_in_the_machine_wide_queue

@@ -50,6 +50,179 @@ exec /usr/bin/env -u FM_UNAME_FIXTURE PATH=/usr/bin:/bin uname "$@"
 SH
 chmod +x "$FAKE/uname"
 
+# These kernel/process fixtures are active only for placement cases. They do
+# not inspect or alter any running editor, supervisor, or worker.
+cat > "$FAKE/sysctl" <<'SH'
+#!/usr/bin/env bash
+[ -z "${FM_PLACEMENT_PROBE_MARKER:-}" ] || printf 'sysctl\n' >> "$FM_PLACEMENT_PROBE_MARKER"
+if [ "${FM_PLACEMENT_FIXTURE:-}" = 1 ]; then
+  case "$*" in
+    '-n machdep.cpu.brand_string') printf '%s\n' "${FM_CHIP_FIXTURE:-Apple M4 Max}" ;;
+    '-n vm.loadavg') printf '{ %s 0 0 }\n' "${FM_LOAD_FIXTURE:-60}" ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+# Disk-level tests must not inherit the developer machine's placement state.
+exit 1
+SH
+cat > "$FAKE/pgrep" <<'SH'
+#!/usr/bin/env bash
+[ -z "${FM_PLACEMENT_PROBE_MARKER:-}" ] || printf 'pgrep\n' >> "$FM_PLACEMENT_PROBE_MARKER"
+if [ "${FM_PLACEMENT_FIXTURE:-}" = 1 ]; then
+  [ "$*" = '-x UnrealEditor|UE4Editor|UnrealEditor-Cmd|UE4Editor-Cmd' ] || exit 2
+  [ "${FM_UNREAL_FIXTURE:-0}" = 1 ] || exit 1
+  printf '123\n'
+  exit 0
+fi
+exec /usr/bin/pgrep "$@"
+SH
+chmod +x "$FAKE/sysctl" "$FAKE/pgrep"
+
+placement_run() {
+  RC=0
+  OUT=$(env FM_HOME="$TMP_ROOT/placement-home" FM_SPAWN_NO_GUARD=1 \
+    FM_TEST_SEAM=1 FM_DISK_ALARM_VOLUME="${PLACE_VOLUME:-$TMP_ROOT/placement-volume}" \
+    FM_DF_FIXTURE_VOLUME="${PLACE_VOLUME:-$TMP_ROOT/placement-volume}" FM_DF_FIXTURE_AVAIL="$PLACE_FREE" \
+    FM_DF_MARKER="${PLACE_DF_MARKER:-}" FM_PLACEMENT_PROBE_MARKER="${PLACE_PROBE_MARKER:-}" \
+    FM_TEST_RUN_QUEUE=off \
+    FM_UNAME_FIXTURE=Darwin FM_PLACEMENT_FIXTURE=1 FM_CHIP_FIXTURE="$PLACE_CHIP" \
+    FM_LOAD_FIXTURE="$PLACE_LOAD" FM_UNREAL_FIXTURE="$PLACE_UNREAL" \
+    PATH="$FAKE:$BASE_PATH" bash "$@" 2>&1) || RC=$?
+}
+
+test_m4_max_placement() {
+  local trigger gate
+  local PLACE_CHIP='Apple M4 Max' PLACE_LOAD=60 PLACE_UNREAL=0 PLACE_FREE=52428800
+  mkdir -p "$TMP_ROOT/placement-home/state" "$TMP_ROOT/placement-volume"
+  for trigger in unreal load data normal; do
+    PLACE_LOAD=60 PLACE_UNREAL=0 PLACE_FREE=52428800
+    case "$trigger" in
+      unreal) PLACE_UNREAL=1 ;;
+      load) PLACE_LOAD=60.01 ;;
+      data) PLACE_FREE=52428799 ;;
+    esac
+    for gate in crew lane placement; do
+      placement_run "$ALARM" --gate "$gate"
+      if [ "$trigger" = normal ]; then
+        assert_equals 0 "$RC" "exactly 60 load and 50 GiB admit $gate"
+        assert_not_contains "$OUT" 'deferred: placement:' "normal placement"
+      else
+        assert_equals 75 "$RC" "$trigger defers $gate"
+        assert_contains "$OUT" 'M2 Pro, Beelink, ZFlow or M4 Pro' "placement alternatives"
+        assert_contains "$OUT" 'coordination stays on M4 Max' "coordination stays available"
+      fi
+    done
+    [ "$trigger" != normal ] || continue
+    placement_run "$ROOT/bin/fm-spawn.sh" placement-test --mode no-mistakes --yolo off --priority 0
+    assert_equals 75 "$RC" "$trigger defers even a prioritized spawn before allocation"
+    assert_absent "$TMP_ROOT/placement-home/state/.task-set.lock" "no task lock on deferral"
+    assert_absent "$TMP_ROOT/placement-home/state/placement-test.meta" "no launch on deferral"
+    placement_run "$ROOT/bin/fm-test-run.sh" --all
+    assert_equals 75 "$RC" "$trigger defers full suites"
+    placement_run "$ROOT/bin/fm-merge-review.sh" run https://github.com/Pibomeister/firstmate/pull/1 \
+      --head 1111111111111111111111111111111111111111 --repo "$ROOT"
+    assert_equals 75 "$RC" "$trigger defers model review before model execution"
+  done
+  PLACE_CHIP='Apple M4 Pro' PLACE_LOAD=80 PLACE_UNREAL=1 PLACE_FREE=20971520
+  placement_run "$ALARM" --gate crew
+  assert_equals 0 "$RC" "alternate host retains its disk rules"
+  PLACE_CHIP='Apple M4 Max' PLACE_LOAD=80 PLACE_UNREAL=1
+  placement_run "$ALARM"
+  assert_equals 0 "$RC" "coordination can still read disk reports"
+  placement_run "$ROOT/bin/fm-test-run.sh" --list --all
+  assert_equals 0 "$RC" "coordination can inspect a suite without executing it"
+  pass "M4 Max placement covers each trigger, boundaries, admissions and alternate hosts"
+}
+
+test_m4_max_unknown_and_absent_probes() {
+  local gate
+  local PLACE_CHIP='Apple M4 Max' PLACE_LOAD=unknown PLACE_UNREAL=0 PLACE_FREE=52428800
+  local PLACE_VOLUME="$TMP_ROOT/probe-volume" PLACE_PROBE_MARKER="$TMP_ROOT/probe-called"
+  local PLACE_DF_MARKER="$TMP_ROOT/probe-df-called"
+  mkdir -p "$PLACE_VOLUME" "$TMP_ROOT/placement-home/state"
+  for gate in crew lane placement; do
+    placement_run "$ALARM" --gate "$gate"
+    assert_equals 0 "$RC" "unknown load alone admits $gate"
+    assert_not_contains "$OUT" 'deferred: placement:' "unknown load is not high load"
+  done
+  placement_run "$ROOT/bin/fm-spawn.sh" probe-test --mode no-mistakes --yolo off --priority 0
+  [ "$RC" -ne 75 ] || fail "unknown load deferred a priority-0 spawn: $OUT"
+  assert_not_contains "$OUT" 'deferred: placement:' "priority-0 reaches ordinary spawn validation"
+  PLACE_LOAD=60 PLACE_FREE=unknown
+  for gate in crew lane; do
+    placement_run "$ALARM" --gate "$gate"
+    assert_equals 1 "$RC" "unknown disk keeps existing $gate refusal"
+    assert_not_contains "$OUT" 'deferred: placement:' "unknown disk is not measured low space"
+  done
+  placement_run "$ALARM" --gate placement
+  assert_equals 0 "$RC" "unknown disk alone adds no placement constraint"
+  PLACE_UNREAL=1
+  placement_run "$ALARM" --gate placement
+  assert_equals 75 "$RC" "a confirmed Unreal process still defers when disk is unknown"
+
+  PLACE_VOLUME="$TMP_ROOT/nonexistent-volume" PLACE_LOAD=80
+  rm -f "$PLACE_PROBE_MARKER" "$PLACE_DF_MARKER"
+  for gate in crew lane placement; do
+    placement_run "$ALARM" --gate "$gate"
+    assert_equals 0 "$RC" "an absent suite volume disables $gate despite simulated pressure"
+  done
+  assert_absent "$PLACE_PROBE_MARKER" "absent volume must not probe sysctl or processes"
+  assert_absent "$PLACE_DF_MARKER" "absent volume must not probe df"
+  PLACE_VOLUME="$TMP_ROOT/probe-volume" PLACE_CHIP='Apple M4 Pro' PLACE_FREE=4194304
+  placement_run "$ALARM" --gate placement
+  assert_equals 0 "$RC" "placement-only call off M4 Max admits"
+  assert_equals '' "$OUT" "placement-only call off M4 Max is silent"
+  assert_absent "$PLACE_DF_MARKER" "placement-only call off M4 Max must not probe df"
+  pass "unknown probes preserve disk admission and absent suite volumes skip all placement probes"
+}
+
+test_m4_max_disk_refusal_precedes_placement() {
+  local PLACE_CHIP='Apple M4 Max' PLACE_LOAD=80 PLACE_UNREAL=1 PLACE_FREE kib
+  mkdir -p "$TMP_ROOT/placement-volume" "$TMP_ROOT/placement-home/state"
+  for kib in 9437184 4194304; do
+    PLACE_FREE=$kib
+    placement_run "$ROOT/bin/fm-spawn.sh" "disk-priority-$kib" --mode no-mistakes --yolo off --priority 0
+    assert_equals 1 "$RC" "low disk keeps exit 1 even with other placement triggers"
+    assert_present "$TMP_ROOT/placement-home/state/disk-refused/disk-priority-$kib" "low disk keeps its retry record"
+    assert_not_contains "$OUT" 'deferred: placement:' "disk refusal takes precedence"
+  done
+  placement_run "$ALARM" --gate lane
+  assert_equals 1 "$RC" "under 5 GiB keeps lane exit 1"
+  PLACE_FREE=9437184
+  placement_run "$ALARM" --gate lane
+  assert_equals 75 "$RC" "lane placement still applies when its disk gate allows pause"
+  pass "M4 Max disk refusals preserve exit 1 and local retry records"
+}
+
+test_m4_max_home_provision_defers_without_allocation() {
+  local home volume target manifest out rc root
+  home="$TMP_ROOT/placement-seed-home"
+  volume="$TMP_ROOT/placement-seed-volume"
+  target="$TMP_ROOT/placement-seed-target"
+  manifest="$TMP_ROOT/placement-remote.manifest"
+  mkdir -p "$home" "$volume"
+  root=$(seed_root)
+  rc=0
+  out=$(FM_UNAME_FIXTURE=Darwin FM_PLACEMENT_FIXTURE=1 FM_LOAD_FIXTURE=80 \
+    FM_ROOT_OVERRIDE="$root" FM_HOME="$home" FM_TEST_SEAM=1 \
+    FM_SECONDMATE_CHARTER='placement seed charter' FM_DISK_ALARM_VOLUME="$volume" \
+    FM_DF_FIXTURE_VOLUME="$volume" FM_DF_FIXTURE_MODE=number FM_DF_FIXTURE_AVAIL=52428800 \
+    PATH="$FAKE:$PATH" "$ROOT/bin/fm-home-seed.sh" placement-seed "$target" --no-projects 2>&1) || rc=$?
+  assert_equals 75 "$rc" "home seed preserves placement deferral status: $out"
+  assert_absent "$target" "a placement refusal must not clone a home"
+  printf 'schema=fm-remote-home-provision.v1\nid_b64=%s\ncharter_b64=%s\nparent_host_b64=%s\nproject_count=0\n' \
+    "$(printf placement-seed | base64 | tr -d '\n')" \
+    "$(printf 'Placement charter.\n' | base64 | tr -d '\n')" \
+    "$(printf parent-host | base64 | tr -d '\n')" > "$manifest"
+  rc=0
+  out=$(FM_UNAME_FIXTURE=Darwin FM_PLACEMENT_FIXTURE=1 FM_LOAD_FIXTURE=80 \
+    provision_at_level "$target" "$volume" 52428800 "$manifest") || rc=$?
+  assert_equals 75 "$rc" "remote home provision preserves placement deferral status: $out"
+  assert_absent "$target" "a placement refusal must not stage a remote home"
+  pass "home provisioning preserves placement status before clone or staging"
+}
+
 # The volume a probe without the test seam reads on this host.
 if [ "$(uname -s)" = Darwin ]; then
   HOST_VOLUME=/System/Volumes/Data
@@ -1036,6 +1209,10 @@ if [ "$#" -gt 0 ]; then
 fi
 
 fm_test_run \
+  test_m4_max_placement \
+  test_m4_max_unknown_and_absent_probes \
+  test_m4_max_disk_refusal_precedes_placement \
+  test_m4_max_home_provision_defers_without_allocation \
   test_help_and_usage_do_not_probe \
   test_levels_and_boundaries \
   test_absent_volume_allows_both_gates \
