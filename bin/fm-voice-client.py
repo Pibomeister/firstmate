@@ -83,12 +83,17 @@ One JSON record per turn goes to stdout; everything human goes to stderr, so
 a readable session at the same time.
 """
 
+# ruff: noqa: E402
+import sys
+
+# Disable caching before any imports that could write bytecode.
+sys.dont_write_bytecode = True
+
 import argparse
 import json
 import os
 import queue
 import subprocess
-import sys
 import threading
 import time
 import traceback

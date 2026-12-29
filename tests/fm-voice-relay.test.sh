@@ -28,6 +28,40 @@ command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found"; exit 0; 
 TMP_ROOT=$(fm_test_tmproot fm-voice-relay)
 HOME_FIXTURE="$TMP_ROOT/home"
 
+# The inline probes below import modules from bin/ directly. Only the isolated
+# copies should run with bytecode writes enabled.
+export PYTHONDONTWRITEBYTECODE=1
+
+FIXTURE="$TMP_ROOT/voice"
+CACHE_DIR="$TMP_ROOT/cache"
+CACHE_DIR_CONTROL="$TMP_ROOT/control"
+mkdir -p "$FIXTURE" "$CACHE_DIR" "$CACHE_DIR_CONTROL" || fail "create bytecode fixture"
+cp "$ROOT/bin/fm-voice-client.py" "$ROOT/bin/fm-voice-relay.py" \
+  "$ROOT/bin/fm_voice_frame.py" "$ROOT/bin/fm_voice_records.py" "$FIXTURE/" ||
+  fail "copy voice entry points and modules"
+
+# Apple Python can cache outside the source tree. Prove that a normal import
+# actually writes the sibling's bytecode under the selected prefix.
+(cd "$FIXTURE" && env -u PYTHONDONTWRITEBYTECODE PYTHONPYCACHEPREFIX="$CACHE_DIR_CONTROL" \
+  python3 -c 'import fm_voice_frame') || fail "control import of fm_voice_frame"
+[ -n "$(find "$CACHE_DIR_CONTROL" -name 'fm_voice_frame.*.pyc' -print)" ] ||
+  fail "control import did not cache fm_voice_frame under PYTHONPYCACHEPREFIX"
+
+# Python may cache encodings and site hooks before executing any script.
+# Capture just that startup footprint and reject every additional cache entry.
+env -u PYTHONDONTWRITEBYTECODE PYTHONPYCACHEPREFIX="$CACHE_DIR" python3 -c 'pass' ||
+  fail "measure interpreter startup cache"
+voice_cache_entries() {
+  find "$CACHE_DIR" "$FIXTURE" \( -name '*.pyc' -o -name __pycache__ \) -print | LC_ALL=C sort
+}
+startup_cache=$(voice_cache_entries)
+for entry in fm-voice-client.py fm-voice-relay.py; do
+  env -u PYTHONDONTWRITEBYTECODE PYTHONPYCACHEPREFIX="$CACHE_DIR" \
+    python3 "$FIXTURE/$entry" --help >/dev/null || fail "$entry --help failed"
+  [ "$(voice_cache_entries)" = "$startup_cache" ] || fail "$entry --help created bytecode"
+done
+pass "voice entry points leave the fixture and Python cache unchanged"
+
 # NEVER_TOKEN sits in finished work and in a note body: both are excluded by
 # construction, so it must never appear at any scope.
 NEVER_TOKEN=NEVERLEAVESTHISHOST

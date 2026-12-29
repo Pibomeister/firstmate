@@ -77,6 +77,12 @@ Options:
   --verbose             log the session to stderr.
 """
 
+# ruff: noqa: E402
+import sys
+
+# Disable caching before any imports that could write bytecode.
+sys.dont_write_bytecode = True
+
 import argparse
 import asyncio
 import base64
@@ -85,7 +91,6 @@ import json
 import os
 import queue
 import subprocess
-import sys
 import threading
 import time
 import traceback
