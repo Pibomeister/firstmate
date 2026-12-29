@@ -294,8 +294,13 @@ case "$PROVIDER:$MODE" in
   *:no-mistakes|*:) DONE_LINE="done: PR $URL checks green" ;;
   *) DONE_LINE="done: PR $URL" ;;
 esac
+# The gate re-verifies the named head, so it must not accept a pr_head= this
+# record already holds: this call runs only when the fresh forge read failed
+# or the mode never trusts the forge head, and the metadata rewrite below drops
+# a pr_head= it cannot resolve, which would arm a poll on an unverified head
+# and strip the recorded one.
 if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE" "$WT"; } \
-  && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META"); then
+  && ! GATE_REASON=$(FM_DOD_IGNORE_RECORDED_PR_HEAD=1 fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META"); then
   echo "error: $GATE_REASON" >&2
   exit 1
 fi

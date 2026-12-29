@@ -41,8 +41,9 @@
 # before fm_nm_self_start_block's `working:` handoff) is not gated; only
 # the later CI-ready `done: PR <url> checks green` is, or on a Gerrit project the later `done: PR <change url> published for review`. The
 # named head is the worker copy's HEAD, except that a done naming the task's
-# recorded pr= passes when the forge holds that head: a forge-reported
-# pr_head= in no-mistakes mode, or a recorded merge
+# recorded pr= passes when the forge holds that head: a forge-reported and
+# validated pr_head= in no-mistakes mode or on an off-host direct-PR record
+# with no recorded worktree=, or a recorded merge
 # (state/<id>.pr-poll-merge-notified). A push to Gerrit's refs/for/ leaves no
 # ref a fetch can see, so a done naming a Gerrit change skips the remote-tracking
 # reachability test entirely: it passes when that change is already the task's
@@ -975,19 +976,28 @@ fm_dod_forge_head_is_named_head() {  # <mode> <worktree>
 
 # 0 when <url> is the task's recorded pr= and the forge holds its head:
 # bin/fm-pr-check.sh recorded the forge's pr_head= for it wherever
-# fm_dod_forge_head_is_named_head accepts the forge head as the named head,
-# or the merge poll recorded it merged (<state>/<id>.pr-poll-merge-notified,
+# fm_dod_forge_head_is_named_head accepts the forge head as the named head -
+# a validated head on a GitHub URL, since only GitHub records pr_head= - or
+# the merge poll recorded it merged (<state>/<id>.pr-poll-merge-notified,
 # bin/fm-pr-lib.sh). That head is stored outside the worker copy even when
 # this clone never fetched it or fleet sync pruned its branch after a squash
 # merge. A recorded Gerrit change needs neither: its pr= is written only after
-# the live published-tree check accepted it.
+# the live published-tree check accepted it. FM_DOD_IGNORE_RECORDED_PR_HEAD=1
+# makes a caller that is re-verifying the forge head live - bin/fm-pr-check.sh
+# when its fresh read failed - skip the recorded pr_head= shortcut, so a stale
+# recorded head cannot stand in for an unreadable one; the merge-notified and
+# Gerrit paths still answer.
 fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url>
-  local state=$1 id=$2 meta=$3 mode=$4 url=$5
+  local state=$1 id=$2 meta=$3 mode=$4 url=$5 recorded_head
   [ -n "$meta" ] && [ -f "$meta" ] || return 1
   [ "$(fm_dod_meta_value "$meta" pr)" = "$url" ] || return 1
-  if fm_dod_forge_head_is_named_head "$mode" "$(fm_dod_meta_value "$meta" worktree)" \
-    && [ -n "$(fm_dod_meta_value "$meta" pr_head)" ]; then
-    return 0
+  if [ "${FM_DOD_IGNORE_RECORDED_PR_HEAD:-0}" != 1 ]; then
+    recorded_head=$(fm_dod_meta_value "$meta" pr_head)
+    if fm_dod_forge_head_is_named_head "$mode" "$(fm_dod_meta_value "$meta" worktree)" \
+      && fm_pr_head_valid "$recorded_head" \
+      && ( fm_pr_url_parse "$url" && [ "$FM_PR_PROVIDER" = github ] ); then
+      return 0
+    fi
   fi
   ( fm_pr_url_parse "$url" \
     && { [ "$FM_PR_PROVIDER" = gerrit ] \

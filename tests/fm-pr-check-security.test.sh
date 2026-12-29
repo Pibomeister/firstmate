@@ -1026,6 +1026,32 @@ test_worktree_less_record_fails_closed_when_github_head_unreadable_or_invalid() 
     || fail "fm-pr-merge refusal did not report missing worktree: $(cat "$dir/merge.err")"
   ! grep -q '^pr_head=' "$meta" || fail "refused fm-pr-merge forged pr_head"
   ! grep -q '^pr merge ' "$dir/gh.log" || fail "refused fm-pr-merge still invoked gh pr merge"
+
+  # 6. A record that already holds pr= and a valid pr_head= is not re-registered
+  #    past a failed fresh read: the stale head must not stand in, and the
+  #    metadata must survive untouched.
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-fail" \
+    "endpoint_task_id=task-fail" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url" \
+    "pr_head=$valid_sha"
+  cp "$meta" "$dir/meta.before"
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD_FAIL=1 FM_TEST_GH_HEAD=$valid_sha run_check_entry "$dir" task-fail "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "re-registration of a recorded-head worktree-less record was accepted past a failed gh read"
+  grep -Fq "named head cannot be verified: worktree missing" "$dir/stderr" \
+    || fail "re-registration refusal did not report missing worktree: $(cat "$dir/stderr")"
+  cmp -s "$dir/meta.before" "$meta" || fail "failed re-registration stripped the recorded pr_head="
+  [ ! -e "$state/task-fail.check.sh" ] || fail "failed re-registration armed a poll"
   pass "fm-pr-check fails closed without forging pr_head when gh pr view fails or returns an invalid SHA"
 }
 
@@ -1176,7 +1202,104 @@ test_direct_pr_offhost_record_fails_closed_when_github_head_unreadable_or_invali
     *"named head cannot be verified: worktree missing"*) ;;
     *) fail "fm_dod_accept_ship_done refusal did not report missing worktree: $dod_out" ;;
   esac
-  pass "fm-pr-check refuses a direct-PR off-host record without forging pr_head when gh pr view fails or returns an invalid SHA"
+
+  # 4. Re-registration of a record already holding pr= and a valid pr_head= is
+  #    refused past a failed fresh read; the stale head must not stand in, and
+  #    the metadata must survive untouched.
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-fail" \
+    "endpoint_task_id=task-fail" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=direct-PR" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url" \
+    "pr_head=$valid_sha"
+  cp "$meta" "$dir/meta.before"
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD_FAIL=1 FM_TEST_GH_HEAD=$valid_sha run_check_entry "$dir" task-fail "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "re-registration of a recorded-head direct-PR off-host record was accepted past a failed gh read"
+  grep -Fq "named head cannot be verified: worktree missing" "$dir/stderr" \
+    || fail "direct-PR re-registration refusal did not report missing worktree: $(cat "$dir/stderr")"
+  cmp -s "$dir/meta.before" "$meta" || fail "failed direct-PR re-registration stripped the recorded pr_head="
+  [ ! -e "$state/task-fail.check.sh" ] || fail "failed direct-PR re-registration armed a poll"
+
+  # 5. A recorded pr_head= is trusted only when it is a validated head on a
+  #    GitHub URL: malformed heads and a non-GitHub URL refuse either way.
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-fail" \
+    "endpoint_task_id=task-fail" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=direct-PR" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url" \
+    "pr_head=garbage"
+  set +e
+  dod_out=$(bash -c '
+    . "$1/bin/fm-dod-lib.sh"
+    fm_dod_accept_ship_done ship direct-PR "" "$2" "$3" "$4" task-fail "$5"
+  ' _ "$ROOT" "$dir/project" "done: PR $url" "$state" "$meta" 2>&1)
+  dod_rc=$?
+  set -e
+  [ "$dod_rc" -eq 1 ] || fail "fm_dod_accept_ship_done accepted a malformed recorded pr_head (exit $dod_rc)"
+  case "$dod_out" in
+    *"named head cannot be verified: worktree missing"*) ;;
+    *) fail "malformed pr_head refusal did not report missing worktree: $dod_out" ;;
+  esac
+  fm_write_meta "$state/task-fail-glab.meta" \
+    "window=firstmate:fm-task-fail-glab" \
+    "endpoint_task_id=task-fail-glab" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=direct-PR" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=https://gitlab.com/o/r/-/merge_requests/708" \
+    "pr_head=$valid_sha"
+  set +e
+  dod_out=$(bash -c '
+    . "$1/bin/fm-dod-lib.sh"
+    fm_dod_accept_ship_done ship direct-PR "" "$2" "$3" "$4" task-fail-glab "$5"
+  ' _ "$ROOT" "$dir/project" "done: PR https://gitlab.com/o/r/-/merge_requests/708" "$state" "$state/task-fail-glab.meta" 2>&1)
+  dod_rc=$?
+  set -e
+  [ "$dod_rc" -eq 1 ] || fail "fm_dod_accept_ship_done accepted a recorded pr_head on a non-GitHub URL (exit $dod_rc)"
+  case "$dod_out" in
+    *"named head cannot be verified: worktree missing"*) ;;
+    *) fail "non-GitHub pr_head refusal did not report missing worktree: $dod_out" ;;
+  esac
+
+  # 6. fm-pr-merge fails closed through the same registration when its fresh
+  #    read fails: no forged head, no merge invocation.
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-fail" \
+    "endpoint_task_id=task-fail" \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=direct-PR" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url" \
+    "pr_head=$valid_sha"
+  cp "$meta" "$dir/meta.before"
+  : > "$dir/gh.log"
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD_FAIL=1 FM_TEST_GH_HEAD=$valid_sha run_merge_entry "$dir" task-fail "$url"
+  ) > "$dir/merge.out" 2> "$dir/merge.err"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "fm-pr-merge accepted a direct-PR off-host record when gh pr view head failed"
+  grep -Fq "named head cannot be verified: worktree missing" "$dir/merge.err" \
+    || fail "direct-PR fm-pr-merge refusal did not report missing worktree: $(cat "$dir/merge.err")"
+  cmp -s "$dir/meta.before" "$meta" || fail "refused direct-PR fm-pr-merge stripped the recorded pr_head="
+  ! grep -q '^pr merge ' "$dir/gh.log" || fail "refused direct-PR fm-pr-merge still invoked gh pr merge"
+  pass "fm-pr-check refuses a direct-PR off-host record without forging, stripping, or merging pr_head when gh pr view fails or returns an invalid or stale head"
 }
 
 # A direct-PR record that still names a worker copy keeps that copy's HEAD as
@@ -1220,6 +1343,45 @@ test_direct_pr_recorded_missing_worktree_refuses_registration_despite_github_hea
   ! grep -q '^pr_head=' "$meta" || fail "direct-PR missing-worktree registration forged pr_head"
   [ ! -e "$state/task-missing-wt.check.sh" ] || fail "direct-PR missing-worktree registration armed a poll"
   pass "fm-pr-check refuses a direct-PR record whose recorded worktree is missing even when GitHub reports a head"
+}
+
+# A direct-PR record whose worktree= holds only whitespace still names a local
+# copy, so the GitHub head read does not substitute for it and registration is
+# still refused.
+test_direct_pr_whitespace_worktree_refuses_registration_despite_github_head() {
+  local dir state meta url expected rc
+  dir=$(make_case direct-pr-whitespace-worktree)
+  state="$dir/home/state"
+  meta="$state/task-ws-wt.meta"
+  url=https://github.com/o/r/pull/710
+  expected=5ca1ab1e00000000000000000000005ca1d1e7
+  mkdir -p "$dir/nongit"
+  ln -sf "$REAL_JQ" "$dir/fakebin/jq"
+  fm_write_meta "$meta" \
+    "window=firstmate:fm-task-ws-wt" \
+    "endpoint_task_id=task-ws-wt" \
+    "worktree=   " \
+    "project=$dir/project" \
+    "kind=ship" \
+    "mode=direct-PR" \
+    "${FM_TEST_AUTHOR_META[@]}" \
+    "pr=$url"
+  cp "$meta" "$dir/meta.before"
+
+  set +e
+  (
+    cd "$dir/nongit" || exit 1
+    FM_TEST_GH_HEAD=$expected run_check_entry "$dir" task-ws-wt "$url"
+  ) > "$dir/stdout" 2> "$dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "direct-PR record with a whitespace-only recorded worktree was registered"
+  grep -Fq "named head cannot be verified: worktree missing" "$dir/stderr" \
+    || fail "direct-PR whitespace-worktree refusal did not report missing worktree: $(cat "$dir/stderr")"
+  cmp -s "$dir/meta.before" "$meta" || fail "direct-PR whitespace-worktree registration mutated task metadata"
+  ! grep -q '^pr_head=' "$meta" || fail "direct-PR whitespace-worktree registration forged pr_head"
+  [ ! -e "$state/task-ws-wt.check.sh" ] || fail "direct-PR whitespace-worktree registration armed a poll"
+  pass "fm-pr-check refuses a direct-PR record whose worktree= is whitespace even when GitHub reports a head"
 }
 
 # A PR a task reported in a done line is recorded by the scan whatever the rest
@@ -4616,6 +4778,7 @@ test_worktree_less_record_fails_closed_when_github_head_unreadable_or_invalid
 test_direct_pr_offhost_record_without_worktree_reads_github_pr_head
 test_direct_pr_offhost_record_fails_closed_when_github_head_unreadable_or_invalid
 test_direct_pr_recorded_missing_worktree_refuses_registration_despite_github_head
+test_direct_pr_whitespace_worktree_refuses_registration_despite_github_head
 test_scan_records_a_pr_reported_in_a_done_line
 test_scan_reports_a_refusal_once_and_retries
 test_scan_retries_refused_task_behind_a_hanging_registration
