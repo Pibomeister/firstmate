@@ -1,0 +1,3 @@
+1..1
+ok - frozen pane: a detached tmux descriptor holder cannot block nudge failure or status publication
+FM_TEST_COMPLETE

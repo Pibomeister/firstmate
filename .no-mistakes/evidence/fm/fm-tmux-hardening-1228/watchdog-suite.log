@@ -1,0 +1,34 @@
+1..263
+ok - dialogs need their structure, and each kind is told apart
+ok - tmux: a real hung client times out and the server identity remains observable
+ok - agent gone: a dead captain restarts and pages despite escalation or max-restarts, and never escalates
+ok - agent gone: a captain or second mate that takes its lock before the launch is not relaunched or paged, and a live holder whose lock moves before the stop is never signaled
+ok - restart: a live holder is signaled only when its lock records that process's start time
+ok - agent gone: dead-holder restarts back off 1, 5, then 15 minutes after the previous restart
+ok - frozen ladder: an escalated or disabled restart never leaves queued wakes without a doorbell
+tests/fm-watchdog.test.sh: line 380: 97907 Killed: 9                  ( trap '' TERM; exec sleep "$WD_FIXTURE_SLEEP" ) > /dev/null 2>&1
+ok - escalation: lifts itself after two hours of a live owner with no symptom, and only then
+ok - feedback claim: competing stale recovery preserves the fresh owner
+ok - feedback claim: legacy owners are recovered only after they exit
+ok - feedback claim: release preserves another live owner
+ok - watchdog: primary and worker absence observations rearm uncertain dialogs with capture and do-not-touch guards
+ok - feedback dismiss: a later clear observation rearms an uncertain dismissal
+ok - feedback and bug-report dialogs: exact per-harness signatures auto-dismiss when idle without submitting, near-misses and unknown dialogs do not
+note: GNU stat unavailable; native stat checked
+ok - mtime: native and available GNU stat give numeric ages through scan
+ok - a dismissed dialog that only remains in scrollback is not read as showing
+ok - dialog keys stop after two failures in an hour, so a misread screen is never typed into repeatedly
+ok - harness: earlier tests' tmux sessions end at the next test's first home, so a full run does not exhaust the host's terminals
+ok - feedback dialogs: detection and the watchdog's dismissal hold with no locale set
+ok - feedback dismiss: Escape honors the backend key gate, so no Escape reaches a non-Droid Orca terminal
+ok - feedback dismiss: Orca Droid Escape follows recorded terminal identity
+ok - feedback dismiss: a backend that cannot deliver Escape records the same gap in act and dry-run
+ok - feedback dismiss: a statusline percentage tick does not send another key
+ok - loop verdicts: loop, rapid, near, and work-between
+ok - stall proof needs two signals and no veto; merge and deploy text is refused
+ok - frozen pane: proven by records, nudged once with a record-backed doorbell, then rate-limited
+ok - boundary: never types into a pane on the do-not-touch list
+ok - draft rows: from the prompt row to the rule, and no footer word cuts them
+ok - boundary: never accepts a merge autosuggestion, while ordinary unsent text is submitted
+ok - boundary: a draft whose whole text cannot be read never gets Enter
+ok - boundary: a quoted row inside a taller draft never earns Enter or a partial note

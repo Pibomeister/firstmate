@@ -1,0 +1,4 @@
+1..2
+ok - tmux: hung clients and retained output descriptors cannot stop server identity sampling
+ok - frozen pane: a detached tmux descriptor holder cannot block nudge failure or status publication
+FM_TEST_COMPLETE
