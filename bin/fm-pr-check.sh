@@ -296,9 +296,9 @@ case "$PROVIDER:$MODE" in
 esac
 # The gate re-verifies the named head, so it must not accept a pr_head= this
 # record already holds: this call runs only when the fresh forge read failed
-# or the mode never trusts the forge head, and the metadata rewrite below drops
-# a pr_head= it cannot resolve, which would arm a poll on an unverified head
-# and strip the recorded one.
+# or the mode never trusts the forge head. Without a verified local worktree,
+# accepting a stale pr_head= would arm a poll on an unverified head while the
+# metadata rewrite below drops any pr_head= the fresh read could not resolve.
 if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE" "$WT"; } \
   && ! GATE_REASON=$(FM_DOD_IGNORE_RECORDED_PR_HEAD=1 fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META"); then
   echo "error: $GATE_REASON" >&2

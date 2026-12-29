@@ -1354,7 +1354,7 @@ test_direct_pr_whitespace_worktree_refuses_registration_despite_github_head() {
   state="$dir/home/state"
   meta="$state/task-ws-wt.meta"
   url=https://github.com/o/r/pull/710
-  expected=5ca1ab1e00000000000000000000005ca1d1e7
+  expected=5ca1ab1e0000000000000000000000005ca1d1e7
   mkdir -p "$dir/nongit"
   ln -sf "$REAL_JQ" "$dir/fakebin/jq"
   fm_write_meta "$meta" \
@@ -1378,6 +1378,8 @@ test_direct_pr_whitespace_worktree_refuses_registration_despite_github_head() {
   [ "$rc" -ne 0 ] || fail "direct-PR record with a whitespace-only recorded worktree was registered"
   grep -Fq "named head cannot be verified: worktree missing" "$dir/stderr" \
     || fail "direct-PR whitespace-worktree refusal did not report missing worktree: $(cat "$dir/stderr")"
+  grep -qxF "pr view $url --json headRefOid -q .headRefOid" "$dir/gh.log" \
+    || fail "direct-PR whitespace-worktree record did not read headRefOid through gh pr view"
   cmp -s "$dir/meta.before" "$meta" || fail "direct-PR whitespace-worktree registration mutated task metadata"
   ! grep -q '^pr_head=' "$meta" || fail "direct-PR whitespace-worktree registration forged pr_head"
   [ ! -e "$state/task-ws-wt.check.sh" ] || fail "direct-PR whitespace-worktree registration armed a poll"
