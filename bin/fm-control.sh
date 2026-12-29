@@ -749,9 +749,20 @@ orca_relaunch_close() {
 # would start outside the recorded worktree before the old agent stops. Empty
 # means the endpoint is gone or this backend has no current-path helper.
 relaunch_endpoint_path() {
+  local recorded_state
   fm_backend_source "$BACKEND" || return 1
   case "$BACKEND" in
-    tmux) fm_backend_tmux_current_path "$T" ;;
+    tmux)
+      # A missing target may make a format read describe the caller's active
+      # pane. A recorded server identity also rejects a same-named window on
+      # a replacement server before its cwd can block absence recovery.
+      if [ -n "$(fm_meta_get "$META" tmux_server_identity)" ]; then
+        recorded_state=$(fm_backend_tmux_record_state "$META" "$T") || return 1
+        [ "$recorded_state" != missing ] || return 1
+      fi
+      fm_backend_tmux_target_exists "$T" || return 1
+      fm_backend_tmux_current_path "$T"
+      ;;
     herdr) fm_backend_herdr_current_path "$T" ;;
     zellij) fm_backend_zellij_current_path "$T" "$LABEL" ;;
     cmux) fm_backend_cmux_current_path "$T" "$LABEL" ;;

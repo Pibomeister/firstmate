@@ -27,6 +27,9 @@ That applies to every tool there, not only `herdr`, as it does in an interactive
 A directory already ahead of those two keeps its place, so an explicit override still wins.
 `run` holds a single-instance lock per owner home, so a second copy exits at once.
 `once` runs one pass, and `scan` prints what the watchdog sees without acting.
+Each `once` pass attempts to probe the operator session lock's recorded tmux socket, or the watchdog's addressed socket when none is recorded, before inspecting homes.
+When that socket can be addressed, the pass appends its socket, PID, process identity, liveness, and probe result to `state/watchdog/tmux-server.tsv`.
+If the server does not answer within the configured call bound, the row retains any last known identity for that socket and checks that process directly.
 
 ## What it watches
 
@@ -202,6 +205,7 @@ These checks run on every pass as well:
   [`bin/fm-quota-guard.sh`](../bin/fm-quota-guard.sh) owns the pools, verdicts, moves, and files.
 
 A nudge is written as a record-backed operational input in the subject's own home and typed into its pane as the record's doorbell.
+The doorbell submission has a 30-second deadline; its output is captured in a file so a tmux server retaining the client's output descriptor cannot stall the watchdog after that deadline.
 It is never a captain inbox note, so a session cannot mistake it for the owner.
 The text says it comes from the automated watchdog.
 
@@ -614,7 +618,7 @@ An absent file means dry-run on the owner home alone.
 | `permission-route` | the `mode` value | `act` lets the watchdog decline, relaunch, and write status lines for worker permission prompts; `off` runs no classifier and keeps the report-only gap for the dialogs the watchdog's own detector reads; any other value records them as `dry-run`. An explicit `act` acts even when `mode` is `dry-run` |
 | `permission-decline-cap` | `3` | Tool-approval prompts declined on one worker in an hour before more are held |
 | `permission-relaunch-secs` | `3600` | Minimum time between trust-dialog relaunches of one worker |
-| `call-timeout-secs` | `20` | Bound on each pane capture |
+| `call-timeout-secs` | `20` | Bound on pane reads, worker endpoint checks, and the operator tmux server identity probe; probe output is captured in a file so a server holding a client's output descriptor cannot hold the watchdog past the deadline |
 | `key-settle-secs` | `2` | Wait after a key before checking its effect |
 
 ### Default heartbeat freshness
