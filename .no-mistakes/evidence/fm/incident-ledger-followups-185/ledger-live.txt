@@ -1,0 +1,67 @@
+Missing state with FM_HOME only
+bin/fm-incident-ledger.sh --help exit 0 stdout 'fm-incident-ledger.sh - read the incident ledger.\n\nUsage:\n  fm-incident-ledger.sh latest --home <home> --subject <subject> --signal <signal> [--state <state>]\n  fm-incident-ledger.sh rows [--since <epoch>]\n\nThe incident ledger (<state>/incident-ledger.tsv; bin/fm-incident-ledger-lib.sh\nowns its columns) holds one row per incident transition, appended by the\nescalation gate and never rewritten.\n\n`latest` prints the latest row for that home, subject and signal in any\nstate, or with --state the latest row of that exact key; it prints nothing\nwhen there is none.\n`rows` prints every well-formed row in ledger order, or with --since only the\nrows whose epoch is at or after <epoch>.\nAn absent ledger is an empty one. Neither verb takes the ledger lock.\n\nRefuses, and prints nothing, when a flag is missing, repeated or unknown, or\n--since is not a decimal whole number (exit 1). An unknown subcommand prints\nthis usage and exits 2; -h or --help prints it and exits 0.\n\nEnvironment: FM_HOME selects the home; FM_STATE_OVERRIDE overrides its state\ndirectory.\n' stderr ''
+Home and state paths still absent
+bin/fm-incident-ledger.sh latest --home lab --subject job --signal dead exit 0 stdout '' stderr ''
+Home and state paths still absent
+bin/fm-incident-ledger.sh rows exit 0 stdout '' stderr ''
+Home and state paths still absent
+Missing state with ['FM_STATE_OVERRIDE']
+bin/fm-incident-ledger.sh --help exit 0 stdout 'fm-incident-ledger.sh - read the incident ledger.\n\nUsage:\n  fm-incident-ledger.sh latest --home <home> --subject <subject> --signal <signal> [--state <state>]\n  fm-incident-ledger.sh rows [--since <epoch>]\n\nThe incident ledger (<state>/incident-ledger.tsv; bin/fm-incident-ledger-lib.sh\nowns its columns) holds one row per incident transition, appended by the\nescalation gate and never rewritten.\n\n`latest` prints the latest row for that home, subject and signal in any\nstate, or with --state the latest row of that exact key; it prints nothing\nwhen there is none.\n`rows` prints every well-formed row in ledger order, or with --since only the\nrows whose epoch is at or after <epoch>.\nAn absent ledger is an empty one. Neither verb takes the ledger lock.\n\nRefuses, and prints nothing, when a flag is missing, repeated or unknown, or\n--since is not a decimal whole number (exit 1). An unknown subcommand prints\nthis usage and exits 2; -h or --help prints it and exits 0.\n\nEnvironment: FM_HOME selects the home; FM_STATE_OVERRIDE overrides its state\ndirectory.\n' stderr ''
+Home and state paths still absent
+bin/fm-incident-ledger.sh latest --home lab --subject job --signal dead exit 0 stdout '' stderr ''
+Home and state paths still absent
+bin/fm-incident-ledger.sh rows exit 0 stdout '' stderr ''
+Home and state paths still absent
+fm_incident_ledger_path exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_lock exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_unlock exit 0 stdout 'caller continued, return=2\n' stderr ''
+_fm_incident_field exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_key exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_key x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_key x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_key x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_append_locked exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_append_locked x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_append_locked x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_append_locked x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_append_locked x x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_append_locked x x x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_append_locked x x x x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_append_locked x x x x x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_append_locked x x x x x x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_append_locked x x x x x x x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+_fm_incident_select exit 0 stdout 'caller continued, return=2\n' stderr ''
+_fm_incident_select x exit 0 stdout 'caller continued, return=2\n' stderr ''
+_fm_incident_select x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+_fm_incident_select x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+_fm_incident_select x x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_latest exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_latest x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_latest x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_latest x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_latest_key exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_latest_key x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_latest_key x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_latest_key x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_latest_key x x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_episode_rows exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_episode_rows x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_episode_rows x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_episode_rows x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+fm_incident_ledger_episode_rows x x x x exit 0 stdout 'caller continued, return=2\n' stderr ''
+{run-worktree}/tmperrclzyx/state lab job dead open routine e1 '' '' escalate exit 0 stdout 't1\n' stderr ''
+{run-worktree}/tmperrclzyx/state lab job dead open routine e1 '		' '' record exit 2 stdout '' stderr 'fm-incident-ledger: cause cannot be whitespace only\n'
+Ledger byte-for-byte unchanged
+{run-worktree}/tmperrclzyx/state lab job dead open routine e1 '   ' '' record exit 2 stdout '' stderr 'fm-incident-ledger: cause cannot be whitespace only\n'
+Ledger byte-for-byte unchanged
+{run-worktree}/tmperrclzyx/state lab job dead open routine e1 ' 	
+' '' record exit 2 stdout '' stderr 'fm-incident-ledger: cause cannot be whitespace only\n'
+Ledger byte-for-byte unchanged
+{run-worktree}/tmperrclzyx/state lab job dead open routine e1 '' '' record exit 2 stdout '' stderr 'fm-incident-ledger: cause cannot be whitespace only\n'
+Ledger byte-for-byte unchanged
+{run-worktree}/tmperrclzyx/state lab job dead closed routine e1 'worker	recovered' '' closure exit 0 stdout 't2\n' stderr ''
+Writer released lock and left unrelated FM_HOME absent
+bin/fm-incident-ledger.sh rows exit 0 stdout 't1\t1798502318\tlab\tjob\tdead\topen\troutine\te1\t-\t-\tescalate\nt2\t1798502319\tlab\tjob\tdead\tclosed\troutine\te1\tworker recovered\t-\tclosure\n' stderr ''
+bin/fm-incident-ledger.sh latest --home lab --subject job --signal dead --state '' exit 1 stdout '' stderr 'fm-incident-ledger: missing --state\n'
+bin/fm-incident-ledger.sh latest --home lab --subject job --signal dead exit 0 stdout 't2\t1798502319\tlab\tjob\tdead\tclosed\troutine\te1\tworker recovered\t-\tclosure\n' stderr ''
+bin/fm-incident-ledger.sh latest --home lab --subject job --signal dead --state open exit 0 stdout 't1\t1798502318\tlab\tjob\tdead\topen\troutine\te1\t-\t-\tescalate\n' stderr ''
