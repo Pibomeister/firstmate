@@ -1248,13 +1248,16 @@ EOF
 # Adapter-owned tmux endpoint membership. Every comparison is literal and
 # session-scoped where the target names a session, so tmux never gets a chance
 # to satisfy the predicate through its prefix, pattern, or active-window
-# fallbacks.
+# fallbacks. A pane target whose pane tmux retains as dead (`pane_dead=1`,
+# e.g. under remain-on-exit) counts as absent, because nothing can receive
+# delivered text there.
 fm_backend_tmux_target_exists() {  # <target>
   local target=${1:-} session selector windows base pane_index window_id
   [ -n "$target" ] || return 1
   case "$target" in
     %*)
-      tmux list-panes -a -F '#{pane_id}' 2>/dev/null | grep -Fqx -- "$target"
+      tmux list-panes -a -F '#{pane_id} #{pane_dead}' 2>/dev/null \
+        | awk -v t="$target" '$1 == t && $2 == "0" { found = 1 } END { exit !found }'
       ;;
     @*)
       tmux list-windows -a -F '#{window_id}' 2>/dev/null | grep -Fqx -- "$target"
@@ -1288,8 +1291,8 @@ fm_backend_tmux_target_exists() {  # <target>
           case "$base" in *[!0-9]*) return 1 ;; esac
           case "$pane_index" in *[!0-9]*) return 1 ;; esac
           window_id=$(fm_backend_tmux_window_id "$session" "$base") || return 1
-          tmux list-panes -t "$window_id" -F '#{pane_index}' 2>/dev/null \
-            | grep -Fqx -- "$pane_index"
+          tmux list-panes -t "$window_id" -F '#{pane_index} #{pane_dead}' 2>/dev/null \
+            | awk -v p="$pane_index" '$1 == p && $2 == "0" { found = 1 } END { exit !found }'
           ;;
         *) return 1 ;;
       esac

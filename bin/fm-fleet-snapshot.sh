@@ -3810,6 +3810,7 @@ fi
 contribution_tasks_json() {
   local meta record id merge_authority kind='' pr='' pr_head='' out='[' sep=''
   local js_id='' js_kind='' js_pr='' js_head='' js_ma=''
+  local resolved_ma=0 cached_ma=unknown
   local -a metas=()
   if [ "$OUTPUT_MODE" = secondmate-home-summary ]; then
     metas=(${SNAPSHOT_TASK_METAS[@]+"${SNAPSHOT_TASK_METAS[@]}"})
@@ -3834,10 +3835,17 @@ contribution_tasks_json() {
       fi
       [ -f "$record" ] && [ -r "$record" ] || return 1
     done
-    merge_authority=unknown
-    if fm_merge_authority_resolve "$FM_HOME" "$STATE" "$meta" "$id"; then
-      merge_authority=$FM_MERGE_AUTHORITY
+    # Merge authority is a home-level posture (state/.afk-contract); resolve it
+    # once per pass rather than re-validating the away record for every task.
+    if [ "$resolved_ma" -eq 0 ]; then
+      if fm_merge_authority_resolve "$FM_HOME" "$STATE" "$meta" "$id"; then
+        cached_ma=$FM_MERGE_AUTHORITY
+      else
+        cached_ma=unknown
+      fi
+      resolved_ma=1
     fi
+    merge_authority=$cached_ma
     fm_meta_get_into kind "$meta" kind
     fm_meta_get_into pr "$meta" pr
     fm_meta_get_into pr_head "$meta" pr_head

@@ -26,8 +26,18 @@ if [ -f "$shim_dir/tmux-socket" ]; then
   exec "$(cat "$shim_dir/real-tmux")" -f /dev/null -S "$(cat "$shim_dir/tmux-socket")" "$@"
 fi
 case "$1" in
-  list-panes) printf '%%42\n' ;;
-  display-message) printf '0\n' ;;
+  list-panes)
+    case "$*" in
+      *pane_dead*) printf '%%42 0\n' ;;
+      *) printf '%%42\n' ;;
+    esac
+    ;;
+  display-message)
+    case "$*" in
+      *pane_id*pane_dead*) printf '%%42 0\n' ;;
+      *) printf '0\n' ;;
+    esac
+    ;;
   capture-pane) printf 'empty fixture composer\n' ;;
   send-keys) printf '%s\n' "$*" >> "$FM_HOME/keys"; exit 1 ;;
 esac

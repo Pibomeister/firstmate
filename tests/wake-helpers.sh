@@ -196,7 +196,10 @@ case "${1:-}" in
     # pane's foreground command when FM_FAKE_TMUX_CURRENT_COMMAND sets one (an
     # agent name reads alive, a shell reads dead to fm_backend_agent_state).
     for _a in "$@"; do
-      case "$_a" in *cursor_y*) printf '%s\n' "${FM_FAKE_TMUX_CURSOR_Y:-0}"; exit 0 ;; esac
+      case "$_a" in
+        *cursor_y*) printf '%s\n' "${FM_FAKE_TMUX_CURSOR_Y:-0}"; exit 0 ;;
+        *pane_dead*) printf '%%0 0\n'; exit 0 ;;
+      esac
       case "$_a" in
         *pane_current_command*)
           [ -z "${FM_FAKE_TMUX_CURRENT_COMMAND:-}" ] \
@@ -205,6 +208,10 @@ case "${1:-}" in
       [ "$_a" = "-p" ] && _print=1
     done
     [ "$_print" = 1 ] && printf 'fakepane\n'
+    exit 0 ;;
+  list-panes)
+    [ "${FM_FAKE_TMUX_PANE_ALIVE:-1}" = "1" ] || exit 1
+    printf '%%0 0\n'
     exit 0 ;;
   list-windows)
     _window=${FM_FAKE_TMUX_WINDOW:-firstmate:supervisor}
@@ -299,9 +306,17 @@ write_composer() {
 case "${1:-}" in
   display-message)
     print=0
-    for a in "$@"; do case "$a" in *cursor_y*) printf '1\n'; exit 0 ;; esac; done
+    for a in "$@"; do
+      case "$a" in
+        *cursor_y*) printf '1\n'; exit 0 ;;
+        *pane_dead*) printf '%%0 0\n'; exit 0 ;;
+      esac
+    done
     for a in "$@"; do [ "$a" = "-p" ] && print=1; done
     [ "$print" = 1 ] && printf 'fakepane\n'
+    exit 0 ;;
+  list-panes)
+    printf '%%0 0\n'
     exit 0 ;;
   capture-pane) cat "$COMPOSER" 2>/dev/null; exit 0 ;;
   list-windows)
