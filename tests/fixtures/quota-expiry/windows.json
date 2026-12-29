@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 6,
+  "generatedAt": "2030-01-01T00:00:00.000Z",
+  "providers": [{
+    "provider": "codex",
+    "accountKey": "codex-home",
+    "state": {"status": "fresh", "stale": false},
+    "windows": [
+      {"id": "weekly", "kind": "weekly", "percentRemaining": 20, "resetsAt": "2030-01-02T00:00:00.000Z"},
+      {"id": "five_hour", "kind": "five_hour", "percentRemaining": 70, "resetsAt": "2030-01-01T00:30:00.000Z"},
+      {"id": "unrelated", "kind": "five_hour", "percentRemaining": 99, "resetsAt": "2030-01-01T00:10:00.000Z"}
+    ],
+    "quotaSemantics": {
+      "status": "known",
+      "effectiveAvailability": [
+        {"scope": "all_models", "status": "known", "effectivePercentRemaining": 20,
+         "boundedBy": ["weekly"], "limitingWindowIds": ["weekly"],
+         "selection": {"status": "known", "spendPriority": 0.2},
+         "runway": {"status": "through_reset"}},
+        {"scope": "model:codex_bengalfox", "status": "known", "effectivePercentRemaining": 70,
+         "boundedBy": ["five_hour"], "limitingWindowIds": ["five_hour"],
+         "selection": {"status": "known", "spendPriority": 0.7},
+         "runway": {"status": "through_reset"}}
+      ]
+    }
+  }]
+}

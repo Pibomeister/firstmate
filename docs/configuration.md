@@ -4302,6 +4302,13 @@ The runner proves exactly one durability boundary: output that reached the runne
 
 `docs/verification/process-event-sources.md` holds the measurements and `.agents/skills/process-event-sources/SKILL.md` owns the handling procedure.
 
+**Quota notices**
+
+The quota adapter's ordinary source monitors low quota and exhaustion.
+An explicitly armed expiry source is separate, so a notice about unused allowance cannot replace mid-task monitoring.
+[`bin/fm-procevent-quota.sh`](../bin/fm-procevent-quota.sh) owns the opt-in flags, window join, freshness checks and result details; the process-event skill owns approved-backlog dispatch and re-arm handling.
+An expiry notice supplies timing, never new task, spend, login or merge authority.
+
 ## Spoken interface and captain inbox (config/voice-*, config/inbox-*)
 
 The spoken interface in [`docs/voice-relay.md`](voice-relay.md) and the model-backed subcommands of `bin/fm-inbox.sh` reach a paid API in a named account, so no region, model id or AWS profile is shipped as a tracked default.
