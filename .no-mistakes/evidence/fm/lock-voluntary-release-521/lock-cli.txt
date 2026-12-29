@@ -1,0 +1,54 @@
+Local fm-lock.sh CLI in a marked lab home. FM_LOCK_STALE_AFTER=2. Both synthetic lock records and real process identities exercised. Invalid records tested as dangling symlink then mode 000 per file. Startup sweep used live claim lock and matching synthetic status.
+Free and invalid arguments
+fm-lock.sh ('release',) -> lock: already free [exit 0, 0.06s]
+fm-lock.sh ('release',) -> lock: already free [exit 0, 0.06s]
+fm-lock.sh ('releas',) -> usage: fm-lock.sh [status|release] [exit 2, 0.00s]
+fm-lock.sh ('',) -> usage: fm-lock.sh [status|release] [exit 2, 0.00s]
+fm-lock.sh ('status', 'extra') -> usage: fm-lock.sh [status|release] [exit 2, 0.00s]
+fm-lock.sh ('release', 'extra') -> usage: fm-lock.sh [status|release] [exit 2, 0.00s]
+Invalid records
+fm-lock.sh ('release',) -> error: cannot release session lock: unreadable or invalid $LAB/state/.lock-session [exit 1, 0.06s]
+fm-lock.sh ('release',) -> error: cannot release session lock: unreadable or invalid $LAB/state/.lock-session [exit 1, 0.06s]
+fm-lock.sh ('release',) -> error: cannot release session lock: unreadable or invalid $LAB/state/.lock [exit 1, 0.06s]
+fm-lock.sh ('release',) -> error: cannot release session lock: unreadable or invalid $LAB/state/.lock [exit 1, 0.06s]
+Unwritable state
+fm-lock.sh ('release',) -> error: cannot write session lock; operate read-only until resolved [exit 1, 0.02s]
+One free inode in private tmpfs
+fm-lock.sh ('release',) -> Filesystem     Inodes IUsed IFree IUse% Mounted on
+tmpfs               2     1     1   50% $LAB/state
+{run-worktree}/bin/fm-wake-lib.sh: line 783: $LAB/state/.lock.acquire.owner.8Hx6Rc/pid: No space left on device
+[repeated ENOSPC diagnostics omitted]
+error: cannot acquire the session claim lock [exit 1, 6.25s]
+Stale foreign record
+fm-lock.sh ('status',) -> lock: stale (pid 2328345 dead or not a harness) [exit 0, 0.08s]
+fm-lock.sh ('release',) -> error: cannot release session lock: caller cannot prove ownership [exit 1, 0.30s]
+Unchanged: ['.lease-t1', '.lock', '.lock-session'] claim cleared
+Real Codex owner reclaims stale lock
+fm-lock.sh () -> lock acquired: harness pid 2289702 [exit 0, 1.07s]
+fm-lock.sh ('status',) -> lock: held by live harness pid 2289702 [exit 0, 0.09s]
+Independent Codex sandbox tries to release live owner
+fm-lock.sh ('release',) -> error: cannot release session lock: caller cannot prove ownership [exit 1, 0.22s]
+Unchanged: ['.lease-t1', '.lease-t2', '.lock', '.lock-session'] claim cleared
+fm-lock.sh ('status',) -> lock: held by live harness pid 2289702 [exit 0, 0.09s]
+Live guard .lock.acquire held by 2330139
+fm-lock.sh ('release',) -> error: the prior session's bounded startup sweep is finishing; operate read-only until it releases the fleet lock [exit 1, 0.05s]
+Unchanged: ['.lease-t1', '.lease-t2', '.lock', '.lock-session'] claim cleared
+Live guard .fm-lease-command.lock held by 2330235
+fm-lock.sh ('release',) -> error: cannot serialize session release with task leases [exit 1, 4.97s]
+Unchanged: ['.lease-t1', '.lease-t2', '.lock', '.lock-session'] claim cleared
+Owner cannot enumerate leases
+fm-lock.sh ('release',) -> error: cannot retire task leases; session lock retained [exit 1, 0.25s]
+Unchanged: ['.lease-t1', '.lease-t2', '.lock', '.lock-session'] claim cleared
+Owner cannot unlink bind-mounted lock
+fm-lock.sh ('release',) -> rm: cannot remove '$LAB/state/.lock': Device or resource busy
+error: cannot remove session lock records [exit 1, 0.27s]
+Both owner records preserved
+Voluntary release and successor
+fm-lock.sh ('release',) -> lock: released [exit 0, 0.27s]
+State directory empty, both leases and both records gone
+fm-lock.sh ('status',) -> lock: free [exit 0, 0.02s]
+Successor in private PID namespace: lock acquired: harness pid 1
+lock: held by live harness pid 1
+1
+lock: released exit 0
+Original Codex owner still running, PID 2289702
