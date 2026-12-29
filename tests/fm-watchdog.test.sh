@@ -46,7 +46,7 @@ export PATH
 # keeps its own default server when none is recorded, drops an endpoint whose
 # recorded socket it cannot address, and pickup records the socket.
 test_tmux_server_sample_survives_a_hung_client() {
-  local before after pid row client state sock
+  local before after pid row client state sock rc
   make_home $'Captain session\n> ' $'mode=dry-run\nrestart=off\ncall-timeout-secs=1'
   sock=$("$REAL_TMUX" -f /dev/null -L "$SOCKET" display-message -p '#{socket_path}')
   printf 'backend=tmux\nterminal=%s\nworktree=%s\ntmux_socket=%s\n' "$T" "$H" "$sock" >> "$H/state/.lock-session"
@@ -77,7 +77,34 @@ SH
   client=$(cat "$H/hung-client.pid")
   state=$(ps -o stat= -p "$client" 2>/dev/null) || state=''
   case "$state" in ''|*Z*) ;; *) fail "the timed-out tmux client $client is still running ($state)" ;; esac
-  pass 'tmux: a real hung client times out and the server identity remains observable'
+  # The client can exit while a detached descendant still holds its output
+  # descriptor. A timeout around the client alone cannot bound a captured
+  # caller in that case.
+  cat > "$FAKEBIN/tmux" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *'#{socket_path}'*)
+    perl -MPOSIX=setsid -e 'setsid(); sleep 8' &
+    printf '%s\\n' "\$!" > "$H/descriptor-holder.pid"
+    ;;
+esac
+exec "$REAL_TMUX" -f /dev/null -L "$SOCKET" "\$@"
+SH
+  chmod +x "$FAKEBIN/tmux"
+  before=$(date +%s)
+  run_wd 6 once >/dev/null 2>&1; rc=$?
+  after=$(date +%s)
+  restore_fake_tmux
+  client=$(cat "$H/descriptor-holder.pid" 2>/dev/null) || client=''
+  state=$(ps -o stat= -p "$client" 2>/dev/null) || state=''
+  [ -z "$client" ] || kill "$client" 2>/dev/null || true
+  [ "$rc" -eq 0 ] || fail 'the retained-descriptor watchdog pass failed'
+  case "$state" in ''|*Z*) fail 'the output descriptor holder had exited before sampling returned' ;; esac
+  [ "$((after - before))" -lt 6 ] || fail 'a retained tmux output descriptor delayed the watchdog pass'
+  row=$(tail -n 1 "$H/state/watchdog/tmux-server.tsv")
+  assert_equals "$pid" "$(printf '%s\n' "$row" | cut -f3)" 'the retained-descriptor timeout keeps the last server identity'
+  assert_equals timeout "$(printf '%s\n' "$row" | cut -f6)" 'a descendant retaining the descriptor is recorded as a bounded timeout'
+  pass 'tmux: hung clients and retained output descriptors cannot stop server identity sampling'
 }
 
 test_tmux_endpoint_is_read_on_its_recorded_server() {
@@ -667,6 +694,41 @@ test_frozen_pane_nudges_once_then_rate_limits() {
   run_wd 1100 once >/dev/null 2>&1 || fail "third pass failed"
   assert_equals 1 "$(ledger_rows frozen nudge pending)" "a second nudge inside the window is rate-limited"
   pass "frozen pane: proven by records, nudged once with a record-backed doorbell, then rate-limited"
+}
+
+test_frozen_nudge_bounds_a_retained_tmux_descriptor() {
+  local before after holder holder_state rc
+  make_home $'Captain session\n> '
+  transcript 3000 "Working on the fix." "Now testing it." "Tests are green."
+  owe_input 3000
+  run_wd 0 once >/dev/null 2>&1 || fail 'the baseline frozen-pane pass failed'
+  cat > "$FAKEBIN/tmux" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *send-keys*)
+    if [ ! -e "$H/nudge-descriptor.pid" ]; then
+      perl -MPOSIX=setsid -e 'setsid(); sleep 70' &
+      printf '%s\\n' "\$!" > "$H/nudge-descriptor.pid"
+    fi
+    ;;
+esac
+exec "$REAL_TMUX" -f /dev/null -L "$SOCKET" "\$@"
+SH
+  chmod +x "$FAKEBIN/tmux"
+  before=$(date +%s)
+  run_wd 1000 once >/dev/null 2>&1; rc=$?
+  after=$(date +%s)
+  restore_fake_tmux
+  holder=$(cat "$H/nudge-descriptor.pid" 2>/dev/null) || holder=''
+  holder_state=$(ps -o stat= -p "$holder" 2>/dev/null) || holder_state=''
+  [ -z "$holder" ] || kill "$holder" 2>/dev/null || true
+  [ "$rc" -eq 0 ] || fail 'the retained-descriptor nudge pass failed'
+  [ -n "$holder" ] || fail 'the real tmux send path did not start'
+  case "$holder_state" in ''|*Z*) fail 'the descriptor holder had exited before the nudge returned' ;; esac
+  [ "$((after - before))" -lt 50 ] || fail 'a retained tmux output descriptor kept the stale-heartbeat pass silent'
+  assert_equals 1 "$(ledger_rows frozen nudge failed)" 'the bounded nudge failure was not recorded'
+  assert_present "$H/data/watchdog/status.md" 'the bounded nudge prevented status publication'
+  pass 'frozen pane: a detached tmux descriptor holder cannot block nudge failure or status publication'
 }
 
 test_do_not_touch_never_typed() {
@@ -10241,6 +10303,7 @@ fm_test_run \
   test_loop_verdicts \
   test_stall_proof_and_text_guards \
   test_frozen_pane_nudges_once_then_rate_limits \
+  test_frozen_nudge_bounds_a_retained_tmux_descriptor \
   test_do_not_touch_never_typed \
   test_draft_rows_are_the_draft_alone \
   test_merge_autosuggestion_never_accepted \
