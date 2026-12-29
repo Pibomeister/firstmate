@@ -64,13 +64,20 @@
 # successor, so a refused or rolled-back transfer keeps the predecessor's leases.
 #
 # Usage: fm-lock.sh           acquire; exit 1 unless ownership is verified
-#        fm-lock.sh release   retire task leases and drop only this session's
-#                             lock without closing its pane. Already free is
-#                             success. Foreign stale records require acquire.
-#        fm-lock.sh status    print holder and liveness; always exits 0.
+#        fm-lock.sh release   prove ownership, retire task leases and remove
+#                             the lock and sidecar without signaling the
+#                             holder or closing its pane. Exit 0 prints
+#                             "lock: released" or "lock: already free".
+#                             Exit 1 on failure, including a startup sweep
+#                             holding the claim or an unreadable or symlinked
+#                             record, even a sidecar alone. Reclaim stale
+#                             foreign locks through ordinary acquisition.
+#        fm-lock.sh status    print holder and liveness. Exit 0 for every
+#                             inspected lock state.
 #                             A held lock is not proof the holder is consuming
 #                             wakes. Machine-readable lock fields live on
 #                             fm-inbox.sh ready, from the same inspect helper.
+# Unknown or extra arguments exit 2 before any lock operation.
 set -u
 
 case "$#:${1:-}" in
