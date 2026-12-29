@@ -108,6 +108,15 @@ if [ "${1:-}" = "status" ]; then
   exit 0
 fi
 
+probe=$(mktemp "$STATE/.lock-write.XXXXXX" 2>/dev/null) || {
+  echo "error: cannot write session lock; operate read-only until resolved" >&2
+  exit 1
+}
+rm -f "$probe" 2>/dev/null || {
+  echo "error: cannot clean session-lock publication probe; operate read-only until resolved" >&2
+  exit 1
+}
+
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-lease-lib.sh
@@ -430,11 +439,6 @@ acquire_claim_lock() {
 
 if [ "${1:-}" = release ]; then
   acquire_claim_lock
-  if [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ]; then
-    release_claim_lock
-    echo "lock: already free"
-    exit 0
-  fi
   # Legacy locks may lack a sidecar. Never fall back to ancestry when a
   # present sidecar cannot be read, or accept handoff or stale-claim authority.
   for record in "$LOCK" "$LOCK_SESSION"; do
@@ -444,6 +448,11 @@ if [ "${1:-}" = release ]; then
       exit 1
     fi
   done
+  if [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ]; then
+    release_claim_lock
+    echo "lock: already free"
+    exit 0
+  fi
   if ! fm_session_lock_owned_by_self "$STATE"; then
     echo "error: cannot release session lock: caller cannot prove ownership" >&2
     exit 1
@@ -476,14 +485,6 @@ me=$(fm_handoff_anchor_pid) || {
   else
     echo "error: cannot locate harness process in ancestry" >&2
   fi
-  exit 1
-}
-probe=$(mktemp "$STATE/.lock-write.XXXXXX" 2>/dev/null) || {
-  echo "error: cannot write session lock; operate read-only until resolved" >&2
-  exit 1
-}
-rm -f "$probe" 2>/dev/null || {
-  echo "error: cannot clean session-lock publication probe; operate read-only until resolved" >&2
   exit 1
 }
 

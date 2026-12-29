@@ -1731,6 +1731,25 @@ test_voluntary_lock_release() {
   pass "session-lock: release leaves a dead foreign owner's records for ordinary reclaim"
 }
 
+test_release_invalid_state() {
+  local dir="$TMP_ROOT/release-invalid" rc
+  mkdir -p "$dir/state"
+  . "$ROOT/bin/fm-timeout-lib.sh"
+  chmod a-w "$dir/state" || fail "cannot protect state directory"
+  fm_run_timed 5 env FM_HOME="$dir" "$ROOT/bin/fm-lock.sh" release 2> "$dir/write.err"
+  rc=$?
+  chmod u+w "$dir/state" || fail "cannot restore state directory"
+  expect_code 1 "$rc" "release must promptly refuse unwritable state"
+
+  ln -s missing "$dir/state/.lock-session" || fail "cannot create dangling sidecar"
+  FM_HOME="$dir" "$ROOT/bin/fm-lock.sh" release 2> "$dir/sidecar.err"
+  expect_code 1 "$?" "release accepted a dangling orphan sidecar"
+  [ -L "$dir/state/.lock-session" ] || fail "release removed the invalid sidecar"
+  [ ! -e "$dir/state/.lock.acquire" ] && [ ! -L "$dir/state/.lock.acquire" ] \
+    || fail "refused release left the claim lock"
+  pass "session-lock: release refuses unwritable state and invalid orphan sidecars"
+}
+
 test_free_lock_release() {
   local dir="$TMP_ROOT/free-release" out
   mkdir -p "$dir/state"
@@ -2828,6 +2847,7 @@ test_e2e_version_named_session_claims_the_home
 test_e2e_daemon_parented_session_claims_the_home
 test_e2e_daemon_parented_version_named_session_keeps_its_lock
 test_e2e_background_session_keeps_its_lock_across_a_recycled_chain
+test_release_invalid_state
 test_free_lock_release
 test_voluntary_lock_release
 test_same_session_confirmation_refreshes_rekeyed_id_under_claim_lock
