@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The claim sweep must preserve the former numeric-name eligibility rules.
+# Concurrent staging must reserve distinct numbers until claim expiry.
 set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -8,6 +8,7 @@ TMP_ROOT=$(fm_test_tmproot fm-remote-job-claim-retention)
 trap 'rm -rf -- "$TMP_ROOT"' EXIT
 export FM_REMOTE_JOB_STATE_ROOT="$TMP_ROOT/state"
 . "$ROOT/bin/fm-remote-job-lib.sh"
+
 mkdir -p "$TMP_ROOT/account"
 fm_remote_job_prepare_state "$TMP_ROOT/account" || fail "$FM_REMOTE_JOB_ERROR"
 for name in 0 notes 1x .private 1 00 01; do
@@ -42,3 +43,43 @@ for name in 1 00 01 3 4; do
   assert_absent "$FM_REMOTE_JOB_SEQ_CLAIMS/$name" "expired eligible claim $name survived"
 done
 pass "claim sweep preserves numeric-name eligibility and whole-second expiry"
+
+check_staged_claims() (
+  local mode=$1 i pid expected
+  local -a pids=()
+  FM_REMOTE_JOB_STATE="$TMP_ROOT/$mode"
+  FM_REMOTE_JOB_SEQ_CLAIMS="$FM_REMOTE_JOB_STATE/.seq-claims"
+  mkdir -p "$FM_REMOTE_JOB_SEQ_CLAIMS" || exit 1
+  cd "$FM_REMOTE_JOB_STATE" || exit 1
+  if [ "$mode" = false-success ]; then
+    # Model a utility reporting success to every contender for directory 1.
+    mkdir() {
+      if [ "$*" = "$FM_REMOTE_JOB_SEQ_CLAIMS/1" ]; then
+        command mkdir -p "$@"
+      else
+        command mkdir "$@"
+      fi
+    }
+    # Keep the allocation hint at zero so even late arrivals contend.
+    fm_remote_job_advance_seq_hint() { :; }
+  fi
+  mkdir stage-{1..20} || exit 1
+  for i in {1..20}; do
+    fm_remote_job_next_seq "stage-$i" "job-$i" > "out-$i" &
+    pids+=("$!")
+  done
+  for pid in "${pids[@]}"; do wait "$pid" || exit 1; done
+  expected=$(printf '%s\n' {1..20})
+  assert_equals "$expected" "$(sort -n out-*)" "$mode returned sequence numbers"
+  assert_equals "$expected" "$(sort -n job-*/seq)" "$mode published sequence numbers"
+  set -- .seq-claims/*
+  assert_equals 20 "$#" "$mode retained unexpected claim entries"
+  for i in {1..20}; do
+    [ -d ".seq-claims/$i" ] || fail "$mode missing claim $i"
+    cmp -s "out-$i" "job-$i/seq" || fail "$mode job $i published the wrong number"
+  done
+)
+for mode in native false-success; do
+  check_staged_claims "$mode" || fail "$mode concurrent staging failed"
+  pass "$mode concurrent staging reserved distinct sequence numbers"
+done

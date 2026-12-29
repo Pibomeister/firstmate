@@ -585,6 +585,27 @@ fm_remote_job_advance_seq_hint() { # <value>
   fi
 }
 
+# Some mkdir utilities report success to two racing callers. Serialize creation
+# with noclobber and recheck the durable claim after taking the guard. Keep the
+# guard outside the directory so the hourly rmdir sweep still sees empty claims.
+fm_remote_job_claim_seq() { # <claim-dir> <guard>
+  (
+    local claim=$1 guard=$2 owner="${BASHPID:-$$}.$RANDOM" recorded
+    umask 077
+    set -C
+    [ ! -e "$guard" ] && [ ! -L "$guard" ] || exit 1
+    printf '%s\n' "$owner" > "$guard" || exit 1
+    trap 'rm -f -- "$guard"' EXIT
+    [ ! -e "$claim" ] && [ ! -L "$claim" ] || exit 1
+    mkdir "$claim" || exit 1
+    [ -d "$claim" ] && [ ! -L "$claim" ] && [ -O "$claim" ] || exit 2
+    if ! IFS= read -r recorded < "$guard" || [ "$recorded" != "$owner" ]; then
+      trap - EXIT
+      exit 2
+    fi
+  )
+}
+
 fm_remote_job_next_seq() { # [stage-dir destination]
   local stage=${1:-} destination=${2:-} counter value claim attempt=0 recovered=0 maximum entry
   [ -n "$FM_REMOTE_JOB_STATE" ] && [ -n "$FM_REMOTE_JOB_SEQ_CLAIMS" ] || return 1
@@ -608,7 +629,8 @@ fm_remote_job_next_seq() { # [stage-dir destination]
     attempt=$((attempt + 1))
     value=$((value + 1))
     claim="$FM_REMOTE_JOB_SEQ_CLAIMS/$value"
-    if (umask 077; mkdir "$claim") 2>/dev/null; then
+    if [ -d "$claim" ] && [ ! -L "$claim" ]; then continue; fi
+    if fm_remote_job_claim_seq "$claim" "$claim.pending" 2>/dev/null; then
       chmod 700 "$claim" || return 1
       fm_remote_job_advance_seq_hint "$value" || true
       if [ -n "$stage" ]; then
@@ -622,7 +644,12 @@ fm_remote_job_next_seq() { # [stage-dir destination]
       fi
       printf '%s\n' "$value"
       return 0
+    else
+      [ "$?" -eq 1 ] || return 1
     fi
+    # A concurrent winner may still be creating its directory. A killed
+    # winner's leftover guard likewise reserves a gap rather than risking reuse.
+    if [ -f "$claim.pending" ] && [ ! -L "$claim.pending" ]; then continue; fi
     [ -d "$claim" ] && [ ! -L "$claim" ] || return 1
   done
 }
