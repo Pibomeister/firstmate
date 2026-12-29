@@ -199,7 +199,7 @@
 #   meta's backend_detect= line.
 #   codex-app is not a known backend yet; docs/codex-app-backend.md owns that
 #   blocked backend contract. Default tmux spawns do not write backend= to meta;
-#   absent backend= means tmux. Orca, cmux, paseo, tern, and hc do not support
+#   absent backend= means tmux. cmux, paseo, tern, and hc do not support
 #   --secondmate spawns.
 #   A rex crewmate or scout opens one tab in the Rex session the launching
 #   firstmate runs in when it runs directly inside Rex, otherwise in its home's
@@ -2899,7 +2899,7 @@ spawn_backend_secondmate_guard() {  # <backend>
       fm_control_droid_secondmate_admit "$1" "$KIND" droid || return 1
     fi
     case "$1" in
-      orca|cmux|paseo|tern|hc)
+      cmux|paseo|tern|hc)
         echo "error: backend=$1 does not support --secondmate spawns yet" >&2
         return 1
         ;;
@@ -4037,10 +4037,6 @@ fi
 # Non-Orca Droid secondmates refuse here; the Orca preflight needs the resolved
 # home and runs where the home is validated, before any home or endpoint change.
 [ "$BACKEND" = orca ] || fm_control_droid_secondmate_admit "$BACKEND" "$KIND" "$HARNESS" || exit 1
-if [ "$KIND" = secondmate ] && [ "$BACKEND" = orca ] && [ "$HARNESS" != droid ]; then
-  echo "error: backend=orca supports --secondmate spawns only for the droid harness; the resolved secondmate harness is $HARNESS" >&2
-  exit 1
-fi
 if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ]; }; then
   if [ "$HARNESS" = muse ]; then
     echo "error: $HARNESS cannot run a secondmate; its secondmate integration remains unverified. Select a harness verified for secondmates." >&2
@@ -6742,7 +6738,7 @@ EOF
     ;;
   orca)
     if [ "$KIND" = secondmate ]; then
-      # Droid secondmate route: one terminal anchored to the already seeded
+      # Local secondmate route: one terminal anchored to the already seeded
       # home. No worktree is created, so no abort path may remove the home.
       ORCA_WORKTREE_ID=$(fm_backend_orca_home_worktree "$PROJ_ABS") || exit 1
       ORCA_TERMINAL=$(fm_backend_orca_terminal_create "$ORCA_WORKTREE_ID" "$W") || exit 1
@@ -7568,6 +7564,7 @@ droid_capture_visible() {
   bound=${FM_DROID_CAPTURE_TIMEOUT:-$default_bound}
   case "$bound" in ''|*[!0-9]*|0*) bound=$default_bound ;; esac
   (
+    # shellcheck disable=SC2030 # Only the capture subprocess needs these overrides.
     export FM_ROOT_OVERRIDE="$FM_ROOT" FM_HOME FM_STATE_OVERRIDE="$STATE_REAL" FM_CONFIG_OVERRIDE="$CONFIG"
     export FM_DROID_TRUST_PROBE_DIR
     # shellcheck disable=SC2016 # The child shell expands these positional arguments.

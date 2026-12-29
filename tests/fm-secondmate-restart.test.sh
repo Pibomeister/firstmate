@@ -595,10 +595,10 @@ test_secondmate_respawn_keeps_the_recorded_backend() {
     unset FM_BACKEND HERDR_ENV HERDR_PANE_ID HERDR_SESSION HERDR_SOCKET_PATH HERDR_TAB_ID HERDR_WORKSPACE_ID
     env PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
       HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' FM_SPAWN_NO_GUARD=1 \
-      "$ROOT/bin/fm-spawn.sh" sm1 --secondmate --backend orca 2>&1
+      "$ROOT/bin/fm-spawn.sh" sm1 --secondmate --backend cmux 2>&1
   ); rc=$?
-  [ "$rc" -ne 0 ] || fail "an explicit --backend orca must still decide, and orca cannot host a secondmate"$'\n'"$out"
-  assert_contains "$out" "backend=orca does not support --secondmate" \
+  [ "$rc" -ne 0 ] || fail "an explicit --backend cmux must still decide, and cmux cannot host a secondmate"$'\n'"$out"
+  assert_contains "$out" "backend=cmux does not support --secondmate" \
     "an explicit --backend must win over the recorded one"
   assert_absent "$dir/fake/herdr-created-tabs" "a refused respawn created an endpoint"
 
